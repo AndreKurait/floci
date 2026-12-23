@@ -37,12 +37,11 @@ class RedshiftTableLoaderTest {
 
     @BeforeEach
     void setUp() throws SQLException {
-        loader = new RedshiftTableLoader(mock(ServiceRoleAuthorizer.class), mock(IamService.class));
+        loader = new RedshiftTableLoader(mock(ServiceRoleAuthorizer.class), mock(IamService.class),
+                (url, properties) -> h2(url));
         options = RedshiftEndpointOptions.from(new FakeMigrationRun(TaskSettings.defaults(), Set.of())
                 .targetEndpoint());
-        String url = "jdbc:h2:mem:loader_" + UUID.randomUUID() + ";MODE=PostgreSQL";
-        // An earlier Quarkus test can initialize DriverManager under a different class loader.
-        connection = new Driver().connect(url, new Properties());
+        connection = h2("jdbc:h2:mem:loader_" + UUID.randomUUID() + ";MODE=PostgreSQL");
         execute("CREATE SCHEMA IF NOT EXISTS \"dw\"");
     }
 
@@ -51,6 +50,15 @@ class RedshiftTableLoaderTest {
         if (connection != null) {
             connection.close();
         }
+    }
+
+    /**
+     * A connection through H2's driver itself. DriverManager hands a caller only a driver its own class loader
+     * defines, and finds drivers once: after an earlier Quarkus test in this JVM did that under its class loader,
+     * it has no H2 driver for this class.
+     */
+    private static Connection h2(String url) throws SQLException {
+        return new Driver().connect(url, new Properties());
     }
 
     @Test

@@ -76,6 +76,102 @@ Query protocol and SNS's JSON protocol alike. A Query-protocol request that IAM 
 answers `AuthorizationError` (HTTP 403), the error every SNS operation lists for a caller denied
 access, which SDKs raise as `AuthorizationErrorException`.
 
+S3 object-event notifications require a topic policy allowing the S3 service principal
+(`s3.amazonaws.com`) `sns:Publish` when IAM enforcement is enabled. The bucket ARN and the bucket owner supply
+`aws:SourceArn` and `aws:SourceAccount`. A denied notification is logged without rejecting the object write.
+PutBucketNotificationConfiguration refuses a topic whose policy does not grant this, with S3's `InvalidArgument`, unless the request sets `x-amz-skip-destination-validation`.
+
+### The topic's KMS key
+
+With IAM enforcement enabled, a publish to a topic encrypted with a customer managed KMS key also needs the
+permissions the [developer guide](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html) gives for it:
+the publisher "must have the `kms:GenerateDataKey*` and `kms:Decrypt` permissions for the AWS KMS key". The topic's key
+is its `KmsMasterKeyId` attribute: a key ID, an alias name or an ARN of a key or alias.
+
+| Operation | KMS permissions | On the key |
+|-----------|-----------------|------------|
+| `Publish`, `PublishBatch` | `kms:GenerateDataKey`, `kms:Decrypt` | the topic's key |
+
+- Each request is checked against the caller's policies and the key's, with `kms:ViaService` naming
+  `sns.<Region>.amazonaws.com` and `aws:CalledVia` naming `sns.amazonaws.com`. A batch is checked once. The request
+  carries the encryption context `aws:sns:topicArn`, the topic's ARN, so a `kms:EncryptionContext:aws:sns:topicArn`
+  condition matches it. The AWS guides do not name the encryption context key SNS sends, so `aws:sns:topicArn` is
+  Floci's choice and is not verified against AWS. The guide writes the action as `kms:GenerateDataKey*`; Floci checks
+  `kms:GenerateDataKey`, the one request SNS makes.
+- A refusal is answered as `KMSAccessDenied`, the code the Publish page gives, naming the action and the key. A key
+  that KMS no longer uses, disabled or pending deletion, refuses a publish as `KMSDisabled` or `KMSInvalidState`, with
+  IAM enforcement on or off. With IAM enforcement on, a key that KMS holds nothing under is refused as `KMSNotFound`;
+  with it off, a topic named after a key that does not exist still works.
+- Every publish is checked. The guide says SNS "reuses a data key for up to 5 minutes", but not that a request answered
+  from a data key it holds skips the caller's permissions, so Floci does not keep one. A permission removed takes
+  effect on the next publish.
+- A request that names no caller is refused when the topic has a customer managed key and IAM enforcement is on.
+- The AWS managed key `alias/aws/sns` needs no permission of a caller in the topic's account; an explicit Deny on the
+  managed key still refuses the caller.
+- A topic encrypted with a key of another account is checked on the key's policy as for any cross-account use of a
+  key: the caller's policies and the key's policy both have to allow it.
+- `Subscribe`, `Unsubscribe` and the other operations ask nothing of the key.
+
+Services that publish to an encrypted topic for the account are checked on the key's policy naming the service, as the
+guide's table of event sources asks (`kms:GenerateDataKey*`, `kms:Decrypt`); the service's request is decided by the
+key policy alone, with the source ARN and account the service publishes for, except for EventBridge:
+
+- S3 event notifications (`s3.amazonaws.com`): `PutBucketNotificationConfiguration` refuses a topic whose key policy
+  does not allow S3, and an event is not delivered to one that stops allowing it.
+- EventBridge rule targets: a target with no role is checked on the key policy naming `events.amazonaws.com`, and one
+  with a role on the role's policies, as for the other permissions it needs. EventBridge's pages do not say which of
+  the two AWS evaluates, so the role case is inferred. The key policy is decided with no `aws:SourceArn` or
+  `aws:SourceAccount`, because the guide says those conditions are not supported on a key policy for EventBridge to an
+  encrypted topic: a statement that allows EventBridge only under one of them does not match.
+- CloudWatch alarm actions (`cloudwatch.amazonaws.com`), for the alarm's ARN and account. An alarm action the key
+  policy does not allow is logged and not published.
+- API Gateway integrations: checked as the role the integration's credentials name, or as the caller where they pass it
+  through.
+- Step Functions `Publish` tasks and EventBridge Scheduler's universal `sns:publish` target publish as the role the
+  state machine or the schedule runs as, and are checked as that role. Their AWS pages say nothing about KMS, so this
+  is inferred from the role making the publish.
+- EventBridge Scheduler's SNS template target and EventBridge's newer bus subscribers (an SNS target with a delivery
+  role) are checked as the schedule's or subscriber's role, with the same inference: a delivery the role may not make
+  is refused with `AccessDeniedException` for Scheduler and recorded as `ACCESS_DENIED` for a bus subscriber.
+- Amazon SES event destinations are checked by SES on the key's policy, as [SES](ses.md#iam-enforcement) describes.
+- EventBridge Pipes: a pipe's topic target and its dead-letter topic are checked as the pipe's role. The Pipes pages
+  give that role as the one the pipe makes its
+  [enrichment and target calls](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-event-target.html)
+  as, and name no KMS action for a target or a dead-letter topic, so the check on the key is inferred from the role
+  making the publish. A refused target delivery fails as any other failed delivery does, and a batch the dead-letter
+  topic's key refuses is dropped.
+- Lambda asynchronous invoke: a topic named as the on-success or on-failure destination, or as the function's
+  dead-letter target, is checked as the function's execution role. The
+  [Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html) gives
+  `sns:Publish` on a destination as a permission of the execution role and says, of a dead-letter queue or topic
+  encrypted with a customer managed key, that "both your function's execution role and the key's resource-based
+  policy" need the relevant permissions. It names no KMS action for an on-success or on-failure destination, so the
+  same check there is inferred. A record the role may not publish is logged and dropped.
+- AWS IoT rule actions: an `sns` action, and an `sns` error action, is checked as the role its `roleArn` names. The
+  IoT `sns` rule action page (`sns-rule-action.html`) says that for a topic encrypted with a customer managed key "the
+  service must have permission to use the AWS KMS key on the caller's behalf" and points to this guide's key
+  management section for the actions. It does not say whose permission that is, so taking it to be the action's role
+  is inferred. An action the role may not make fails like any other failed action of the rule.
+
+Not checked, because the AWS pages do not say what the caller needs or Floci publishes without one: the on-failure
+destination of a stream event source mapping (`StreamBatchFailures`), AWS Backup vault notifications, CloudFormation
+custom resources that name a topic as their service token, Cognito's SMS and email delivery, CodePipeline and Amazon
+Redshift event notifications, account events, IAM delegation notices, the other event sources of the guide's table (CodeCommit, DMS,
+Directory Service, DynamoDB, Glacier, RDS, Snowball Edge, Systems Manager Incident Manager, AWS Config), and delivery
+from a subscription to an encrypted queue, which is the queue's key (see [SQS](sqs.md)).
+
+## Lambda delivery permissions
+
+With IAM enforcement enabled, a Lambda subscription requires the target function's resource
+policy to allow `sns.amazonaws.com` to perform `lambda:InvokeFunction`. The topic ARN and its
+owning account supply `aws:SourceArn` and `aws:SourceAccount`. Permissions must cover the exact
+subscription endpoint, including a version or alias qualifier. This applies to both same-account
+and cross-account delivery, for Query and JSON publishes and batch publishes.
+
+A refused delivery is logged and does not fail the publisher or stop other subscriptions.
+With IAM enforcement disabled, delivery retains the default permissive behavior. This check
+does not add Lambda delivery retries or dead-letter handling.
+
 ## SMS sandbox and opt-out
 
 A new AWS account starts in the SMS sandbox, where it can only text verified numbers. Floci
@@ -169,6 +265,23 @@ body key as a nested path, which follows the same dot-joined matching but was no
 SNS: `{"store.city": "seattle"}` matches the rule above, a `store` object's own `city` wins over it,
 beside a `store` array it counts as one more element, and it never changes the value of `store`
 itself.
+
+An SQS subscription created by the queue owner is confirmed automatically, including when the
+topic belongs to another account. A caller subscribing someone else's queue leaves the subscription
+pending and sends a signed `SubscriptionConfirmation` message to that queue. The confirmation
+bypasses notification filtering and raw delivery settings. Notifications wait until the recipient
+calls `ConfirmSubscription` with the message's token. The token identifies the topic's account and
+Region even when the call is unsigned; `AuthenticateOnUnsubscribe=true` requires credentials when
+IAM enforcement is enabled.
+
+`Subscribe` returns `pending confirmation` for a pending subscription unless
+`ReturnSubscriptionArn=true`. Confirmation state and tokens cannot be changed through subscription
+attributes, and `GetSubscriptionAttributes` never returns the token. A repeated `Subscribe` resends
+the confirmation, allowing recovery after the recipient fixes its queue policy.
+
+With IAM enforcement enabled, both confirmation and notification delivery require the destination
+queue's policy to allow `sqs:SendMessage` for the SNS service principal. The policy receives the
+topic's ARN as `aws:SourceArn` and its owning account as `aws:SourceAccount`.
 
 For SQS subscriptions, Floci retries a failed delivery up to three times total, with two immediate
 retries. If all attempts fail and the subscription has a `RedrivePolicy` containing a valid
@@ -337,6 +450,26 @@ queue deduplicates topic-wide on the way in.
 
 CloudFormation carries both settings through: `AWS::SNS::Topic` forwards `FifoThroughputScope` and
 `ContentBasedDeduplication`, and a FIFO topic left unnamed gets a generated name ending in `.fifo`.
+
+## CloudFormation topic and subscription properties
+
+`AWS::SNS::Topic` writes these properties onto the topic, on create and on update:
+
+| Property | What Floci does |
+|---|---|
+| `Tags` | Tags the topic. An update untags a key the template dropped, and a template with no `Tags` leaves the topic untagged. A rolled-back update puts the earlier tags back |
+| `TracingConfig`, `SignatureVersion` | Set as the topic attributes of the same name. Dropping one removes the attribute, which is the default (`PassThrough`, signature version `1`) |
+| `DeliveryStatusLogging` | Each entry's `SuccessFeedbackRoleArn`, `SuccessFeedbackSampleRate` and `FailureFeedbackRoleArn` become the topic attributes named for its protocol (`SQSSuccessFeedbackRoleArn` for `sqs`, `HTTPSuccessFeedbackRoleArn` for `http/s`, and so on for `lambda`, `firehose` and `application`). A protocol the template stops listing has its attributes removed. A `Protocol` that is not one of those five is refused |
+
+`AWS::SNS::Subscription` writes `DeliveryPolicy` as the subscription attribute of that name, serialized
+as JSON, and an update that drops it clears it. `SignatureVersion` picks the signature version of the
+notifications the topic delivers (see Message signatures). Floci stores `TracingConfig` and the feedback
+attributes and returns them from `GetTopicAttributes`, but does not trace or write delivery status logs
+because of them.
+
+`DataProtectionPolicy` and `ArchivePolicy` on the topic, and `ReplayPolicy` on the subscription, are
+accepted by CloudFormation and not applied: Floci has no data protection, message archive or replay
+feature behind them.
 
 ## Control Tower managed topic
 

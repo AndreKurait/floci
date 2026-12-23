@@ -1,15 +1,13 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,15 +23,13 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
     private final CloudWatchMetricsService metrics;
     private final CloudWatchDashboardsService dashboards;
     private final CloudWatchMetricStreamsService streams;
-    private final RegionResolver regionResolver;
 
     @Inject
     public CloudWatchStoredResourceArns(CloudWatchMetricsService metrics, CloudWatchDashboardsService dashboards,
-                                        CloudWatchMetricStreamsService streams, RegionResolver regionResolver) {
+                                        CloudWatchMetricStreamsService streams) {
         this.metrics = metrics;
         this.dashboards = dashboards;
         this.streams = streams;
-        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -50,10 +46,10 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>The tags of the caller's alarm, dashboard or metric stream the ARN names, as CloudWatch's tag operations read
-     * them, each kind from the service that keeps it and as a copy taken under the monitor its tag changes hold; none
-     * for an ARN of another account, whose resources CloudWatch keeps none of for the caller, or one naming no resource
-     * it holds.
+     * <p>The tags of the alarm, dashboard or metric stream the ARN names, as CloudWatch's tag operations read them,
+     * each kind from the service that keeps it, in the account the ARN names, whichever account the request is made
+     * in, so a Deny on the resource's tags holds for a request of another account too, and as a copy taken under the
+     * monitor its tag changes hold; none for an ARN naming no resource that account holds.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -61,27 +57,23 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId())) {
+        String account = parsed.accountId();
+        if (account.isBlank()) {
             return Map.of();
         }
         // Each kind by the resource part its ARN starts with, as the table's formats name it: a name may hold another
         // kind's word (an alarm named x:dashboard/y), which a match anywhere in the ARN would send to the wrong store.
         String resource = parsed.resource();
-        try {
-            Map<String, String> tags;
-            if (resource.startsWith("alarm:") && !parsed.region().isBlank()) {
-                tags = metrics.listTagsForResource(arn, parsed.region());
-            } else if (resource.startsWith("dashboard/")) {
-                tags = dashboards.listTagsForResource(arn, parsed.region());
-            } else if (resource.startsWith("metric-stream/") && !parsed.region().isBlank()) {
-                tags = streams.listTagsForResource(arn, parsed.region());
-            } else {
-                return Map.of();
-            }
-            return StoredResourceArns.withEmptyValues(tags == null ? Map.of() : new LinkedHashMap<>(tags));
-        } catch (AwsException expected) {
-            // A resource CloudWatch does not hold has no stored tags for IAM to read.
+        Map<String, String> tags;
+        if (resource.startsWith(CloudWatchResourceType.ALARM.prefix()) && !parsed.region().isBlank()) {
+            tags = metrics.tagsInAccount(account, arn, parsed.region());
+        } else if (resource.startsWith(CloudWatchResourceType.DASHBOARD.prefix())) {
+            tags = dashboards.tagsInAccount(account, arn);
+        } else if (resource.startsWith(CloudWatchResourceType.METRIC_STREAM.prefix()) && !parsed.region().isBlank()) {
+            tags = streams.tagsInAccount(account, arn, parsed.region());
+        } else {
             return Map.of();
         }
+        return StoredResourceArns.withEmptyValues(tags);
     }
 }

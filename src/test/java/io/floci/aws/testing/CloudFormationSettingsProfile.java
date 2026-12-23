@@ -24,6 +24,8 @@ import java.util.Map;
  *   <li>{@code floci.services.cloudformation.deleted-stack-retention-seconds=86400} keeps a deleted
  *   stack in ListStacks, and answering DescribeStacks by its stack id, for a day instead of 30
  *   seconds. {@code CloudFormationDeletedStackListingRaceTest} relies on it.</li>
+ *   <li>{@code floci.services.cloudformation.max-concurrent-resources=32} creates up to that many of a
+ *   stack's resources at the same time. {@code CloudFormationConcurrentCreateIntegrationTest} relies on it.</li>
  *   <li>{@code floci.services.timestream-influxdb.mock=false} backs each DB instance with an
  *   InfluxDB container, published on a host port from {@code host-port-base} to
  *   {@code host-port-max}, set here to 18186 and 18285. {@code TimestreamInfluxDbDockerIntegrationTest}
@@ -93,6 +95,7 @@ public class CloudFormationSettingsProfile implements QuarkusTestProfile {
                 Map.entry("floci.services.cloudformation.allow-stub-unsupported-resource-types", "false"),
                 Map.entry("floci.services.cloudformation.allow-stub-lambda-code", "true"),
                 Map.entry("floci.services.cloudformation.deleted-stack-retention-seconds", "86400"),
+                Map.entry("floci.services.cloudformation.max-concurrent-resources", "32"),
                 Map.entry("floci.services.timestream-influxdb.mock", "false"),
                 Map.entry("floci.services.timestream-influxdb.host-port-base", "18186"),
                 Map.entry("floci.services.timestream-influxdb.host-port-max", "18285"),

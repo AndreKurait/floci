@@ -39,9 +39,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -205,9 +206,7 @@ def build(page: str) -> dict:
 
 
 def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
@@ -228,4 +227,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

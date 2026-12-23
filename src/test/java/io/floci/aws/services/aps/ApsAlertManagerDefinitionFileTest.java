@@ -135,7 +135,7 @@ class ApsAlertManagerDefinitionFileTest {
 
     private static String forCortex(String definition) {
         return ApsAlertManagerDefinitionFile.forCortex(definition.getBytes(StandardCharsets.UTF_8), FLOCI,
-                WORKSPACE_ACCOUNT);
+                WORKSPACE_ACCOUNT, "test");
     }
 
     private static Map<String, Object> snsConfig(String definition) {

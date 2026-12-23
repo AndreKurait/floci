@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -17,12 +18,16 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
+
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
+import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -47,7 +52,8 @@ class StepFunctionsRedshiftDataIntegrationTest {
 
     @BeforeEach
     void stubService() {
-        when(redshiftDataService.executeStatement(any(JsonNode.class), anyString())).thenAnswer(invocation -> {
+        when(redshiftDataService.executeStatement(any(JsonNode.class), anyString(), any(Caller.class)))
+                .thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
             if ("fail".equals(request.path("Sql").asString())) {
                 throw new AwsException("ValidationException", "synthetic failure", 400);
@@ -100,7 +106,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         ArgumentCaptor<String> region = ArgumentCaptor.forClass(String.class);
-        verify(redshiftDataService).executeStatement(request.capture(), region.capture());
+        verify(redshiftDataService).executeStatement(request.capture(), region.capture(), eq(Caller.role(ROLE_ARN)));
         assertEquals("select 1", request.getValue().path("Sql").asString());
         assertEquals("analytics", request.getValue().path("ClusterIdentifier").asString());
         assertEquals("us-east-1", region.getValue());
@@ -126,7 +132,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
         succeedingOutput(definition, "{}");
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(redshiftDataService).executeStatement(request.capture(), anyString());
+        verify(redshiftDataService).executeStatement(request.capture(), anyString(), any(Caller.class));
         assertEquals("wg-1", request.getValue().path("WorkgroupName").asString());
         assertTrue(request.getValue().path("ClusterIdentifier").isMissingNode());
     }
@@ -237,7 +243,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
         Response describe = terminalExecution(definition, "{}");
         assertEquals("FAILED", describe.jsonPath().getString("status"));
         assertEquals("RedshiftData.ValidationException", describe.jsonPath().getString("error"));
-        verify(redshiftDataService, never()).executeStatement(any(JsonNode.class), anyString());
+        verify(redshiftDataService, never()).executeStatement(any(JsonNode.class), anyString(), any(Caller.class));
     }
 
     @ParameterizedTest
@@ -273,20 +279,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
     private static Response terminalExecution(String definition, String input) {
         String stateMachineArn = createStateMachine(definition);
         String executionArn = startExecution(stateMachineArn, input);
-        for (int i = 0; i < 150; i++) {
-            Response response = describeExecution(executionArn);
-            if (!"RUNNING".equals(response.jsonPath().getString("status"))) {
-                return response;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                fail("Interrupted while waiting for execution " + executionArn);
-            }
-        }
-        fail("Execution did not complete within timeout: " + executionArn);
-        return null;
+        return waitForTerminalState(executionArn, Duration.ofSeconds(15));
     }
 
     private static String createStateMachine(String definition) {
@@ -311,23 +304,5 @@ class StepFunctionsRedshiftDataIntegrationTest {
                 .when().post("/");
         response.then().statusCode(200);
         return response.jsonPath().getString("executionArn");
-    }
-
-    private static Response describeExecution(String executionArn) {
-        return given()
-                .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                .contentType(CONTENT_TYPE)
-                .body("{\"executionArn\":\"%s\"}".formatted(executionArn))
-                .when().post("/");
-    }
-
-    private static String quote(String raw) {
-        return "\"" + raw
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                + "\"";
     }
 }

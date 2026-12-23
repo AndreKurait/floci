@@ -283,7 +283,7 @@ class ApiGatewayExecuteApiHostIntegrationTest {
 
     @Test
     @Order(11)
-    void disabledExecuteApiEndpointReturnsNotFoundAndCanBeReenabled() {
+    void disabledExecuteApiEndpointReturnsForbiddenAndCanBeReenabled() {
         given()
                 .header("Authorization", AUTHORIZATION)
                 .contentType(ContentType.JSON)
@@ -299,8 +299,8 @@ class ApiGatewayExecuteApiHostIntegrationTest {
                 .header("Host", apiId + ".execute-api.localhost.floci.io")
                 .when().get("/accounts")
                 .then()
-                .statusCode(404)
-                .body("message", equalTo("Not Found"));
+                .statusCode(403)
+                .body("message", equalTo("Forbidden"));
 
         given()
                 .header("Authorization", AUTHORIZATION)
@@ -342,8 +342,8 @@ class ApiGatewayExecuteApiHostIntegrationTest {
         given()
                 .when().get("/execute-api/" + isolatedApiId + "/dev/accounts")
                 .then()
-                .statusCode(404)
-                .body("message", equalTo("Not Found"));
+                .statusCode(403)
+                .body("message", equalTo("Forbidden"));
     }
 
     private static void createStage(String stageName) {

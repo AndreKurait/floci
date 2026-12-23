@@ -11,6 +11,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -221,7 +222,9 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
 
         CfnStackWaits.deleteStack(stackName, CFN_AUTH);
 
-        String group = describeGroup(groupId);
+        // DeleteStack is asynchronous.
+        String group = CfnStackWaits.lastStateWithin(Duration.ofSeconds(5), () -> describeGroup(groupId),
+                described -> !described.contains("<cidrIp>10.2.0.0/16</cidrIp>"));
         assertFalse(group.contains("<cidrIp>10.2.0.0/16</cidrIp>"),
                 "stack deletion left the standalone rule on the group");
         assertTrue(group.contains("<cidrIp>10.1.0.0/16</cidrIp>"),
@@ -346,6 +349,17 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
         String id = between(body, "<StackId>", "</StackId>");
         assertFalse(id.isBlank(), "owned stack has no id");
         CfnStackWaits.deleteStack(name, CFN_AUTH);
+    }
+
+    /** A deleted stack is only describable by id, as in AWS; it is retained for a grace period. */
+    private static boolean awaitStackStatus(String stackId, String status) throws InterruptedException {
+        String wanted = "<StackStatus>" + status + "</StackStatus>";
+        return CfnStackWaits.lastStateWithin(Duration.ofSeconds(5), () -> given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", CFN_AUTH)
+                .formParam("Action", "DescribeStacks")
+                .formParam("StackName", stackId)
+            .when().post("/").then().extract().asString(), xml -> xml.contains(wanted)).contains(wanted);
     }
 
     private static String standaloneIngressTemplate(String groupId, String cidr) {

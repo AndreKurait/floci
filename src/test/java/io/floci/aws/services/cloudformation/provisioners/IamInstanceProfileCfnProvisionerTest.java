@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.standalone;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -52,7 +54,8 @@ class IamInstanceProfileCfnProvisionerTest {
     private static final String NEW_ROLE = "{\"InstanceProfileName\": \"web\", \"Roles\": [\"new-role\"]}";
 
     private final IamService iam = mock(IamService.class);
-    private final IamInstanceProfileCfnProvisioner provisioner = new IamInstanceProfileCfnProvisioner(iam);
+    private final IamInstanceProfileCfnProvisioner provisioner =
+            new IamInstanceProfileCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
@@ -370,10 +373,6 @@ class IamInstanceProfileCfnProvisionerTest {
                 CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", stackName, mapper, null);
         return new ProvisionContext(engine, "us-east-1", "000000000000", stackName, priorPhysicalId,
                 event -> {}, priorProperties);
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
     }
 
     private static InstanceProfile profile(String name, String path) {

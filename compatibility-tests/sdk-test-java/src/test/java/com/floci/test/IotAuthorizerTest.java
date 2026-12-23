@@ -445,7 +445,8 @@ class IotAuthorizerTest {
         do {
             String current = marker;
             ListAuthorizersResponse page = iot.listAuthorizers(r -> r.pageSize(1).marker(current));
-            assertThat(page.authorizers()).as("pageSize 1 returns one item per page").hasSize(1);
+            // Empty when another class has just deleted the authorizer this page was to hold.
+            assertThat(page.authorizers()).as("pageSize 1 returns at most one item per page").hasSizeLessThanOrEqualTo(1);
             page.authorizers().forEach(summary -> paged.add(summary.authorizerName()));
             marker = page.nextMarker();
             pages++;

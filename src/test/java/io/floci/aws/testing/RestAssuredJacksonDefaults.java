@@ -33,6 +33,7 @@ public class RestAssuredJacksonDefaults implements LauncherSessionListener, Quar
     private static void applyDefaults() {
         ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().enable(MapperFeature.DETECT_PARAMETER_NAMES).build();
         RestAssured.config = RestAssured.config().objectMapperConfig(
-                ObjectMapperConfig.objectMapperConfig().jackson3ObjectMapperFactory((type, charset) -> mapper));
+                ObjectMapperConfig.objectMapperConfig().jackson3ObjectMapperFactory((type, charset) -> mapper))
+                .encoderConfig(RestAssuredJsonUtils.awsEncoderConfig());
     }
 }

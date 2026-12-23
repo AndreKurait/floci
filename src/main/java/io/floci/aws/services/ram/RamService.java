@@ -9,6 +9,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.organizations.OrganizationsResourceType;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.ram.model.PrincipalAssociation;
@@ -72,7 +73,7 @@ public class RamService implements StoredResourceArns {
      * permission reports the same times in every share and does not move when a share changes.
      */
     private static final Instant MANAGED_PERMISSION_TIME = Instant.parse("2018-11-14T00:00:00Z");
-    private static final String RESOURCE_SHARE_PREFIX = "resource-share/";
+    private static final String RESOURCE_SHARE_PREFIX = RamResourceType.RESOURCE_SHARE.prefix();
     /** An AWS account id, as opposed to an organization/OU principal ARN. */
     private static final Pattern ACCOUNT_ID_PRINCIPAL = Pattern.compile("\\d{12}");
 
@@ -137,9 +138,10 @@ public class RamService implements StoredResourceArns {
     public ResourceShare createResourceShare(String name, List<String> principals,
                                              List<String> resourceArns, boolean allowExternalPrincipals,
                                              String region, String owningAccountId) {
-        String arn = AwsArnUtils.Arn.of("ram", region, owningAccountId, "resource-share/" + UUID.randomUUID()).toString();
+        String arn = AwsArnUtils.Arn.of("ram", region, owningAccountId, RamResourceType.RESOURCE_SHARE.prefix() + UUID.randomUUID()).toString();
         ResourceShare share = new ResourceShare(
-                arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals);
+                arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals,
+                "ACTIVE", clock.instant(), null, Map.of());
         ResourceShare stored = putForOwner(share);
         inviteAccountPrincipals(stored, principals);
         return stored;
@@ -321,9 +323,9 @@ public class RamService implements StoredResourceArns {
                 }
                 String region = extractRegion(share.getResourceShareArn());
                 String arn = AwsArnUtils.Arn.of("ram", region, share.getOwningAccountId(),
-                        "resource-share-invitation/" + UUID.randomUUID()).toString();
+                        RamResourceType.RESOURCE_SHARE_INVITATION.prefix() + UUID.randomUUID()).toString();
                 putInvitation(new ResourceShareInvitation(arn, share.getResourceShareArn(), share.getName(),
-                        share.getOwningAccountId(), principal, Instant.now(), "PENDING"));
+                        share.getOwningAccountId(), principal, clock.instant(), "PENDING"));
             }
         }
     }
@@ -672,7 +674,7 @@ public class RamService implements StoredResourceArns {
             String name = "AWSRAMDefaultPermission" + type.substring(type.indexOf(':') + 1);
             byType.put(type, new SharePermission(
                     AwsArnUtils.Arn.global(partition, "ram", MANAGED_PERMISSION_OWNER,
-                            "permission/" + name).toString(),
+                            RamResourceType.PERMISSION.prefix() + name).toString(),
                     name, type, MANAGED_PERMISSION_TIME, MANAGED_PERMISSION_TIME));
         }
         return List.copyOf(byType.values());
@@ -820,6 +822,30 @@ public class RamService implements StoredResourceArns {
         }
     }
 
+    /** Resource use requires acceptance; pending invitations expose only discovery metadata. */
+    public boolean canUseResource(String resourceArn, String ownerAccountId, String callerAccountId, String region) {
+        return sharesIn(region).stream()
+                .filter(share -> "ACTIVE".equals(share.getStatus()))
+                .filter(share -> ownerAccountId.equals(share.getOwningAccountId()))
+                .filter(share -> share.getResourceArns().contains(resourceArn))
+                .anyMatch(share -> share.getPrincipals().stream().anyMatch(principal -> {
+                    if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()) {
+                        return isSharingWithOrganizationEnabled(ownerAccountId)
+                                && isMemberOfSameOrganization(ownerAccountId, callerAccountId)
+                                && isOrganizationPrincipalVisible(principal, callerAccountId);
+                    }
+                    if (!principal.equals(callerAccountId)) {
+                        return false;
+                    }
+                    return allInvitations().stream().anyMatch(invitation ->
+                            invitation.resourceShareArn().equals(share.getResourceShareArn())
+                                    && callerAccountId.equals(invitation.receiverAccountId())
+                                    && "ACCEPTED".equals(invitation.status()))
+                            || isSharingWithOrganizationEnabled(ownerAccountId)
+                                    && isMemberOfSameOrganization(ownerAccountId, callerAccountId);
+                }));
+    }
+
     private boolean isVisible(ResourceShare share, String callerAccountId, String resourceOwner) {
         boolean owned = share.getOwningAccountId().equals(callerAccountId);
         if ("SELF".equals(resourceOwner)) {
@@ -869,7 +895,7 @@ public class RamService implements StoredResourceArns {
         if (organizationsService == null) {
             return false;
         }
-        String[] arn = principal.split(":", 6);
+        String[] arn = principal.split(":", 6); // partition-literal[arn-split]: reads an organization principal in any published partition
         // Any published partition: the organization id below is what ties the ARN to the caller's.
         if (arn.length != 6 || AwsPartitions.find(arn[1]).isEmpty() || !"organizations".equals(arn[2])) {
             return false;
@@ -885,10 +911,10 @@ public class RamService implements StoredResourceArns {
         if (!organization.getId().equals(resource[1])) {
             return false;
         }
-        if ("organization".equals(resource[0])) {
+        if (OrganizationsResourceType.ORGANIZATION.stem().equals(resource[0])) {
             return resource.length == 2;
         }
-        if (!"ou".equals(resource[0]) || resource.length != 3) {
+        if (!OrganizationsResourceType.ORGANIZATIONAL_UNIT.stem().equals(resource[0]) || resource.length != 3) {
             return false;
         }
         try {

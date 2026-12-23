@@ -1,0 +1,2124 @@
+package io.floci.aws.services.ec2.net;
+
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CreateNetworkCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.exception.DockerException;
+import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.Network;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.PublicApiProxySources;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
+import io.floci.aws.core.common.docker.NetworkNamespaceLease;
+import io.floci.aws.core.common.docker.RelayLogs;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.PolicyApplyBatch;
+import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.aws.services.ec2.model.InternetGateway;
+import io.floci.aws.services.ec2.model.NatGateway;
+import io.floci.aws.services.ec2.model.NatGatewayAddress;
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.PrefixListEntry;
+import io.floci.aws.services.ec2.model.Route;
+import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
+import jakarta.annotation.PreDestroy;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Queue;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+/** Materializes native IPv4 NAT and internet routes between isolated, managed public endpoints. */
+@ApplicationScoped
+public class VpcRoutingManager implements ContainerTeardown, Resettable {
+    private static final Logger LOG = Logger.getLogger(VpcRoutingManager.class);
+    private static final String COMPONENT = "vpc-public-transport";
+    private static final String NAT_SERVICE = "vpc-nat";
+    /** How many NAT gateways' namespaces are made at once, over all calls. */
+    static final int NAT_STARTS = 8;
+
+    private final EmulatorConfig config;
+    private final Ec2Service ec2;
+    private final VpcNetworkManager vpcs;
+    private final DockerClient docker;
+    private final ContainerBuilder containers;
+    private final ContainerLifecycleManager lifecycle;
+    private final ObjectMapper mapper;
+    private final VpcAwsApiBridge awsApi;
+    private final ContainerReachableEndpoint reachable;
+    /** Changed and walked with the monitor held; safe for a single lookup without it. */
+    private final Map<String, Endpoint> endpoints = Collections.synchronizedMap(new LinkedHashMap<>());
+    /** New namespaces whose guard is installed, waiting for the next pass to route them all at once. */
+    private final Queue<Arrival> arrivals = new ConcurrentLinkedQueue<>();
+    /** What {@link #publicInstanceAddresses} answers. */
+    private volatile Set<String> publicInstances = Set.of();
+    private final Map<String, PublicAddress> publicAddresses = Collections.synchronizedMap(new LinkedHashMap<>());
+    /** Gateways a pass may route to. Changed and walked with the monitor held; safe for a single lookup without it. */
+    private final Map<String, NatRuntime> nats = Collections.synchronizedMap(new LinkedHashMap<>());
+    /** Gateways whose namespace is being made without the monitor. No pass routes to one until it is in {@link #nats}. */
+    private final Map<String, NatStart> natStarts = new HashMap<>();
+    /** Never held by a thread that waits for the monitor, so a pass may wait for it. */
+    private final Semaphore natStartPermits = new Semaphore(NAT_STARTS);
+    private final Set<String> deletingNats = ConcurrentHashMap.newKeySet();
+    /** Counts the calls of {@link #reconcile}. */
+    private final AtomicLong passRequests = new AtomicLong();
+    /** The last of those calls that was made before a pass which has succeeded began. Used with the monitor held. */
+    private long coveredRequest;
+    /** Includes exact namespaces whose owners have begun removal but Docker still reports as running. */
+    private final Set<String> unavailableNamespaces = ConcurrentHashMap.newKeySet();
+    private static final List<String> TRANSPORT_SUBNETS = List.of("198.18.0.0/16", "198.19.0.0/16");
+    /** Changed with the monitor held. It stays while a gateway is in {@link #natStarts} or {@link #nats}. */
+    private volatile String publicNetwork;
+    private volatile boolean draining;
+    /** Whether the process is shutting down, not resetting ({@link #beginShutdown}). */
+    private volatile boolean shuttingDown;
+    /** Whether the pass in progress ends when a shutdown begins, guarded by this monitor. */
+    private boolean endsAtShutdown;
+    /** Whether the last pass that was due ran to its end. Used with the monitor held. */
+    private boolean lastPassFinished = true;
+    @Inject
+    RelayLogs relayLogs;
+
+    @Inject
+    public VpcRoutingManager(EmulatorConfig config, Ec2Service ec2, VpcNetworkManager vpcs,
+                             DockerClient docker, ContainerBuilder containers,
+                             ContainerLifecycleManager lifecycle, ObjectMapper mapper,
+                             ContainerReachableEndpoint endpoint, PublicApiProxySources publicSources) {
+        this.config = config;
+        this.ec2 = ec2;
+        this.vpcs = vpcs;
+        this.docker = docker;
+        this.containers = containers;
+        this.lifecycle = lifecycle;
+        this.mapper = mapper;
+        this.awsApi = new VpcAwsApiBridge(config, docker, containers, lifecycle, mapper, endpoint, publicSources);
+        this.reachable = endpoint;
+        this.awsApi.relayLogs(() -> relayLogs);
+    }
+
+    VpcRoutingManager(EmulatorConfig config, Ec2Service ec2, VpcNetworkManager vpcs,
+                      DockerClient docker, ContainerBuilder containers, ContainerLifecycleManager lifecycle,
+                      ObjectMapper mapper, ContainerReachableEndpoint endpoint) {
+        this(config, ec2, vpcs, docker, containers, lifecycle, mapper, endpoint, new PublicApiProxySources());
+    }
+
+    VpcRoutingManager(EmulatorConfig config, Ec2Service ec2, VpcNetworkManager vpcs,
+                      DockerClient docker, ContainerBuilder containers, ContainerLifecycleManager lifecycle,
+                      ObjectMapper mapper) {
+        this(config, ec2, vpcs, docker, containers, lifecycle, mapper, null, new PublicApiProxySources());
+    }
+
+    public boolean enabled() {
+        return config.network().vpcRouting().enabled();
+    }
+
+    /**
+     * Public destinations remain subject to the independently installed native route policy. Read without the
+     * monitor, which a pass holds across its Docker I/O: whatever changes them publishes the new set before it returns.
+     */
+    public Set<String> publicInstanceAddresses() {
+        return publicInstances;
+    }
+
+    /** Called with the monitor held, after any change to the endpoints, their public addresses or their availability. */
+    private void publishPublicInstances() {
+        publicInstances = !enabled() || draining ? Set.of()
+                : activeEndpoints().stream().map(endpoint -> endpoint.publicAddress)
+                .filter(address -> address != null && address.transport() != null)
+                .map(NativePublicAddress::address).collect(Collectors.toUnmodifiableSet());
+    }
+
+    public void validateConfiguration() {
+        if (!vpcs.enabled() || !config.services().ec2().awsFaithfulPrivateIp()
+                || !config.network().securityGroupEnforcement().enabled()) {
+            throw new AwsException("UnsupportedOperation",
+                    "VPC packet routing requires real VPC networks, native private IPs and security-group enforcement.",
+                    400);
+        }
+    }
+
+    public boolean hasInternetGateway(String region, String vpc) {
+        return ec2.describeInternetGateways(region, List.of(), Map.of()).stream()
+                .anyMatch(gateway -> gateway.getAttachments().stream().anyMatch(attachment ->
+                        vpc.equals(attachment.getVpcId()) && "available".equals(attachment.getState())));
+    }
+
+    /** A protected namespace to route: the endpoint it serves and its helper. */
+    public record Namespace(SecurityGroupNftCompiler.Endpoint identity, String helper) {}
+
+    /**
+     * {@link #register} for new namespaces that start together, such as a load balancer's zones: their devices are
+     * found side by side and one pass writes all their routes. None is routed when the guard of one fails.
+     */
+    public void registerAll(List<Namespace> batch, List<String> resolvers) {
+        if (!enabled() || batch.isEmpty()) {
+            return;
+        }
+        requireRunning();
+        validateConfiguration();
+        Map<Namespace, String> subnets = new LinkedHashMap<>();
+        batch.forEach(member -> subnets.put(member, nativeSubnet(member.identity())));
+        requireActive();
+        if (batch.stream().anyMatch(member -> holds(key(member.identity()), member.helper()))) {
+            throw new IllegalStateException("A protected namespace is routed already");
+        }
+        long guarding = System.nanoTime();
+        Map<Namespace, Endpoint> guarded = new ConcurrentHashMap<>();
+        PolicyApplyBatch.run(batch.stream().<Runnable>map(member -> () -> guarded.put(member, new Endpoint(
+                member.identity(), subnets.get(member), member.helper(),
+                guardedDevice(member.helper(), member.identity().logicalAddress()), List.copyOf(resolvers)))).toList(),
+                routeWriteConcurrency());
+        StartTimes.since(StartTimes.Step.ROUTES, guarding);
+        for (Namespace member : batch) {
+            SecurityGroupNftCompiler.Endpoint identity = member.identity();
+            RequestScopes.runAs(identity.accountId(), identity.region(),
+                    () -> restoreNats(identity.accountId(), identity.region(), identity.vpcId()));
+        }
+        long asked = System.nanoTime();
+        synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asked);
+            requireActive();
+            batch.forEach(member -> endpoints.put(key(member.identity()), guarded.get(member)));
+            reconcileUnlessStopping();
+            if (guarded.values().stream().anyMatch(endpoint -> endpoint.applied == null)) {
+                requireRunning();
+            }
+        }
+    }
+
+    /** The subnet of the native interface {@code identity} names, which must be the one it describes. */
+    private String nativeSubnet(SecurityGroupNftCompiler.Endpoint identity) {
+        return RequestScopes.callAs(identity.accountId(), identity.region(), () -> {
+            NetworkInterface eni = ec2.describeNetworkInterfaces(identity.accountId(), identity.region(),
+                    List.of(identity.eniId()), Map.of()).networkInterfaces().getFirst();
+            if (!identity.vpcId().equals(eni.getVpcId())
+                    || !identity.logicalAddress().equals(eni.getPrivateIpAddress())) {
+                throw new IllegalStateException("Protected namespace does not match its native network interface");
+            }
+            return eni.getSubnetId();
+        });
+    }
+
+    /**
+     * Called before the namespace's workload starts. Returns once its routes are installed: a burst of new namespaces
+     * finds its devices side by side, and one pass then writes all their routes.
+     */
+    public void register(SecurityGroupNftCompiler.Endpoint identity, String helper, List<String> resolvers) {
+        if (!enabled()) {
+            return;
+        }
+        requireRunning();
+        validateConfiguration();
+        String subnet = nativeSubnet(identity);
+        RequestScopes.runAs(identity.accountId(), identity.region(), () -> {
+            String key = key(identity);
+            requireActive();
+            if (holds(key, helper)) {
+                synchronized (this) {
+                    requireActive();
+                    if (holds(key, helper)) {
+                        registerRetained(key, endpoints.get(key), identity, subnet, resolvers);
+                        return;
+                    }
+                }
+            }
+            // Nothing else names a new namespace yet, so guarding it and finding its device need no monitor, and do not
+            // wait for a pass in progress.
+            Endpoint endpoint = new Endpoint(identity, subnet, helper,
+                    guardedDevice(helper, identity.logicalAddress()), List.copyOf(resolvers));
+            // Before a pass can take the namespace up, so that the routes it gets include its gateways.
+            restoreNats(identity.accountId(), identity.region(), identity.vpcId());
+            arrivals.add(new Arrival(key, endpoint));
+            synchronized (this) {
+                admitArrivals();
+                if (draining) {
+                    endpoints.remove(key, endpoint);
+                }
+                requireActive();
+                if (endpoint.applied == null) {
+                    reconcileUnlessStopping();
+                }
+                if (endpoint.applied == null) {
+                    requireRunning();
+                }
+            }
+        });
+    }
+
+    private boolean holds(String key, String helper) {
+        Endpoint endpoint = endpoints.get(key);
+        return endpoint != null && endpoint.helper.equals(helper);
+    }
+
+    /** A namespace that may already run its workload: guarded again and routed again with the monitor held. */
+    private void registerRetained(String key, Endpoint previous, SecurityGroupNftCompiler.Endpoint identity,
+                                  String subnet, List<String> resolvers) {
+        if (!previous.identity.accountId().equals(identity.accountId())
+                || !previous.identity.region().equals(identity.region())
+                || !previous.identity.eniId().equals(identity.eniId())
+                || !previous.subnet.equals(subnet)
+                || !previous.identity.vpcId().equals(identity.vpcId())
+                || !previous.identity.logicalAddress().equals(identity.logicalAddress())
+                || !previous.identity.transportAddress().equals(identity.transportAddress())) {
+            throw new IllegalStateException("Retained VPC endpoint identity changed on the same namespace");
+        }
+        // The guard can succeed even if interface discovery subsequently fails.
+        previous.applied = null;
+        Endpoint endpoint = new Endpoint(identity, subnet, previous.helper,
+                guardedDevice(previous.helper, identity.logicalAddress()), List.copyOf(resolvers));
+        endpoint.publicAddress = previous.publicAddress;
+        endpoint.gatewayDevice = previous.gatewayDevice;
+        endpoint.transportNetwork = previous.transportNetwork;
+        endpoints.put(key, endpoint);
+        reconcile();
+    }
+
+    /** Installs the namespace's deny-first route policy and finds the device that holds {@code address}. */
+    private String guardedDevice(String helper, String address) {
+        String script = VpcRoutingCommands.guardedEndpoint(List.of(), "ip -j -4 address");
+        return deviceFor(helper, address, new String[]{"sh", "-c", script}, 30);
+    }
+
+    /** Called with the monitor held. */
+    private void admitArrivals() {
+        for (Arrival arrival = arrivals.poll(); arrival != null; arrival = arrivals.poll()) {
+            endpoints.put(arrival.key(), arrival.endpoint());
+        }
+    }
+
+    /** Stops routing to an owner's captured helper before Docker removal can interrupt a policy command. */
+    public void prepareNamespaceRemoval(String helper) {
+        prepareNamespaceRemovals(Set.of(helper));
+    }
+
+    /** {@link #prepareNamespaceRemoval} for helpers that leave together, in one pass. */
+    public synchronized void prepareNamespaceRemovals(Set<String> helpers) {
+        if (!enabled()) {
+            return;
+        }
+        // Retain the endpoints and their addresses until the owner confirms removal through unregister.
+        Set<String> owned = Stream.concat(endpoints.values().stream().map(endpoint -> endpoint.helper),
+                        publicAddresses.values().stream().map(address -> address.namespace.id()))
+                .filter(helpers::contains).collect(Collectors.toSet());
+        if (unavailableNamespaces.addAll(owned) || !owned.isEmpty() && !settled()) {
+            reconcileUnlessStopping();
+        }
+    }
+
+    /** The owning service removes the namespace before releasing its native interface. */
+    public synchronized void unregister(String account, String region, String eni) {
+        if (enabled()) {
+            unregisterKeys(List.of(key(account, region, eni)));
+        }
+    }
+
+    public synchronized void unregister(String eni) {
+        unregisterAll(List.of(eni));
+    }
+
+    /** {@link #unregister(String)} for interfaces whose namespaces left together, in one pass. */
+    public synchronized void unregisterAll(List<String> enis) {
+        List<String> keys = endpoints.entrySet().stream()
+                .filter(entry -> enis.contains(entry.getValue().identity.eniId())).map(Map.Entry::getKey).toList();
+        if (enabled() && !keys.isEmpty()) {
+            unregisterKeys(keys);
+        }
+    }
+
+    private void unregisterKeys(List<String> keys) {
+        boolean released = false;
+        RuntimeException failure = null;
+        for (String key : keys) {
+            try {
+                released |= release(key);
+            } catch (RuntimeException refused) {
+                if (failure == null) {
+                    failure = refused;
+                } else {
+                    failure.addSuppressed(refused);
+                }
+            }
+        }
+        if (failure != null && !released) {
+            throw failure;
+        }
+        try {
+            forgetUnownedNamespaces();
+            // An interface that was never routed here, or already left, changes no route.
+            if (released || !settled()) {
+                reconcileUnlessStopping();
+            }
+            removeEmptyPublicNetwork();
+        } catch (RuntimeException unrouted) {
+            if (failure != null) {
+                unrouted.addSuppressed(failure);
+            }
+            throw unrouted;
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    /** Gives up an interface's routes and public address; false when it has neither. */
+    private boolean release(String key) {
+        Endpoint endpoint = endpoints.get(key);
+        PublicAddress address = publicAddresses.get(key);
+        if (address != null) {
+            address.namespace.requireUnused(docker);
+            if (exists(address.namespace.id())) {
+                throw new IllegalStateException("Public namespace must retire before its address is released");
+            }
+        }
+        if (endpoint != null) {
+            detachPublicInstance(endpoint);
+        }
+        endpoints.remove(key, endpoint);
+        publicAddresses.remove(key, address);
+        return endpoint != null || address != null;
+    }
+
+    /** Whether the last pass finished and nothing it routed to has changed since, so another would write nothing. */
+    private boolean settled() {
+        return lastPassFinished && activeEndpoints().stream().allMatch(endpoint -> endpoint.applied != null)
+                && nats.values().stream().allMatch(nat -> nat.applied != null && !nat.retiring);
+    }
+
+    public synchronized void attachPublicInstance(SecurityGroupNftCompiler.Endpoint identity, String helper,
+                                                  String publicIp) {
+        if (!enabled()) {
+            return;
+        }
+        requireActive();
+        validateConfiguration();
+        Endpoint endpoint = endpoints.get(key(identity.accountId(), identity.region(), identity.eniId()));
+        if (endpoint == null || !helper.equals(endpoint.helper)
+                || !identity.vpcId().equals(endpoint.identity.vpcId())
+                || !identity.logicalAddress().equals(endpoint.identity.logicalAddress())) {
+            throw new IllegalStateException("Public EC2 address has no matching protected interface");
+        }
+        if (publicIp == null || "127.0.0.1".equals(publicIp)) {
+            detachPublicInstance(endpoint);
+            reconcile();
+            removeEmptyPublicNetwork();
+            return;
+        }
+        if (publicIp.equals(identity.logicalAddress())) {
+            throw new IllegalStateException("Public EC2 address must differ from its private address");
+        }
+        List<ContainerNetwork> matches = docker.inspectContainerCmd(helper).exec()
+                .getNetworkSettings().getNetworks().values().stream()
+                .filter(network -> publicIp.equals(network.getIpAddress())).toList();
+        if (matches.size() != 1 || matches.getFirst().getNetworkID() == null
+                || matches.getFirst().getNetworkID().isBlank()) {
+            throw new IllegalStateException("Public EC2 address must identify one native Docker network");
+        }
+        if (endpoint.publicAddress != null) {
+            if (!publicIp.equals(endpoint.publicAddress.address())) {
+                throw new IllegalStateException("Public EC2 address conflicts with its protected interface");
+            }
+            if (endpoint.publicAddress.transport() != null) {
+                reconcile();
+                return;
+            }
+            detachPublicInstance(endpoint);
+        }
+        String nativeNetwork = matches.getFirst().getNetworkID();
+        boolean internal = Boolean.TRUE.equals(docker.inspectNetworkCmd().withNetworkId(nativeNetwork)
+                .exec().getInternal());
+        // Use the same transport as NAT gateways; Docker control bridges cannot carry every routed source.
+        String transportNetwork = publicNetwork();
+        rejectTransportOverlap(transportNetwork, endpoint.identity);
+        // Keep a native public source on its owning bridge to avoid that bridge's host MASQUERADE rule.
+        // Internal bridges cannot carry the routed API destination, so retain their managed transport.
+        String apiNetwork = internal ? transportNetwork : nativeNetwork;
+        endpoint.publicAddress = new NativePublicAddress(VpcRouteSelection.ipv4(publicIp),
+                transportNetwork, null, null, true, apiNetwork, null, null, nativeNetwork, List.of());
+        try {
+            if (docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().values().stream()
+                    .noneMatch(value -> transportNetwork.equals(value.getNetworkID()))) {
+                docker.connectToNetworkCmd().withNetworkId(transportNetwork).withContainerId(helper).exec();
+            }
+            findPublicInterfaces(endpoint, docker.inspectContainerCmd(helper).exec());
+            publishPublicInstances();
+            reconcile();
+        } catch (RuntimeException failure) {
+            try {
+                detachPublicInstance(endpoint);
+                reconcile();
+                removeEmptyPublicNetwork();
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /** Asks the namespace which interfaces hold the public and the transport address that {@code inspection} shows. */
+    private void findPublicInterfaces(Endpoint endpoint, InspectContainerResponse inspection) {
+        NativePublicAddress address = endpoint.publicAddress;
+        String transport = networkAddress(inspection, address.network());
+        JsonNode devices = addresses(endpoint.helper, new String[]{"ip", "-j", "-4", "address"}, 10);
+        String device = deviceFor(devices, transport);
+        String nativeDevice = deviceFor(devices, address.address());
+        endpoint.publicAddress = new NativePublicAddress(address.address(), address.network(), device, transport,
+                address.separateTransport(), address.apiNetwork(),
+                address.apiNetwork().equals(address.network()) ? device : nativeDevice, nativeDevice,
+                address.addressNetwork(), attachments(inspection, address));
+    }
+
+    /**
+     * Docker's ids of the attachments that hold the public and the transport address. An attachment gets a new id each
+     * time the container starts and each time it joins the network, and its interface may then have another name.
+     */
+    private static List<String> attachments(InspectContainerResponse inspection, NativePublicAddress address) {
+        return inspection.getNetworkSettings().getNetworks().values().stream()
+                .filter(network -> address.network().equals(network.getNetworkID())
+                        || address.addressNetwork().equals(network.getNetworkID()))
+                .map(network -> String.valueOf(network.getEndpointId())).sorted().toList();
+    }
+
+    private void detachPublicInstance(Endpoint endpoint) {
+        NativePublicAddress address = endpoint.publicAddress;
+        if (address != null && address.separateTransport() && exists(endpoint.helper)) {
+            run(endpoint.helper, VpcRoutingCommands.endpointGuard());
+            endpoint.applied = null;
+            run(endpoint.helper, VpcRoutingCommands.publicInstanceSource(null, null, null));
+            run(endpoint.helper, VpcRoutingCommands.nativePublicApi(null, null, null));
+            boolean connected = docker.inspectContainerCmd(endpoint.helper).exec().getNetworkSettings()
+                    .getNetworks().values().stream().anyMatch(value -> address.network().equals(value.getNetworkID()));
+            if (connected) {
+                docker.disconnectFromNetworkCmd().withNetworkId(address.network())
+                        .withContainerId(endpoint.helper).exec();
+            }
+        }
+        endpoint.publicAddress = null;
+        publishPublicInstances();
+    }
+
+    /**
+     * Gives the helper of a public frontend an address and an interface on the public transport network. The interface
+     * is made without the monitor, so the zones of a load balancer make theirs at once; until it is complete no
+     * namespace, not even its own, is routed to it.
+     */
+    public String attachPublicFrontend(String account, String region, NetworkInterface eni, String helper) {
+        if (!enabled()) {
+            throw new AwsException("UnsupportedOperation", "Public protected frontends require VPC packet routing.", 400);
+        }
+        requireActive();
+        validateConfiguration();
+        NetworkNamespaceLease namespace = namespace(helper);
+        PublicAddress address;
+        String network;
+        long asked = System.nanoTime();
+        synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asked);
+            requireActive();
+            String key = key(account, region, eni.getNetworkInterfaceId());
+            if (publicAddresses.containsKey(key)) {
+                throw new IllegalStateException("This interface already owns a public address");
+            }
+            address = new PublicAddress(allocateFrontendAddress(), namespace);
+            publicAddresses.put(key, address);
+            network = publicNetwork();
+        }
+        docker.connectToNetworkCmd().withNetworkId(network).withContainerId(helper).exec();
+        String transport = networkAddress(helper, network);
+        String device = deviceFor(helper, transport);
+        run(helper, VpcRoutingCommands.publicAddress(address.address, eni.getPrivateIpAddress(), device));
+        long asking = System.nanoTime();
+        synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asking);
+            requireActive();
+            address.device = device;
+            address.transport = transport;
+            address.dnsTransport = transport;
+            // Every namespace's routes name it from the next pass on.
+            lastPassFinished = false;
+        }
+        return address.address;
+    }
+
+    public synchronized Optional<String> publicAddress(String account, String region, String eni) {
+        PublicAddress address = publicAddresses.get(key(account, region, eni));
+        return address == null ? Optional.empty() : Optional.of(address.address);
+    }
+
+    public Optional<String> publicFrontendTransport(String account, String region, String eni) {
+        String key = key(account, region, eni);
+        PublicAddress address = publicAddresses.get(key);
+        if (address == null || address.dnsTransport == null || unavailableNamespaces.contains(address.namespace.id())
+                || namespaceUnavailable(address.namespace.id())) {
+            return Optional.empty();
+        }
+        // Retirement or replacement may have completed during the Docker liveness check.
+        return publicAddresses.get(key) == address && !unavailableNamespaces.contains(address.namespace.id())
+                ? Optional.ofNullable(address.dnsTransport) : Optional.empty();
+    }
+
+    public Optional<String> publicFrontendIpv6Transport(String account, String region, String eni, String helper) {
+        String key = key(account, region, eni);
+        PublicAddress address = publicAddresses.get(key);
+        if (address == null || !helper.equals(address.namespace.id()) || unavailableNamespaces.contains(helper)) {
+            return Optional.empty();
+        }
+        String ipv6 = address.externalIpv6;
+        String ipv4 = address.externalTransport;
+        if (ipv6 == null || ipv4 == null) {
+            return Optional.empty();
+        }
+        try {
+            InspectContainerResponse inspection = docker.inspectContainerCmd(helper).exec();
+            boolean attached = Boolean.TRUE.equals(inspection.getState().getRunning()) && inspection.getNetworkSettings().getNetworks()
+                    .values().stream().anyMatch(network -> ipv4.equals(network.getIpAddress())
+                            && sameIpv6(ipv6, network.getGlobalIPv6Address()));
+            return attached && publicAddresses.get(key) == address && !unavailableNamespaces.contains(helper)
+                    && ipv6.equals(address.externalIpv6) ? Optional.of(ipv6) : Optional.empty();
+        } catch (NotFoundException absent) {
+            return Optional.empty();
+        }
+    }
+
+    /** Publishes only an exact owner's listening ports; native subnet routes and security groups still apply. */
+    public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
+                                                       Set<Integer> ports) {
+        publishFrontendListeners(account, region, eni, helper, ports, null);
+    }
+
+    /**
+     * An external caller can share an existing internal Docker bridge with the protected helper.
+     * Admit only that helper's observed control address, with the same native return-route checks.
+     * The separate public transport still carries logical public addresses for VPC callers.
+     */
+    public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
+                                                        Set<Integer> ports, String externalTransport) {
+        publishFrontendListeners(account, region, eni, helper, ports, externalTransport, null);
+    }
+
+    public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
+                                                       Set<Integer> ports, String externalTransport, String externalIpv6) {
+        publishFrontendListeners(List.of(new FrontendListeners(account, region, eni, helper, ports, externalTransport,
+                externalIpv6)));
+    }
+
+    /** The listening ports one frontend publishes, and the control transport it is also reached at, or null. */
+    public record FrontendListeners(String account, String region, String eni, String helper, Set<Integer> ports,
+                                    String externalTransport, String externalIpv6) {
+        public FrontendListeners {
+            ports = VpcFrontendIngress.checkedPorts(ports);
+        }
+    }
+
+    /** Publishes for frontends that change together, in one pass, or in none when they publish all of it already. */
+    public void publishFrontendListeners(List<FrontendListeners> batch) {
+        long asked = System.nanoTime();
+        synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asked);
+            publishTogether(batch);
+        }
+    }
+
+    private void publishTogether(List<FrontendListeners> batch) {
+        requireActive();
+        Map<FrontendListeners, PublicAddress> addresses = new LinkedHashMap<>();
+        batch.forEach(listeners -> addresses.put(listeners, publishingAddress(listeners)));
+        if (settled() && addresses.entrySet().stream().allMatch(entry -> entry.getValue().publishes(entry.getKey()))) {
+            return;
+        }
+        // Every frontend is checked before any of them changes.
+        Map<FrontendListeners, String> externalDevices = new HashMap<>();
+        addresses.forEach((listeners, address) -> externalDevices.put(listeners, externalDevice(listeners, address)));
+        addresses.forEach((listeners, address) -> {
+            address.listeners = listeners.ports();
+            address.dnsTransport = null;
+            address.externalTransport = listeners.externalTransport();
+            address.externalDevice = externalDevices.get(listeners);
+            address.externalIpv6 = listeners.externalIpv6();
+        });
+        reconcile();
+        addresses.values().forEach(address -> address.dnsTransport =
+                address.externalTransport == null ? address.transport : address.externalTransport);
+    }
+
+    private PublicAddress publishingAddress(FrontendListeners listeners) {
+        String helper = listeners.helper();
+        String identity = key(listeners.account(), listeners.region(), listeners.eni());
+        PublicAddress address = publicAddresses.get(identity);
+        Endpoint endpoint = endpoints.get(identity);
+        if (address == null || address.transport == null || endpoint == null || !helper.equals(address.namespace.id())
+                || !helper.equals(endpoint.helper) || unavailableNamespaces.contains(helper) || namespaceUnavailable(helper)) {
+            throw new IllegalStateException("Public listeners have no matching protected frontend");
+        }
+        return address;
+    }
+
+    /** The device of the frontend's external transport, which must be its own; null when it has none. */
+    private String externalDevice(FrontendListeners listeners, PublicAddress address) {
+        String helper = listeners.helper();
+        String externalTransport = listeners.externalTransport();
+        String externalIpv6 = listeners.externalIpv6();
+        Endpoint endpoint = endpoints.get(key(listeners.account(), listeners.region(), listeners.eni()));
+        String externalDevice = null;
+        if (externalTransport != null) {
+            String literal = VpcRouteSelection.ipv4(externalTransport);
+            if (!literal.equals(endpoint.identity.transportAddress())
+                    || literal.equals(endpoint.identity.logicalAddress()) || literal.equals(address.address)
+                    || literal.equals(address.transport)) {
+                throw new IllegalArgumentException("External frontend must use its own observed control transport");
+            }
+            long matches = docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().values()
+                    .stream().filter(network -> literal.equals(network.getIpAddress())
+                            && (externalIpv6 == null || sameIpv6(externalIpv6, network.getGlobalIPv6Address()))).count();
+            if (matches != 1) {
+                throw new IllegalStateException("External frontend transport does not identify one owned interface");
+            }
+            externalDevice = deviceFor(helper, literal);
+        }
+        if (externalIpv6 != null && (externalTransport == null
+                || !sameIpv6(externalIpv6, endpoint.identity.transportIpv6Address()))) {
+            throw new IllegalArgumentException("External IPv6 listener must use its registered helper transport");
+        }
+        return externalDevice;
+    }
+
+    private static boolean sameIpv6(String address, String observed) {
+        return observed != null && !observed.isBlank()
+                && InetAddress.ofLiteral(address) instanceof Inet6Address ip
+                && ip.equals(InetAddress.ofLiteral(observed));
+    }
+
+    /**
+     * Create holds the native EIP and private address before attaching the runtime. Returns once the gateway's
+     * namespace is ready for a pass to route to. Making it takes seconds of Docker work that concerns no other
+     * namespace, so the monitor is held only to admit the gateway and to hand it to the passes.
+     */
+    public void createNat(String account, String region, NatGateway gateway) {
+        if (!enabled()) {
+            return;
+        }
+        String key = key(account, region, gateway.getNatGatewayId());
+        while (true) {
+            NatStart start;
+            boolean mine = false;
+            synchronized (this) {
+                requireActive();
+                validateConfiguration();
+                if (deletingNats.contains(key)) {
+                    throw new IllegalStateException("NAT declaration is being deleted");
+                }
+                NatRuntime existing = nats.get(key);
+                if (existing != null && existing.retiring) {
+                    throw new IllegalStateException("NAT packet runtime is retiring");
+                }
+                if (existing != null) {
+                    return;
+                }
+                start = natStarts.get(key);
+                if (start == null) {
+                    start = new NatStart(declaredNat(account, region, gateway));
+                    natStarts.put(key, start);
+                    mine = true;
+                }
+            }
+            if (mine) {
+                runNatStart(key, gateway.getNatGatewayId(), start);
+                return;
+            }
+            // Another call's start: once it has ended, the gateway is there or this call makes it.
+            start.ended.join();
+        }
+    }
+
+    /** The runtime of the gateway as it is declared now, not as the caller last saw it. */
+    private NatRuntime declaredNat(String account, String region, NatGateway gateway) {
+        if (!"public".equals(gateway.getConnectivityType()) || gateway.getNatGatewayAddresses().size() != 1) {
+            throw new AwsException("UnsupportedOperation", "Packet routing supports single-address public NAT gateways.",
+                    400);
+        }
+        String id = gateway.getNatGatewayId();
+        try {
+            gateway = RequestScopes.callAs(account, region,
+                    () -> ec2.describeNatGateways(region, List.of(id), Map.of())).stream()
+                    .filter(current -> id.equals(current.getNatGatewayId()))
+                    .filter(current -> "pending".equals(current.getState()) || "available".equals(current.getState()))
+                    .findFirst().orElseThrow(() -> new IllegalStateException("NAT declaration is no longer active"));
+        } catch (AwsException failure) {
+            if (!"NatGatewayNotFound".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            throw new IllegalStateException("NAT declaration no longer exists", failure);
+        }
+        if (!"public".equals(gateway.getConnectivityType()) || gateway.getNatGatewayAddresses().size() != 1) {
+            throw new AwsException("UnsupportedOperation", "Packet routing supports single-address public NAT gateways.",
+                    400);
+        }
+        NatGatewayAddress address = gateway.getNatGatewayAddresses().getFirst();
+        // Ec2Service already reserves this address through its native NAT declaration
+        // and, for automatically assigned addresses, its VPC allocation lease.
+        return new NatRuntime(account, region, gateway.getVpcId(), gateway.getSubnetId(),
+                VpcRouteSelection.ipv4(address.getPrivateIp()), VpcRouteSelection.ipv4(address.getPublicIp()));
+    }
+
+    /**
+     * Makes an admitted gateway's namespace and hands it to the passes. A failure removes what was made; a namespace
+     * that can't be removed is kept, retiring, for its deletion to retry.
+     */
+    private void runNatStart(String key, String id, NatStart start) {
+        NatRuntime runtime = start.runtime;
+        boolean removed = false;
+        try {
+            startNat(id, runtime);
+        } catch (Throwable failure) {
+            try {
+                retireNat(runtime);
+                removed = true;
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        } finally {
+            synchronized (this) {
+                if (!removed) {
+                    nats.put(key, runtime);
+                }
+                natStarts.remove(key);
+            }
+            start.ended.complete(null);
+        }
+    }
+
+    private void startNat(String id, NatRuntime runtime) {
+        String image = config.network().securityGroupEnforcement().helperImage();
+        LocallyBuiltHelperImage.ensureBuilt(docker, containers, image, "floci/network-helper:local",
+                "/docker/network-helper.Dockerfile");
+        String network = publicNetwork;
+        if (network == null) {
+            synchronized (this) {
+                network = publicNetwork();
+            }
+        }
+        natStartPermits.acquireUninterruptibly();
+        try {
+            // Either may have begun while this start waited for its turn.
+            requireActive();
+            if (runtime.retiring) {
+                throw new IllegalStateException("NAT declaration is being deleted");
+            }
+            ContainerSpec spec = containers.newContainer(image)
+                    .withName(ContainerStorageHelper.resourceName(config, NAT_SERVICE, null, id + "-" + UUID.randomUUID()))
+                    .withDockerNetwork(Optional.of(network)).withCapAdd("NET_ADMIN")
+                    .withNetworkSysctl("net.ipv4.ip_forward", "1")
+                    .withNetworkSysctl("net.ipv4.conf.all.rp_filter", "0")
+                    .withNetworkSysctl("net.ipv4.conf.default.rp_filter", "0")
+                    .withEntrypoint(List.of("sh", "-c")).withCmd(List.of("exec sleep 2147483647"))
+                    .withLabels(ContainerStorageHelper.resourceIdentityLabels(
+                            NAT_SERVICE, id, runtime.account, runtime.region))
+                    .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, owner()))
+                    .build();
+            // Held from the moment it exists, so that every later failure removes it.
+            String helper = lifecycle.createAndStart(spec).containerId();
+            runtime.namespace = new NetworkNamespaceLease(helper, spec.name());
+            run(helper, VpcRoutingCommands.natGuard());
+            if (vpcs.attach(runtime.account, runtime.region, runtime.vpc, runtime.subnet, helper,
+                    runtime.privateIp).isEmpty()) {
+                throw new IllegalStateException("Cannot attach the NAT gateway at its native private address");
+            }
+            runtime.transport = networkAddress(helper, network);
+            JsonNode devices = addresses(helper, new String[]{"ip", "-j", "-4", "address"}, 10);
+            runtime.privateDevice = deviceFor(devices, runtime.privateIp);
+            runtime.publicDevice = deviceFor(devices, runtime.transport);
+        } finally {
+            natStartPermits.release();
+        }
+    }
+
+    /**
+     * Makes the VPC's gateways that have no runtime, side by side and without the monitor: a restart leaves them to the
+     * first namespace that arrives in their VPC. Returns once each is ready, also one that another call is making.
+     */
+    private void restoreNats(String account, String region, String vpc) {
+        PolicyApplyBatch.run(ec2.describeNatGateways(region, List.of(), Map.of()).stream()
+                .filter(gateway -> lacksRuntime(account, region, vpc, gateway))
+                .<Runnable>map(gateway -> () -> RequestScopes.runAs(account, region,
+                        () -> restoreNat(account, region, vpc, gateway)))
+                .toList(), NAT_STARTS);
+    }
+
+    private void restoreNat(String account, String region, String vpc, NatGateway gateway) {
+        try {
+            createNat(account, region, gateway);
+        } catch (RuntimeException failure) {
+            if (ec2.describeNatGateways(region, List.of(), Map.of()).stream()
+                    .filter(current -> gateway.getNatGatewayId().equals(current.getNatGatewayId()))
+                    .anyMatch(current -> lacksRuntime(account, region, vpc, current))) {
+                throw failure;
+            }
+            LOG.debugv("NAT gateway {0} was deleted before its runtime was ready: {1}", gateway.getNatGatewayId(),
+                    failure.getMessage());
+        }
+    }
+
+    /** Whether a namespace of the VPC needs a runtime made for this gateway; one that is being deleted gets none. */
+    private boolean lacksRuntime(String account, String region, String vpc, NatGateway gateway) {
+        if (!"available".equals(gateway.getState()) || !"public".equals(gateway.getConnectivityType())
+                || !vpc.equals(gateway.getVpcId())) {
+            return false;
+        }
+        String key = key(account, region, gateway.getNatGatewayId());
+        NatRuntime runtime = nats.get(key);
+        return (runtime == null || runtime.retiring) && !deletingNats.contains(key);
+    }
+
+    /**
+     * A failed retirement keeps the runtime record and the native allocation for a later retry. A gateway that is still
+     * being made is retired once that ends, so its container is gone before its addresses are released.
+     */
+    public void prepareNatDeletion(String account, String region, String id) {
+        String key = key(account, region, id);
+        NatStart start;
+        synchronized (this) {
+            deletingNats.add(key);
+            start = natStarts.get(key);
+            if (start != null) {
+                start.runtime.retiring = true;
+            }
+        }
+        if (start != null) {
+            start.ended.join();
+        }
+        synchronized (this) {
+            NatRuntime runtime = nats.get(key);
+            if (runtime != null) {
+                retireNat(runtime);
+            }
+        }
+    }
+
+    public synchronized void natDeleted(String account, String region, String id) {
+        nats.remove(key(account, region, id));
+        deletingNats.remove(key(account, region, id));
+        forgetUnownedNamespaces();
+        reconcile();
+        removeEmptyPublicNetwork();
+    }
+
+    /**
+     * {@link #reconcile} for a namespace that came or went, called with the monitor held. A shutdown releases the
+     * namespaces one after another and gives no address out again, so it starts no such pass, and one in progress ends
+     * at its next helper: each namespace then holds its previous routes, its new ones or its guard.
+     */
+    private void reconcileUnlessStopping() {
+        if (shuttingDown) {
+            lastPassFinished = false;
+            publishPublicInstances();
+            return;
+        }
+        endsAtShutdown = true;
+        try {
+            reconcile();
+        } finally {
+            endsAtShutdown = false;
+        }
+    }
+
+    /**
+     * Also called for internet-gateway attachment and NAT lifecycle changes. Calls that wait for a pass in progress
+     * share the next one, which starts after each of them made its change.
+     */
+    public void reconcile() {
+        long request = passRequests.incrementAndGet();
+        synchronized (this) {
+            if (coveredRequest < request) {
+                runPass();
+            }
+        }
+    }
+
+    /** Called with the monitor held. */
+    private void runPass() {
+        if (!enabled() || draining) {
+            return;
+        }
+        long covers = passRequests.get();
+        boolean ends = endsAtShutdown;
+        BooleanSupplier overtaken = () -> ends && shuttingDown;
+        Set<String> unfinished = ConcurrentHashMap.newKeySet();
+        long started = System.nanoTime();
+        int attempts = 0;
+        admitArrivals();
+        lastPassFinished = false;
+        try {
+            while (true) {
+                try {
+                    attempts++;
+                    reconcilePresentNamespaces(overtaken, unfinished);
+                    coveredRequest = covers;
+                    lastPassFinished = true;
+                    return;
+                } catch (NotFoundException | ConflictException | InvalidPublicInterfaceException
+                        | RoutingCommandException | UnavailableNamespaceException unavailable) {
+                    boolean retired;
+                    try {
+                        retired = withdrawUnavailableNamespaces();
+                    } catch (RuntimeException inspectionFailure) {
+                        if (inspectionFailure != unavailable) {
+                            unavailable.addSuppressed(inspectionFailure);
+                        }
+                        throw unavailable;
+                    }
+                    if (!retired) {
+                        throw unavailable;
+                    }
+                }
+            }
+        } catch (RuntimeException failure) {
+            // Every call still waiting then runs a pass, which restores what is quarantined here and writes what a
+            // shutdown leaves out.
+            coveredRequest = 0;
+            Map<String, RuntimeException> open = new LinkedHashMap<>();
+            if (overtaken.getAsBoolean()) {
+                LOG.debugv(failure, "The shutdown ended a VPC routing pass");
+                unfinished.removeAll(unavailableNamespaces);
+                unfinished.forEach(helper -> quarantine(helper, false, open));
+                reportOpen(open);
+                return;
+            }
+            for (Endpoint endpoint : activeEndpoints()) {
+                endpoint.applied = null;
+                quarantine(endpoint.helper, false, open);
+            }
+            for (NatRuntime nat : nats.values()) {
+                nat.applied = null;
+                if (nat.namespace != null && !unavailableNamespaces.contains(nat.namespace.id())) {
+                    quarantine(nat.namespace.id(), true, open);
+                }
+            }
+            reportOpen(open);
+            throw failure;
+        } finally {
+            publishPublicInstances();
+            StartTimes.since(StartTimes.Step.ROUTES, started);
+            LOG.debugv("VPC routing reconciliation held its monitor for {0} ms across {1} attempt(s)",
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), attempts);
+        }
+    }
+
+    /** {@code unfinished} keeps the helpers whose last write failed: they may hold part of a policy. */
+    private void reconcilePresentNamespaces(BooleanSupplier overtaken, Set<String> unfinished) {
+        PassReads reads = new PassReads();
+        for (Endpoint endpoint : activeEndpoints()) {
+            validateNativePublicInterface(endpoint);
+        }
+        for (Endpoint endpoint : activeEndpoints()) {
+            String account = endpoint.identity.accountId();
+            String region = endpoint.identity.region();
+            RequestScopes.runAs(account, region, () -> {
+                Topology topology = reads.topology(account, region);
+                for (NatGateway gateway : topology.nats) {
+                    // A start in progress needs this monitor to end; the call that waits for it runs the next pass.
+                    if (lacksRuntime(account, region, endpoint.identity.vpcId(), gateway)
+                            && !natStarts.containsKey(key(account, region, gateway.getNatGatewayId()))) {
+                        restoreNat(account, region, endpoint.identity.vpcId(), gateway);
+                    }
+                }
+            });
+        }
+        configureAwsApi(reads);
+        configureNats(reads);
+        List<EndpointPolicy> policies = new ArrayList<>();
+        Map<String, List<EndpointPolicy>> byHelper = new LinkedHashMap<>();
+        for (Endpoint endpoint : activeEndpoints()) {
+            EndpointPolicy policy = RequestScopes.callAs(endpoint.identity.accountId(), endpoint.identity.region(),
+                    () -> planEndpoint(endpoint, reads));
+            if (policy != null) {
+                policies.add(policy);
+                byHelper.computeIfAbsent(endpoint.helper, ignored -> new ArrayList<>()).add(policy);
+            }
+        }
+        for (EndpointPolicy policy : policies) {
+            policy.endpoint().applied = null;
+        }
+        // Keep topology and identities fixed while independent helpers perform Docker I/O.
+        PolicyApplyBatch.run(byHelper.values().stream().<Runnable>map(batch -> () -> {
+            for (EndpointPolicy policy : batch) {
+                if (overtaken.getAsBoolean()) {
+                    throw new IllegalStateException("The shutdown overtook a VPC routing pass");
+                }
+                Endpoint endpoint = policy.endpoint();
+                // Retain the combined budget of the two former 20-second exec calls.
+                long started = System.nanoTime();
+                unfinished.add(endpoint.helper);
+                try {
+                    run(endpoint.helper, VpcRoutingCommands.guardedEndpoint(endpoint.resolvers, policy.script()), 40);
+                } catch (RuntimeException failure) {
+                    LOG.warnv("VPC endpoint policy failed on helper {0}, ENI {1}, after {2} ms",
+                            endpoint.helper, endpoint.identity.eniId(),
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+                    throw failure;
+                }
+                unfinished.remove(endpoint.helper);
+            }
+        }).toList(), routeWriteConcurrency());
+        for (EndpointPolicy policy : policies) {
+            policy.endpoint().applied = policy.script();
+        }
+    }
+
+    private void validateNativePublicInterface(Endpoint endpoint) {
+        NativePublicAddress address = endpoint.publicAddress;
+        if (address == null) {
+            return;
+        }
+        InspectContainerResponse inspection = docker.inspectContainerCmd(endpoint.helper).exec();
+        if (namespaceStopped(inspection)) {
+            throw new UnavailableNamespaceException();
+        }
+        long matches = inspection.getNetworkSettings().getNetworks().values().stream()
+                .filter(network -> address.address().equals(network.getIpAddress())
+                        && address.addressNetwork().equals(network.getNetworkID()))
+                .count();
+        if (matches != 1) {
+            throw new InvalidPublicInterfaceException();
+        }
+        if (address.transport() != null && !address.attachments().equals(attachments(inspection, address))) {
+            // The namespace or the interface is a new one: what was written before is gone, and names may have changed.
+            endpoint.applied = null;
+            endpoint.gatewayDevice = null;
+            endpoint.privateDevice = deviceFor(endpoint.helper, endpoint.identity.logicalAddress());
+            findPublicInterfaces(endpoint, inspection);
+        }
+    }
+
+    /**
+     * How many helpers receive their route script at once in one reconciliation. A pass rewrites every helper whose
+     * script changed, and a new public address changes them all, so it shares the security-group pass's width.
+     */
+    int routeWriteConcurrency() {
+        return config.network().securityGroupEnforcement().policyWriteConcurrency();
+    }
+
+    /** Docker-confirmed absent or stopped namespaces lose routes, but retain owner cleanup and reservations. */
+    private boolean withdrawUnavailableNamespaces() {
+        Set<String> helpers = new HashSet<>();
+        endpoints.values().forEach(endpoint -> helpers.add(endpoint.helper));
+        publicAddresses.values().forEach(address -> helpers.add(address.namespace.id()));
+        nats.values().stream().filter(nat -> nat.namespace != null)
+                .forEach(nat -> helpers.add(nat.namespace.id()));
+        boolean changed = false;
+        for (String helper : helpers) {
+            if (!unavailableNamespaces.contains(helper) && namespaceUnavailable(helper)) {
+                unavailableNamespaces.add(helper);
+                changed = true;
+                LOG.debugv("Withdrawing VPC routes for unavailable namespace {0}; retaining owner cleanup", helper);
+            }
+        }
+        return changed;
+    }
+
+    private boolean namespaceUnavailable(String helper) {
+        try {
+            return namespaceStopped(docker.inspectContainerCmd(helper).exec());
+        } catch (NotFoundException absent) {
+            return true;
+        }
+    }
+
+    private static boolean namespaceStopped(InspectContainerResponse inspection) {
+        return inspection.getState() != null && Boolean.FALSE.equals(inspection.getState().getRunning());
+    }
+
+    private void forgetUnownedNamespaces() {
+        unavailableNamespaces.removeIf(helper -> endpoints.values().stream()
+                .noneMatch(value -> helper.equals(value.helper))
+                && publicAddresses.values().stream().noneMatch(value -> helper.equals(value.namespace.id()))
+                && nats.values().stream().noneMatch(value ->
+                        value.namespace != null && helper.equals(value.namespace.id())));
+    }
+
+    private List<Endpoint> activeEndpoints() {
+        return endpoints.values().stream().filter(endpoint -> !unavailableNamespaces.contains(endpoint.helper)).toList();
+    }
+
+    private List<NatRuntime> activeNats() {
+        return nats.values().stream().filter(nat -> !nat.retiring && nat.namespace != null
+                && !unavailableNamespaces.contains(nat.namespace.id())).toList();
+    }
+
+    /** Plans every gateway first, then writes the changed ones side by side: each owns its namespace. */
+    private void configureNats(PassReads reads) {
+        Map<NatRuntime, String> changed = new LinkedHashMap<>();
+        for (NatRuntime nat : activeNats()) {
+            String script = RequestScopes.callAs(nat.account, nat.region,
+                    () -> planNat(nat, reads.topology(nat.account, nat.region)));
+            if (!script.equals(nat.applied)) {
+                changed.put(nat, script);
+            }
+        }
+        changed.keySet().forEach(nat -> nat.applied = null);
+        // The guard and the rules go in one exec, with the time the two had.
+        PolicyApplyBatch.run(changed.entrySet().stream().<Runnable>map(write -> () ->
+                run(write.getKey().namespace.id(), VpcRoutingCommands.natGuard() + write.getValue(), 40))
+                .toList(), routeWriteConcurrency());
+        changed.forEach((nat, script) -> nat.applied = script);
+    }
+
+    private String planNat(NatRuntime nat, Topology topology) {
+        List<VpcRouteSelection.Entry> routes = routes(nat.region, nat.vpc, nat.subnet, topology);
+        List<VpcRoutingCommands.Hop> destinations = new ArrayList<>();
+        for (String apiAddress : awsApi.destinations()) {
+            if (awsApi.transport() != null && internet(apiAddress, routes, nat.vpc, topology)) {
+                destinations.add(new VpcRoutingCommands.Hop(apiAddress, awsApi.transport(), nat.publicDevice, false));
+            }
+        }
+        for (PublicAddress address : publicAddresses.values()) {
+            if (!unavailableNamespaces.contains(address.namespace.id())
+                    && address.transport != null && internet(address.address, routes, nat.vpc, topology)) {
+                destinations.add(new VpcRoutingCommands.Hop(address.address, address.transport,
+                        nat.publicDevice, false));
+            }
+        }
+        for (Endpoint endpoint : activeEndpoints()) {
+            NativePublicAddress address = endpoint.publicAddress;
+            if (address != null && address.transport() != null && publicNetwork.equals(address.network())
+                    && internet(address.address(), routes, nat.vpc, topology)) {
+                destinations.add(new VpcRoutingCommands.Hop(address.address(), address.transport(),
+                        nat.publicDevice, false));
+            }
+        }
+        return VpcRoutingCommands.nat(nat.publicIp, vpcCidr(nat.account, nat.region, nat.vpc), nat.privateDevice,
+                nat.publicDevice, destinations);
+    }
+
+    private EndpointPolicy planEndpoint(Endpoint endpoint, PassReads reads) {
+        SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        String account = identity.accountId();
+        String region = identity.region();
+        String vpc = identity.vpcId();
+        Topology topology = reads.topology(account, region);
+        List<VpcRouteSelection.Entry> routes = routes(region, vpc, endpoint.subnet, topology);
+        PublicAddress own = publicAddresses.get(key(account, region, identity.eniId()));
+        if (own != null && own.transport == null) {
+            // Its interface is still being made.
+            own = null;
+        }
+        List<VpcRoutingCommands.Hop> hops = new ArrayList<>();
+        List<String> denied = new ArrayList<>();
+        for (PublicAddress destination : publicAddresses.values()) {
+            if (unavailableNamespaces.contains(destination.namespace.id())) {
+                denied.add(destination.address);
+                continue;
+            }
+            if (destination.transport == null || destination == own) {
+                continue;
+            }
+            int previous = hops.size();
+            addDestination(endpoint, topology, routes, own, destination.address, destination.transport, hops);
+            if (hops.size() == previous) {
+                denied.add(destination.address);
+            }
+        }
+        NativePublicAddress nativeAddress = endpoint.publicAddress;
+        for (Endpoint peer : endpoints.values()) {
+            NativePublicAddress destination = peer.publicAddress;
+            if (peer == endpoint || destination == null) {
+                continue;
+            }
+            if (unavailableNamespaces.contains(peer.helper)) {
+                denied.add(destination.address());
+                continue;
+            }
+            int previous = hops.size();
+            if (destination.transport() != null) {
+                addDestination(endpoint, topology, routes, own,
+                        destination.address(), destination.transport(), hops);
+            }
+            if (hops.size() == previous && nativeAddress != null && destination.transport() != null
+                    && nativeAddress.network().equals(destination.network())
+                    && internet(destination.address(), routes, vpc, topology)) {
+                hops.add(new VpcRoutingCommands.Hop(destination.address(), destination.transport(),
+                        nativeAddress.device(), false));
+            }
+            if (hops.size() == previous) {
+                denied.add(destination.address());
+            }
+        }
+        List<VpcRoutingCommands.GatewayApi> gateway = List.of();
+        if (awsApi.enabled()) {
+            for (String apiAddress : awsApi.destinations()) {
+                int previous = hops.size();
+                if (awsApi.transport() != null && endpoint.publicAddress != null
+                        && internet(apiAddress, routes, vpc, topology)) {
+                    NativePublicAddress address = endpoint.publicAddress;
+                    VpcAwsApiBridge.NetworkEndpoint api = reads.awsApi(address.apiNetwork());
+                    hops.add(new VpcRoutingCommands.Hop(apiAddress, api.address(), address.apiDevice(), false));
+                } else if (awsApi.transport() != null) {
+                    addDestination(endpoint, topology, routes, null, apiAddress, awsApi.transport(), hops);
+                }
+                if (hops.size() == previous) {
+                    denied.add(apiAddress);
+                }
+            }
+            gateway = gatewayApi(endpoint, topology, reads);
+            for (String service : VpcRouteSelection.GATEWAY_SERVICES) {
+                String address = VpcRouteSelection.gatewayAddress(service);
+                if (gateway.stream().noneMatch(route -> route.address().equals(address))) {
+                    denied.add(address);
+                }
+            }
+        }
+        List<String> inbound = new ArrayList<>();
+        String returnDevice = own != null ? own.device : nativeAddress == null ? null : nativeAddress.device();
+        if (returnDevice != null) {
+            for (NatRuntime nat : activeNats()) {
+                if (nat.transport != null && internet(nat.publicIp, routes, vpc, topology)) {
+                    hops.add(new VpcRoutingCommands.Hop(nat.publicIp, nat.transport, returnDevice, true));
+                    inbound.add(nat.publicIp);
+                }
+            }
+        }
+        Cidr4 vpcCidr = vpcCidr(account, region, vpc);
+        List<VpcRoutingCommands.LocalRoute> local = routes.stream().map(route -> new VpcRoutingCommands.LocalRoute(
+                route.destination(), VpcRouteSelection.local(route.route()) && vpcCidr.contains(route.destination())))
+                .toList();
+        VpcRoutingCommands.NativeApi directApi = null;
+        if (nativeAddress != null && awsApi.enabled()
+                && internet(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS, routes, vpc, topology)) {
+            directApi = nativePublicApi(nativeAddress, reads);
+        }
+        List<VpcFrontendIngress> frontends = new ArrayList<>();
+        if (own != null) {
+            List<VpcFrontendIngress.Decision> decisions = VpcFrontendIngress.decisions(vpc, routes, topology.gateways);
+            frontends.add(new VpcFrontendIngress(own.transport, own.device, own.listeners, decisions));
+            if (own.externalTransport != null) {
+                VpcFrontendIngress.Ipv6 ipv6 = own.externalIpv6 == null ? null : VpcFrontendIngress.Ipv6.fromRoutes(
+                        own.externalIpv6, vpc, VpcRouteSelection.subnetRoutes(vpc, endpoint.subnet, topology.tables),
+                        topology.gateways, prefix -> ec2.getManagedPrefixListEntries(region, prefix, null)
+                                .stream().map(PrefixListEntry::getCidr).toList());
+                frontends.add(new VpcFrontendIngress(own.externalTransport, own.externalDevice, own.listeners, decisions, ipv6));
+            }
+        }
+        List<String> publicIngressDevices = nativeAddress == null ? List.of()
+                : List.of(nativeAddress.device(), nativeAddress.nativeDevice());
+        VpcPublicInstanceIngress instanceIngress = nativeAddress == null ? null : new VpcPublicInstanceIngress(
+                nativeAddress.address(), identity.logicalAddress(), publicIngressDevices,
+                VpcFrontendIngress.decisions(vpc, routes, topology.gateways));
+        String script = VpcRoutingCommands.endpointWithFrontends(identity.logicalAddress(), endpoint.privateDevice,
+                local, hops, denied, endpoint.resolvers, identity.controlConnections(),
+                identity.instanceMetadataAllowed(), own == null ? null : own.device, inbound,
+                identity.controlListeners(), directApi, frontends, instanceIngress,
+                reads.localIpv6Routes(account, region, vpc));
+        if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
+            NativePublicAddress address = endpoint.publicAddress;
+            script += VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),
+                    publicIngressDevices, hops.stream().filter(hop -> address.device().equals(hop.device())
+                            || address.apiDevice().equals(hop.device())).toList());
+        }
+        if (nativeAddress != null) {
+            script += VpcRoutingCommands.nativePublicApi(identity.logicalAddress(), nativeAddress.address(), directApi);
+        }
+        if (endpoint.gatewayDevice != null) {
+            script += VpcRoutingCommands.gatewayApi(identity.logicalAddress(), identity.transportAddress(),
+                    endpoint.gatewayDevice, gateway);
+        }
+        return script.equals(endpoint.applied) ? null : new EndpointPolicy(endpoint, script);
+    }
+
+    /**
+     * The Gateway endpoint services serving an ENI's subnet now. Read without the routing monitor,
+     * because DNS asks per query; empty when routing is off or the topology cannot be read.
+     */
+    public Set<String> gatewayEndpointServices(String account, String region, String vpc, String eni) {
+        if (!enabled() || !awsApi.enabled()) {
+            return Set.of();
+        }
+        try {
+            return RequestScopes.callAs(account, region, () -> {
+                NetworkInterface current = ec2.describeNetworkInterfaces(account, region, List.of(eni), Map.of())
+                        .networkInterfaces().getFirst();
+                return vpc.equals(current.getVpcId()) ? VpcRouteSelection.gatewayServices(region, vpc,
+                        current.getSubnetId(), ec2.describeRouteTables(region, List.of(), Map.of()),
+                        ec2.describeVpcEndpoints(region, List.of(), Map.of())) : Set.<String>of();
+            });
+        } catch (RuntimeException failure) {
+            LOG.debugv("Gateway endpoint services unavailable for {0}: {1}", eni, failure.getMessage());
+            return Set.of();
+        }
+    }
+
+    /**
+     * The private DNS names of the Interface endpoints that serve every client in this VPC now. Read without the
+     * routing monitor, because DNS asks per query; empty when routing is off or the topology cannot be read.
+     */
+    public Set<String> interfaceEndpointNames(String account, String region, String vpc) {
+        if (!enabled() || !awsApi.enabled()) {
+            return Set.of();
+        }
+        try {
+            return RequestScopes.callAs(account, region, () -> VpcRouteSelection.interfaceEndpointNames(region, vpc,
+                    ec2.describeVpcEndpoints(region, List.of(), Map.of())));
+        } catch (RuntimeException failure) {
+            LOG.debugv("Interface endpoint names unavailable for {0}: {1}", vpc, failure.getMessage());
+            return Set.of();
+        }
+    }
+
+    /**
+     * A Gateway endpoint carries S3 and DynamoDB to the public API backend without an internet route. The
+     * caller reaches that backend over its own Docker transport, so the backend must be a member of it.
+     */
+    private List<VpcRoutingCommands.GatewayApi> gatewayApi(Endpoint endpoint, Topology topology, PassReads reads) {
+        SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        Set<String> services = VpcRouteSelection.gatewayServices(identity.region(), identity.vpcId(),
+                endpoint.subnet, topology.tables, topology.vpcEndpoints);
+        String transport = identity.transportAddress();
+        if (services.isEmpty() || transport == null || transport.contains(":")
+                || transport.equals(identity.logicalAddress())) {
+            return List.of();
+        }
+        EmulatorConfig.VpcRoutingConfig routing = config.network().vpcRouting();
+        String upstream = routing.publicAwsApiUpstreamHost().map(VpcRouteSelection::ipv4).orElse(null);
+        String emulator = emulatorBackend();
+        String httpAddress = upstream != null ? upstream : emulator;
+        int httpPort = upstream != null ? routing.publicAwsApiUpstreamHttpPort()
+                : reachable == null ? 0 : reachable.port();
+        String httpsAddress = routing.publicAwsApiNativeHttps() ? emulator : httpAddress;
+        int httpsPort = routing.publicAwsApiNativeHttps() ? config.tls().httpsPort()
+                : upstream != null ? routing.publicAwsApiUpstreamHttpsPort() : httpPort;
+        if (endpoint.transportNetwork == null) {
+            List<ContainerNetwork> attachments = docker.inspectContainerCmd(endpoint.helper).exec()
+                    .getNetworkSettings().getNetworks().values().stream()
+                    .filter(network -> transport.equals(network.getIpAddress())).toList();
+            endpoint.transportNetwork = attachments.size() != 1 ? null : attachments.getFirst().getNetworkID();
+        }
+        Map<String, Network.ContainerNetworkConfig> members = endpoint.transportNetwork == null ? null
+                : reads.members(endpoint.transportNetwork);
+        if (members == null) {
+            endpoint.transportNetwork = null;
+        }
+        for (String backend : new String[]{httpAddress, httpsAddress}) {
+            if (backend == null || backend.equals(transport) || members == null || members.values().stream()
+                    .map(Network.ContainerNetworkConfig::getIpv4Address)
+                    .noneMatch(value -> value != null && value.startsWith(backend + "/"))) {
+                LOG.warnv("Gateway endpoint serves subnet {0} but the public API backend is not on ENI {1}''s"
+                        + " transport bridge; S3 and DynamoDB stay unrouted", endpoint.subnet, identity.eniId());
+                return List.of();
+            }
+        }
+        if (endpoint.gatewayDevice == null) {
+            endpoint.gatewayDevice = deviceFor(endpoint.helper, transport);
+        }
+        return services.stream().map(service -> new VpcRoutingCommands.GatewayApi(
+                VpcRouteSelection.gatewayAddress(service), httpAddress, httpPort, httpsAddress, httpsPort)).toList();
+    }
+
+    /** The emulator listener the public API bridge forwards to, when it is a literal IPv4 address. */
+    private String emulatorBackend() {
+        if (reachable == null) {
+            return null;
+        }
+        try {
+            return VpcRouteSelection.ipv4(URI.create(reachable.baseUrl(false)).getHost());
+        } catch (IllegalArgumentException notLiteral) {
+            return null;
+        }
+    }
+
+    private VpcRoutingCommands.NativeApi nativePublicApi(NativePublicAddress own, PassReads reads) {
+        EmulatorConfig.VpcRoutingConfig routing = config.network().vpcRouting();
+        String upstream = routing.publicAwsApiUpstreamHost().orElse(null);
+        if (routing.publicAwsApiNativeHttps() || upstream == null) {
+            return null;
+        }
+        String networkName = containers.resolveDockerNetwork(Optional.empty()).orElse(null);
+        if (networkName == null) {
+            return null;
+        }
+        Network network = reads.network(networkName);
+        if (!"bridge".equals(network.getDriver()) || !network.getId().equals(own.addressNetwork())) {
+            return null;
+        }
+        Map<String, Network.ContainerNetworkConfig> members = network.getContainers();
+        if (members == null) {
+            return null;
+        }
+        String address = VpcRouteSelection.ipv4(upstream);
+        long matches = members.values().stream().map(Network.ContainerNetworkConfig::getIpv4Address)
+                .filter(value -> value != null && value.startsWith(address + "/")).count();
+        if (matches == 0) {
+            return null;
+        }
+        if (matches != 1 || address.equals(own.address())) {
+            throw new IllegalStateException("Native public API upstream must identify one distinct bridge endpoint");
+        }
+        return new VpcRoutingCommands.NativeApi(address, routing.publicAwsApiUpstreamHttpPort(),
+                routing.publicAwsApiUpstreamHttpsPort(), own.nativeDevice());
+    }
+
+    private void addDestination(Endpoint endpoint, Topology topology, List<VpcRouteSelection.Entry> routes,
+                                PublicAddress own, String address, String transport,
+                                List<VpcRoutingCommands.Hop> hops) {
+        SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        Route route = VpcRouteSelection.to(address, routes).orElse(null);
+        Optional<NatGateway> gateway = VpcRouteSelection.nat(route, identity.vpcId(), topology.nats);
+        NatRuntime nat = gateway.map(value -> nats.get(key(identity.accountId(), identity.region(),
+                value.getNatGatewayId()))).orElse(null);
+        if (nat != null && !nat.retiring && nat.namespace != null
+                && !unavailableNamespaces.contains(nat.namespace.id())
+                && internet(address, routes(nat.region, nat.vpc, nat.subnet, topology), nat.vpc, topology)) {
+            hops.add(new VpcRoutingCommands.Hop(address, nat.privateIp, endpoint.privateDevice, false));
+        } else if (own != null && VpcRouteSelection.internet(route, identity.vpcId(), topology.gateways)) {
+            hops.add(new VpcRoutingCommands.Hop(address, transport, own.device, false));
+        }
+    }
+
+    private void configureAwsApi(PassReads reads) {
+        if (!awsApi.enabled()) {
+            return;
+        }
+        if (nats.isEmpty() && activeEndpoints().stream().noneMatch(endpoint -> endpoint.publicAddress != null)) {
+            awsApi.retire();
+            return;
+        }
+        awsApi.ensure(publicNetwork());
+        List<VpcRoutingCommands.Hop> apiCallers =
+                publicApiCallers(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS, reads);
+        List<VpcRoutingCommands.Hop> albCallers = awsApi.publicAlbHttps()
+                ? publicApiCallers(EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS, reads) : List.of();
+        awsApi.configure(apiCallers, albCallers);
+    }
+
+    private List<VpcRoutingCommands.Hop> publicApiCallers(String destination, PassReads reads) {
+        List<VpcRoutingCommands.Hop> callers = new ArrayList<>();
+        for (NatRuntime nat : activeNats()) {
+            if (nat.transport != null) {
+                RequestScopes.runAs(nat.account, nat.region, () -> {
+                    Topology topology = reads.topology(nat.account, nat.region);
+                    if (internet(destination,
+                            routes(nat.region, nat.vpc, nat.subnet, topology), nat.vpc, topology)) {
+                        callers.add(new VpcRoutingCommands.Hop(nat.publicIp, nat.transport, awsApi.device(), true));
+                    }
+                });
+            }
+        }
+        for (Endpoint endpoint : activeEndpoints()) {
+            NativePublicAddress address = endpoint.publicAddress;
+            if (address != null) {
+                if (address.transport() == null) {
+                    throw new IllegalStateException("Public EC2 transport attachment has not finished");
+                }
+                SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+                RequestScopes.runAs(identity.accountId(), identity.region(), () -> {
+                    Topology topology = reads.topology(identity.accountId(), identity.region());
+                    if (internet(destination,
+                            routes(identity.region(), identity.vpcId(), endpoint.subnet, topology),
+                            identity.vpcId(), topology)) {
+                        VpcAwsApiBridge.NetworkEndpoint api = reads.awsApi(address.apiNetwork());
+                        String returnGateway = address.apiNetwork().equals(address.network())
+                                ? address.transport() : address.address();
+                        callers.add(new VpcRoutingCommands.Hop(address.address(), returnGateway,
+                                api.device(), true));
+                    }
+                });
+            }
+        }
+        return callers;
+    }
+
+    private boolean hasPublicInstances() {
+        return endpoints.values().stream().anyMatch(endpoint -> endpoint.publicAddress != null);
+    }
+
+    private List<VpcRouteSelection.Entry> routes(String region, String vpc, String subnet, Topology topology) {
+        return VpcRouteSelection.entries(vpc, subnet, topology.tables, prefix ->
+                ec2.getManagedPrefixListEntries(region, prefix, null).stream().map(PrefixListEntry::getCidr).toList());
+    }
+
+    private boolean internet(String destination, List<VpcRouteSelection.Entry> routes, String vpc, Topology topology) {
+        return VpcRouteSelection.internet(VpcRouteSelection.to(destination, routes).orElse(null), vpc, topology.gateways);
+    }
+
+    private Topology topology(String region) {
+        return new Topology(ec2.describeRouteTables(region, List.of(), Map.of()),
+                ec2.describeNatGateways(region, List.of(), Map.of()),
+                ec2.describeInternetGateways(region, List.of(), Map.of()),
+                ec2.describeVpcEndpoints(region, List.of(), Map.of()));
+    }
+
+    /** The VPC's associated IPv6 CIDR blocks, which its local route covers; none for an IPv4-only VPC. */
+    private List<String> localIpv6Routes(String region, String vpc) {
+        if (!config.services().ec2().guestIpv6()) {
+            return List.of();
+        }
+        return ec2.describeVpcs(region, List.of(vpc), Map.of()).stream()
+                .flatMap(found -> found.getIpv6CidrBlockAssociationSet().stream())
+                .filter(association -> "associated".equals(association.getIpv6CidrBlockState()))
+                .map(association -> association.getIpv6CidrBlock())
+                .filter(block -> block != null && block.contains(":"))
+                .map(block -> CidrCanonicalizer.canonicalize(block).orElseThrow())
+                .distinct().sorted().toList();
+    }
+
+    private Cidr4 vpcCidr(String account, String region, String vpc) {
+        return VpcRouteSelection.cidr(vpcs.effectiveVpcCidr(account, region, vpc)
+                .orElseThrow(() -> new IllegalStateException("Native VPC has no packet network")));
+    }
+
+    /**
+     * The instance's addresses live in the helper's namespace, outside Docker's address management, so Docker
+     * would happily give the transport network a range that contains one and then fail the attachment with an
+     * opaque error. Refuse that here, naming both.
+     */
+    private void rejectTransportOverlap(String transportNetwork, SecurityGroupNftCompiler.Endpoint endpoint) {
+        Network network = docker.inspectNetworkCmd().withNetworkId(transportNetwork).exec();
+        if (network == null || network.getIpam() == null || network.getIpam().getConfig() == null) {
+            return;
+        }
+        List<String> addresses = new ArrayList<>();
+        addresses.add(endpoint.logicalAddress());
+        if (endpoint.additionalTransportAddresses() != null) {
+            addresses.addAll(endpoint.additionalTransportAddresses());
+        }
+        for (Network.Ipam.Config ipam : network.getIpam().getConfig()) {
+            Optional<Cidr4> range = Cidr4.parse(ipam.getSubnet());
+            for (String address : addresses) {
+                Optional<Cidr4> host = Cidr4.parse(address + "/32");
+                if (range.isPresent() && host.isPresent() && range.get().overlaps(host.get())) {
+                    throw new IllegalStateException("The public transport network " + range.get()
+                            + " contains the instance address " + address
+                            + "; remove the transport network so it is recreated on a free range");
+                }
+            }
+        }
+    }
+
+    private String publicNetwork() {
+        if (publicNetwork != null) {
+            return publicNetwork;
+        }
+        String name = ContainerStorageHelper.resourceName(config, COMPONENT, null, "network");
+        try {
+            Network existing = docker.inspectNetworkCmd().withNetworkId(name).exec();
+            if (!owner().equals(existing.getLabels().get(ContainerStorageHelper.OWNER_LABEL))
+                    || !COMPONENT.equals(existing.getLabels().get(ContainerStorageHelper.COMPONENT_LABEL))
+                    || Boolean.TRUE.equals(existing.getInternal())
+                    || existing.getOptions() == null
+                    || !"false".equals(existing.getOptions().get("com.docker.network.bridge.enable_ip_masquerade"))) {
+                throw new IllegalStateException("Public transport name belongs to a different network");
+            }
+            publicNetwork = existing.getId();
+            LOG.infov("Reusing the public transport network {0} on {1}", name, ipamSubnets(existing));
+        } catch (NotFoundException absent) {
+            // Docker's internal bridge drops packets whose native public source or destination
+            // is outside its transport subnet. Namespace filters and explicit routes own isolation.
+            publicNetwork = createPublicNetwork(name);
+        }
+        return publicNetwork;
+    }
+
+    /**
+     * Creates the transport network on a range reserved for benchmarking (RFC 2544), which no VPC is expected
+     * to use. Left to Docker's default pools, the network can land on 172.31.0.0/16 once the daemon holds many
+     * networks, which is the default VPC's range and holds instance addresses programmed in helper namespaces.
+     * Two reserved ranges exist, so a third Floci on one Docker daemon, or a host that routes the reserved space,
+     * falls back to Docker's choice with a warning; the attachment then refuses an overlapping network by name.
+     * Only IPv4 addresses are checked: the transport network has no IPv6 range.
+     */
+    private String createPublicNetwork(String name) {
+        DockerException firstRefusal = null;
+        for (String subnet : TRANSPORT_SUBNETS) {
+            try {
+                return createPublicNetwork(name, subnet);
+            } catch (DockerException unavailable) {
+                if (firstRefusal == null) {
+                    firstRefusal = unavailable;
+                }
+                LOG.warnv("Could not create the public transport network on {0}: {1}", subnet, unavailable.getMessage());
+            }
+        }
+        LOG.warnv("No reserved range is free for the public transport network; using Docker''s choice (first refusal: {0})",
+                firstRefusal == null ? "none" : firstRefusal.getMessage());
+        return createPublicNetwork(name, null);
+    }
+
+    /** One create call; a null {@code subnet} leaves the range to Docker. */
+    private String createPublicNetwork(String name, String subnet) {
+        CreateNetworkCmd create = docker.createNetworkCmd().withName(name).withInternal(false)
+                .withOptions(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"))
+                .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, owner(),
+                        ContainerStorageHelper.COMPONENT_LABEL, COMPONENT));
+        if (subnet != null) {
+            create.withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(subnet)));
+        }
+        String id = create.exec().getId();
+        // Docker chose the range when none was asked for, so name the one it assigned.
+        List<String> assigned = subnet != null ? List.of(subnet)
+                : ipamSubnets(docker.inspectNetworkCmd().withNetworkId(id).exec());
+        LOG.infov("Created the public transport network {0} on {1}", name, assigned);
+        return id;
+    }
+
+    private static List<String> ipamSubnets(Network network) {
+        if (network.getIpam() == null || network.getIpam().getConfig() == null) {
+            return List.of();
+        }
+        return network.getIpam().getConfig().stream().map(Network.Ipam.Config::getSubnet).toList();
+    }
+
+    private String allocateFrontendAddress() {
+        Set<String> allocated = publicAddresses.values().stream().map(address -> address.address)
+                .collect(Collectors.toSet());
+        for (int host = 1; host <= 254; host++) {
+            String candidate = "198.51.100." + host;
+            if (!allocated.contains(candidate)) {
+                return candidate;
+            }
+        }
+        throw new AwsException("TooManyLoadBalancers", "The managed public IPv4 address pool is exhausted.", 400);
+    }
+
+    private String networkAddress(String helper, String network) {
+        return networkAddress(docker.inspectContainerCmd(helper).exec(), network);
+    }
+
+    private static String networkAddress(InspectContainerResponse inspection, String network) {
+        return inspection.getNetworkSettings().getNetworks().values().stream()
+                .filter(value -> network.equals(value.getNetworkID())).map(ContainerNetwork::getIpAddress)
+                .filter(value -> value != null && !value.isBlank()).findFirst()
+                .orElseThrow(() -> new IllegalStateException("Public transport attachment has no address"));
+    }
+
+    private String deviceFor(String helper, String address) {
+        return deviceFor(helper, address, new String[]{"ip", "-j", "-4", "address"}, 10);
+    }
+
+    private String deviceFor(String helper, String address, String[] command, int timeoutSeconds) {
+        return deviceFor(addresses(helper, command, timeoutSeconds), address);
+    }
+
+    /** The namespace's devices and their addresses, as {@code ip -j address} prints them. */
+    private JsonNode addresses(String helper, String[] command, int timeoutSeconds) {
+        ContainerExec.Result result = ContainerExec.run(docker, helper, command, timeoutSeconds)
+                .throwIfTimedOut(helper);
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("Cannot inspect namespace addresses: " + result.summary());
+        }
+        try {
+            return mapper.readTree(result.stdout());
+        } catch (JacksonException failure) {
+            throw new IllegalStateException("Cannot decode namespace addresses", failure);
+        }
+    }
+
+    private static String deviceFor(JsonNode devices, String address) {
+        String literal = VpcRouteSelection.ipv4(address);
+        List<String> matches = new ArrayList<>();
+        for (JsonNode device : devices) {
+            for (JsonNode value : device.path("addr_info")) {
+                if (literal.equals(value.path("local").asString())) {
+                    matches.add(VpcRoutingCommands.device(device.path("ifname").asString()));
+                }
+            }
+        }
+        if (matches.size() != 1) {
+            throw new IllegalStateException("Native address is absent or ambiguous inside its namespace: " + literal);
+        }
+        return matches.getFirst();
+    }
+
+    private NetworkNamespaceLease namespace(String helper) {
+        InspectContainerResponse inspection = docker.inspectContainerCmd(helper).exec();
+        return new NetworkNamespaceLease(helper, inspection.getName());
+    }
+
+    private void retireNat(NatRuntime runtime) {
+        runtime.retiring = true;
+        if (runtime.namespace != null) {
+            if (running(runtime.namespace.id())) {
+                run(runtime.namespace.id(), VpcRoutingCommands.natGuard());
+            }
+            runtime.applied = null;
+            runtime.namespace.requireUnused(docker);
+            if (draining) {
+                NamespaceLinks.delete(docker, runtime.namespace.id());
+            }
+            lifecycle.removeIfExistsStrict(runtime.namespace.id());
+        }
+        // The native owner releases the address only after this retirement succeeds.
+    }
+
+    private boolean exists(String id) {
+        try {
+            docker.inspectContainerCmd(id).exec();
+            return true;
+        } catch (NotFoundException absent) {
+            return false;
+        }
+    }
+
+    private boolean running(String id) {
+        try {
+            return Boolean.TRUE.equals(docker.inspectContainerCmd(id).exec().getState().getRunning());
+        } catch (NotFoundException absent) {
+            return false;
+        }
+    }
+
+    /** Closes the namespace, or stops one that cannot be closed; {@code open} receives it if neither works. */
+    private void quarantine(String helper, boolean nat, Map<String, RuntimeException> open) {
+        try {
+            run(helper, nat ? VpcRoutingCommands.natGuard() : VpcRoutingCommands.endpointGuard());
+        } catch (RuntimeException guardFailure) {
+            LOG.debugv(guardFailure, "Could not install the guard of VPC namespace {0}; stopping it", helper);
+            try {
+                docker.stopContainerCmd(helper).withTimeout(0).exec();
+            } catch (RuntimeException stopFailure) {
+                LOG.debugv(stopFailure, "Could not stop VPC namespace {0}", helper);
+                open.put(helper, stopFailure);
+            }
+        }
+    }
+
+    /** One error for all of them: when Docker does not answer, that is every namespace, for the same reason. */
+    private static void reportOpen(Map<String, RuntimeException> open) {
+        if (!open.isEmpty()) {
+            LOG.errorv(open.values().iterator().next(),
+                    "Could not quarantine {0} VPC namespace(s): {1}. The first failure follows",
+                    open.size(), String.join(", ", open.keySet()));
+        }
+    }
+
+    private void run(String helper, String script) {
+        run(helper, script, 20);
+    }
+
+    private void run(String helper, String script, int timeoutSeconds) {
+        ContainerExec.Result result = ContainerExec.run(docker, helper, new String[]{"sh", "-c", script}, timeoutSeconds)
+                .throwIfTimedOut(helper);
+        if (result.exitCode() != 0) {
+            throw new RoutingCommandException(result.summary());
+        }
+    }
+
+    private void removeEmptyPublicNetwork() {
+        if (publicNetwork == null || !nats.isEmpty() || !natStarts.isEmpty() || !publicAddresses.isEmpty()
+                || hasPublicInstances()) {
+            return;
+        }
+        awsApi.retire();
+        try {
+            Network network = docker.inspectNetworkCmd().withNetworkId(publicNetwork).exec();
+            if (network.getContainers() != null && !network.getContainers().isEmpty()) {
+                return;
+            }
+            docker.removeNetworkCmd(publicNetwork).exec();
+            publicNetwork = null;
+        } catch (NotFoundException absent) {
+            publicNetwork = null;
+        }
+    }
+
+    @PreDestroy
+    void close() {
+        stopManagedContainers();
+    }
+
+    /** Keep NAT and API bridges until workloads, including EC2 instances, release their interfaces. */
+    @Override
+    public int teardownOrder() {
+        return 2;
+    }
+
+    /** Without the monitor, which the pass this ends still holds. */
+    @Override
+    public void beginShutdown() {
+        shuttingDown = true;
+    }
+
+    @Override
+    public synchronized void beginTeardown() {
+        draining = true;
+        publishPublicInstances();
+    }
+
+    @Override
+    public void stopManagedContainers() {
+        beginTeardown();
+        // No start is admitted any more. Those admitted need the monitor to end, and are then retired with the others.
+        List<NatStart> starts;
+        synchronized (this) {
+            starts = List.copyOf(natStarts.values());
+        }
+        starts.forEach(start -> start.ended.join());
+        retireManagedContainers();
+    }
+
+    private synchronized void retireManagedContainers() {
+        // Each NAT owns its namespace, so only their Docker calls run together; the map stays with this thread.
+        Set<String> retired = ConcurrentHashMap.newKeySet();
+        ContainerTeardowns.stopEach(List.copyOf(nats.entrySet()), entry -> {
+            try {
+                retireNat(entry.getValue());
+                retired.add(entry.getKey());
+            } catch (RuntimeException failure) {
+                LOG.errorv(failure, "NAT namespace remains reserved during shutdown: {0}", entry.getKey());
+            }
+        }, "Could not retire every NAT namespace");
+        nats.keySet().removeAll(retired);
+        try {
+            awsApi.retire();
+        } catch (RuntimeException failure) {
+            LOG.errorv(failure, "Public AWS API bridge remains reserved during shutdown");
+        }
+        removeEmptyPublicNetwork();
+    }
+
+    @Override
+    public synchronized void beforeReset() {
+        beginTeardown();
+    }
+
+    @Override
+    public synchronized void clear() {
+        removeEmptyPublicNetwork();
+        if (!endpoints.isEmpty() || !nats.isEmpty() || !natStarts.isEmpty() || !publicAddresses.isEmpty()
+                || publicNetwork != null) {
+            throw new IllegalStateException("VPC packet resources have not finished retirement");
+        }
+        unavailableNamespaces.clear();
+        deletingNats.clear();
+    }
+
+    @Override
+    public synchronized void afterReset() {
+        draining = false;
+        publishPublicInstances();
+    }
+
+    private void requireRunning() {
+        if (shuttingDown) {
+            throw new IllegalStateException("VPC packet routing is shutting down");
+        }
+    }
+
+    private void requireActive() {
+        if (draining) {
+            throw new IllegalStateException("VPC packet routing is shutting down or resetting");
+        }
+    }
+
+    private String owner() {
+        return ContainerStorageHelper.ownerIdentity(config);
+    }
+
+    private String key(SecurityGroupNftCompiler.Endpoint identity) {
+        return key(identity.accountId(), identity.region(), identity.eniId());
+    }
+
+    private String key(String account, String region, String id) {
+        return account + "/" + region + "/" + id;
+    }
+
+    private static final class InvalidPublicInterfaceException extends IllegalStateException {
+        private InvalidPublicInterfaceException() {
+            super("Native public API caller lost its unique public interface");
+        }
+    }
+
+    private static final class UnavailableNamespaceException extends IllegalStateException {
+        private UnavailableNamespaceException() {
+            super("A native public routing namespace is stopped");
+        }
+    }
+
+    private static final class RoutingCommandException extends IllegalStateException {
+        private RoutingCommandException(String summary) {
+            super("Cannot reconcile native VPC routing: " + summary);
+        }
+    }
+
+    private record Topology(List<RouteTable> tables, List<NatGateway> nats, List<InternetGateway> gateways,
+                            List<VpcEndpoint> vpcEndpoints) {}
+
+    /**
+     * What one pass reads, each once however many namespaces ask for it: the EC2 topology of an account in a Region,
+     * a VPC's IPv6 blocks, and the members of a Docker network. The namespaces of a fleet share one transport network,
+     * whose description lists every container on it, so reading it for each of them made a pass quadratic while it held
+     * this monitor. A change made while a pass runs is left to the next one, as it already was for the namespaces
+     * planned before it.
+     */
+    private final class PassReads {
+        private final Map<String, Topology> topologies = new HashMap<>();
+        private final Map<String, List<String>> ipv6Routes = new HashMap<>();
+        private final Map<String, Map<String, Network.ContainerNetworkConfig>> members = new HashMap<>();
+        private final Map<String, Network> networks = new HashMap<>();
+        private final Map<String, VpcAwsApiBridge.NetworkEndpoint> awsApis = new HashMap<>();
+
+        /** The caller runs as {@code account} in {@code region}. */
+        Topology topology(String account, String region) {
+            return topologies.computeIfAbsent(account + "/" + region,
+                    ignored -> VpcRoutingManager.this.topology(region));
+        }
+
+        /** The caller runs as {@code account} in {@code region}. */
+        List<String> localIpv6Routes(String account, String region, String vpc) {
+            return ipv6Routes.computeIfAbsent(key(account, region, vpc),
+                    ignored -> VpcRoutingManager.this.localIpv6Routes(region, vpc));
+        }
+
+        /** The network of this name, which every instance with a public address asks for. */
+        Network network(String name) {
+            return networks.computeIfAbsent(name, ignored -> docker.inspectNetworkCmd().withNetworkId(name).exec());
+        }
+
+        /** Where the public API bridge is on this network; the instances with a public address mostly share one. */
+        VpcAwsApiBridge.NetworkEndpoint awsApi(String network) {
+            return awsApis.computeIfAbsent(network, awsApi::onNetwork);
+        }
+
+        /** Null for a network that is gone, which leaves the namespaces that were on it, and no others, unrouted. */
+        Map<String, Network.ContainerNetworkConfig> members(String network) {
+            // Not computeIfAbsent, which would ask again for a network Docker reports without members.
+            if (!members.containsKey(network)) {
+                Map<String, Network.ContainerNetworkConfig> found = null;
+                try {
+                    found = docker.inspectNetworkCmd().withNetworkId(network).exec().getContainers();
+                } catch (NotFoundException gone) {
+                    LOG.warnv("Docker network {0} of a VPC namespace is gone: {1}", network, gone.getMessage());
+                }
+                members.put(network, found);
+            }
+            return members.get(network);
+        }
+    }
+
+    private record EndpointPolicy(Endpoint endpoint, String script) {}
+
+    private record Arrival(String key, Endpoint endpoint) {}
+
+    private record NativePublicAddress(String address, String network, String device, String transport,
+                                       boolean separateTransport, String apiNetwork, String apiDevice,
+                                       String nativeDevice, String addressNetwork, List<String> attachments) {}
+
+    private static final class Endpoint {
+        final SecurityGroupNftCompiler.Endpoint identity;
+        final String subnet;
+        final String helper;
+        final List<String> resolvers;
+        String privateDevice;
+        String applied;
+        NativePublicAddress publicAddress;
+        /** The transport device once a Gateway endpoint routed it; its rules are then always rewritten. */
+        String gatewayDevice;
+        /** The Docker network of the transport address, which the helper keeps for as long as the network is there. */
+        String transportNetwork;
+
+        Endpoint(SecurityGroupNftCompiler.Endpoint identity, String subnet, String helper,
+                 String privateDevice, List<String> resolvers) {
+            this.identity = identity;
+            this.subnet = subnet;
+            this.helper = helper;
+            this.privateDevice = privateDevice;
+            this.resolvers = resolvers;
+        }
+    }
+
+    private static final class PublicAddress {
+        final String address;
+        final NetworkNamespaceLease namespace;
+        String transport;
+        String device;
+        volatile String externalTransport;
+        String externalDevice;
+        volatile String dnsTransport;
+        volatile String externalIpv6;
+        Set<Integer> listeners = Set.of();
+
+        PublicAddress(String address, NetworkNamespaceLease namespace) {
+            this.address = address;
+            this.namespace = namespace;
+        }
+
+        boolean publishes(FrontendListeners wanted) {
+            return dnsTransport != null && listeners.equals(wanted.ports())
+                    && Objects.equals(externalTransport, wanted.externalTransport())
+                    && Objects.equals(externalIpv6, wanted.externalIpv6());
+        }
+    }
+
+    /** One gateway whose namespace is being made; {@link #ended} completes once that has succeeded or failed. */
+    private static final class NatStart {
+        final NatRuntime runtime;
+        final CompletableFuture<Void> ended = new CompletableFuture<>();
+
+        NatStart(NatRuntime runtime) {
+            this.runtime = runtime;
+        }
+    }
+
+    private static final class NatRuntime {
+        final String account;
+        final String region;
+        final String vpc;
+        final String subnet;
+        final String privateIp;
+        final String publicIp;
+        NetworkNamespaceLease namespace;
+        String transport;
+        String privateDevice;
+        String publicDevice;
+        String applied;
+        /** Set with the monitor held or by the gateway's own start, which reads it without. */
+        volatile boolean retiring;
+
+        NatRuntime(String account, String region, String vpc, String subnet, String privateIp, String publicIp) {
+            this.account = account;
+            this.region = region;
+            this.vpc = vpc;
+            this.subnet = subnet;
+            this.privateIp = privateIp;
+            this.publicIp = publicIp;
+        }
+    }
+}

@@ -2,7 +2,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -30,11 +29,11 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> STATUS_VALUES = List.of("Active", "Inactive", "Expired");
     private static final String SERIAL_ATTR = "__FlociAccessKeySerial";
 
-    private final IamService iamService;
+    private final CfnIam iam;
 
     @Inject
-    public IamAccessKeyCfnProvisioner(IamService iamService) {
-        this.iamService = iamService;
+    public IamAccessKeyCfnProvisioner(CfnIam iam) {
+        this.iam = iam;
     }
 
     @Override
@@ -65,19 +64,19 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
             // as-is, the way AWS applies only the properties the template changed (so a key
             // deactivated out of band is not silently reactivated by an unrelated update).
             if (status != null) {
-                iamService.updateAccessKey(userName, ctx.priorPhysicalId(), status);
+                iam.updateAccessKey(userName, ctx.priorPhysicalId(), status);
             }
             return;
         }
 
-        AccessKey key = iamService.createAccessKey(userName);
+        AccessKey key = iam.createAccessKey(userName);
         r.setPhysicalId(key.getAccessKeyId());
         r.getAttributes().put("Id", key.getAccessKeyId());
         r.getAttributes().put("SecretAccessKey", key.getSecretAccessKey());
         r.getAttributes().put(SERIAL_ATTR, serial);
         // A new key is Active; only touch it when the template asked for something else.
         if (status != null && !"Active".equals(status)) {
-            iamService.updateAccessKey(userName, key.getAccessKeyId(), status);
+            iam.updateAccessKey(userName, key.getAccessKeyId(), status);
         }
     }
 
@@ -87,7 +86,7 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private boolean createOnlyChanged(StackResource r, ProvisionContext ctx, String userName, String serial) {
-        String priorUser = iamService.findUserNameByAccessKeyId(ctx.priorPhysicalId()).orElse(null);
+        String priorUser = iam.findUserNameByAccessKeyId(ctx.priorPhysicalId()).orElse(null);
         String priorSerial = r.getAttributes().getOrDefault(SERIAL_ATTR, "");
         // A missing prior user means the old key is already gone, so a fresh one is created.
         return priorUser == null || !priorUser.equals(userName) || !priorSerial.equals(serial);
@@ -97,9 +96,9 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
     public void delete(String resourceType, String physicalId, String region) {
         // The owning user is recovered from the key id so both the stack-delete and the
         // replacement-cleanup paths can delete by physical id alone.
-        iamService.findUserNameByAccessKeyId(physicalId).ifPresent(userName ->
+        iam.findUserNameByAccessKeyId(physicalId).ifPresent(userName ->
                 CfnDeletes.safeDelete("IAM access key", physicalId,
-                        () -> iamService.deleteAccessKey(userName, physicalId), "NoSuchEntity"));
+                        () -> iam.deleteAccessKey(userName, physicalId), "NoSuchEntity"));
     }
 
     @Override

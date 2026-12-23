@@ -7,6 +7,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -69,11 +70,12 @@ public class EventBridgeV2Handler {
             case "ListSubscribers" -> handleListSubscribers(request, region);
             case "UpdateSubscriber" -> handleUpdateSubscriber(request, region);
             case "DeleteSubscriber" -> handleDeleteSubscriber(request, region);
-            case "CreateEventSource" -> handleCreateEventSource(request, region);
+            case "CreateEventSource" -> handleCreateEventSource(request, region, Caller.signer(authorization));
             case "DescribeEventSource" -> handleDescribeEventSource(request, region);
             case "ListEventSources" -> handleListEventSources(request, region);
-            case "UpdateEventSource" -> handleUpdateEventSource(request, region);
-            case "RotateWebhookCredentials" -> handleRotateWebhookCredentials(request, region);
+            case "UpdateEventSource" -> handleUpdateEventSource(request, region, Caller.signer(authorization));
+            case "RotateWebhookCredentials" -> handleRotateWebhookCredentials(request, region,
+                    Caller.signer(authorization));
             case "RevokeResource" -> handleRevokeResource(request, region);
             case "DeleteEventSource" -> handleDeleteEventSource(request, region);
             case "TagResource" -> handleTagResource(request, region);
@@ -266,8 +268,8 @@ public class EventBridgeV2Handler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    private Response handleCreateEventSource(JsonNode request, String region) {
-        EventSourceV2 source = service.createEventSource(request, region);
+    private Response handleCreateEventSource(JsonNode request, String region, Caller caller) {
+        EventSourceV2 source = service.createEventSource(request, region, caller);
         ObjectNode response = eventSourceIdentity(source);
         putEventSourceDetails(response, source);
         response.put("CreationTime", epochSeconds(source.getCreationTime()));
@@ -296,16 +298,16 @@ public class EventBridgeV2Handler {
         return Response.ok(response).build();
     }
 
-    private Response handleUpdateEventSource(JsonNode request, String region) {
-        EventSourceV2 source = service.updateEventSource(request, region);
+    private Response handleUpdateEventSource(JsonNode request, String region, Caller caller) {
+        EventSourceV2 source = service.updateEventSource(request, region, caller);
         ObjectNode response = eventSourceIdentity(source);
         response.put("LastModifiedTime", epochSeconds(source.getLastModifiedTime()));
         return Response.ok(response).build();
     }
 
-    private Response handleRotateWebhookCredentials(JsonNode request, String region) {
+    private Response handleRotateWebhookCredentials(JsonNode request, String region, Caller caller) {
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("SecretArn", service.rotateWebhookCredentials(request, region));
+        response.put("SecretArn", service.rotateWebhookCredentials(request, region, caller));
         return Response.ok(response).build();
     }
 

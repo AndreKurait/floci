@@ -7,7 +7,9 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.iot.model.IotAuthorizer;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -94,7 +96,7 @@ public class IotAuthorizerService {
 
         IotAuthorizer authorizer = new IotAuthorizer();
         authorizer.setAuthorizerName(name);
-        authorizer.setAuthorizerArn(regionResolver.buildArn("iot", region, "authorizer/" + name));
+        authorizer.setAuthorizerArn(regionResolver.buildArn("iot", region, IotResourceType.AUTHORIZER.prefix() + name));
         authorizer.setAuthorizerFunctionArn(functionArn);
         authorizer.setTokenKeyName(tokenKeyName);
         authorizer.setTokenSigningPublicKeys(keys);
@@ -255,10 +257,11 @@ public class IotAuthorizerService {
             IotAuthorizer authorizer = store.get(key(arn.region(), name))
                     .filter(stored -> resourceArn.equals(stored.getAuthorizerArn()))
                     .orElseThrow(() -> notFound("Authorizer " + name + " not found"));
-            Map<String, String> tags = new TreeMap<>(authorizer.getTags());
+            Map<String, String> previous = authorizer.getTags();
+            Map<String, String> tags = new TreeMap<>(previous);
             change.accept(tags);
             authorizer.setTags(tags);
-            store.put(key(arn.region(), name), authorizer);
+            TagCommits.put(store, key(arn.region(), name), authorizer, previous, authorizer::setTags);
         }
     }
 
@@ -277,7 +280,7 @@ public class IotAuthorizerService {
     }
 
     private static String nameFromArn(AwsArnUtils.Arn arn) {
-        return arn.resource().substring("authorizer/".length());
+        return arn.resource().substring(IotResourceType.AUTHORIZER.prefix().length());
     }
 
     private static String status(String status) {
@@ -362,7 +365,7 @@ public class IotAuthorizerService {
     }
 
     private static void requireFunctionArn(String name, String functionArn) {
-        if (AwsArnUtils.resourceIfArnFor(functionArn, "lambda").filter(r -> r.startsWith("function:")).isEmpty()) {
+        if (AwsArnUtils.resourceIfArnFor(functionArn, "lambda").filter(r -> r.startsWith(LambdaResourceType.FUNCTION.prefix())).isEmpty()) {
             throw invalid("Lambda function arn for authorizer " + name + " is not in proper ARN syntax");
         }
     }
@@ -423,10 +426,10 @@ public class IotAuthorizerService {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("authorizer/")) {
+        if (!parsed.resource().startsWith(IotResourceType.AUTHORIZER.prefix())) {
             return Map.of();
         }
-        String name = parsed.resource().substring("authorizer/".length());
+        String name = parsed.resource().substring(IotResourceType.AUTHORIZER.prefix().length());
         return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(), key(parsed.region(), name))
                 .filter(authorizer -> arn.equals(authorizer.getAuthorizerArn()))
                 .<Map<String, String>>map(authorizer -> new LinkedHashMap<>(authorizer.getTags()))

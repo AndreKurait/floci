@@ -23,9 +23,9 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -145,9 +145,5 @@ class RequestTimeConditionKeysIntegrationTest {
         AwsServiceException error = assertThrows(AwsServiceException.class, operation::run);
         assertEquals(403, error.statusCode());
         assertEquals("AccessDenied", error.awsErrorDetails().errorCode());
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

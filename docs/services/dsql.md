@@ -367,8 +367,8 @@ Floci serves clusters on `5432`):
 | `FLOCI_SERVICES_DSQL_MOCK` | `false` | Clusters without a database, `ACTIVE` at once and without Docker: enough for the control plane and CloudFormation |
 | `FLOCI_SERVICES_DSQL_PORT` | `5432` | Port every cluster endpoint is served on |
 | `FLOCI_SERVICES_DSQL_ENDPOINT_SUFFIX` | `localhost.floci.io` | Domain the endpoints are named under, `<cluster-id>.dsql.<region>.<suffix>` |
-| `FLOCI_SERVICES_DSQL_IMAGE` | `postgres:16-alpine` | Image each cluster's database runs in |
-| `FLOCI_SERVICES_DSQL_DOCKER_NETWORK` | Floci's network | Docker network for the databases |
+| `FLOCI_SERVICES_DSQL_IMAGE` | `postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93` | Image each cluster's database runs in |
+| `FLOCI_SERVICES_DSQL_DOCKER_NETWORK` | `floci-aws-backend-dsql`, made for them | Docker network for the databases; see [Backend networks](../configuration/docker.md#backend-networks) |
 | `FLOCI_SERVICES_DSQL_BACKEND` | `docker` | `docker` (a container per cluster) or `external` (a server that already runs, see [External PostgreSQL backend](#external-postgresql-backend)) |
 | `FLOCI_SERVICES_DSQL_EXTERNAL_HOST` | none | Host of the external server; required with `external` |
 | `FLOCI_SERVICES_DSQL_EXTERNAL_PORT` | `5432` | Port of the external server |

@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
@@ -538,9 +539,5 @@ class SsoPermissionSetRoleIntegrationTest {
         return oidc.createToken(mapper.createObjectNode().put("clientId", client.clientId())
                 .put("clientSecret", client.clientSecret()).put("grantType", "urn:ietf:params:oauth:grant-type:device_code")
                 .put("deviceCode", authorization.deviceCode())).accessToken();
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

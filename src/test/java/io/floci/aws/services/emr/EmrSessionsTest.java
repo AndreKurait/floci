@@ -3,11 +3,14 @@ package io.floci.aws.services.emr;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SparkConnectEndpoint;
+import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrSession;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
@@ -16,11 +19,14 @@ import tools.jackson.core.type.TypeReference;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+import static io.floci.aws.core.common.docker.ContainerStorageHelper.resourceIdentityLabels;
 import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
 import static io.floci.aws.services.emr.EmrServiceFixture.cluster;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -286,6 +292,30 @@ class EmrSessionsTest {
 
     private String clusterOf(String releaseLabel, String applications, boolean sessionEnabled) {
         return service.runJobFlow(clusterSpec(releaseLabel, applications, sessionEnabled), REGION).getId();
+    }
+
+    // Catches: a cluster's step, session or command taken for one in no VPC, or in another cluster's.
+    @Test
+    void aClustersContainersAreInItsSubnetsVpcAndWithoutOneInTheDefaultVpc() {
+        service.subnetVpcs = new NamedVpcs();
+        EmrCluster spec = clusterSpec(RELEASE, SPARK, true);
+        spec.setEc2Attributes("{\"Ec2SubnetId\":\"subnet-1\"}");
+        spec.setSteps(new ArrayList<>(List.of(EmrServiceFixture.step("count"))));
+        EmrCluster placed = service.runJobFlow(spec, REGION);
+        EmrCluster unplaced = service.runJobFlow(clusterSpec(RELEASE, SPARK, true), REGION);
+        String session = service.startSession(placed.getId(), request("notebook")).getId();
+        String step = service.describeCluster(placed.getId()).getSteps().getFirst().getId();
+
+        for (String work : List.of(placed.getId(), session, step)) {
+            assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", REGION, "of subnet-1"))),
+                    service.vpcOfContainer("c", resourceIdentityLabels("emr", work, "000000000000", REGION)), work);
+        }
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", REGION, NamedVpcs.DEFAULT))),
+                service.vpcOfContainer("c", resourceIdentityLabels("emr", unplaced.getId(), "000000000000", REGION)));
+        assertEquals(Optional.empty(), service.vpcOfContainer("c",
+                resourceIdentityLabels("emr", "j-GONE", "000000000000", REGION)));
+        assertEquals(Optional.empty(), service.vpcOfContainer("c",
+                resourceIdentityLabels("emr", placed.getId(), "111111111111", REGION)));
     }
 
     private static EmrCluster clusterSpec(String releaseLabel, String applications, boolean sessionEnabled) {

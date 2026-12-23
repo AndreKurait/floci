@@ -21,6 +21,8 @@ import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
@@ -34,6 +36,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -196,6 +199,19 @@ class MskStreamingViewsTest {
         verifyNoInteractions(backend, karapace);
     }
 
+    // Catches: a cluster only IAM clients are given an address of taken for one without a broker.
+    @Test
+    void aClusterWhoseOnlyAddressIsForIamClientsHasABroker() {
+        cluster.setBootstrapBrokers(null);
+        cluster.setBootstrapBrokersSaslIam("b-1.orders:9098");
+        when(msk.internalBootstrap(cluster)).thenReturn(Optional.of("floci-aws-msk-abc123:9092"));
+        when(karapace.ensureStartedForMsk("floci-aws-msk-abc123:9092")).thenReturn(REST);
+
+        createView();
+
+        verify(karapace).ensureStartedForMsk("floci-aws-msk-abc123:9092");
+    }
+
     @Test
     void createFailsWhenTheKafkaRestBridgeCannotStart() {
         when(karapace.ensureStarted(BOOTSTRAP)).thenThrow(new IllegalStateException("docker is not running"));
@@ -206,6 +222,57 @@ class MskStreamingViewsTest {
         assertThat(error.sqlState(), equalTo("58030"));
         assertThat(error.getMessage(), containsString("docker is not running"));
         verifyNoInteractions(backend);
+    }
+
+    // Catches: a view read through a bridge outside MSK's network, which its cluster's broker is not on.
+    @Test
+    void aClusterWithABrokerIsReadThroughItsBridgeOnMsksNetwork() {
+        when(msk.internalBootstrap(cluster)).thenReturn(Optional.of("floci-aws-msk-abc123:9092"));
+        when(karapace.ensureStartedForMsk("floci-aws-msk-abc123:9092"))
+                .thenThrow(new IllegalStateException("the cluster's own bridge"));
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> views.create(createStatement(), "orders", SCHEMA, SESSION, backend));
+
+        assertThat(error.getMessage(), containsString("the cluster's own bridge"));
+        verify(karapace, never()).ensureStarted(any());
+    }
+
+    // Catches: a streaming view that reads a cluster none of whose sign-ins Redshift, or its external schema, has.
+    @ParameterizedTest
+    @CsvSource({"IAM, false", "NONE, false", "NONE, true"})
+    void aViewCannotBeCreatedOrRefreshedOverAClusterRedshiftCannotSignInTo(String authentication, boolean iam) {
+        MskViewBinding view = createView();
+        clearInvocations(backend, restClient, karapace);
+        onlyClientsWithCredentials(iam);
+        MskSchemaBinding schema = new MskSchemaBinding(ACCOUNT, SESSION.clusterKey(), "dev", "msk", ROLE,
+                authentication, CLUSTER_ARN);
+
+        SpectrumSqlException created = assertThrows(SpectrumSqlException.class,
+                () -> views.create(new ExternalStatement.CreateStreamingView(null, "other_mv", false, SELECT), "orders",
+                        schema, SESSION, backend));
+        SpectrumSqlException refreshed = assertThrows(SpectrumSqlException.class,
+                () -> views.refresh(view, schema, backend));
+
+        assertThat(created.sqlState(), equalTo("58030"));
+        assertThat(created.getMessage(), containsString("AUTHENTICATION " + authentication.toLowerCase(Locale.ROOT)));
+        assertThat(refreshed.getMessage(), equalTo(created.getMessage()));
+        verifyNoInteractions(backend, restClient, karapace);
+    }
+
+    // Catches: a view shut out of a cluster that has IAM authentication on, which Redshift signs in with.
+    @Test
+    void aClusterThatAsksForCredentialsIsReadWithIamWhereItIsOn() {
+        onlyClientsWithCredentials(true);
+
+        createView();
+
+        verify(karapace).ensureStarted(BOOTSTRAP);
+    }
+
+    private void onlyClientsWithCredentials(boolean iam) {
+        when(msk.requiresCredentials(cluster)).thenReturn(true);
+        when(msk.takesIam(cluster)).thenReturn(iam);
     }
 
     @Test

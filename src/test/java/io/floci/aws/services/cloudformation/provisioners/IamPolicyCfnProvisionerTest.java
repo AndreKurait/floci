@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -10,10 +10,10 @@ import io.floci.aws.testutil.IamInlinePolicyMock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -35,8 +35,8 @@ class IamPolicyCfnProvisionerTest {
     private static final String TYPE = "AWS::IAM::Policy";
 
     private final IamService iam = mock(IamService.class);
-    private final IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(iam);
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final IamPolicyCfnProvisioner provisioner =
+            new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
 
     @BeforeEach
     void configureInlinePolicyChanges() {
@@ -146,10 +146,6 @@ class IamPolicyCfnProvisionerTest {
             return node == null ? null : node.toString();
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
     }
 
     private static StackResource resource() {

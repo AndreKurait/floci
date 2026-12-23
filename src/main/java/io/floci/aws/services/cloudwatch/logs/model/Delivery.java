@@ -21,7 +21,7 @@ public class Delivery {
     private String fieldDelimiter;
     private Boolean enableHiveCompatiblePath;
     private String suffixPath;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }

@@ -5,6 +5,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -41,10 +42,21 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/" + REGION + "/ec2/aws4_request";
     private static final String KMS_AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=test/20260205/" + REGION + "/kms/aws4_request";
-    private static final String KEY_ARN =
-            "arn:aws:kms:" + REGION + ":000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
-    private static final String DEFAULT_KEY_ARN =
-            "arn:aws:kms:" + REGION + ":000000000000:key/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+
+    private String namedKey;
+    private String defaultKey;
+
+    /** A volume needs a key that exists, whoever makes it. */
+    @BeforeEach
+    void createTheKeys() {
+        namedKey = createKey();
+        defaultKey = createKey();
+    }
+
+    private static String createKey() {
+        return EnforcementFixtures.createKmsKeyNamed(RestAssured.port, KMS_AUTH_HEADER,
+                "alias/ebs-volume-key-" + UUID.randomUUID());
+    }
 
     private static RequestSpecification ec2(String action, String... params) {
         RequestSpecification request = given()
@@ -94,23 +106,23 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
 
     @Test
     void createVolumeAndDescribeVolumesReportTheKeyAnEncryptedVolumeWasCreatedWith() {
-        String volumeId = createVolume("Encrypted", "true", "KmsKeyId", KEY_ARN)
+        String volumeId = createVolume("Encrypted", "true", "KmsKeyId", namedKey)
                 .when().post("/").then().statusCode(200)
                 .body("CreateVolumeResponse.volumeId", startsWith("vol-"))
                 .body("CreateVolumeResponse.encrypted", equalTo("true"))
-                .body("CreateVolumeResponse.kmsKeyId", equalTo(KEY_ARN))
+                .body("CreateVolumeResponse.kmsKeyId", equalTo(namedKey))
                 .extract().path("CreateVolumeResponse.volumeId");
 
         ec2("DescribeVolumes", "VolumeId.1", volumeId)
                 .when().post("/").then().statusCode(200)
                 .body("DescribeVolumesResponse.volumeSet.item.volumeId", equalTo(volumeId))
                 .body("DescribeVolumesResponse.volumeSet.item.encrypted", equalTo("true"))
-                .body("DescribeVolumesResponse.volumeSet.item.kmsKeyId", equalTo(KEY_ARN));
+                .body("DescribeVolumesResponse.volumeSet.item.kmsKeyId", equalTo(namedKey));
     }
 
     /**
      * A volume names its key by key ID, alias name or alias ARN, and reports the key's ARN whichever it used, as on AWS
-     * (measured); a key KMS doesn't know is reported as named.
+     * (measured); a key KMS doesn't know is reported as named, by a volume that then fails.
      */
     @Test
     void aVolumeReportsTheArnOfTheKeyItNamesByIdOrAlias() {
@@ -126,12 +138,33 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
             assertEquals(keyArn, describedVolumeKey(volumeId), named);
         }
         String unknown = "alias/no-such-key-" + UUID.randomUUID();
-        assertEquals(unknown, createdVolumeKey("Encrypted", "true", "KmsKeyId", unknown));
+        String failed = createVolume("Encrypted", "true", "KmsKeyId", unknown).when().post("/").then()
+                .statusCode(200).body("CreateVolumeResponse.kmsKeyId", equalTo(unknown))
+                .body("CreateVolumeResponse.status", equalTo("creating"))
+                .extract().path("CreateVolumeResponse.volumeId");
+        ec2("DescribeVolumes", "VolumeId.1", failed).when().post("/").then().statusCode(200)
+                .body("DescribeVolumesResponse.volumeSet.item.status", equalTo("error"))
+                .body("DescribeVolumesResponse.volumeSet.item.kmsKeyId", equalTo(unknown));
+    }
+
+    /** With IAM enforcement off too, a launch with a key that can't be used ends, having made no volume. */
+    @Test
+    void aLaunchWithAKeyThatCannotBeUsedIsTerminated() {
+        String instanceId = launch(
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
+                "BlockDeviceMapping.1.Ebs.VolumeSize", "1",
+                "BlockDeviceMapping.1.Ebs.Encrypted", "true",
+                "BlockDeviceMapping.1.Ebs.KmsKeyId", "alias/no-such-key-" + UUID.randomUUID());
+        String instance = "DescribeInstancesResponse.reservationSet.item.instancesSet.item";
+        ec2("DescribeInstances", "InstanceId.1", instanceId).when().post("/").then().statusCode(200)
+                .body(instance + ".instanceState.name", equalTo("terminated"))
+                .body(instance + ".stateReason.code", equalTo("Client.InternalError"))
+                .body(instance + ".blockDeviceMapping.item.size()", equalTo(0));
     }
 
     @Test
     void aVolumeThatIsNotEncryptedHasNoKmsKeyIdElement() {
-        String created = createVolume("KmsKeyId", KEY_ARN)
+        String created = createVolume("KmsKeyId", namedKey)
                 .when().post("/").then().statusCode(200)
                 .body("CreateVolumeResponse.encrypted", equalTo("false"))
                 .extract().asString();
@@ -152,13 +185,13 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
         // The AWS-managed key's ARN, as AWS reports it (measured), not the alias the default names it by.
         assertEquals(awsManagedEbsKeyArn(), createdVolumeKey("Encrypted", "true"));
         try {
-            call("ModifyEbsDefaultKmsKeyId", "KmsKeyId", DEFAULT_KEY_ARN);
+            call("ModifyEbsDefaultKmsKeyId", "KmsKeyId", defaultKey);
             String volumeId = createVolume("Encrypted", "true").when().post("/").then().statusCode(200)
-                    .body("CreateVolumeResponse.kmsKeyId", equalTo(DEFAULT_KEY_ARN))
+                    .body("CreateVolumeResponse.kmsKeyId", equalTo(defaultKey))
                     .extract().path("CreateVolumeResponse.volumeId");
 
             call("ResetEbsDefaultKmsKeyId");
-            assertEquals(DEFAULT_KEY_ARN, describedVolumeKey(volumeId));
+            assertEquals(defaultKey, describedVolumeKey(volumeId));
         } finally {
             call("ResetEbsDefaultKmsKeyId");
         }
@@ -173,10 +206,10 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
     void volumesEncryptedByDefaultGetTheDefaultKeyUnlessTheyNameOne() {
         call("EnableEbsEncryptionByDefault");
         try {
-            call("ModifyEbsDefaultKmsKeyId", "KmsKeyId", DEFAULT_KEY_ARN);
-            assertEquals(DEFAULT_KEY_ARN, createdVolumeKey());
-            assertEquals(KEY_ARN, createdVolumeKey("Encrypted", "true", "KmsKeyId", KEY_ARN));
-            assertEquals(KEY_ARN, createdVolumeKey("KmsKeyId", KEY_ARN));
+            call("ModifyEbsDefaultKmsKeyId", "KmsKeyId", defaultKey);
+            assertEquals(defaultKey, createdVolumeKey());
+            assertEquals(namedKey, createdVolumeKey("Encrypted", "true", "KmsKeyId", namedKey));
+            assertEquals(namedKey, createdVolumeKey("KmsKeyId", namedKey));
         } finally {
             // Encryption by default first: it is the setting the other tests here depend on.
             try {
@@ -206,7 +239,7 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
         String instanceId = launch(
                 "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
                 "BlockDeviceMapping.1.Ebs.VolumeSize", "1",
-                "BlockDeviceMapping.1.Ebs.KmsKeyId", KEY_ARN);
+                "BlockDeviceMapping.1.Ebs.KmsKeyId", namedKey);
         try {
             assertNoKmsKeyId(attachedVolume(instanceId, "/dev/sdf", "false"));
         } finally {
@@ -223,17 +256,17 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
         String instanceId = launch(
                 "BlockDeviceMapping.1.DeviceName", "/dev/xvda",
                 "BlockDeviceMapping.1.Ebs.Encrypted", "true",
-                "BlockDeviceMapping.1.Ebs.KmsKeyId", KEY_ARN,
+                "BlockDeviceMapping.1.Ebs.KmsKeyId", namedKey,
                 "BlockDeviceMapping.2.DeviceName", "/dev/sdf",
                 "BlockDeviceMapping.2.Ebs.VolumeSize", "1",
                 "BlockDeviceMapping.2.Ebs.Encrypted", "true",
-                "BlockDeviceMapping.2.Ebs.KmsKeyId", DEFAULT_KEY_ARN,
+                "BlockDeviceMapping.2.Ebs.KmsKeyId", defaultKey,
                 "BlockDeviceMapping.3.DeviceName", "/dev/sdg",
                 "BlockDeviceMapping.3.Ebs.VolumeSize", "1",
                 "BlockDeviceMapping.3.Ebs.Encrypted", "true");
         try {
-            assertEquals(List.of(KEY_ARN), XmlParser.extractAll(attachedVolume(instanceId, "/dev/xvda"), "kmsKeyId"));
-            assertEquals(List.of(DEFAULT_KEY_ARN),
+            assertEquals(List.of(namedKey), XmlParser.extractAll(attachedVolume(instanceId, "/dev/xvda"), "kmsKeyId"));
+            assertEquals(List.of(defaultKey),
                     XmlParser.extractAll(attachedVolume(instanceId, "/dev/sdf"), "kmsKeyId"));
             assertEquals(List.of(awsManagedEbsKeyArn()),
                     XmlParser.extractAll(attachedVolume(instanceId, "/dev/sdg"), "kmsKeyId"));
@@ -252,18 +285,18 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
                 "LaunchTemplateData.BlockDeviceMapping.1.DeviceName", "/dev/sdf",
                 "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeSize", "1",
                 "LaunchTemplateData.BlockDeviceMapping.1.Ebs.Encrypted", "true",
-                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.KmsKeyId", KEY_ARN)
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.KmsKeyId", namedKey)
                 .when().post("/").then().statusCode(200)
                 .extract().path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
         try {
             String fromTemplate = launch("LaunchTemplate.LaunchTemplateId", templateId);
             String overridden = launch("LaunchTemplate.LaunchTemplateId", templateId,
                     "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
-                    "BlockDeviceMapping.1.Ebs.KmsKeyId", DEFAULT_KEY_ARN);
+                    "BlockDeviceMapping.1.Ebs.KmsKeyId", defaultKey);
             try {
-                assertEquals(List.of(KEY_ARN),
+                assertEquals(List.of(namedKey),
                         XmlParser.extractAll(attachedVolume(fromTemplate, "/dev/sdf"), "kmsKeyId"));
-                assertEquals(List.of(DEFAULT_KEY_ARN),
+                assertEquals(List.of(defaultKey),
                         XmlParser.extractAll(attachedVolume(overridden, "/dev/sdf"), "kmsKeyId"));
             } finally {
                 call("TerminateInstances", "InstanceId.1", fromTemplate, "InstanceId.2", overridden);
@@ -278,10 +311,10 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
     void launchVolumesEncryptedByDefaultGetTheDefaultKey() {
         call("EnableEbsEncryptionByDefault");
         try {
-            call("ModifyEbsDefaultKmsKeyId", "KmsKeyId", DEFAULT_KEY_ARN);
+            call("ModifyEbsDefaultKmsKeyId", "KmsKeyId", defaultKey);
             String instanceId = launch();
             try {
-                assertEquals(List.of(DEFAULT_KEY_ARN),
+                assertEquals(List.of(defaultKey),
                         XmlParser.extractAll(attachedVolume(instanceId, "/dev/xvda"), "kmsKeyId"));
             } finally {
                 call("TerminateInstances", "InstanceId.1", instanceId);
@@ -335,11 +368,11 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .httpClientBuilder(UrlConnectionHttpClient.builder()).build()) {
             CreateVolumeResponse created = client.createVolume(request -> request
-                    .availabilityZone(AZ).size(1).encrypted(true).kmsKeyId(KEY_ARN));
-            assertEquals(KEY_ARN, created.kmsKeyId());
+                    .availabilityZone(AZ).size(1).encrypted(true).kmsKeyId(namedKey));
+            assertEquals(namedKey, created.kmsKeyId());
             Volume described = client.describeVolumes(request -> request.volumeIds(created.volumeId()))
                     .volumes().getFirst();
-            assertEquals(KEY_ARN, described.kmsKeyId());
+            assertEquals(namedKey, described.kmsKeyId());
 
             String plainId = client.createVolume(request -> request.availabilityZone(AZ).size(1)).volumeId();
             assertNull(client.describeVolumes(request -> request.volumeIds(plainId))

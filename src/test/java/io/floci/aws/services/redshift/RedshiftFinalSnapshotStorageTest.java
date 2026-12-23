@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -178,7 +179,8 @@ class RedshiftFinalSnapshotStorageTest {
         DockerHostResolver dockerHost = mock(DockerHostResolver.class);
         when(dockerHost.resolve()).thenReturn("localhost");
         RedshiftService service = new RedshiftService(factory, manager, config,
-                new RegionResolver("us-east-1", ACCOUNT), proxy, dockerHost, new RedshiftCredentialBroker());
+                new RegionResolver("us-east-1", ACCOUNT), proxy, dockerHost, new RedshiftCredentialBroker(),
+                allowServiceCalls());
         return new Fixture(service, manager, proxy, config, factory);
     }
 

@@ -14,7 +14,7 @@ final class ElastiCacheContainerReset {
     static void stopAll(Map<String, ElastiCacheContainerHandle> activeContainers,
                         ContainerLifecycleManager lifecycleManager) {
         ContainerTeardowns.stopForReset(List.copyOf(activeContainers.values()), handle -> {
-            lifecycleManager.stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream());
+            lifecycleManager.stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream(), 5, true);
             activeContainers.remove(handle.getGroupId(), handle);
         });
     }

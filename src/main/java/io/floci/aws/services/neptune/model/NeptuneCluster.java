@@ -38,7 +38,7 @@ public class NeptuneCluster {
     private String replicationSourceIdentifier;
     private Double serverlessV2MinCapacity;
     private Double serverlessV2MaxCapacity;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private Instant createdAt;
 
     // Docker / proxy runtime fields — persisted so cleanup works across restarts

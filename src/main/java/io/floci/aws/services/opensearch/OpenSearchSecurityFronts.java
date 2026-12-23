@@ -2,11 +2,13 @@ package io.floci.aws.services.opensearch;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -25,20 +27,34 @@ import java.util.OptionalInt;
 public class OpenSearchSecurityFronts {
 
     private static final Logger LOG = Logger.getLogger(OpenSearchSecurityFronts.class);
+    private static final HostListenerAddresses.Listener LISTENER =
+            HostListenerAddresses.Listener.of("OpenSearch SigV4 front");
 
     private final Vertx vertx;
     private final IamService iamService;
     private final PortAllocator portAllocator;
     private final EmulatorConfig config;
+    private final HostListenerAddresses listenerAddresses;
     private final Map<String, OpenSearchSecurityFront> fronts = new HashMap<>();
+
+    /** Knows the VPCs a domain is reached in, looked up as connections open: it is built on what uses this. */
+    @Inject
+    Instance<OpenSearchVpcEndpointService> vpcEndpoints;
+
+    /** Fronts outside CDI, as in tests, listening on loopback. */
+    public OpenSearchSecurityFronts(Vertx vertx, IamService iamService, PortAllocator portAllocator,
+                                    EmulatorConfig config) {
+        this(vertx, iamService, portAllocator, config, HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
+    }
 
     @Inject
     public OpenSearchSecurityFronts(Vertx vertx, IamService iamService, PortAllocator portAllocator,
-                                    EmulatorConfig config) {
+                                    EmulatorConfig config, HostListenerAddresses listenerAddresses) {
         this.vertx = vertx;
         this.iamService = iamService;
         this.portAllocator = portAllocator;
         this.config = config;
+        this.listenerAddresses = listenerAddresses;
     }
 
     /**
@@ -57,7 +73,9 @@ public class OpenSearchSecurityFronts {
                 domain.getDomainName(), AwsArnUtils.parse(domain.getArn()).region(),
                 domain.getSecurityPluginSigningKey(), domain.getEndpoint(), OpenSearchSecurityFront.MAX_BODY_BYTES);
         try {
-            front.start(port);
+            String arn = domain.getArn();
+            front.start(port, listenerAddresses.resolve(LISTENER),
+                    listenerAddresses.forVpc(() -> vpcEndpoints.get().vpcOf(arn)));
         } catch (RuntimeException e) {
             portAllocator.release(port);
             throw e;

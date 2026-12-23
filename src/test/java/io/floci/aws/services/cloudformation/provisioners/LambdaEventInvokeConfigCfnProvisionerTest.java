@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -11,7 +10,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -19,6 +17,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -43,7 +42,6 @@ import static org.mockito.Mockito.when;
  */
 class LambdaEventInvokeConfigCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "000000000000";
     private static final String STACK = "my-stack";
@@ -68,14 +66,6 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
         // the settings before an update stub their own.
         when(lambda.getEventInvokeConfig(anyString(), anyString(), anyString()))
                 .thenReturn(config(2, 21600, null, null));
-    }
-
-    private static JsonNode props(String json) {
-        try {
-            return MAPPER.readTree(json);
-        } catch (Exception e) {
-            throw new IllegalArgumentException(e);
-        }
     }
 
     private static StackResource resource() {

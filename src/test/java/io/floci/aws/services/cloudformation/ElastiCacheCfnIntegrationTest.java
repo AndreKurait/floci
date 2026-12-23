@@ -86,6 +86,7 @@ class ElastiCacheCfnIntegrationTest {
             "Cluster": {"Type": "AWS::ElastiCache::CacheCluster",
                         "Properties": {"ClusterName": "cfn-it-cluster", "Engine": "redis",
                                        "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1,
+                                       "AutoMinorVersionUpgrade": false,
                                        "CacheSubnetGroupName": {"Ref": "SubnetGroup"}}}
           },
           "Outputs": {
@@ -250,6 +251,7 @@ class ElastiCacheCfnIntegrationTest {
                     .cacheClusters().getFirst();
             assertEquals(outputValue(stacks, "ClusterPort"),
                     String.valueOf(cluster.cacheNodes().getFirst().endpoint().port()));
+            assertEquals(Boolean.FALSE, cluster.autoMinorVersionUpgrade());
         }
 
         cloudFormation(DATA_STACK, "DeleteStack", null);

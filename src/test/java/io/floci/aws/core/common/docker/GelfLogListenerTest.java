@@ -133,7 +133,7 @@ class GelfLogListenerTest {
     @Test
     void aRestartedListenerTakesTheSamePortAndClaimsOnlyContainersDialingIt() throws IOException {
         int port;
-        try (ServerSocket free = new ServerSocket(0)) {
+        try (ServerSocket free = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             port = free.getLocalPort();
         }
         GelfLogListener before = new GelfLogListener(mock(DockerClient.class), true, "127.0.0.1", port, 8);
@@ -279,7 +279,7 @@ class GelfLogListenerTest {
             await().until(() -> lines.contains("held"));
         }
 
-        await().untilAsserted(() -> {
+        await().ignoreExceptionsInstanceOf(IOException.class).untilAsserted(() -> {
             try (Socket next = new Socket("127.0.0.1", port); OutputStream out = next.getOutputStream()) {
                 out.write(messages("{\"short_message\":\"next\",\"_tag\":\"token-a\"}"));
             }

@@ -14,9 +14,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 
@@ -146,10 +146,6 @@ class StsAssumeRoleTrustPolicyUserIntegrationTest {
 
         assumeRole(session, trustsRole).then().statusCode(200);
         assumeRole(session, trustsAccount).then().statusCode(403).body(containsString("AccessDenied"));
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static String userArn(String account, String user) {

@@ -188,6 +188,8 @@ class S3GatewayEndpointIntegrationTest {
     @Test
     void aRoleTheRequestPassesIsCheckedWithTheKeysOfItsEndpoint() throws Exception {
         String bucket = bucketHoldingAnObject();
+        EnforcementFixtures.enableVersioning(endpoint.getPort(), OWNER, bucket);
+        EnforcementFixtures.createVersionedBucket(cleanup, endpoint.getPort(), OWNER, bucket + "-target");
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String role = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/",
                 "gateway-replication-" + suffix, """

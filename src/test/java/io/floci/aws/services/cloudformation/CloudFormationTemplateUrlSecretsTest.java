@@ -8,7 +8,6 @@ import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
-import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.AfterEach;
@@ -53,7 +52,7 @@ class CloudFormationTemplateUrlSecretsTest {
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenReturn(ACCOUNT);
-        service = new CloudFormationService(mock(CfnResourceDispatcher.class), s3, mock(SsmService.class),
+        service = new CloudFormationService(mock(CfnResourceDispatcher.class), s3, mock(CfnReadAccess.class),
                 mock(GetStackOutputRoleAuthorizer.class), mock(CfnDynamicReferences.class),
                 JacksonConfig.jsonMapper(), config, resolver, Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT));
     }

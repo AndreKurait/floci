@@ -4,10 +4,9 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
-import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -32,6 +31,7 @@ class AppSyncDataSourceAuthorizerTest {
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/appsync/Resolver";
     private static final String DATA_SOURCE_ARN =
             "arn:aws:appsync:us-east-1:000000000000:apis/example/datasources/Products";
+    private static final String TABLE_ARN = "arn:aws:dynamodb:us-east-1:000000000000:table/Products";
     private static final String TRUST = """
             {"Statement":{"Effect":"Allow","Action":"sts:AssumeRole",
               "Principal":{"Service":"appsync.amazonaws.com"}}}
@@ -40,13 +40,28 @@ class AppSyncDataSourceAuthorizerTest {
     private final IamService iam = mock(IamService.class);
     private final RegionResolver regionResolver = mock(RegionResolver.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final IamPolicyEvaluator policyEvaluator = new IamPolicyEvaluator(mapper);
     private final EmulatorConfig config = mock(EmulatorConfig.class);
     private final EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
     private final EmulatorConfig.IamServiceConfig iamConfig = mock(EmulatorConfig.IamServiceConfig.class);
-    private final AppSyncDataSourceAuthorizer authorizer = new AppSyncDataSourceAuthorizer(
-            iam, new AssumeRolePolicyEvaluator(mapper, policyEvaluator), policyEvaluator,
-            regionResolver, mapper, config);
+    private Map<String, String> tableTags = Map.of();
+    private final StoredResourceArns dynamoDb = new StoredResourceArns() {
+        @Override
+        public String namespace() {
+            return "dynamodb";
+        }
+
+        @Override
+        public Optional<String> find(String type, List<String> names, String region) {
+            return Optional.empty();
+        }
+
+        @Override
+        public Map<String, String> storedTags(String arn) {
+            return TABLE_ARN.equals(arn) ? tableTags : Map.of();
+        }
+    };
+    private final AppSyncDataSourceAuthorizer authorizer = AppSyncAuthorizers.authorizer(
+            iam, regionResolver, mapper, config, dynamoDb);
 
     @BeforeEach
     void enableIamEnforcement() {
@@ -152,14 +167,28 @@ class AppSyncDataSourceAuthorizerTest {
     }
 
     @Test
-    void unknownRoleRemainsPermissiveWhenEnforcementIsEnabled() {
+    void unknownRoleDeniesWhenEnforcementIsEnabled() {
         DataSource source = dataSource(DataSourceType.AWS_LAMBDA);
         when(iam.findRole("000000000000", "Resolver")).thenReturn(Optional.empty());
 
-        authorizer.authorize(source, Map.of("operation", "Invoke"), "us-east-1");
+        denied(authorizer, source, Map.of("operation", "Invoke"));
 
         verify(iam).findRole("000000000000", "Resolver");
         verify(iam, never()).resolvePrincipalContext(ROLE_ARN);
+    }
+
+    @Test
+    void aDenyOnTheTablesTagsStopsTheResolver() {
+        DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
+        role(TRUST, """
+                {"Statement":[{"Effect":"Allow","Action":"dynamodb:GetItem","Resource":"%s"},
+                  {"Effect":"Deny","Action":"dynamodb:GetItem","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:ResourceTag/team":"blue"}}}]}
+                """.formatted(TABLE_ARN));
+        tableTags = Map.of("team", "blue");
+        denied(authorizer, source, Map.of("operation", "GetItem"));
+        tableTags = Map.of("team", "red");
+        authorizer.authorize(source, Map.of("operation", "GetItem"), "us-east-1");
     }
 
     @Test
@@ -313,20 +342,16 @@ class AppSyncDataSourceAuthorizerTest {
         denied(authorizer, source, new DynamoDbRequest("Query", "byCategory"));
     }
 
+    /** The secret is decided where the Data API reads it as the role. */
     @Test
-    void rdsRequiresBothClusterAndSecretPermissions() {
+    void rdsRequiresTheClusterPermission() {
         DataSource source = dataSource(DataSourceType.RELATIONAL_DATABASE);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:products";
         String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:products";
-        role(TRUST, allow("rds-data:ExecuteStatement", cluster));
+        role(TRUST, allow("secretsmanager:GetSecretValue", secret));
         denied(authorizer, source, "select 1");
-        role(TRUST, """
-                {"Statement":[
-                  {"Effect":"Allow","Action":"rds-data:ExecuteStatement","Resource":"%s"},
-                  {"Effect":"Allow","Action":"secretsmanager:GetSecretValue","Resource":"%s"}
-                ]}
-                """.formatted(cluster, secret));
+        role(TRUST, allow("rds-data:ExecuteStatement", cluster));
         authorizer.authorize(source, "select 1", "us-east-1");
     }
 

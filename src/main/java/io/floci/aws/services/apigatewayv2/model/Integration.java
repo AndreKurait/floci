@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.Map;
@@ -28,6 +29,9 @@ public class Integration {
     private TlsConfig tlsConfig;
 
     private String credentialsArn;
+    /** Whether quick create made it, as AWS reports it. */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean apiGatewayManaged;
 
     public Integration() {}
 
@@ -70,7 +74,11 @@ public class Integration {
         this.responseParameters = src.responseParameters;
         this.connectionId = src.connectionId;
         this.tlsConfig = src.tlsConfig;
+        this.apiGatewayManaged = src.apiGatewayManaged;
     }
+
+    public boolean isApiGatewayManaged() { return apiGatewayManaged; }
+    public void setApiGatewayManaged(boolean apiGatewayManaged) { this.apiGatewayManaged = apiGatewayManaged; }
 
     public String getIntegrationId() { return integrationId; }
     public void setIntegrationId(String integrationId) { this.integrationId = integrationId; }

@@ -5,8 +5,11 @@ import java.time.Instant;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /**
  * Holds the runtime Docker container IDs for a running ECS task.
@@ -17,12 +20,12 @@ public class EcsTaskHandle {
     /**
      * The grace period a container gets when its definition does not ask for one.
      *
-     * <p>ECS defaults to 30 seconds. Floci answers StopTask synchronously, and a container that
-     * ignores SIGTERM (anything running as PID 1 without a signal handler, which is most of them)
-     * would hold the caller for the whole period, so the implicit default stays short. A
-     * {@code stopTimeout} the task definition asks for is honoured as given.
+     * <p>30 seconds, as on ECS (the agent's {@code ECS_CONTAINER_STOP_TIMEOUT} default, and
+     * Fargate's). StopTask answers {@code STOPPING} at once and tears the task down afterwards, so
+     * the grace no longer holds the caller. A {@code stopTimeout} the task definition asks for is
+     * honoured as given.
      */
-    public static final int DEFAULT_STOP_TIMEOUT_SECONDS = 5;
+    public static final int DEFAULT_STOP_TIMEOUT_SECONDS = 30;
 
     private final String taskArn;
     private final Map<String, String> containerIds;   // containerName → dockerId
@@ -33,6 +36,12 @@ public class EcsTaskHandle {
     private final Set<String> taskVolumeNames;
     /** Per-container {@code stopTimeout}, so teardown waits as long as the task definition asked. */
     private final Map<String, Integer> stopTimeouts;
+    /** The longest grace period any container gets from now on, whatever its {@code stopTimeout}. */
+    private volatile int longestStopTimeout = Integer.MAX_VALUE;
+    /** Docker ids of the containers Docker is stopping at the moment. */
+    private final Set<String> stopping = ConcurrentHashMap.newKeySet();
+    /** By container name, the containers that depend on it and have to end before it is stopped. */
+    private Map<String, Set<String>> dependents = Map.of();
     /**
      * When each container finished, read during teardown. Docker forgets a container once it is
      * removed, so the time has to be kept here for the caller that stamps the task's containers.
@@ -40,6 +49,8 @@ public class EcsTaskHandle {
     private final Map<String, Instant> finishedAt = new LinkedHashMap<>();
     /** Exit codes read before Docker removes a container, retained across teardown retries. */
     private final Map<String, Integer> exitCodes = new LinkedHashMap<>();
+    /** What starting a container again takes, for the containers with an enabled restart policy. */
+    private final Map<String, Restart> restarts = new LinkedHashMap<>();
     /** Container names confirmed removed, including those whose exit code was unavailable. */
     private final Set<String> removedContainers = new HashSet<>();
     /**
@@ -87,6 +98,28 @@ public class EcsTaskHandle {
         this.stopTimeouts = new LinkedHashMap<>(stopTimeouts);
     }
 
+    /**
+     * What a container needs each time it starts, besides Docker's start.
+     *
+     * @param portsHolder       the Docker container that publishes its ports: itself, or the task's namespace helper
+     * @param registerAddresses registers the addresses Docker gave it
+     * @param followLog         follows its log from the given time on, null for all of it; gives null when nothing does
+     */
+    record Restart(String portsHolder, Runnable registerAddresses, Function<Instant, Closeable> followLog) {}
+
+    void recordRestart(String containerName, Restart restart) {
+        restarts.put(containerName, restart);
+    }
+
+    /** Null for a container without an enabled restart policy, and for one of a handle rebuilt from the task. */
+    Restart restartOf(String containerName) {
+        return restarts.get(containerName);
+    }
+
+    void recordLogStream(String containerId, Closeable logStream) {
+        logStreamsByContainerId.put(containerId, logStream);
+    }
+
     public String getTaskArn() { return taskArn; }
     public Map<String, String> getContainerIds() { return containerIds; }
     public Map<String, Closeable> getLogStreamsByContainerId() { return logStreamsByContainerId; }
@@ -103,10 +136,39 @@ public class EcsTaskHandle {
         return !taskVolumeNames.isEmpty();
     }
 
-    /** The container's {@code stopTimeout} in seconds, or {@link #DEFAULT_STOP_TIMEOUT_SECONDS}. */
+    /**
+     * The container's {@code stopTimeout} in seconds, or {@link #DEFAULT_STOP_TIMEOUT_SECONDS}, but no more than
+     * {@link #limitStopTimeouts} allows.
+     */
     public int stopTimeoutFor(String containerName) {
-        Integer configured = stopTimeouts.get(containerName);
-        return configured != null ? configured : DEFAULT_STOP_TIMEOUT_SECONDS;
+        return Math.min(stopTimeouts.getOrDefault(containerName, DEFAULT_STOP_TIMEOUT_SECONDS), longestStopTimeout);
+    }
+
+    /** Shortens every longer grace period to {@code seconds}, for the stops that have not begun yet. */
+    public void limitStopTimeouts(int seconds) {
+        longestStopTimeout = seconds;
+    }
+
+    void recordStopping(String dockerId, boolean isStopping) {
+        if (isStopping) {
+            stopping.add(dockerId);
+        } else {
+            stopping.remove(dockerId);
+        }
+    }
+
+    /** Docker ids of the containers whose grace period is running. */
+    public Set<String> getStopping() {
+        return Set.copyOf(stopping);
+    }
+
+    public void recordDependents(Map<String, Set<String>> dependentsByContainer) {
+        dependents = Map.copyOf(dependentsByContainer);
+    }
+
+    /** The containers of this task that have to end before {@code containerName} is stopped. */
+    List<String> dependentsOf(String containerName) {
+        return dependents.getOrDefault(containerName, Set.of()).stream().filter(containerIds::containsKey).toList();
     }
 
     /** Notes when a container finished. A null is ignored, so a failed read leaves no entry. */

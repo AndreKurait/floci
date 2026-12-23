@@ -30,6 +30,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -87,6 +88,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String STAGE_SNAPSHOT_ATTR = CfnRollback.APIGW_STAGE_UPDATE_SNAPSHOT_ATTR;
     /** The stage a RestApiId change left on the old API, owed a delete once the update commits. */
     private static final String STAGE_CLEANUP_ATTR = "__FlociApiGatewayStageCleanup";
+    private static final String STAGE_VARIABLE_PATH = "/variables/";
     private static final String VPC_ENDPOINT_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
 
     private final ApiGatewayService apiGatewayService;
@@ -483,14 +485,57 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // applyOpenApiSpec is the only place that turns it into resources and methods. Resolved
         // before anything changes, so a document that cannot be read leaves the API as it was.
         JsonNode openApiDocument = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
+        // The declared resource policy, a JSON object or its string form. CloudFormation makes it the
+        // API's policy whatever the document carries, and API Gateway enforces it on execute-api:Invoke:
+        // without it every caller from another account is refused.
+        String policy = props == null ? null : engine.resolveJsonAttribute(props.path("Policy"));
+        // An update that drops the Policy the previous template declared leaves the API with none: the
+        // policy decides who may call it, so the old one must not keep letting its callers in. A policy
+        // nobody declared, set on the API outside the stack, stays.
+        boolean dropsPolicy = existing != null && policy == null && ctx.previouslyDeclared("Policy");
         // The declared Name and Description; null clears an undeclared Description.
         List<Map<String, String>> nameAndDescription = List.of(
                 replacePatchOp("/name", name), replacePatchOp("/description", description));
+        // The other top-level settings. An update that drops one leaves the API as it is, as the property
+        // pages say nothing of a drop, except MinimumCompressionSize, where a null value turns compression off.
+        String apiKeySource = ctx.resolveOptionalWritten(props, "ApiKeySourceType");
+        Integer minimumCompressionSize = ctx.resolveOptionalInt(props, "MinimumCompressionSize");
+        boolean dropsCompression = existing != null && minimumCompressionSize == null
+                && ctx.previouslyDeclared("MinimumCompressionSize");
+        String version = ctx.resolveOptional(props, "Version");
+        Boolean disableExecuteApiEndpoint = ctx.resolveOptionalBoolean(props, "DisableExecuteApiEndpoint");
+        List<String> binaryMediaTypes = ctx.resolveStringList(props, "BinaryMediaTypes");
+        // A literal empty list empties the API's types; a value that resolved to nothing declares none.
+        boolean declaresBinaryMediaTypes = !binaryMediaTypes.isEmpty()
+                || (props != null && props.path("BinaryMediaTypes").isArray());
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        List<Map<String, String>> settings = new ArrayList<>();
+        if (apiKeySource != null) {
+            settings.add(replacePatchOp("/apiKeySource", apiKeySource));
+        }
+        if (minimumCompressionSize != null || dropsCompression) {
+            settings.add(replacePatchOp("/minimumCompressionSize",
+                    minimumCompressionSize == null ? null : minimumCompressionSize.toString()));
+        }
+        if (version != null) {
+            settings.add(replacePatchOp("/version", version));
+        }
+        if (disableExecuteApiEndpoint != null) {
+            settings.add(replacePatchOp("/disableExecuteApiEndpoint", disableExecuteApiEndpoint.toString()));
+        }
+        // Mode and FailOnWarnings only govern how the Body is imported; overwrite is what a stack has always done.
+        String mode = ctx.resolveOptionalWritten(props, "Mode");
+        Boolean failOnWarnings = ctx.resolveOptionalBoolean(props, "FailOnWarnings");
 
         RestApi api;
+        Map<String, String> currentTags = existing == null ? Map.of() : new HashMap<>(existing.getTags());
         if (existing != null) {
             snapshotBeforeUpdate(r, existing, region);
             List<Map<String, String>> operations = new ArrayList<>(nameAndDescription);
+            operations.addAll(settings);
+            if (declaresBinaryMediaTypes) {
+                operations.addAll(binaryMediaTypePatchOps(existing.getBinaryMediaTypes(), binaryMediaTypes));
+            }
             if (endpoint != null) {
                 operations.addAll(endpointPatchOps(existing.getEndpointConfiguration(),
                         endpointTypes.isEmpty() ? null : endpointTypes.getFirst(),
@@ -501,6 +546,24 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             Map<String, Object> req = new HashMap<>();
             req.put("name", name);
             req.put("description", description);
+            if (apiKeySource != null) {
+                req.put("apiKeySource", apiKeySource);
+            }
+            if (minimumCompressionSize != null) {
+                req.put("minimumCompressionSize", minimumCompressionSize);
+            }
+            if (version != null) {
+                req.put("version", version);
+            }
+            if (disableExecuteApiEndpoint != null) {
+                req.put("disableExecuteApiEndpoint", disableExecuteApiEndpoint);
+            }
+            if (declaresBinaryMediaTypes) {
+                req.put("binaryMediaTypes", binaryMediaTypes);
+            }
+            if (!tags.isEmpty()) {
+                req.put("tags", tags);
+            }
             if (endpoint != null) {
                 Map<String, Object> epReq = new HashMap<>();
                 epReq.put("types", endpointTypes);
@@ -532,12 +595,33 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     // Not the first of getResources, which is the root only on a freshly created API.
                     r.getAttributes().put("RootResourceId",
                             apiGatewayService.findRootResourceId(region, api.getId()).orElseThrow());
+                    if (!created) {
+                        reconcileTags(region, api.getId(), currentTags, tags);
+                    }
+                    if (dropsPolicy) {
+                        // Before the document, so a policy the document carries is the one that stays.
+                        apiGatewayService.updateRestApi(region, api.getId(), List.of(replacePatchOp("/policy", "")));
+                        markPolicyApplied(r);
+                    }
                     if (openApiDocument != null) {
-                        apiGatewayService.putRestApi(region, api.getId(), "overwrite", openApiDocument.toString());
+                        apiGatewayService.putRestApi(region, api.getId(), mode == null ? "overwrite" : mode,
+                                openApiDocument.toString(), Boolean.TRUE.equals(failOnWarnings));
                         markDocumentApplied(r);
-                        // putRestApi overwrites Name and Description from the document's info, so the
-                        // declared ones are applied again.
-                        apiGatewayService.updateRestApi(region, api.getId(), nameAndDescription);
+                        // putRestApi overwrites Name and Description from the document's info, and the
+                        // API key source, compression size and binary media types from its extensions,
+                        // so the declared ones are applied again.
+                        List<Map<String, String>> declared = new ArrayList<>(nameAndDescription);
+                        declared.addAll(settings);
+                        if (declaresBinaryMediaTypes) {
+                            declared.addAll(binaryMediaTypePatchOps(
+                                    apiGatewayService.getRestApi(region, api.getId()).getBinaryMediaTypes(),
+                                    binaryMediaTypes));
+                        }
+                        apiGatewayService.updateRestApi(region, api.getId(), declared);
+                    }
+                    if (policy != null) {
+                        apiGatewayService.updateRestApi(region, api.getId(), List.of(replacePatchOp("/policy", policy)));
+                        markPolicyApplied(r);
                     }
                 });
         // An API created in place of one removed out of band is a replacement: a rollback deletes it.
@@ -579,10 +663,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Keeps what an in-place update is about to patch, the name, description and endpoint
-     * configuration the API has now, so {@link #rollbackUpdate} can put them back. Its {@code body}
-     * flag starts false and is set by {@link #markDocumentApplied} once the update's OpenAPI
-     * document has replaced the API's definition.
+     * Keeps what an in-place update is about to patch, the name, description, endpoint
+     * configuration and resource policy the API has now, so {@link #rollbackUpdate} can put them
+     * back. Its {@code body} flag starts false and is set by {@link #markDocumentApplied} once the
+     * update's OpenAPI document has replaced the API's definition; its {@code policyApplied} flag is
+     * set by {@link #markPolicyApplied} once the update has written its declared policy.
      */
     private void snapshotBeforeUpdate(StackResource r, RestApi existing, String region) {
         ObjectNode snapshot = objectMapper.createObjectNode();
@@ -594,7 +679,32 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (existing.getEndpointConfiguration() != null) {
             existing.getEndpointConfiguration().getVpcEndpointIds().forEach(vpcEndpointIds::add);
         }
+        snapshot.put("policy", existing.getPolicy());
+        snapshot.put("apiKeySource", existing.getApiKeySource());
+        if (existing.getMinimumCompressionSize() != null) {
+            snapshot.put("minimumCompressionSize", existing.getMinimumCompressionSize());
+        }
+        snapshot.put("version", existing.getVersion());
+        snapshot.put("disableExecuteApiEndpoint", existing.isDisableExecuteApiEndpoint());
+        ArrayNode binaryMediaTypes = snapshot.putArray("binaryMediaTypes");
+        existing.getBinaryMediaTypes().forEach(binaryMediaTypes::add);
+        ObjectNode tags = snapshot.putObject("tags");
+        existing.getTags().forEach(tags::put);
+        snapshot.put("policyApplied", false);
         snapshot.put("body", false);
+        r.getAttributes().put(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    /**
+     * Records on an in-place update's snapshot that the update wrote its declared resource policy,
+     * or cleared the one the previous template declared.
+     */
+    private void markPolicyApplied(StackResource r) {
+        if (!r.getAttributes().containsKey(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR)) {
+            return;
+        }
+        ObjectNode snapshot = (ObjectNode) readSnapshot(r);
+        snapshot.put("policyApplied", true);
         r.getAttributes().put(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -621,7 +731,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** Patches the API back to the name, description and endpoint configuration {@code snapshot} holds. */
+    /**
+     * Patches the API back to the name, description and endpoint configuration {@code snapshot}
+     * holds, and to its resource policy when the update wrote or cleared one (an empty value clears it).
+     */
     private void restore(String apiId, JsonNode snapshot) {
         String region = JsonNodes.asText(snapshot.path("region"));
         List<String> vpcEndpointIds = new ArrayList<>();
@@ -629,9 +742,96 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         List<Map<String, String>> operations = new ArrayList<>(List.of(
                 replacePatchOp("/name", JsonNodes.asText(snapshot.path("name"), null)),
                 replacePatchOp("/description", JsonNodes.asText(snapshot.path("description"), null))));
-        operations.addAll(endpointPatchOps(apiGatewayService.getRestApi(region, apiId).getEndpointConfiguration(),
+        RestApi current = apiGatewayService.getRestApi(region, apiId);
+        operations.addAll(endpointPatchOps(current.getEndpointConfiguration(),
                 JsonNodes.asText(snapshot.path("endpointType")), vpcEndpointIds));
+        if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)) {
+            JsonNode before = snapshot.path("policy");
+            operations.add(replacePatchOp("/policy", before.isString() ? JsonNodes.asText(before) : ""));
+        }
+        if (snapshot.has("apiKeySource")) {
+            operations.addAll(settingRestoreOps(snapshot, current));
+        }
         apiGatewayService.updateRestApi(region, apiId, operations);
+        if (snapshot.has("tags")) {
+            Map<String, String> tags = new LinkedHashMap<>();
+            snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+            reconcileTags(region, apiId, new HashMap<>(current.getTags()), tags);
+        }
+    }
+
+    /**
+     * The patch operations that put each top-level setting {@code snapshot} holds back on {@code current},
+     * one for each the update changed.
+     */
+    private static List<Map<String, String>> settingRestoreOps(JsonNode snapshot, RestApi current) {
+        List<Map<String, String>> operations = new ArrayList<>();
+        String apiKeySource = JsonNodes.asText(snapshot.path("apiKeySource"));
+        if (!Objects.equals(apiKeySource, current.getApiKeySource())) {
+            operations.add(replacePatchOp("/apiKeySource", apiKeySource));
+        }
+        Integer compression = snapshot.has("minimumCompressionSize") ? snapshot.path("minimumCompressionSize").asInt() : null;
+        if (!Objects.equals(compression, current.getMinimumCompressionSize())) {
+            operations.add(replacePatchOp("/minimumCompressionSize", compression == null ? null : compression.toString()));
+        }
+        String version = JsonNodes.asText(snapshot.path("version"), null);
+        if (!Objects.equals(version, current.getVersion())) {
+            operations.add(replacePatchOp("/version", version));
+        }
+        boolean disabled = JsonNodes.asBoolean(snapshot.path("disableExecuteApiEndpoint"), false);
+        if (disabled != current.isDisableExecuteApiEndpoint()) {
+            operations.add(replacePatchOp("/disableExecuteApiEndpoint", Boolean.toString(disabled)));
+        }
+        List<String> binaryMediaTypes = new ArrayList<>();
+        snapshot.path("binaryMediaTypes").forEach(type -> binaryMediaTypes.add(JsonNodes.asText(type)));
+        operations.addAll(binaryMediaTypePatchOps(current.getBinaryMediaTypes(), binaryMediaTypes));
+        return operations;
+    }
+
+    /**
+     * The patch operations that make the API's binary media types {@code desired}: one {@code add} for each
+     * type it lacks, one {@code remove} for each it has that {@code desired} leaves out, the type written
+     * as a JSON pointer segment as UpdateRestApi reads it.
+     */
+    private static List<Map<String, String>> binaryMediaTypePatchOps(List<String> current, List<String> desired) {
+        List<Map<String, String>> operations = new ArrayList<>();
+        for (String type : desired) {
+            if (!current.contains(type)) {
+                operations.add(Map.of("op", "add", "path", binaryMediaTypePath(type)));
+            }
+        }
+        for (String type : current) {
+            if (!desired.contains(type)) {
+                operations.add(Map.of("op", "remove", "path", binaryMediaTypePath(type)));
+            }
+        }
+        return operations;
+    }
+
+    private static String binaryMediaTypePath(String type) {
+        return "/binaryMediaTypes/" + type.replace("~", "~0").replace("/", "~1");
+    }
+
+    /**
+     * Drives the API's tags to {@code desired}: a tag the template no longer declares is removed, one
+     * that is new or changed is written. {@code current} is a copy taken before the update began,
+     * because the service hands back the live tag map.
+     */
+    private void reconcileTags(String region, String apiId, Map<String, String> current,
+                               Map<String, String> desired) {
+        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
+        if (!stale.isEmpty()) {
+            apiGatewayService.untagResource(region, apiId, stale);
+        }
+        Map<String, String> changed = new LinkedHashMap<>();
+        desired.forEach((key, value) -> {
+            if (!Objects.equals(current.get(key), value)) {
+                changed.put(key, value);
+            }
+        });
+        if (!changed.isEmpty()) {
+            apiGatewayService.tagResource(region, apiId, changed);
+        }
     }
 
     /**
@@ -639,7 +839,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      * {@code null} value ({@code Map.of} rejects one) so an undeclared property can still be
      * cleared rather than left at whatever {@code putRestApi} last wrote to it.
      */
-    private Map<String, String> replacePatchOp(String path, String value) {
+    private static Map<String, String> replacePatchOp(String path, String value) {
         Map<String, String> op = new HashMap<>();
         op.put("op", "replace");
         op.put("path", path);
@@ -713,7 +913,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         req.put("name", ctx.resolveOptional(props, "Name"));
         req.put("type", ctx.resolveOptional(props, "Type"));
         req.put("authorizerUri", ctx.resolveOptional(props, "AuthorizerUri"));
+        req.put("authorizerCredentials", ctx.resolveOptional(props, "AuthorizerCredentials"));
         req.put("identitySource", ctx.resolveOptional(props, "IdentitySource"));
+        req.put("identityValidationExpression", ctx.resolveOptional(props, "IdentityValidationExpression"));
+        req.put("authType", ctx.resolveOptional(props, "AuthType"));
         String ttl = ctx.resolveOptional(props, "AuthorizerResultTtlInSeconds");
         if (ttl != null) {
             req.put("authorizerResultTtlInSeconds", ttl);
@@ -738,7 +941,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Patches the authorizer to the template. A declared property is set; a dropped one goes back to
-     * its create default (the TTL, 300) or is cleared (identity source, Cognito pools), except the URI,
+     * its create default (the TTL, 300) or is cleared (credentials, identity source, validation
+     * expression, auth type, Cognito pools), except the URI,
      * which the patch cannot remove and which is kept; one the
      * template never declared keeps what the authorizer has.
      */
@@ -751,7 +955,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("name", live.getName());
         snapshot.put("type", live.getType());
         snapshot.put("authorizerUri", live.getAuthorizerUri());
+        snapshot.put("authorizerCredentials", live.getAuthorizerCredentials());
         snapshot.put("identitySource", live.getIdentitySource());
+        snapshot.put("identityValidationExpression", live.getIdentityValidationExpression());
+        snapshot.put("authType", live.getAuthType());
         snapshot.put("authorizerResultTtlInSeconds", live.getAuthorizerResultTtlInSeconds());
         ArrayNode providers = snapshot.putArray("providerARNs");
         providerArns(live).forEach(providers::add);
@@ -761,7 +968,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String name = ctx.resolveOptional(props, "Name");
         String type = ctx.resolveOptional(props, "Type");
         String uri = ctx.resolveOptional(props, "AuthorizerUri");
+        String credentials = ctx.resolveOptional(props, "AuthorizerCredentials");
         String identity = ctx.resolveOptional(props, "IdentitySource");
+        String expression = ctx.resolveOptional(props, "IdentityValidationExpression");
+        String authType = ctx.resolveOptional(props, "AuthType");
         String ttl = ctx.resolveOptional(props, "AuthorizerResultTtlInSeconds");
         List<String> arns = props != null && props.has("ProviderARNs")
                 ? ctx.resolveStringList(props, "ProviderARNs") : null;
@@ -769,11 +979,17 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 name != null ? name : live.getName(),
                 type != null ? type : live.getType(),
                 orLive(uri, live.getAuthorizerUri()),
+                credentials != null || !dropped.contains("AuthorizerCredentials")
+                        ? orLive(credentials, live.getAuthorizerCredentials()) : null,
                 identity != null || !dropped.contains("IdentitySource")
                         ? orLive(identity, live.getIdentitySource()) : null,
                 ttl != null ? ttl : dropped.contains("AuthorizerResultTtlInSeconds") ? "300"
                         : live.getAuthorizerResultTtlInSeconds(),
-                arns != null ? arns : dropped.contains("ProviderARNs") ? List.of() : providerArns(live));
+                arns != null ? arns : dropped.contains("ProviderARNs") ? List.of() : providerArns(live),
+                expression != null || !dropped.contains("IdentityValidationExpression")
+                        ? orLive(expression, live.getIdentityValidationExpression()) : null,
+                authType != null || !dropped.contains("AuthType")
+                        ? orLive(authType, live.getAuthType()) : null);
         r.setPhysicalId(live.getId());
         r.getAttributes().put("AuthorizerId", live.getId());
         recordLocation(r, ctx, new Location(apiId, live.getId(), AUTHORIZER_KIND));
@@ -788,11 +1004,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * One UpdateAuthorizer patch that takes {@code live} to the values given; a null identity
-     * source clears it. Nothing is sent when the authorizer already has them.
+     * One UpdateAuthorizer patch that takes {@code live} to the values given; null credentials or a null
+     * identity source clear them. Nothing is sent when the authorizer already has them.
      */
     private void applyAuthorizer(String region, String apiId, Authorizer live, String name, String type,
-                                 String uri, String identitySource, String ttl, List<String> providerArns) {
+                                 String uri, String credentials, String identitySource, String ttl,
+                                 List<String> providerArns, String expression, String authType) {
         List<Map<String, String>> ops = new ArrayList<>();
         addIfChanged(ops, "/name", live.getName(), name);
         addIfChanged(ops, "/type", live.getType(), type);
@@ -800,7 +1017,14 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             // The patch has no remove for the URI: a drop keeps it, and a rollback writes it back whole.
             addIfChanged(ops, "/authorizerUri", live.getAuthorizerUri(), uri);
         }
+        if (!Objects.equals(live.getAuthorizerCredentials(), credentials)) {
+            // The one path whose patch clears the value by a replace that names none.
+            ops.add(credentials == null ? Map.of("op", "replace", "path", "/authorizerCredentials")
+                    : replacePatchOp("/authorizerCredentials", credentials));
+        }
         addIfChanged(ops, "/identitySource", live.getIdentitySource(), identitySource);
+        addIfChanged(ops, "/identityValidationExpression", live.getIdentityValidationExpression(), expression);
+        addIfChanged(ops, "/authType", live.getAuthType(), authType);
         addIfChanged(ops, "/authorizerResultTtlInSeconds", live.getAuthorizerResultTtlInSeconds(), ttl);
         for (String arn : providerArns) {
             if (!providerArns(live).contains(arn)) {
@@ -842,7 +1066,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         prior.setName(CfnRollback.snapshotText(snapshot, "name"));
         prior.setType(CfnRollback.snapshotText(snapshot, "type"));
         prior.setAuthorizerUri(CfnRollback.snapshotText(snapshot, "authorizerUri"));
+        prior.setAuthorizerCredentials(CfnRollback.snapshotText(snapshot, "authorizerCredentials"));
         prior.setIdentitySource(CfnRollback.snapshotText(snapshot, "identitySource"));
+        prior.setIdentityValidationExpression(CfnRollback.snapshotText(snapshot, "identityValidationExpression"));
+        prior.setAuthType(CfnRollback.snapshotText(snapshot, "authType"));
         prior.setAuthorizerResultTtlInSeconds(CfnRollback.snapshotText(snapshot, "authorizerResultTtlInSeconds"));
         prior.setProviderARNs(arns);
         apiGatewayService.restoreAuthorizer(region, apiId, prior);
@@ -897,6 +1124,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 ops.add(replacePatchOp("/schema", schema));
             }
             apiGatewayService.updateModel(region, apiId, name, ops);
+            // A description the previous template declared and this one drops is removed; one nobody
+            // declared, set on the model outside the stack, stays. The snapshot above restores it on rollback.
+            if (description == null && ctx.previouslyDeclared("Description")) {
+                apiGatewayService.clearModelDescription(region, apiId, name);
+            }
         } else {
             Map<String, Object> req = new HashMap<>();
             req.put("name", name);
@@ -1025,6 +1257,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (props != null && props.has("RequestParameters")) {
             req.put("requestParameters", resolveBooleanMap(props, "RequestParameters", engine));
         }
+        // The method is put again whole, so scopes the template dropped are gone with it.
+        req.put("authorizationScopes", ctx.resolveStringList(props, "AuthorizationScopes"));
 
         apiGatewayService.putMethodReplacing(region, apiId, resourceId, httpMethod, req);
         // putMethod upper-cases the method, so a change of case alone names the same method. The
@@ -1111,14 +1345,25 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> req = new HashMap<>();
         req.put("description", ctx.resolveOptional(props, "Description"));
 
+        // A canary release deployment goes onto a stage that exists, which keeps its own deployment;
+        // the service refuses one for a stage that does not exist before it makes the deployment.
+        // Without a StageName there is no stage for a canary to join, so the settings have no effect.
+        String stageName = ctx.resolveOptional(props, "StageName");
+        boolean staged = stageName != null && !stageName.isBlank();
+        Map<String, Object> canary = canarySetting(props, "DeploymentCanarySettings", ctx.engine());
+        boolean canaryRelease = staged && canary != null;
+        if (canaryRelease) {
+            req.put("stageName", stageName);
+            req.put("canarySettings", canary);
+        }
+
         Deployment deployment = apiGatewayService.createDeployment(region, apiId, req);
         r.setPhysicalId(deployment.id());
         r.getAttributes().put("DeploymentId", deployment.id());
 
         // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
         // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.
-        String stageName = ctx.resolveOptional(props, "StageName");
-        if (stageName != null && !stageName.isBlank()) {
+        if (staged && !canaryRelease) {
             Map<String, Object> stageReq = new HashMap<>();
             stageReq.put("stageName", stageName);
             stageReq.put("deploymentId", deployment.id());
@@ -1180,6 +1425,26 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (!methods.isEmpty()) {
             req.put("methodSettings", methods);
         }
+        Boolean tracing = ctx.resolveOptionalBoolean(props, "TracingEnabled");
+        if (tracing != null) {
+            req.put("tracingEnabled", tracing);
+        }
+        Map<String, String> variables = stageVariables(props, ctx.engine());
+        if (!variables.isEmpty()) {
+            req.put("variables", variables);
+        }
+        Boolean cacheClusterEnabled = ctx.resolveOptionalBoolean(props, "CacheClusterEnabled");
+        if (cacheClusterEnabled != null) {
+            req.put("cacheClusterEnabled", cacheClusterEnabled);
+        }
+        putIfPresent(req, "cacheClusterSize", ctx.resolveOptional(props, "CacheClusterSize"));
+        putIfPresent(req, "clientCertificateId", ctx.resolveOptional(props, "ClientCertificateId"));
+        putIfPresent(req, "documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
+        putIfPresent(req, "canarySettings", canarySetting(props, "CanarySetting", ctx.engine()));
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        if (!tags.isEmpty()) {
+            req.put("tags", tags);
+        }
         apiGatewayService.createStage(region, apiId, req);
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
@@ -1212,6 +1477,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (description != null || ctx.changes(STAGE, props).dropped().contains("Description")) {
             changes.put("/description", "".equals(description) ? null : description);
         }
+        Boolean tracing = ctx.resolveOptionalBoolean(props, "TracingEnabled");
+        if (tracing != null) {
+            changes.put("/tracingEnabled", tracing.toString());
+        } else if (ctx.changes(STAGE, props).dropped().contains("TracingEnabled")) {
+            changes.put("/tracingEnabled", "false");
+        }
         Map<String, String> logs = accessLogSettings(props, ctx);
         logs.forEach((field, value) -> changes.put("/accessLogSettings/" + field, value));
         if (logs.size() < ACCESS_LOG_FIELDS.size() && ctx.priorProperties() != null) {
@@ -1225,11 +1496,31 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 });
             }
         }
+        stageVariables(props, ctx.engine()).forEach((name, value) -> changes.put(STAGE_VARIABLE_PATH + name, value));
+        // A variable the prior template declared and this one does not is removed, one declared elsewhere stays.
+        stageVariableNames(ctx.priorProperties(), ctx.priorEngine())
+                .forEach(name -> changes.putIfAbsent(STAGE_VARIABLE_PATH + name, null));
+        Boolean cacheClusterEnabled = ctx.resolveOptionalBoolean(props, "CacheClusterEnabled");
+        if (cacheClusterEnabled != null) {
+            changes.put("/cacheClusterEnabled", cacheClusterEnabled.toString());
+        }
+        putIfPresent(changes, "/cacheClusterSize", ctx.resolveOptional(props, "CacheClusterSize"));
+        putIfPresent(changes, "/clientCertificateId", ctx.resolveOptional(props, "ClientCertificateId"));
+        putIfPresent(changes, "/documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
+        Map<String, Object> canary = canarySetting(props, "CanarySetting", ctx.engine());
+        if (canary != null) {
+            changes.put("/canarySettings", objectMapper.valueToTree(canary).toString());
+        }
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        // The service hands back the live tag map, so what the stage held is copied before anything changes it.
+        Map<String, String> currentTags = new LinkedHashMap<>(live.getTags());
         String stageName = live.getStageName();
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
         ObjectNode snapshot = objectMapper.createObjectNode().put("region", ctx.region())
                 .put("apiId", apiId).put("stageName", stageName);
+        ObjectNode priorTags = snapshot.putObject("tags");
+        currentTags.forEach(priorTags::put);
         ObjectNode undo = snapshot.putObject("stagePatch");
         Map<String, ObjectNode> methods = new HashMap<>();
         methodSettingEntries(props, ctx.engine()).forEach((key, entry) ->
@@ -1241,6 +1532,127 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 .forEach(key -> methods.putIfAbsent(key, null));
         apiGatewayService.updateStageForStack(ctx.region(), apiId, stageName, changes, methods).forEach(undo::put);
         r.getAttributes().put(STAGE_SNAPSHOT_ATTR, snapshot.toString());
+        reconcileStageTags(ctx.region(), apiId, stageName, currentTags, tags);
+    }
+
+    private static <V> void putIfPresent(Map<String, ? super V> target, String key, V value) {
+        if (value != null) {
+            target.put(key, value);
+        }
+    }
+
+    /** The stage variables a template declares, name to value; {@code AWS::NoValue} members are left out. */
+    private static Map<String, String> stageVariables(JsonNode props, CloudFormationTemplateEngine engine) {
+        return stringMembers("Variables", declared(props == null ? null : props.get("Variables"), engine), engine);
+    }
+
+    /** The names of the stage variables a template declares, read without resolving their values. */
+    private static Set<String> stageVariableNames(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode node = declared(props == null ? null : props.get("Variables"), engine);
+        if (node == null) {
+            return Set.of();
+        }
+        CfnPropertyTypes.requireType("Variables", node, JsonNodeType.OBJECT);
+        Set<String> names = new LinkedHashSet<>();
+        node.properties().forEach(entry -> names.add(entry.getKey()));
+        return names;
+    }
+
+    /** A property as the template declares it, with conditions applied; null when it is absent or null. */
+    private static JsonNode declared(JsonNode raw, CloudFormationTemplateEngine engine) {
+        if (raw == null || engine == null) {
+            return null;
+        }
+        JsonNode node = engine.resolvePropertyShape(raw);
+        return node == null || node.isNull() || node.isMissingNode() ? null : node;
+    }
+
+    private static Map<String, String> stringMembers(String property, JsonNode node, CloudFormationTemplateEngine engine) {
+        Map<String, String> members = new LinkedHashMap<>();
+        if (node == null) {
+            return members;
+        }
+        CfnPropertyTypes.requireType(property, node, JsonNodeType.OBJECT);
+        node.properties().forEach(entry -> {
+            String value = scalarText(property + "." + entry.getKey(), entry.getValue(), engine);
+            if (value != null) {
+                members.put(entry.getKey(), value);
+            }
+        });
+        return members;
+    }
+
+    /** A scalar member's text; null when it is absent or {@code AWS::NoValue}, a mismatch error for an array or object. */
+    private static String scalarText(String property, JsonNode raw, CloudFormationTemplateEngine engine) {
+        JsonNode value = engine.resolveNodeOmittingNoValue(raw);
+        if (value == null || value.isNull() || value.isMissingNode()) {
+            return null;
+        }
+        if (value.isContainer()) {
+            throw CfnPropertyTypes.templateMismatch(property, "String", value.isArray() ? "JSONArray" : "JSONObject");
+        }
+        return JsonNodes.asText(value);
+    }
+
+    /**
+     * A canary as CreateStage and CreateDeployment take it, only the members the template gives, read from
+     * the property {@code property} (a stage's {@code CanarySetting}, a deployment's
+     * {@code DeploymentCanarySettings}); null when the template declares none. The share of traffic is checked
+     * by the service itself.
+     */
+    private static Map<String, Object> canarySetting(JsonNode props, String property,
+                                                     CloudFormationTemplateEngine engine) {
+        JsonNode node = declared(props == null ? null : props.get(property), engine);
+        if (node == null) {
+            return null;
+        }
+        CfnPropertyTypes.requireType(property, node, JsonNodeType.OBJECT);
+        Map<String, Object> canary = new LinkedHashMap<>();
+        String percent = scalarText(property + ".PercentTraffic", node.get("PercentTraffic"), engine);
+        if (percent != null) {
+            try {
+                canary.put("percentTraffic", Double.parseDouble(percent.trim()));
+            } catch (NumberFormatException notANumber) {
+                throw new AwsException("ValidationError",
+                        "Value of property " + property + ".PercentTraffic must be a number.", 400);
+            }
+        }
+        putIfPresent(canary, "deploymentId", scalarText(property + ".DeploymentId", node.get("DeploymentId"), engine));
+        String useStageCache = scalarText(property + ".UseStageCache", node.get("UseStageCache"), engine);
+        if (useStageCache != null) {
+            if (!"true".equalsIgnoreCase(useStageCache.trim()) && !"false".equalsIgnoreCase(useStageCache.trim())) {
+                throw new AwsException("ValidationError",
+                        "Value of property " + property + ".UseStageCache must be a boolean.", 400);
+            }
+            canary.put("useStageCache", Boolean.parseBoolean(useStageCache.trim()));
+        }
+        Map<String, String> overrides = stringMembers(property + ".StageVariableOverrides",
+                declared(node.get("StageVariableOverrides"), engine), engine);
+        if (!overrides.isEmpty()) {
+            canary.put("stageVariableOverrides", overrides);
+        }
+        return canary.isEmpty() ? null : canary;
+    }
+
+    /**
+     * Drives the stage's tags to {@code desired}: a tag the template no longer declares is removed, one that
+     * is new or changed is written. {@code current} is a copy taken before the update began.
+     */
+    private void reconcileStageTags(String region, String apiId, String stageName, Map<String, String> current,
+                                    Map<String, String> desired) {
+        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
+        if (!stale.isEmpty()) {
+            apiGatewayService.untagStage(region, apiId, stageName, stale);
+        }
+        Map<String, String> changed = new LinkedHashMap<>();
+        desired.forEach((key, value) -> {
+            if (!Objects.equals(current.get(key), value)) {
+                changed.put(key, value);
+            }
+        });
+        if (!changed.isEmpty()) {
+            apiGatewayService.tagStage(region, apiId, stageName, changed);
+        }
     }
 
     private static Map<String, JsonNode> methodSettingEntries(JsonNode props, CloudFormationTemplateEngine engine) {
@@ -1335,6 +1747,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 fields.put("/description", CfnRollback.snapshotText(snapshot, "description"));
             }
             apiGatewayService.restoreStage(region, apiId, stageName, fields);
+            if (snapshot.has("tags")) {
+                Map<String, String> tags = new LinkedHashMap<>();
+                snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+                reconcileStageTags(region, apiId, stageName,
+                        new LinkedHashMap<>(apiGatewayService.getStageTags(region, apiId, stageName)), tags);
+            }
         }
         resource.getAttributes().remove(STAGE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(STAGE_CLEANUP_ATTR);

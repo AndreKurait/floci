@@ -1,16 +1,23 @@
 package io.floci.aws.services.ecs.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.ecs.EcsTaskMetadataController;
+import io.floci.aws.services.ecs.EcsTaskMetadataV3Controller;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Context;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -20,6 +27,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -136,6 +144,53 @@ class EcsTaskRoleCredentialsServerIntegrationTest {
             assertTrue(server.isRunning());
             assertEquals(404, get(client, "http://127.0.0.1:" + port + "/v2/credentials/" + UUID.randomUUID())
                     .statusCode());
+        } finally {
+            server.stop();
+            vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * The task metadata paths answer on the credentials server too, which is what 169.254.170.2 forwards to: a
+     * VPC-routed task reaches that address when Floci's own port is not routed for it.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void servesTheTaskMetadataPathsTheEndpointAddressForwards() throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        int port = FreePorts.anyInterfacePort();
+        when(config.services().ecs().taskRoleCredentials().port()).thenReturn(port);
+        EcsTaskMetadataController v4 = mock(EcsTaskMetadataController.class);
+        EcsTaskMetadataV3Controller v3 = mock(EcsTaskMetadataV3Controller.class);
+        ObjectNode task = JacksonConfig.jsonMapper().createObjectNode()
+                .put("Cluster", "arn:aws:ecs:us-east-1:000000000000:cluster/c")
+                .put("TaskARN", "arn:aws:ecs:us-east-1:000000000000:task/c/t");
+        when(v4.task("known")).thenReturn(Response.ok(task).build());
+        when(v3.task("known")).thenReturn(Response.ok(task).build());
+        when(v4.container("missing")).thenReturn(Response.status(404)
+                .entity(JacksonConfig.jsonMapper().createObjectNode().put("error", "none")).build());
+        Instance<EcsTaskMetadataController> v4Instance = mock(Instance.class);
+        Instance<EcsTaskMetadataV3Controller> v3Instance = mock(Instance.class);
+        when(v4Instance.isResolvable()).thenReturn(true);
+        when(v4Instance.get()).thenReturn(v4);
+        when(v3Instance.isResolvable()).thenReturn(true);
+        when(v3Instance.get()).thenReturn(v3);
+        Vertx vertx = Vertx.vertx();
+        EcsTaskRoleCredentialsServer server = new EcsTaskRoleCredentialsServer(vertx, config,
+                mock(EcsTaskRoleCredentials.class), v4Instance, v3Instance);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            server.start().get(10, TimeUnit.SECONDS);
+            String base = "http://127.0.0.1:" + port;
+            for (String path : List.of("/v4/known/task", "/v3/known/task")) {
+                HttpResponse<String> response = get(client, base + path);
+                assertEquals(200, response.statusCode(), path);
+                assertTrue(response.headers().firstValue("content-type").orElse("").startsWith("application/json"));
+                JsonNode body = JacksonConfig.jsonMapper().readTree(response.body());
+                assertEquals("arn:aws:ecs:us-east-1:000000000000:task/c/t", body.get("TaskARN").asString(), path);
+            }
+            HttpResponse<String> missing = get(client, base + "/v4/missing");
+            assertEquals(404, missing.statusCode());
+            assertTrue(missing.body().contains("\"error\""), missing.body());
         } finally {
             server.stop();
             vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);

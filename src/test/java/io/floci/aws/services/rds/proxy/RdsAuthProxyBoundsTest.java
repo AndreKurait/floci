@@ -13,6 +13,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -158,9 +159,9 @@ class RdsAuthProxyBoundsTest {
                 mock(RdsSigV4Validator.class), realTls(), (user, pw) -> true,
                 5000, 5000, 100) {
             @Override
-            ServerSocket listenSocket(int proxyPort, int backlog) throws IOException {
+            ServerSocket listenSocket(int proxyPort, int backlog, InetAddress bindAddress) throws IOException {
                 acceptBacklog.set(backlog);
-                return super.listenSocket(proxyPort, backlog);
+                return super.listenSocket(proxyPort, backlog, bindAddress);
             }
         };
         proxy.start(0);

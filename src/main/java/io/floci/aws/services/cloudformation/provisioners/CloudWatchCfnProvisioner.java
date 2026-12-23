@@ -1,14 +1,22 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmActionConfiguration;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmEvaluationWindow;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmWarmUpConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -19,6 +27,7 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
     private static final int ALARM_NAME_MAX_LENGTH = 255;
     private static final int DEFAULT_PERIOD_SECONDS = 60;
     private static final int DEFAULT_EVALUATION_PERIODS = 1;
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CloudWatchMetricsService cloudWatchMetricsService;
 
@@ -46,7 +55,16 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         alarm.setEvaluateLowSampleCountPercentile(ctx.resolveOptional(props, "EvaluateLowSampleCountPercentile"));
         alarm.setUnit(ctx.resolveOptional(props, "Unit"));
         alarm.setComparisonOperator(ctx.resolveOptional(props, "ComparisonOperator"));
-        alarm.setPeriod(parseIntProp(props, "Period", ctx, DEFAULT_PERIOD_SECONDS));
+        // A metric math alarm carries its metrics, periods included, in Metrics, as PutMetricAlarm takes them.
+        if (props != null && props.hasNonNull("Metrics")) {
+            JsonNode queries = ctx.engine().resolveNode(props.get("Metrics"));
+            CfnPropertyTypes.requireType("Metrics", queries, JsonNodeType.ARRAY);
+            for (JsonNode query : queries) {
+                alarm.getMetrics().add(MAPPER.convertValue(query, AlarmMetricDataQuery.class));
+            }
+        }
+        alarm.setPeriod(alarm.getMetrics().isEmpty()
+                ? parseIntProp(props, "Period", ctx, DEFAULT_PERIOD_SECONDS) : null);
         alarm.setEvaluationPeriods(parseIntProp(props, "EvaluationPeriods", ctx, DEFAULT_EVALUATION_PERIODS));
         // Left null when the template omits it, for the same reason the request handlers do: an
         // alarm that never carried an M must not report one back through DescribeAlarms.
@@ -76,6 +94,12 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
             }
             alarm.setDimensions(dimensions);
         }
+        // The alarm is rebuilt from the template on every provision, so a setting the template no
+        // longer declares is cleared by the put itself, as AWS says an update overwrites the alarm.
+        alarm.setThresholdMetricId(ctx.resolveOptional(props, "ThresholdMetricId"));
+        alarm.setEvaluationWindow(structure(props, "EvaluationWindow", ctx, AlarmEvaluationWindow.class));
+        alarm.setWarmUpConfiguration(structure(props, "WarmUpConfiguration", ctx, AlarmWarmUpConfiguration.class));
+        alarm.setActionConfiguration(structure(props, "ActionConfiguration", ctx, AlarmActionConfiguration.class));
         addAlarmActions(props, "AlarmActions", ctx, alarm.getAlarmActions());
         addAlarmActions(props, "OKActions", ctx, alarm.getOkActions());
         addAlarmActions(props, "InsufficientDataActions", ctx, alarm.getInsufficientDataActions());
@@ -92,9 +116,41 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
                 .filter(member -> props != null && props.hasNonNull(member)).collect(Collectors.toSet());
         cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
                 ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
+        reconcileTags(props, ctx, alarm.getAlarmArn());
         // Ref returns the alarm name; Fn::GetAtt Arn returns the alarm ARN.
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", alarm.getAlarmArn());
+    }
+
+    /**
+     * A put leaves an existing alarm's tags alone, as PutMetricAlarm does, so the template's Tags
+     * are brought in line through the tag API: a key it no longer lists is removed, the rest are
+     * written. A template that never declared Tags leaves the alarm's tags untouched, and one that
+     * declared them before and no longer does removes the ones the stack had set.
+     */
+    private void reconcileTags(JsonNode props, ProvisionContext ctx, String alarmArn) {
+        boolean declared = props != null && props.hasNonNull("Tags");
+        if (!declared && !ctx.previouslyDeclared("Tags")) {
+            return;
+        }
+        Map<String, String> desired = declared ? ctx.resolveTags(props, "Tags") : Map.of();
+        List<String> stale = ProvisionContext.staleTagKeys(
+                cloudWatchMetricsService.listTagsForResource(alarmArn, ctx.region()), desired);
+        if (!stale.isEmpty()) {
+            cloudWatchMetricsService.untagResource(alarmArn, stale, ctx.region());
+        }
+        if (!desired.isEmpty()) {
+            cloudWatchMetricsService.tagResource(alarmArn, desired, ctx.region());
+        }
+    }
+
+    private <T> T structure(JsonNode props, String property, ProvisionContext ctx, Class<T> type) {
+        if (props == null || !props.hasNonNull(property)) {
+            return null;
+        }
+        JsonNode node = ctx.engine().resolveNode(props.get(property));
+        CfnPropertyTypes.requireType(property, node, JsonNodeType.OBJECT);
+        return MAPPER.convertValue(node, type);
     }
 
     private void addAlarmActions(JsonNode props, String field, ProvisionContext ctx, List<String> target) {

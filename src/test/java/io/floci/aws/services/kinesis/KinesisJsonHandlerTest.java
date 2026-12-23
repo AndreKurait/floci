@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 class KinesisJsonHandlerTest {
 
@@ -68,7 +69,42 @@ class KinesisJsonHandlerTest {
                 new InMemoryStorage<>(),
                 new RegionResolver(REGION, ACCOUNT)
         );
-        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        handler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class), MAPPER, 300_000);
+    }
+
+    // BigInteger alone would take a leading plus sign, leading zeros and other scripts' digits; the HashKey pattern
+    // of the request shape refuses them before the shard is touched.
+    @ParameterizedTest
+    @ValueSource(strings = {"+1", "01", "0001", "\u0661", " 1", "1 ", "-1"})
+    void splitShardRejectsNonCanonicalDecimalWithoutChangingTopology(String key) {
+        createStream("test-stream");
+        ObjectNode request = MAPPER.createObjectNode()
+                .put("StreamName", "test-stream")
+                .put("ShardToSplit", FIRST_SHARD_ID)
+                .put("NewStartingHashKey", key);
+
+        AwsException rejected = assertThrows(AwsException.class,
+                () -> handler.handle("SplitShard", request, REGION));
+        assertEquals("InvalidArgumentException", rejected.getErrorCode());
+        KinesisStream stream = service.describeStream("test-stream", REGION);
+        assertEquals(1, stream.getShards().size());
+        assertFalse(stream.getShards().getFirst().isClosed());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1", MAX_HASH_KEY})
+    void splitShardAcceptsCanonicalDecimalAtRangeBoundaries(String key) {
+        createStream("test-stream");
+        ObjectNode request = MAPPER.createObjectNode()
+                .put("StreamName", "test-stream")
+                .put("ShardToSplit", FIRST_SHARD_ID)
+                .put("NewStartingHashKey", key);
+
+        assertEquals(200, handler.handle("SplitShard", request, REGION).getStatus());
+        KinesisStream stream = service.describeStream("test-stream", REGION);
+        assertEquals(3, stream.getShards().size());
+        assertTrue(stream.getShards().getFirst().isClosed());
+        assertEquals(key, stream.getShards().get(2).getHashKeyRange().startingHashKey());
     }
 
     @Test
@@ -150,7 +186,7 @@ class KinesisJsonHandlerTest {
                 new RegionResolver(REGION, ACCOUNT),
                 Clock.fixed(now, ZoneOffset.UTC)
         );
-        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        handler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class), MAPPER, 300_000);
     }
 
     private void createStream(String name) {
@@ -444,7 +480,7 @@ class KinesisJsonHandlerTest {
         String customRegion = "polygondwanaland-west-1";
         service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver("cn-north-1", ACCOUNT));
-        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        handler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class), MAPPER, 300_000);
         handler.handle("CreateStream",
                 MAPPER.createObjectNode().put("StreamName", "custom-stream").put("ShardCount", 1), customRegion);
         String minted = responseEntity(handler.handle("DescribeStreamSummary",
@@ -554,7 +590,7 @@ class KinesisJsonHandlerTest {
         RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
         service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 resolver, clock, 60_000, 60_000);
-        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        handler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class), MAPPER, 300_000);
         KinesisInspectionController inspection = new KinesisInspectionController(service, MAPPER, resolver);
         service.createStream("test-stream", 1, REGION);
         ObjectNode request = MAPPER.createObjectNode().put("StreamName", "test-stream");
@@ -581,7 +617,7 @@ class KinesisJsonHandlerTest {
         MutableClock clock = new MutableClock();
         service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, ACCOUNT), clock, 60_000, 0);
-        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        handler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class), MAPPER, 300_000);
         ObjectNode request = MAPPER.createObjectNode().put("StreamName", "test-stream").put("ShardCount", 1);
         request.putObject("Tags").put("env", "dev");
 
@@ -612,7 +648,7 @@ class KinesisJsonHandlerTest {
         MutableClock clock = new MutableClock();
         service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, ACCOUNT), clock, 60_000, 60_000);
-        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        handler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class), MAPPER, 300_000);
         KinesisStream stream = service.createStream("test-stream", 1, REGION);
         ObjectNode request = MAPPER.createObjectNode().put("StreamName", "test-stream");
         ObjectNode record = "PutRecords".equals(action) ? request.putArray("Records").addObject() : request;
@@ -2468,7 +2504,8 @@ class KinesisJsonHandlerTest {
 
     @Test
     void listShardsRejectsAnExpiredNextToken() {
-        KinesisJsonHandler zeroTtlHandler = new KinesisJsonHandler(service, MAPPER, 0);
+        KinesisJsonHandler zeroTtlHandler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class),
+                MAPPER, 0);
         createStream("test-stream", 3);
 
         ObjectNode first = MAPPER.createObjectNode();

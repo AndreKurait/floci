@@ -17,16 +17,20 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -42,7 +46,8 @@ class CloudTrailCfnProvisionerTest {
     void createsTrailAppliesBasicSelectorsAndStartsLoggingWhenRequested() {
         Trail created = trail("audit-trail", "arn:aws:cloudtrail:us-east-1:111122223333:trail/audit-trail");
         when(trailService.createTrail(eq("us-east-1"), eq("audit-trail"), eq("dest-bucket"),
-                eq((String) null), eq((String) null), eq(true), eq(false), eq(false), eq(false)))
+                eq((String) null), eq((String) null), eq(true), eq(false), eq(false), eq(false),
+                eq(Map.of()), isNull(), isNull(), isNull()))
                 .thenReturn(created);
         when(trailService.putEventSelectors(eq("us-east-1"), eq("audit-trail"), anyList()))
                 .thenReturn(List.of());
@@ -71,7 +76,7 @@ class CloudTrailCfnProvisionerTest {
         Trail updated = trail("audit-trail", "arn:aws:cloudtrail:us-east-1:111122223333:trail/audit-trail");
         when(trailService.updateTrail(eq("us-east-1"),
                 eq("arn:aws:cloudtrail:us-east-1:111122223333:trail/audit-trail"),
-                eq("dest-bucket"), any(), any(), any(), any(), any(), any()))
+                eq("dest-bucket"), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(updated);
 
         ObjectNode props = mapper.createObjectNode()
@@ -92,7 +97,7 @@ class CloudTrailCfnProvisionerTest {
     void bothBasicAndAdvancedSelectorsAreRejected() {
         Trail created = trail("audit-trail", "arn:aws:cloudtrail:us-east-1:111122223333:trail/audit-trail");
         when(trailService.createTrail(eq("us-east-1"), eq("audit-trail"), eq("dest-bucket"),
-                any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean()))
+                any(), any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean(), any(), any(), any(), any()))
                 .thenReturn(created);
 
         ObjectNode props = mapper.createObjectNode()
@@ -119,7 +124,7 @@ class CloudTrailCfnProvisionerTest {
         Trail updated = trail("audit-trail", "arn:aws:cloudtrail:us-east-1:111122223333:trail/audit-trail");
         when(trailService.updateTrail(eq("us-east-1"),
                 eq("arn:aws:cloudtrail:us-east-1:111122223333:trail/audit-trail"),
-                eq("dest-bucket"), any(), any(), any(), any(), any(), any()))
+                eq("dest-bucket"), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(updated);
 
         ObjectNode props = mapper.createObjectNode()
@@ -261,5 +266,199 @@ class CloudTrailCfnProvisionerTest {
         Trail stored = real.getTrail("us-east-1", "audit");
         assertEquals("dest-bucket", stored.s3BucketName());
         assertEquals(topicBefore, stored.snsTopicArn());
+    }
+
+    // --- dropped EnableLogFileValidation and EventSelectors ---
+
+    private static final String WITH_VALIDATION = """
+            {"TrailName":"audit","S3BucketName":"dest-bucket","EnableLogFileValidation":true}
+            """;
+    private static final String WITHOUT_VALIDATION = """
+            {"TrailName":"audit","S3BucketName":"dest-bucket"}
+            """;
+    private static final String WITH_SELECTORS = """
+            {"TrailName":"audit","S3BucketName":"dest-bucket",
+             "EventSelectors":[{"ReadWriteType":"ReadOnly","IncludeManagementEvents":false}]}
+            """;
+
+    @Test
+    void enableLogFileValidationDroppedFromTheTemplateGoesBackToFalse() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITH_VALIDATION);
+        assertTrue(real.getTrail("us-east-1", "audit").logFileValidationEnabled());
+
+        updateTrail(real, r, WITH_VALIDATION, WITHOUT_VALIDATION);
+
+        assertFalse(real.getTrail("us-east-1", "audit").logFileValidationEnabled());
+    }
+
+    @Test
+    void changedEnableLogFileValidationStillApplies() throws Exception {
+        CloudTrailService real = realTrails();
+        String off = WITH_VALIDATION.replace("true", "false");
+        StackResource r = deployTrail(real, off);
+
+        updateTrail(real, r, off, WITH_VALIDATION);
+
+        assertTrue(real.getTrail("us-east-1", "audit").logFileValidationEnabled());
+    }
+
+    @Test
+    void enableLogFileValidationSetOutsideTheStackSurvivesAnUpdateThatNeverDeclaredIt() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITHOUT_VALIDATION);
+        real.updateTrail("us-east-1", "audit", null, null, null, null, null, true, null);
+
+        updateTrail(real, r, WITHOUT_VALIDATION, WITHOUT_VALIDATION.replace("dest-bucket", "other-bucket"));
+
+        Trail stored = real.getTrail("us-east-1", "audit");
+        assertTrue(stored.logFileValidationEnabled());
+        assertEquals("other-bucket", stored.s3BucketName());
+    }
+
+    @Test
+    void eventSelectorsDroppedFromTheTemplateGoBackToTheDefault() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITH_SELECTORS);
+        assertEquals(1, real.getEventSelectors("us-east-1", "audit").size());
+        assertTrue(real.getTrail("us-east-1", "audit").hasCustomEventSelectors());
+
+        updateTrail(real, r, WITH_SELECTORS, WITHOUT_VALIDATION);
+
+        assertTrue(real.getEventSelectors("us-east-1", "audit").isEmpty());
+        assertFalse(real.getTrail("us-east-1", "audit").hasCustomEventSelectors());
+    }
+
+    @Test
+    void changedEventSelectorsStillApply() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITH_SELECTORS);
+
+        updateTrail(real, r, WITH_SELECTORS, WITH_SELECTORS.replace("ReadOnly", "WriteOnly"));
+
+        List<EventSelector> stored = real.getEventSelectors("us-east-1", "audit");
+        assertEquals(1, stored.size());
+        assertEquals("WriteOnly", stored.get(0).readWriteType());
+    }
+
+    @Test
+    void eventSelectorsPutOutsideTheStackSurviveAnUpdateThatNeverDeclaredThem() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITHOUT_VALIDATION);
+        real.putEventSelectors("us-east-1", "audit",
+                List.of(new EventSelector("ReadOnly", true, List.of(), List.of())));
+
+        updateTrail(real, r, WITHOUT_VALIDATION, WITHOUT_VALIDATION.replace("dest-bucket", "other-bucket"));
+
+        assertEquals(1, real.getEventSelectors("us-east-1", "audit").size());
+        assertTrue(real.getTrail("us-east-1", "audit").hasCustomEventSelectors());
+    }
+
+    // --- Tags, KMSKeyId and the CloudWatch Logs delivery ---
+
+    private static final String LOG_GROUP = "arn:aws:logs:us-east-1:111122223333:log-group:trail-logs:*";
+    private static final String LOGS_ROLE = "arn:aws:iam::111122223333:role/trail-to-logs";
+    private static final String WITH_SETTINGS = """
+            {"TrailName":"audit","S3BucketName":"dest-bucket","KMSKeyId":"alias/trail-key",
+             "CloudWatchLogsLogGroupArn":"%s","CloudWatchLogsRoleArn":"%s",
+             "Tags":[{"Key":"team","Value":"a"},{"Key":"env","Value":"dev"}]}
+            """.formatted(LOG_GROUP, LOGS_ROLE);
+    private static final String BASE = """
+            {"TrailName":"audit","S3BucketName":"dest-bucket"}
+            """;
+
+    @Test
+    void createPassesTheTagsTheKeyAndTheLogDeliveryToTheService() throws Exception {
+        Trail created = trail("audit", "arn:aws:cloudtrail:us-east-1:111122223333:trail/audit");
+        when(trailService.createTrail(eq("us-east-1"), eq("audit"), eq("dest-bucket"), isNull(), isNull(),
+                eq(true), eq(false), eq(false), eq(false), any(), any(), any(), any())).thenReturn(created);
+
+        provisioner.provision(resource(), mapper.readTree(WITH_SETTINGS), context());
+
+        verify(trailService).createTrail("us-east-1", "audit", "dest-bucket", null, null, true, false, false, false,
+                Map.of("team", "a", "env", "dev"), "alias/trail-key", LOG_GROUP, LOGS_ROLE);
+    }
+
+    @Test
+    void createStoresTheTagsTheKeyAndTheLogDelivery() throws Exception {
+        CloudTrailService real = realTrails();
+
+        StackResource r = deployTrail(real, WITH_SETTINGS);
+
+        Trail stored = real.getTrail("us-east-1", "audit");
+        assertEquals("alias/trail-key", stored.kmsKeyId());
+        assertEquals(LOG_GROUP, stored.cloudWatchLogsLogGroupArn());
+        assertEquals(LOGS_ROLE, stored.cloudWatchLogsRoleArn());
+        assertEquals(Map.of("team", "a", "env", "dev"), real.listTags(r.getPhysicalId()));
+    }
+
+    @Test
+    void changedSettingsApplyOnUpdate() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITH_SETTINGS);
+        String changed = WITH_SETTINGS.replace("alias/trail-key", "alias/other-key")
+                .replace("trail-logs", "other-logs").replace("trail-to-logs", "other-role")
+                .replace("{\"Key\":\"env\",\"Value\":\"dev\"}", "{\"Key\":\"env\",\"Value\":\"prod\"}");
+
+        updateTrail(real, r, WITH_SETTINGS, changed);
+
+        Trail stored = real.getTrail("us-east-1", "audit");
+        assertEquals("alias/other-key", stored.kmsKeyId());
+        assertEquals(LOG_GROUP.replace("trail-logs", "other-logs"), stored.cloudWatchLogsLogGroupArn());
+        assertEquals(LOGS_ROLE.replace("trail-to-logs", "other-role"), stored.cloudWatchLogsRoleArn());
+        assertEquals(Map.of("team", "a", "env", "prod"), real.listTags(r.getPhysicalId()));
+    }
+
+    @Test
+    void settingsDroppedFromTheTemplateAreClearedOnUpdate() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITH_SETTINGS);
+
+        updateTrail(real, r, WITH_SETTINGS, BASE);
+
+        Trail stored = real.getTrail("us-east-1", "audit");
+        assertNull(stored.kmsKeyId());
+        assertNull(stored.cloudWatchLogsLogGroupArn());
+        assertNull(stored.cloudWatchLogsRoleArn());
+        assertTrue(real.listTags(r.getPhysicalId()).isEmpty());
+    }
+
+    @Test
+    void aTagTheTemplateDropsIsRemovedAndTheOthersStay() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITH_SETTINGS);
+        String fewer = WITH_SETTINGS.replace(",{\"Key\":\"env\",\"Value\":\"dev\"}", "");
+
+        updateTrail(real, r, WITH_SETTINGS, fewer);
+
+        assertEquals(Map.of("team", "a"), real.listTags(r.getPhysicalId()));
+    }
+
+    @Test
+    void settingsMadeOutsideTheStackSurviveAnUpdateThatNeverDeclaredThem() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, BASE);
+        real.updateTrail("us-east-1", "audit", null, null, null, null, null, null, null,
+                "alias/outside-key", LOG_GROUP, LOGS_ROLE);
+        real.addTags(r.getPhysicalId(), Map.of("outside", "yes"));
+
+        updateTrail(real, r, BASE, BASE.replace("dest-bucket", "other-bucket"));
+
+        Trail stored = real.getTrail("us-east-1", "audit");
+        assertEquals("alias/outside-key", stored.kmsKeyId());
+        assertEquals(LOG_GROUP, stored.cloudWatchLogsLogGroupArn());
+        assertEquals(LOGS_ROLE, stored.cloudWatchLogsRoleArn());
+        assertEquals(Map.of("outside", "yes"), real.listTags(r.getPhysicalId()));
+    }
+
+    @Test
+    void aLogGroupWithoutARoleIsRefused() throws Exception {
+        CloudTrailService real = realTrails();
+
+        AwsException e = assertThrows(AwsException.class, () -> deployTrail(real, """
+                {"TrailName":"audit","S3BucketName":"dest-bucket","CloudWatchLogsLogGroupArn":"%s"}
+                """.formatted(LOG_GROUP)));
+
+        assertEquals("InvalidCloudWatchLogsRoleArnException", e.getErrorCode());
     }
 }

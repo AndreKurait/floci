@@ -90,6 +90,9 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         }
         String group = explicitGroup == null ? "default" : explicitGroup;
         ScheduleRequest request = request(props, name, group, ctx);
+        ObjectNode roles = MAPPER.createObjectNode();
+        roles.set("Target", ProvisionContext.roleRequest("RoleArn", request.getTarget().getRoleArn()));
+        ctx.passRoles(resource, props, Map.of("scheduler:CreateSchedule", roles));
         String priorGroup = attributesBefore.getOrDefault(GROUP_ATTR, "default");
         boolean inPlace = ctx.isUpdate() && !change.replaces() && !priorIsStub;
         boolean sameAddress = inPlace && priorGroup.equals(group);

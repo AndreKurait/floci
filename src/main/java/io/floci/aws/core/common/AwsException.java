@@ -30,7 +30,11 @@ public class AwsException extends RuntimeException {
             Map.entry("AWS.SimpleQueueService.EmptyBatchRequest", "EmptyBatchRequest"),
             Map.entry("BatchEntryIdNotUnique", "BatchEntryIdNotDistinct"),
             Map.entry("AWS.SimpleQueueService.UnsupportedOperation", "UnsupportedOperation"),
-            Map.entry("AWS.SimpleQueueService.BatchRequestTooLong", "BatchRequestTooLong")
+            Map.entry("AWS.SimpleQueueService.BatchRequestTooLong", "BatchRequestTooLong"),
+            Map.entry("KMS.AccessDeniedException", "KmsAccessDenied"),
+            Map.entry("KMS.DisabledException", "KmsDisabled"),
+            Map.entry("KMS.KMSInvalidStateException", "KmsInvalidState"),
+            Map.entry("KMS.NotFoundException", "KmsNotFound")
     );
 
     private final String errorCode;

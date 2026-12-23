@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
+import io.floci.aws.services.apigateway.ApiGatewayResourceType;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Deployment;
@@ -48,6 +49,9 @@ import java.util.regex.Pattern;
 public class ApiGatewayV2Service {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2Service.class);
+
+    /** The key of the catch-all route and the name of the stage served at the API's root. */
+    private static final String DEFAULT_KEY = "$default";
 
     private final AccountAwareStorageBackend<Api> apiStore;
     private final StorageBackend<String, Route> routeStore;
@@ -131,6 +135,8 @@ public class ApiGatewayV2Service {
         api.setApiKeySelectionExpression(apiKeySelectionExpression);
         api.setVersion((String) request.get("version"));
         api.setDisableExecuteApiEndpoint(booleanValue(request.get("disableExecuteApiEndpoint")));
+        api.setDisableSchemaValidation(booleanValue(request.get("disableSchemaValidation")));
+        api.setIpAddressType(ipAddressType(request));
 
         api.setApiEndpoint(apiEndpointFormatter.format(api.getApiId(), region, "WEBSOCKET".equals(protocolType)));
 
@@ -152,30 +158,76 @@ public class ApiGatewayV2Service {
         // auto-deploy "$default" stage. Without this the API has no route and no stage, so
         // ApiGatewayExecuteApiHostFilter's stage lookup fails and every invocation falls
         // through to whichever other virtual-hosted-style filter claims the request next.
-        Object targetValue = request.get("target");
-        String target = targetValue != null ? String.valueOf(targetValue) : null;
+        String target = stringOrNull(request.get("target"));
         if ("HTTP".equals(protocolType) && target != null && !target.isBlank()) {
-            boolean isLambdaTarget = AwsArnUtils.looksLikeArn(target);
-            Map<String, Object> integrationRequest = new HashMap<>(Map.of(
-                    "integrationType", isLambdaTarget ? "AWS_PROXY" : "HTTP_PROXY",
-                    "integrationUri", target,
-                    "integrationMethod", isLambdaTarget ? "POST" : "ANY",
-                    "payloadFormatVersion", "2.0"));
-            if (isLambdaTarget) {
-                integrationRequest.put("credentialsArn", request.get("credentialsArn"));
-            }
-            Integration integration = createIntegration(region, apiId, integrationRequest);
-            createRoute(region, apiId, Map.of(
-                    "routeKey", "$default",
-                    "target", "integrations/" + integration.getIntegrationId()));
-            createStage(region, apiId, Map.of(
-                    "stageName", "$default",
-                    "autoDeploy", "true"));
-            LOG.infov("Quick create: provisioned {0} integration, $default route and stage for API {1} -> {2}",
-                    integration.getIntegrationType(), apiId, target);
+            quickCreate(region, apiId, target, request);
         }
 
         return api;
+    }
+
+    /** The integration, route and stage AWS makes for an API whose request names a {@code target}. */
+    private void quickCreate(String region, String apiId, String target, Map<String, Object> request) {
+        Integration integration = new Integration();
+        integration.setIntegrationId(shortId(8));
+        integration.setApiGatewayManaged(true);
+        integration.setConnectionType("INTERNET");
+        integration.setPayloadFormatVersion("2.0");
+        setQuickCreateTarget(integration, target, stringOrNull(request.get("credentialsArn")));
+        integrationStore.put(integrationKey(region, apiId, integration.getIntegrationId()), integration);
+
+        String routeKey = stringOrNull(request.get("routeKey"));
+        Route route = createRoute(region, apiId, Map.of(
+                "routeKey", routeKey == null || routeKey.isBlank() ? DEFAULT_KEY : routeKey,
+                "target", "integrations/" + integration.getIntegrationId()));
+        route.setApiGatewayManaged(true);
+        routeStore.put(routeKey(region, apiId, route.getRouteId()), route);
+
+        // An API that got its target later may have a $default stage of its own, which stays as it is.
+        if (stageStore.get(stageKey(region, apiId, DEFAULT_KEY)).isEmpty()) {
+            Stage stage = createStage(region, apiId, Map.of("stageName", DEFAULT_KEY, "autoDeploy", "true"));
+            stage.setApiGatewayManaged(true);
+            stageStore.put(stageKey(region, apiId, DEFAULT_KEY), stage);
+        }
+        LOG.infov("Quick create: provisioned {0} integration, {1} route and $default stage for API {2} -> {3}",
+                integration.getIntegrationType(), route.getRouteKey(), apiId, target);
+    }
+
+    /** A Lambda function's ARN makes the integration AWS_PROXY, a URL HTTP_PROXY, which takes no credentials. */
+    private static void setQuickCreateTarget(Integration integration, String target, String credentialsArn) {
+        boolean isLambdaTarget = AwsArnUtils.looksLikeArn(target);
+        String type = isLambdaTarget ? "AWS_PROXY" : "HTTP_PROXY";
+        if (!type.equals(integration.getIntegrationType())) {
+            integration.setIntegrationType(type);
+            integration.setIntegrationMethod(isLambdaTarget ? "POST" : "ANY");
+        }
+        integration.setIntegrationUri(target);
+        integration.setCredentialsArn(isLambdaTarget ? credentialsArn : null);
+    }
+
+    /**
+     * UpdateApi's {@code target}, {@code credentialsArn} and {@code routeKey}, which change what quick create made. A
+     * target makes it for an API that has none; without one there is nothing the other two apply to.
+     */
+    private void updateQuickCreate(String region, String apiId, Integration managed, Route managedRoute,
+                                   Map<String, Object> request) {
+        String target = stringOrNull(request.get("target"));
+        String credentialsArn = stringOrNull(request.get("credentialsArn"));
+        if (managed == null) {
+            if (target != null && !target.isBlank()) {
+                quickCreate(region, apiId, target, request);
+            }
+            return;
+        }
+        if (target != null && !target.isBlank() || credentialsArn != null) {
+            Integration updated = new Integration(managed);
+            setQuickCreateTarget(updated, target == null || target.isBlank() ? managed.getIntegrationUri() : target,
+                    credentialsArn == null ? managed.getCredentialsArn() : credentialsArn);
+            integrationStore.put(integrationKey(region, apiId, updated.getIntegrationId()), updated);
+        }
+        if (managedRoute != null && request.get("routeKey") != null) {
+            updateRoute(region, apiId, managedRoute.getRouteId(), Map.of("routeKey", request.get("routeKey")));
+        }
     }
 
     public Api getApi(String region, String apiId) {
@@ -286,6 +338,20 @@ public class ApiGatewayV2Service {
         if (request.containsKey("tags")) {
             ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags, apiId);
         }
+        String ipAddressType = ipAddressType(request);
+        boolean http = "HTTP".equals(api.getProtocolType());
+        Integration managed = !http ? null : getIntegrations(region, apiId).stream()
+                .filter(Integration::isApiGatewayManaged).findFirst().orElse(null);
+        Route managedRoute = !http ? null : getRoutes(region, apiId).stream()
+                .filter(Route::isApiGatewayManaged).findFirst().orElse(null);
+        String target = http ? stringOrNull(request.get("target")) : null;
+        if (managed == null && target != null && !target.isBlank()) {
+            String routeKey = stringOrNull(request.get("routeKey"));
+            ensureRouteKeyAvailable(region, apiId, routeKey == null || routeKey.isBlank() ? DEFAULT_KEY : routeKey,
+                    null);
+        } else if (managedRoute != null) {
+            ensureRouteKeyAvailable(region, apiId, stringOrNull(request.get("routeKey")), managedRoute.getRouteId());
+        }
 
         if (request.containsKey("name") && request.get("name") != null) {
             api.setName((String) request.get("name"));
@@ -306,6 +372,12 @@ public class ApiGatewayV2Service {
                 && request.get("disableExecuteApiEndpoint") != null) {
             api.setDisableExecuteApiEndpoint(booleanValue(request.get("disableExecuteApiEndpoint")));
         }
+        if (request.get("disableSchemaValidation") != null) {
+            api.setDisableSchemaValidation(booleanValue(request.get("disableSchemaValidation")));
+        }
+        if (ipAddressType != null) {
+            api.setIpAddressType(ipAddressType);
+        }
         if (request.containsKey("tags")) {
             api.setTags(ReservedTags.stripApiGatewayReservedTags(tags));
         }
@@ -316,7 +388,16 @@ public class ApiGatewayV2Service {
         }
 
         apiStore.put(apiKey(region, apiId), api);
+        if (http) {
+            updateQuickCreate(region, apiId, managed, managedRoute, request);
+        }
         return api;
+    }
+
+    /** Puts an API's own settings back as they were, for a higher-level transactional rollback. */
+    public void restoreApi(String region, Api api) {
+        getApi(region, api.getApiId());
+        putApi(region, api);
     }
 
     /** Removes the optional HTTP API CORS configuration. */
@@ -324,6 +405,14 @@ public class ApiGatewayV2Service {
         Api api = getApi(region, apiId);
         api.setCorsConfiguration(null);
         apiStore.put(apiKey(region, apiId), api);
+    }
+
+    private static String ipAddressType(Map<String, Object> request) {
+        Object value = request.get("ipAddressType");
+        if (value != null && !"ipv4".equals(value) && !"dualstack".equals(value)) {
+            throw new AwsException("BadRequestException", "ipAddressType must be ipv4 or dualstack", 400);
+        }
+        return (String) value;
     }
 
     private static boolean booleanValue(Object value) {
@@ -419,6 +508,7 @@ public class ApiGatewayV2Service {
         }
 
         auth.setAuthorizerCredentialsArn((String) request.get("authorizerCredentialsArn"));
+        auth.setIdentityValidationExpression((String) request.get("identityValidationExpression"));
         auth.setAuthorizerUri((String) request.get("authorizerUri"));
         auth.setAuthorizerPayloadFormatVersion((String) request.get("authorizerPayloadFormatVersion"));
         auth.setAuthorizerResultTtlInSeconds(authorizerResultTtl(request.get("authorizerResultTtlInSeconds")));
@@ -457,11 +547,20 @@ public class ApiGatewayV2Service {
         restored.setJwtConfiguration(authorizer.getJwtConfiguration());
         restored.setIdentitySource(authorizer.getIdentitySource());
         restored.setAuthorizerCredentialsArn(authorizer.getAuthorizerCredentialsArn());
+        restored.setIdentityValidationExpression(authorizer.getIdentityValidationExpression());
         restored.setAuthorizerUri(authorizer.getAuthorizerUri());
         restored.setAuthorizerPayloadFormatVersion(authorizer.getAuthorizerPayloadFormatVersion());
         restored.setAuthorizerResultTtlInSeconds(authorizer.getAuthorizerResultTtlInSeconds());
         restored.setEnableSimpleResponses(authorizer.getEnableSimpleResponses());
         authorizerStore.put(authorizerKey(region, apiId, restored.getAuthorizerId()), restored);
+    }
+
+    /** Replaces template-owned credentials, including clearing a removed CloudFormation property. */
+    public void replaceAuthorizerCredentials(String region, String apiId, String authorizerId,
+                                              String credentialsArn) {
+        Authorizer resource = getAuthorizer(region, apiId, authorizerId);
+        resource.setAuthorizerCredentialsArn(credentialsArn);
+        authorizerStore.put(authorizerKey(region, apiId, authorizerId), resource);
     }
 
     public Authorizer updateAuthorizer(String region, String apiId, String authorizerId,
@@ -472,6 +571,9 @@ public class ApiGatewayV2Service {
 
         if (request.containsKey("name") && request.get("name") != null) {
             auth.setName((String) request.get("name"));
+        }
+        if (request.get("identityValidationExpression") != null) {
+            auth.setIdentityValidationExpression((String) request.get("identityValidationExpression"));
         }
         if (request.get("authorizerCredentialsArn") != null) {
             auth.setAuthorizerCredentialsArn((String) request.get("authorizerCredentialsArn"));
@@ -561,9 +663,35 @@ public class ApiGatewayV2Service {
         route.setAuthorizationScopes(toStringList(request.get("authorizationScopes")));
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
+        setRequestSettings(route, request);
 
         routeStore.put(routeKey(region, apiId, route.getRouteId()), route);
         return route;
+    }
+
+    /** Sets the request settings {@code request} gives a value for; a route keeps the others. */
+    private static void setRequestSettings(Route route, Map<String, Object> request) {
+        if (request.get("apiKeyRequired") != null) {
+            route.setApiKeyRequired(booleanValue(request.get("apiKeyRequired")));
+        }
+        if (request.get("modelSelectionExpression") != null) {
+            route.setModelSelectionExpression(String.valueOf(request.get("modelSelectionExpression")));
+        }
+        if (request.get("operationName") != null) {
+            route.setOperationName(String.valueOf(request.get("operationName")));
+        }
+        if (request.get("requestModels") instanceof Map<?, ?> models) {
+            Map<String, String> requestModels = new LinkedHashMap<>();
+            models.forEach((key, model) -> requestModels.put(String.valueOf(key), stringOrNull(model)));
+            route.setRequestModels(requestModels);
+        }
+        if (request.get("requestParameters") instanceof Map<?, ?> parameters) {
+            Map<String, Route.ParameterConstraints> requestParameters = new LinkedHashMap<>();
+            parameters.forEach((name, constraints) -> requestParameters.put(String.valueOf(name),
+                    new Route.ParameterConstraints(constraints instanceof Map<?, ?> c
+                            ? booleanOrNull(c.get("required")) : null)));
+            route.setRequestParameters(requestParameters);
+        }
     }
 
     public Route getRoute(String region, String apiId, String routeId) {
@@ -618,6 +746,12 @@ public class ApiGatewayV2Service {
         restored.setAuthorizationScopes(route.getAuthorizationScopes());
         restored.setTarget(route.getTarget());
         restored.setRouteResponseSelectionExpression(route.getRouteResponseSelectionExpression());
+        restored.setApiKeyRequired(route.isApiKeyRequired());
+        restored.setModelSelectionExpression(route.getModelSelectionExpression());
+        restored.setOperationName(route.getOperationName());
+        restored.setRequestModels(route.getRequestModels());
+        restored.setRequestParameters(route.getRequestParameters());
+        restored.setApiGatewayManaged(route.isApiGatewayManaged());
         routeStore.put(routeKey(region, apiId, restored.getRouteId()), restored);
     }
 
@@ -644,6 +778,7 @@ public class ApiGatewayV2Service {
         if (request.containsKey("routeResponseSelectionExpression") && request.get("routeResponseSelectionExpression") != null) {
             route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
         }
+        setRequestSettings(route, request);
 
         routeStore.put(routeKey(region, apiId, routeId), route);
         return route;
@@ -1223,6 +1358,13 @@ public class ApiGatewayV2Service {
      * given, null included. A timeout of 0 is the unset value. UpdateIntegration keeps a field the
      * request leaves out, so it cannot remove one that CloudFormation dropped.
      */
+    public void replaceIntegrationTlsConfig(String region, String apiId, String integrationId,
+                                            Integration.TlsConfig tlsConfig) {
+        Integration integration = getIntegration(region, apiId, integrationId);
+        integration.setTlsConfig(tlsConfig);
+        integrationStore.put(integrationKey(region, apiId, integrationId), integration);
+    }
+
     public Integration replaceIntegrationSettings(String region, String apiId, String integrationId,
                                                   String integrationMethod, String templateSelectionExpression,
                                                   int timeoutInMillis, Map<String, String> requestParameters,
@@ -1261,6 +1403,7 @@ public class ApiGatewayV2Service {
         }
 
         stage.setDescription((String) request.get("description"));
+        stage.setClientCertificateId((String) request.get("clientCertificateId"));
         stage.setAccessLogSettings(toAccessLogSettings(request.get("accessLogSettings")));
         stage.setDefaultRouteSettings(toRouteSettings(request.get("defaultRouteSettings")));
         stage.setRouteSettings(toRouteSettingsMap(request.get("routeSettings")));
@@ -1310,6 +1453,9 @@ public class ApiGatewayV2Service {
         if (request.containsKey("description") && request.get("description") != null) {
             stage.setDescription((String) request.get("description"));
         }
+        if (request.get("clientCertificateId") != null) {
+            stage.setClientCertificateId((String) request.get("clientCertificateId"));
+        }
         if (request.containsKey("accessLogSettings") && request.get("accessLogSettings") != null) {
             stage.setAccessLogSettings(toAccessLogSettings(request.get("accessLogSettings")));
         }
@@ -1323,6 +1469,12 @@ public class ApiGatewayV2Service {
         stage.setLastUpdatedDate(System.currentTimeMillis());
         stageStore.put(stageKey(region, apiId, stageName), stage);
         return stage;
+    }
+
+    /** Puts a stage back as it was, for a higher-level transactional rollback. */
+    public void restoreStage(String region, String apiId, Stage stage) {
+        getStage(region, apiId, stage.getStageName());
+        stageStore.put(stageKey(region, apiId, stage.getStageName()), stage);
     }
 
     // ──────────────────────────── Deployment CRUD ────────────────────────────
@@ -1370,6 +1522,26 @@ public class ApiGatewayV2Service {
     public void deleteDeployment(String region, String apiId, String deploymentId) {
         getDeployment(region, apiId, deploymentId);
         deploymentStore.delete(deploymentKey(region, apiId, deploymentId));
+    }
+
+    /** Puts a deployment back as it was, for a higher-level transactional rollback. */
+    public void restoreDeployment(String region, String apiId, Deployment deployment) {
+        getDeployment(region, apiId, deployment.getDeploymentId());
+        deploymentStore.put(deploymentKey(region, apiId, deployment.getDeploymentId()), deployment);
+    }
+
+    /**
+     * Undoes the association of a stage with {@code deploymentId}: the stage gets {@code previousId} again, null for
+     * none. A stage that is gone or has been given another deployment since stays as it is.
+     */
+    public void restoreStageDeployment(String region, String apiId, String stageName, String deploymentId,
+                                       String previousId) {
+        stageStore.get(stageKey(region, apiId, stageName))
+                .filter(stage -> deploymentId.equals(stage.getDeploymentId()))
+                .ifPresent(stage -> {
+                    stage.setDeploymentId(previousId);
+                    stageStore.put(stageKey(region, apiId, stageName), stage);
+                });
     }
 
     public Deployment updateDeployment(String region, String apiId, String deploymentId,
@@ -1673,14 +1845,15 @@ public class ApiGatewayV2Service {
         String region = arn.region();
         // e.g. "/apis/abc1234567" or "/apis/abc1234567/stages/$default"
         String[] segments = arn.resource().replaceFirst("^/", "").split("/");
-        if (segments.length >= 4 && "apis".equals(segments[0]) && "stages".equals(segments[2])
+        if (segments.length >= 4 && ApiGatewayResourceType.API.segment().equals(segments[0])
+                && ApiGatewayResourceType.STAGE.segment().equals(segments[2])
                 && !segments[1].isEmpty() && !segments[3].isEmpty()) {
             return new TaggedResource(region, segments[1], segments[3], null);
         }
-        if (segments.length >= 2 && "apis".equals(segments[0]) && !segments[1].isEmpty()) {
+        if (segments.length >= 2 && ApiGatewayResourceType.API.segment().equals(segments[0]) && !segments[1].isEmpty()) {
             return new TaggedResource(region, segments[1], null, null);
         }
-        if (segments.length == 2 && "vpclinks".equals(segments[0]) && !segments[1].isEmpty()) {
+        if (segments.length == 2 && ApiGatewayResourceType.VPC_LINK.segment().equals(segments[0]) && !segments[1].isEmpty()) {
             return new TaggedResource(region, null, null, segments[1]);
         }
         throw new AwsException("BadRequestException",
@@ -1774,18 +1947,18 @@ public class ApiGatewayV2Service {
             return Map.of();
         }
         String id = path[2];
-        Optional<Map<String, String>> tags = switch (path[1]) {
-            case "apis" -> AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
+        Optional<Map<String, String>> tags = switch (ApiGatewayResourceType.forSegment(path[1])) {
+            case API -> AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
                     .flatMap(api -> path.length == 3 ? Optional.ofNullable(api.getTags())
-                            : path.length == 5 && "stages".equals(path[3]) && !path[4].isEmpty()
+                            : path.length == 5 && ApiGatewayResourceType.STAGE.segment().equals(path[3]) && !path[4].isEmpty()
                             ? AccountAwareStorageBackend.readInAccount(stageStore, account,
                                     stageKey(region, id, path[4])).map(Stage::getTags)
                             : Optional.empty());
-            case "vpclinks" -> path.length == 3
+            case VPC_LINK -> path.length == 3
                     ? AccountAwareStorageBackend.readInAccount(vpcLinkStore, account, vpcLinkKey(region, id))
                             .map(VpcLink::getTags)
                     : Optional.empty();
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.filter(Objects::nonNull).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }

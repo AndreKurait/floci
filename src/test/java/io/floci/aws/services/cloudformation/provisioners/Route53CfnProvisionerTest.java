@@ -63,6 +63,65 @@ class Route53CfnProvisionerTest {
     }
 
     @Test
+    void recordGroupDeletionKeepsBothGroupsTrackedUntilDisplacedCleanupSucceeds() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        ResourceRecordSet record = new ResourceRecordSet();
+        record.setName("owned.example.com.");
+        record.setType("A");
+        record.setTtl(60L);
+        record.setRecords(List.of(new ResourceRecord("192.0.2.1")));
+        String records = mapper.writeValueAsString(List.of(record));
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Group");
+        resource.setPhysicalId("Group");
+        resource.setResourceType("AWS::Route53::RecordSetGroup");
+        resource.getAttributes().put("__FlociRoute53RecordZoneId", "ZNEW");
+        resource.getAttributes().put("__FlociRoute53GroupRecords", records);
+        resource.getAttributes().put("__FlociRoute53GroupUpdate", mapper.writeValueAsString(Map.of(
+                "physicalId", "Group", "attributes", Map.of(
+                        "__FlociRoute53RecordZoneId", "ZOLD", "__FlociRoute53GroupRecords", records))));
+        Route53Service service = mock(Route53Service.class);
+        when(service.listResourceRecordSets(any(), any(), any(), eq(0))).thenReturn(List.of(record));
+        when(service.changeResourceRecordSets(eq("ZOLD"), any(), any()))
+                .thenThrow(new AwsException("InvalidChangeBatch", "displaced cleanup failed", 400))
+                .thenReturn(null);
+        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+
+        assertThrows(AwsException.class, () -> owner.delete(resource, "us-east-1"));
+        assertTrue(resource.getAttributes().containsKey("__FlociRoute53GroupUpdate"));
+        verify(service, never()).listResourceRecordSets(eq("ZNEW"), any(), any(), eq(0));
+
+        owner.delete(resource, "us-east-1");
+        assertFalse(resource.getAttributes().containsKey("__FlociRoute53GroupUpdate"));
+        verify(service, times(2)).changeResourceRecordSets(eq("ZOLD"), any(), any());
+        verify(service).changeResourceRecordSets(eq("ZNEW"), any(), any());
+    }
+
+    @Test
+    void recordGroupValidatesEveryMemberBeforeChangingTheZone() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode props = mapper.readTree("""
+                {"HostedZoneId":"Z123","RecordSets":[
+                  {"Name":"valid.example.com","Type":"A","TTL":"60","ResourceRecords":["192.0.2.1"]},
+                  {"Name":"invalid.example.com"}
+                ]}
+                """);
+        Route53Service service = mock(Route53Service.class);
+        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(engine.resolveStringList(any())).thenReturn(List.of("192.0.2.1"));
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Group");
+        resource.setResourceType("AWS::Route53::RecordSetGroup");
+        assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service).provision(
+                resource, props, new ProvisionContext(engine, "us-east-1", "123456789012", "stack")));
+        verifyNoInteractions(service);
+        assertNull(resource.getPhysicalId());
+        assertTrue(resource.getAttributes().isEmpty());
+    }
+
+    @Test
     void createsBackingPrivateZoneAndExactAttributes() {
         Route53Service service = mock(Route53Service.class);
         VpcAssociation vpc = new VpcAssociation("vpc-123", "us-east-1");
@@ -787,6 +846,54 @@ class Route53CfnProvisionerTest {
         assertEquals(Long.valueOf(10), rrs.getWeight());
         assertEquals("hc-1", rrs.getHealthCheckId());
         assertEquals(multiValueAnswer, rrs.getMultiValueAnswer());
+    }
+
+    @Test
+    void recordSetCarriesItsGeolocationCidrRoutingAndComment() {
+        Route53Service service = mock(Route53Service.class);
+        ObjectNode props = JacksonConfig.jsonMapper().createObjectNode();
+        props.put("HostedZoneId", "Z1").put("Name", "geo.example.test.").put("Type", "A").put("TTL", "60")
+                .put("SetIdentifier", "eu").put("Comment", "move the europe answer");
+        props.putArray("ResourceRecords").add("192.0.2.9");
+        props.putObject("GeoLocation").put("ContinentCode", "EU").put("CountryCode", "DE")
+                .put("SubdivisionCode", "BY");
+        props.putObject("CidrRoutingConfig").put("CollectionId", "col-1").put("LocationName", "office");
+
+        ResourceRecordSet rrs = provisionedRecord(service, props, "move the europe answer");
+
+        assertEquals("EU", rrs.getGeoLocation().getContinentCode());
+        assertEquals("DE", rrs.getGeoLocation().getCountryCode());
+        assertEquals("BY", rrs.getGeoLocation().getSubdivisionCode());
+        assertEquals("col-1", rrs.getCidrRoutingConfig().getCollectionId());
+        assertEquals("office", rrs.getCidrRoutingConfig().getLocationName());
+    }
+
+    @Test
+    void recordSetWithoutACommentNamesTheStackAndTheResource() {
+        Route53Service service = mock(Route53Service.class);
+        ObjectNode props = JacksonConfig.jsonMapper().createObjectNode();
+        props.put("HostedZoneId", "Z1").put("Name", "plain.example.test.").put("Type", "A").put("TTL", "60");
+        props.putArray("ResourceRecords").add("192.0.2.9");
+
+        ResourceRecordSet rrs = provisionedRecord(service, props, "CloudFormation dns-stack/Record");
+
+        assertNull(rrs.getGeoLocation());
+        assertNull(rrs.getCidrRoutingConfig());
+    }
+
+    /** The record the provisioner wrote for {@code props}, after checking the change batch's comment. */
+    private static ResourceRecordSet provisionedRecord(Route53Service service, JsonNode props, String comment) {
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Record");
+        resource.setResourceType("AWS::Route53::RecordSet");
+
+        new Route53CfnProvisioner(service).provision(resource, props,
+                new ProvisionContext(zoneEngine(), "us-east-1", "000000000000", "dns-stack"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(service).changeResourceRecordSets(eq("Z1"), captor.capture(), eq(comment));
+        return (ResourceRecordSet) captor.getValue().get(0).get("rrs");
     }
 
     @Test
@@ -1740,6 +1847,34 @@ class Route53CfnProvisionerTest {
         new Route53CfnProvisioner(service).delete("AWS::Route53::HostedZone", "Z123456789", "us-east-1");
 
         verify(service).deleteHostedZone("Z123456789");
+    }
+
+    /** A certificate of the stack leaves its validation record in the zone, which only the zone's delete can take. */
+    @ParameterizedTest
+    @CsvSource({"_token.jkddzztszm.acm-validations.aws., true", "elsewhere.example.test., false"})
+    void aHostedZoneGoesWithTheValidationRecordsOfCertificatesAlone(String otherTarget, boolean removesRecords) {
+        Route53Service service = mock(Route53Service.class);
+        List<ResourceRecordSet> records = List.of(record("NS", "ns-1.example.test."),
+                record("CNAME", "_token.jkddzztszm.acm-validations.aws."), record("CNAME", otherTarget));
+        when(service.listResourceRecordSets("Z123456789", null, null, Integer.MAX_VALUE)).thenReturn(records);
+
+        new Route53CfnProvisioner(service).delete("AWS::Route53::HostedZone", "Z123456789", "us-east-1");
+
+        if (removesRecords) {
+            verify(service).changeResourceRecordSets("Z123456789", List.of(
+                    Map.of("action", "DELETE", "rrs", records.get(1)),
+                    Map.of("action", "DELETE", "rrs", records.get(2))), null);
+        } else {
+            verify(service, never()).changeResourceRecordSets(any(), any(), any());
+        }
+        verify(service).deleteHostedZone("Z123456789");
+    }
+
+    private static ResourceRecordSet record(String type, String value) {
+        ResourceRecordSet record = new ResourceRecordSet();
+        record.setType(type);
+        record.setRecords(List.of(new ResourceRecord(value)));
+        return record;
     }
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();

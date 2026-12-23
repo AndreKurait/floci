@@ -2118,7 +2118,8 @@ class EventBridgeV2ServiceTest {
     private EventBridgeV2Service serviceWith(Clock clock, AccountAwareStorageBackend<EventBusV2> busStorage,
                                              RegionResolver regionResolver) {
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
+                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class),
+                mock(WebhookSecretAccess.class), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
         return new EventBridgeV2Service(busStorage,
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),

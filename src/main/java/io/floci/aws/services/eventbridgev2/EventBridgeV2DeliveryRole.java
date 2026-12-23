@@ -9,6 +9,8 @@ import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -17,6 +19,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 @ApplicationScoped
 public class EventBridgeV2DeliveryRole {
@@ -26,13 +29,18 @@ public class EventBridgeV2DeliveryRole {
     private final EmulatorConfig config;
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final SqsKeyAuthorizer queueKeys;
+    private final SnsKeyAuthorizer topicKeys;
 
     @Inject
     public EventBridgeV2DeliveryRole(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
-                                     RoleResourceAccessAuthorizer roleAccess) {
+                                     RoleResourceAccessAuthorizer roleAccess, SqsKeyAuthorizer queueKeys,
+                                     SnsKeyAuthorizer topicKeys) {
         this.config = config;
         this.serviceRoles = serviceRoles;
         this.roleAccess = roleAccess;
+        this.queueKeys = queueKeys;
+        this.topicKeys = topicKeys;
     }
 
     /**
@@ -60,17 +68,12 @@ public class EventBridgeV2DeliveryRole {
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, with the request made in {@code region}. */
     boolean mayCall(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
-        return access(subscriber, operation, request, region, false).outcome() == Access.Outcome.ALLOWED;
-    }
-
-    /** As {@link #mayCall(SubscriberV2, String, JsonNode, String)}, with the condition keys the request carries. */
-    boolean mayCallWithRequestKeys(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
-        return access(subscriber, operation, request, region, true).outcome() == Access.Outcome.ALLOWED;
+        return access(subscriber, operation, request, region).outcome() == Access.Outcome.ALLOWED;
     }
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, telling a role EventBridge may not assume from a refused request. */
     Access access(SubscriberV2 subscriber, String operation, JsonNode request) {
-        return access(subscriber, operation, request, AwsArnUtils.parse(subscriber.getArn()).region(), false);
+        return access(subscriber, operation, request, AwsArnUtils.parse(subscriber.getArn()).region());
     }
 
     /**
@@ -85,13 +88,43 @@ public class EventBridgeV2DeliveryRole {
                 owner.region())).outcome() == Access.Outcome.ALLOWED;
     }
 
-    private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region,
-                          boolean requestKeys) {
-        return decide(subscriber, operation, (roleArn, owner) -> requestKeys
-                ? roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
-                        owner.accountId(), null)
-                : roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(),
-                        region, owner.accountId()));
+    /**
+     * Whether the subscriber's delivery role may use the customer managed KMS key of the queue {@code queueArn} names,
+     * which SQS encrypts what EventBridge sends it with; true for a queue with no such key. It is asked after
+     * {@link #mayCall} or {@link #mayPerform} allowed the send itself, for a target queue and a dead-letter queue
+     * alike. A missing authorizer refuses under IAM enforcement, never allows.
+     */
+    boolean mayUseQueueKey(SubscriberV2 subscriber, String queueArn) {
+        return mayUseKey(subscriber, "queue", queueArn,
+                queueKeys == null ? null : roleArn -> queueKeys.roleProducerRefusal(roleArn, queueArn));
+    }
+
+    /**
+     * Whether the subscriber's delivery role may use the customer managed KMS key of the topic {@code topicArn} names,
+     * which SNS encrypts what EventBridge publishes to it with; true for a topic with no such key. It is asked after
+     * {@link #mayCall} allowed the publish itself. A missing authorizer refuses under IAM enforcement, never allows.
+     */
+    boolean mayUseTopicKey(SubscriberV2 subscriber, String topicArn) {
+        return mayUseKey(subscriber, "topic", topicArn,
+                topicKeys == null ? null : roleArn -> topicKeys.roleProducerRefusal(roleArn, topicArn));
+    }
+
+    /** {@code refusalOf} is null when no authorizer was injected, which refuses under IAM enforcement. */
+    private boolean mayUseKey(SubscriberV2 subscriber, String kind, String arn,
+                              Function<String, Optional<String>> refusalOf) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return true;
+        }
+        Optional<String> refusal = refusalOf == null ? Optional.of("no " + kind + " key authorizer")
+                : refusalOf.apply(JsonNodes.asText(subscriber.getInvokeConfiguration().path("RoleArn")));
+        refusal.ifPresent(message -> LOG.infov("EventBridge V2 subscriber {0} may not use the key of {1} {2}: {3}",
+                subscriber.getArn(), kind, arn, message));
+        return refusal.isEmpty();
+    }
+
+    private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
+        return decide(subscriber, operation, (roleArn, owner) -> roleAccess.requestRefusal(roleArn, operation,
+                SentRequest.json(request), owner.partition(), region, owner.accountId()));
     }
 
     /**

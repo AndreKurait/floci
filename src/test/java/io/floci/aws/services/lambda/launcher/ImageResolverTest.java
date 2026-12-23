@@ -7,6 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -58,8 +59,13 @@ class ImageResolverTest {
             "provided.al2, public.ecr.aws/lambda/provided:al2",
             "provided, public.ecr.aws/lambda/provided:latest"
     })
-    void resolvesKnownRuntimes(String runtime, String expectedImage) {
-        assertEquals(expectedImage, resolver.resolve(runtime));
+    void resolvesKnownRuntimes(String runtime, String expectedTagReference) {
+        assertPinnedTo(expectedTagReference, resolver.resolve(runtime));
+    }
+
+    private static void assertPinnedTo(String tagReference, String image) {
+        assertTrue(image.matches(Pattern.quote(tagReference) + "@sha256:[0-9a-f]{64}"),
+                () -> image + " is not " + tagReference + " pinned by a sha256 digest");
     }
 
     @ParameterizedTest
@@ -169,7 +175,7 @@ class ImageResolverTest {
         ImageResolver configuredResolver = new ImageResolver(config);
 
         assertEquals(digestImage, configuredResolver.resolve("python3.12"));
-        assertEquals("public.ecr.aws/lambda/python:3.11", configuredResolver.resolve("python3.11"));
+        assertPinnedTo("public.ecr.aws/lambda/python:3.11", configuredResolver.resolve("python3.11"));
     }
 
     @ParameterizedTest
@@ -183,7 +189,7 @@ class ImageResolverTest {
         ImageResolver configuredResolver = new ImageResolver(config);
 
         assertEquals(repository + digest.repeat(64), configuredResolver.resolve("python3.12", platform));
-        assertEquals("public.ecr.aws/lambda/python:3.11", configuredResolver.resolve("python3.11", platform));
+        assertPinnedTo("public.ecr.aws/lambda/python:3.11", configuredResolver.resolve("python3.11", platform));
         assertEquals("custom/image:tag", configuredResolver.resolve("custom/image:tag", platform));
     }
 

@@ -51,6 +51,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 import vendored_sources
 from fetch_bedrock_guardrail_conditions import inline
 from fetch_bedrock_reranking_permissions import CELL_RE, PARAGRAPH_RE, ROW_RE, TABLE_RE, Pages, sentences
@@ -252,4 +253,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

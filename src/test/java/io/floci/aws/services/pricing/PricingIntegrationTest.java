@@ -27,7 +27,7 @@ class PricingIntegrationTest {
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/pricing/aws4_request";
     /** The instance types of the EC2 products the us-east-1 snapshot carries. */
-    private static final List<String> EVERY_INSTANCE_TYPE = List.of("c5.large", "m5.large", "t3.micro");
+    private static final List<String> EVERY_INSTANCE_TYPE = List.of("c5.large", "m5.large", "m6g.large", "t3.micro");
 
     @BeforeAll
     static void configureRestAssured() {
@@ -91,7 +91,7 @@ class PricingIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("AttributeValues.Value", hasItems("t3.micro", "m5.large"));
+            .body("AttributeValues.Value", hasItems("t3.micro", "m5.large", "m6g.large"));
     }
 
     @Test
@@ -143,13 +143,13 @@ class PricingIntegrationTest {
             .body("PriceList[0]", containsString("AmazonEC2"));
     }
 
-    /** The filter types of botocore's FilterType enum, against the three EC2 products of the us-east-1 snapshot. */
+    /** The filter types of botocore's FilterType enum, against the four EC2 products of the us-east-1 snapshot. */
     @Test
     void getProducts_appliesEachFilterType() {
         assertEquals(List.of("t3.micro"), instanceTypes("EQUALS", "t3.micro"));
         assertEquals(List.of("c5.large", "m5.large"), instanceTypes("CONTAINS", "5.large"));
         assertEquals(List.of("c5.large", "t3.micro"), instanceTypes("ANY_OF", "t3.micro, c5.large"));
-        assertEquals(List.of("m5.large"), instanceTypes("NONE_OF", "t3.micro,c5.large"));
+        assertEquals(List.of("m5.large", "m6g.large"), instanceTypes("NONE_OF", "t3.micro,c5.large"));
     }
 
     /** Only an exact regionCode picks a Region's snapshot; any other type filters the products the bundle has. */
@@ -184,7 +184,7 @@ class PricingIntegrationTest {
         assertEquals(List.of("t3.micro"), instanceTypes("TERM_MATCH", "T3.MICRO"));
         assertEquals(List.of("c5.large", "m5.large"), instanceTypes("CONTAINS", "5.LARGE"));
         assertEquals(List.of("c5.large", "t3.micro"), instanceTypes("ANY_OF", "T3.Micro, C5.LARGE"));
-        assertEquals(List.of("m5.large"), instanceTypes("NONE_OF", "T3.MICRO,c5.LARGE"));
+        assertEquals(List.of("m5.large", "m6g.large"), instanceTypes("NONE_OF", "T3.MICRO,c5.LARGE"));
         assertEquals(EVERY_INSTANCE_TYPE, fieldMatched("RegionCode", "US-EAST-1"));
     }
 
@@ -240,7 +240,7 @@ class PricingIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("PriceList", hasSize(3));
+            .body("PriceList", hasSize(4));
     }
 
     @Test
@@ -544,7 +544,7 @@ class PricingIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("PriceList", hasSize(1))
+            .body("PriceList", hasSize(2))
             .body("NextToken", nullValue());
     }
 

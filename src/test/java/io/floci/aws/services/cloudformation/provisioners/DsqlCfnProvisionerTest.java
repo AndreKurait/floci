@@ -5,13 +5,16 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dsql.DsqlService;
+import io.floci.aws.services.dsql.DsqlService.ClusterSettings;
 import io.floci.aws.services.dsql.model.DsqlCluster;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -46,7 +49,8 @@ class DsqlCfnProvisionerTest {
     private static final String POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
 
     private final DsqlService dsql = mock(DsqlService.class);
-    private final DsqlCfnProvisioner provisioner = new DsqlCfnProvisioner(dsql);
+    private final TestTime time = TestTime.create();
+    private final DsqlCfnProvisioner provisioner = new DsqlCfnProvisioner(dsql, time::nanoTime, time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
@@ -54,7 +58,7 @@ class DsqlCfnProvisionerTest {
         DsqlCluster cluster = cluster("PENDING_SETUP", Map.of());
         cluster.setPolicy(POLICY);
         cluster.setPolicyVersion("1792496211976");
-        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(cluster);
+        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(cluster);
         when(dsql.getCluster(REGION, ID)).thenReturn(cluster);
         StackResource resource = resource();
 
@@ -63,7 +67,8 @@ class DsqlCfnProvisionerTest {
                  "MultiRegionProperties": {"WitnessRegion": "eu-west-2"}, "PolicyDocument": %s}
                 """.formatted(mapper.writeValueAsString(POLICY))), context(null));
 
-        verify(dsql).createCluster(REGION, false, null, Map.of("team", "data"), null, "eu-west-2", null, POLICY, false);
+        verify(dsql).createCluster(REGION, false, null, Map.of("team", "data"), null, "eu-west-2", null, POLICY, false,
+                new ClusterSettings(null, null));
         assertEquals(ID, resource.getPhysicalId());
         assertEquals("PENDING_SETUP", resource.getAttributes().get("Status"));
         assertEquals("1792496211976", resource.getAttributes().get("PolicyVersion"));
@@ -71,10 +76,68 @@ class DsqlCfnProvisionerTest {
     }
 
     @Test
+    void aCreatePollsEveryFifthOfASecondUntilTheClusterIsActive() {
+        DsqlCluster cluster = createdClusterBecomes("ACTIVE", TestTime.DEFAULT_START.plusMillis(400));
+        StackResource resource = resource();
+
+        provisioner.provision(resource, props("{}"), context(null));
+
+        assertEquals(TestTime.DEFAULT_START.plusMillis(400), time.now());
+        verify(dsql, times(3)).getCluster(REGION, ID);
+        assertEquals("ACTIVE", resource.getAttributes().get("Status"));
+        assertEquals(cluster.getIdentifier(), resource.getPhysicalId());
+    }
+
+    @Test
+    void aClusterThatFailsEndsTheWaitAtOnce() {
+        createdClusterBecomes("FAILED", TestTime.DEFAULT_START.plusMillis(200));
+
+        AwsException failed = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), props("{}"), context(null)));
+
+        assertEquals("Cluster " + ID + " did not become ACTIVE (status FAILED)", failed.getMessage());
+        assertEquals(TestTime.DEFAULT_START.plusMillis(200), time.now());
+    }
+
+    @Test
+    void aClusterStillCreatingAfterFiveMinutesFailsTheResource() {
+        createdClusterBecomes("ACTIVE", null);
+
+        AwsException failed = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), props("{}"), context(null)));
+
+        assertEquals("Cluster " + ID + " did not become ACTIVE (status CREATING)", failed.getMessage());
+        assertEquals(TestTime.DEFAULT_START.plus(Duration.ofMinutes(5)), time.now());
+        verify(dsql, times(1501)).getCluster(REGION, ID);
+    }
+
+    @Test
+    void aClusterThatBecomesActiveAtTheFiveMinuteDeadlineStillSettles() {
+        createdClusterBecomes("ACTIVE", TestTime.DEFAULT_START.plus(Duration.ofMinutes(5)));
+        StackResource resource = resource();
+
+        provisioner.provision(resource, props("{}"), context(null));
+
+        assertEquals(TestTime.DEFAULT_START.plus(Duration.ofMinutes(5)), time.now());
+        assertEquals("ACTIVE", resource.getAttributes().get("Status"));
+    }
+
+    @Test
+    void aClusterThatBecomesActiveJustAfterTheDeadlineIsNotWaitedFor() {
+        createdClusterBecomes("ACTIVE", TestTime.DEFAULT_START.plus(Duration.ofMinutes(5)).plusNanos(1));
+
+        AwsException failed = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), props("{}"), context(null)));
+
+        assertEquals("Cluster " + ID + " did not become ACTIVE (status CREATING)", failed.getMessage());
+        assertEquals(TestTime.DEFAULT_START.plus(Duration.ofMinutes(5)), time.now());
+    }
+
+    @Test
     void aCreateWaitsForTheClusterToBecomeActive() {
         DsqlCluster creating = cluster("CREATING", Map.of());
         DsqlCluster active = cluster("ACTIVE", Map.of());
-        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(creating);
+        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(creating);
         when(dsql.getCluster(REGION, ID)).thenReturn(creating, active);
         StackResource resource = resource();
 
@@ -89,7 +152,7 @@ class DsqlCfnProvisionerTest {
     void aFailedClusterFailsTheCreate() {
         DsqlCluster creating = cluster("CREATING", Map.of());
         DsqlCluster failed = cluster("FAILED", Map.of());
-        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(creating);
+        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(creating);
         when(dsql.getCluster(REGION, ID)).thenReturn(failed).thenThrow(new AssertionError("Polled after FAILED"));
 
         AwsException error = assertThrows(AwsException.class,
@@ -97,6 +160,17 @@ class DsqlCfnProvisionerTest {
 
         assertEquals("InternalFailure", error.getErrorCode());
         assertEquals("Cluster " + ID + " did not become ACTIVE (status FAILED)", error.getMessage());
+    }
+
+    /** A created cluster that reads as CREATING until the timeline reaches {@code instant}; always, when null. */
+    private DsqlCluster createdClusterBecomes(String status, Instant instant) {
+        DsqlCluster cluster = cluster("CREATING", Map.of());
+        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(cluster);
+        when(dsql.getCluster(REGION, ID)).thenAnswer(call -> {
+            cluster.setStatus(instant == null || time.now().isBefore(instant) ? "CREATING" : status);
+            return cluster;
+        });
+        return cluster;
     }
 
     @Test
@@ -109,11 +183,11 @@ class DsqlCfnProvisionerTest {
         provisioner.provision(resource, props("{\"Tags\": [{\"Key\": \"team\", \"Value\": \"platform\"}]}"),
                 context(ID));
 
-        verify(dsql).updateCluster(REGION, ID, null, null, null, null);
+        verify(dsql).updateCluster(REGION, ID, null, null, null, null, new ClusterSettings(null, 0));
         verify(dsql).untagResource(REGION, ARN, List.of("env"));
         verify(dsql).tagResource(REGION, ARN, Map.of("team", "platform"));
         verify(dsql).replaceClusterPolicy(REGION, ID, null);
-        verify(dsql, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean());
+        verify(dsql, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
         assertFalse(resource.getAttributes().containsKey("PolicyVersion"));
     }
 
@@ -128,7 +202,7 @@ class DsqlCfnProvisionerTest {
                 """.formatted(mapper.writeValueAsString(POLICY))), context(ID));
 
         verify(dsql).updateCluster(REGION, ID, true, "AWS_OWNED_KMS_KEY", "eu-west-2",
-                List.of("arn:aws:dsql:eu-west-3:111122223333:cluster/b"));
+                List.of("arn:aws:dsql:eu-west-3:111122223333:cluster/b"), new ClusterSettings(null, 0));
         verify(dsql).replaceClusterPolicy(REGION, ID, POLICY);
     }
 
@@ -139,7 +213,57 @@ class DsqlCfnProvisionerTest {
         provisioner.provision(resource(), props("{\"DeletionProtectionEnabled\": {\"Ref\": \"AWS::NoValue\"}}"),
                 context(ID));
 
-        verify(dsql).updateCluster(eq(REGION), eq(ID), isNull(), isNull(), isNull(), isNull());
+        verify(dsql).updateCluster(eq(REGION), eq(ID), isNull(), isNull(), isNull(), isNull(),
+                eq(new ClusterSettings(null, 0)));
+    }
+
+    @Test
+    void aCreateHandsOverTheMetricGroupsAndTheRecoveryPeriod() {
+        DsqlCluster cluster = cluster("ACTIVE", Map.of());
+        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+                .thenReturn(cluster);
+        when(dsql.getCluster(REGION, ID)).thenReturn(cluster);
+
+        provisioner.provision(resource(), props("""
+                {"MetricGroups": [{"MetricGroup": "STATEMENT_STATISTICS"}], "RecoveryPeriodInDays": "14"}"""),
+                context(null));
+
+        verify(dsql).createCluster(REGION, null, null, Map.of(), null, null, null, null, false,
+                new ClusterSettings(List.of("STATEMENT_STATISTICS"), 14));
+    }
+
+    @Test
+    void anUpdateHandsOverTheMetricGroupsAndTheRecoveryPeriod() {
+        when(dsql.getCluster(REGION, ID)).thenReturn(cluster("ACTIVE", Map.of()));
+
+        provisioner.provision(resource(), props("""
+                {"MetricGroups": [{"MetricGroup": "STATEMENT_STATISTICS"}], "RecoveryPeriodInDays": 35}"""),
+                context(ID));
+
+        verify(dsql).updateCluster(REGION, ID, null, null, null, null,
+                new ClusterSettings(List.of("STATEMENT_STATISTICS"), 35));
+    }
+
+    @Test
+    void anUpdateWithEmptyMetricGroupsTurnsThemOffAndOneThatLeavesThemOutKeepsThem() {
+        when(dsql.getCluster(REGION, ID)).thenReturn(cluster("ACTIVE", Map.of()));
+
+        provisioner.provision(resource(), props("{\"MetricGroups\": [], \"RecoveryPeriodInDays\": 7}"), context(ID));
+        provisioner.provision(resource(), props("{\"RecoveryPeriodInDays\": 7}"), context(ID));
+
+        verify(dsql).updateCluster(REGION, ID, null, null, null, null, new ClusterSettings(List.of(), 7));
+        verify(dsql).updateCluster(REGION, ID, null, null, null, null, new ClusterSettings(null, 7));
+    }
+
+    @Test
+    void anUpdateThatNoLongerDeclaresTheRecoveryPeriodSetsItToZero() {
+        when(dsql.getCluster(REGION, ID)).thenReturn(cluster("ACTIVE", Map.of()));
+
+        provisioner.provision(resource(), props("{\"RecoveryPeriodInDays\": 7}"), context(ID));
+        provisioner.provision(resource(), props("{}"), context(ID));
+
+        verify(dsql).updateCluster(REGION, ID, null, null, null, null, new ClusterSettings(null, 7));
+        verify(dsql).updateCluster(REGION, ID, null, null, null, null, new ClusterSettings(null, 0));
     }
 
     @ParameterizedTest
@@ -147,6 +271,7 @@ class DsqlCfnProvisionerTest {
         "{\"PolicyDocument\": {\"Version\": \"2012-10-17\"}} | Property [PolicyDocument] expected type: String, found: JSONObject",
         "{\"Tags\": \"x\"} | Property [Tags] expected type: JSONArray, found: String",
         "{\"MultiRegionProperties\": \"x\"} | Property [MultiRegionProperties] expected type: JSONObject, found: String",
+        "{\"MultiRegionProperties\": {\"MultiRegionEnabled\": \"yes\"}} | Model validation failed (#/MultiRegionProperties/MultiRegionEnabled: expected type: Boolean, found: String)",
         "{\"DeletionProtectionEnabled\": \"yes\"} | Model validation failed (#/DeletionProtectionEnabled: expected type: Boolean, found: String)"
     })
     void aValueOfAnotherTypeFailsTheResourceBeforeAnythingIsCreated(String properties, String message) {
@@ -154,7 +279,7 @@ class DsqlCfnProvisionerTest {
                 () -> provisioner.provision(resource(), props(properties), context(null)));
 
         assertEquals(message, failed.getMessage());
-        verify(dsql, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean());
+        verify(dsql, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
     }
 
     private ProvisionContext context(String priorPhysicalId) {

@@ -21,6 +21,8 @@ public class Cluster {
     private String engine;
     private String engineVersion;
     private String aclName;
+    /** Null for a cluster stored before it was recorded. */
+    private String subnetGroupName;
     private boolean tlsEnabled;
     private Endpoint clusterEndpoint;
     private String arn;
@@ -65,6 +67,9 @@ public class Cluster {
 
     public String getAclName() { return aclName; }
     public void setAclName(String aclName) { this.aclName = aclName; }
+
+    public String getSubnetGroupName() { return subnetGroupName; }
+    public void setSubnetGroupName(String subnetGroupName) { this.subnetGroupName = subnetGroupName; }
 
     public boolean isTlsEnabled() { return tlsEnabled; }
     public void setTlsEnabled(boolean tlsEnabled) { this.tlsEnabled = tlsEnabled; }

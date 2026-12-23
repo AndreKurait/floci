@@ -12,22 +12,12 @@ import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
 import io.floci.aws.services.ecs.model.ClusterSetting;
-import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.EcsCluster;
 import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
-import io.floci.aws.services.ecs.model.FirelensConfiguration;
-import io.floci.aws.services.ecs.model.HealthCheck;
-import io.floci.aws.services.ecs.model.KeyValuePair;
 import io.floci.aws.services.ecs.model.LaunchType;
-import io.floci.aws.services.ecs.model.LogConfiguration;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
-import io.floci.aws.services.ecs.model.NetworkMode;
-import io.floci.aws.services.ecs.model.PortMapping;
-import io.floci.aws.services.ecs.model.RegisterTaskDefinitionRequest;
-import io.floci.aws.services.ecs.model.RuntimePlatform;
-import io.floci.aws.services.ecs.model.Secret;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -37,7 +27,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -64,12 +53,22 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     private static final String SERVICE = "AWS::ECS::Service";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<List<ClusterSetting>> SETTINGS = new TypeReference<>() { };
-    private static final ApiShapeConverter.Rules API_SHAPE = new ApiShapeConverter.Rules(
+    private static final TypeReference<Map<String, Object>> MEMBERS = new TypeReference<>() { };
+    /** A member the API takes as a map of free keys, and the members it takes as integers. */
+    private static final ApiShapeConverter.Rules MEMBER_SHAPE = new ApiShapeConverter.Rules(Map.of(),
+            Set.of("Options"), Set.of("Port", "IdleTimeoutSeconds", "PerRequestTimeoutSeconds", "ContainerPort",
+            "Weight", "Base", "IngressPortOverride", "SizeInGiB", "Iops", "Throughput", "VolumeInitializationRate",
+            "ResolutionSeconds", "TimeoutSeconds", "HealthCheckIntervalSeconds", "HealthCheckPort",
+            "HealthCheckTimeoutSeconds", "HealthyThresholdCount", "UnhealthyThresholdCount"), true);
+    private static final Set<String> FLAG_MEMBERS = Set.of("enabled", "cloudWatchEncryptionEnabled",
+            "s3EncryptionEnabled", "encrypted");
+    static final ApiShapeConverter.Rules API_SHAPE = new ApiShapeConverter.Rules(
             Map.of("EFSVolumeConfiguration", "efsVolumeConfiguration",
                     "FSxWindowsFileServerVolumeConfiguration", "fsxWindowsFileServerVolumeConfiguration",
                     "S3FilesVolumeConfiguration", "s3filesVolumeConfiguration",
-                    "FilesystemId", "fileSystemId", "IAM", "iam"),
-            Set.of("DriverOpts", "Labels"), Set.of("TransitEncryptionPort"), false);
+                    "FilesystemId", "fileSystemId", "IAM", "iam",
+                    "ProxyConfigurationProperties", "properties"),
+            Set.of("DockerLabels", "DriverOpts", "Labels", "Options"), Set.of(), false);
 
     private final EcsService ecsService;
     private final EcsJsonHandler ecsJsonHandler;
@@ -188,7 +187,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * a freshly generated name. createCluster is idempotent, which is what makes an unchanged update
      * a no-op here. A new cluster is created with its declared {@code ClusterSettings}; an existing
      * one has them applied when they differ, and an in-place update snapshots the prior ones for
-     * its rollback.
+     * its rollback. Settings the previous template declared and this one drops are cleared, as a
+     * cluster created without them holds none; settings nobody declared stay.
      */
     private void provisionCluster(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR);
@@ -210,8 +210,15 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         // A new cluster takes its settings at creation, so no later call can fail and leave it
         // behind; an existing one (this resource's own on an update, or one the idempotent create
         // returned) has them applied below.
-        EcsCluster cluster = ecsService.createCluster(clusterName, null, settings, ctx.region());
-        if (!settings.isEmpty() && !settings.equals(cluster.getSettings())) {
+        Map<String, String> tags = declaredTags(props, ctx);
+        EcsCluster cluster = ecsService.createCluster(clusterName, tags.isEmpty() ? null : tags, settings,
+                ctx.region());
+        // Settings the previous template declared and this one drops go back to none, which is what a cluster
+        // created without ClusterSettings holds; settings nobody declared, put on the cluster outside the
+        // stack, stay.
+        boolean dropsSettings = inPlace && settings.isEmpty() && ctx.previouslyDeclared("ClusterSettings")
+                && cluster.getSettings() != null && !cluster.getSettings().isEmpty();
+        if (dropsSettings || !settings.isEmpty() && !settings.equals(cluster.getSettings())) {
             List<ClusterSetting> prior = cluster.getSettings() == null ? null : List.copyOf(cluster.getSettings());
             if (inPlace) {
                 ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
@@ -222,14 +229,86 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             // update adds was not created by the stack, and a failed update deletes an added
             // resource that carries an id. An update of this resource's own cluster keeps its id.
             try {
-                ecsService.updateClusterSettings(clusterName, settings, ctx.region());
+                ecsService.updateClusterSettings(clusterName, dropsSettings ? null : settings, ctx.region());
             } catch (RuntimeException failure) {
                 unwindSettings(r, clusterName, prior, ctx.region(), failure);
                 throw failure;
             }
         }
+        applyClusterMembers(cluster, tags, inPlace, props, ctx);
         r.setPhysicalId(cluster.getClusterName());
         r.getAttributes().put("Arn", cluster.getClusterArn());
+    }
+
+    /**
+     * What a new cluster takes beyond its name and settings, and what an existing one is brought to:
+     * its tags, its {@code Configuration} and {@code ServiceConnectDefaults}, and its capacity providers
+     * with their default strategy. A cluster the stack updates in place also loses the tags, capacity
+     * providers and default strategy the template no longer declares, which is how AWS clears them: tags
+     * through UntagResource and the providers through PutClusterCapacityProviders. UpdateCluster cannot
+     * put back a missing configuration, so a dropped one stays. A cluster the idempotent create
+     * returned, which the stack did not make, only gets what the template declares.
+     */
+    private void applyClusterMembers(EcsCluster cluster, Map<String, String> tags, boolean inPlace,
+                                     JsonNode props, ProvisionContext ctx) {
+        String clusterName = cluster.getClusterName();
+        applyTags(cluster.getClusterArn(), cluster.getTags(), tags, inPlace);
+        Map<String, Object> configuration = objectMember(props, "Configuration", ctx);
+        Map<String, Object> serviceConnectDefaults = objectMember(props, "ServiceConnectDefaults", ctx);
+        boolean configurationChanged = configuration != null && !configuration.equals(cluster.getConfiguration());
+        boolean defaultsChanged = serviceConnectDefaults != null
+                && !serviceConnectDefaults.equals(cluster.getServiceConnectDefaults());
+        if (configurationChanged || defaultsChanged) {
+            ecsService.updateCluster(clusterName, null, configurationChanged ? configuration : null,
+                    defaultsChanged ? serviceConnectDefaults : null, ctx.region());
+        }
+        List<String> providers = props != null && props.hasNonNull("CapacityProviders")
+                ? ctx.engine().resolveStringList(props.get("CapacityProviders")) : null;
+        List<Map<String, Object>> strategy = objectListMember(props, "DefaultCapacityProviderStrategy", ctx);
+        boolean providersDropped = inPlace && providers == null && droppedMember(ctx, "CapacityProviders");
+        boolean strategyDropped = inPlace && strategy == null && droppedMember(ctx, "DefaultCapacityProviderStrategy");
+        boolean providersChanged = providers != null ? !providers.equals(cluster.getCapacityProviders())
+                : providersDropped && cluster.getCapacityProviders() != null;
+        boolean strategyChanged = strategy != null ? !strategy.equals(cluster.getDefaultCapacityProviderStrategy())
+                : strategyDropped && cluster.getDefaultCapacityProviderStrategy() != null;
+        if (providersChanged || strategyChanged) {
+            ecsService.putClusterCapacityProviders(clusterName,
+                    providersChanged ? providers : cluster.getCapacityProviders(),
+                    strategyChanged ? strategy : cluster.getDefaultCapacityProviderStrategy(), ctx.region());
+        }
+    }
+
+    /** Whether the prior template declared the property that this one leaves out. */
+    private static boolean droppedMember(ProvisionContext ctx, String property) {
+        JsonNode prior = ctx.priorProperties();
+        return prior != null && prior.hasNonNull(property);
+    }
+
+    /**
+     * Brings a resource's tags to the declared ones: tags AWS manages ({@code aws:} keys) are never
+     * removed, an undeclared tag goes only for a resource the stack owns, and a declared tag that
+     * differs or is missing is written.
+     */
+    private void applyTags(String arn, Map<String, String> current, Map<String, String> declared,
+                           boolean removeUndeclared) {
+        Map<String, String> live = current == null ? Map.of() : current;
+        if (removeUndeclared) {
+            List<String> undeclared = live.keySet().stream()
+                    .filter(key -> !declared.containsKey(key) && !key.startsWith("aws:"))
+                    .toList();
+            if (!undeclared.isEmpty()) {
+                ecsService.untagResource(arn, undeclared);
+            }
+        }
+        Map<String, String> missing = new LinkedHashMap<>();
+        declared.forEach((key, value) -> {
+            if (!value.equals(live.get(key))) {
+                missing.put(key, value);
+            }
+        });
+        if (!missing.isEmpty()) {
+            ecsService.tagResource(arn, missing);
+        }
     }
 
     /**
@@ -265,7 +344,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * under the same family, as CloudFormation does on AWS; the physical id is the new revision's
      * ARN, and the displaced revision is deregistered once the stack update commits. CloudFormation
      * hands the properties to the ECS handler without template validation, and they are read as it
-     * reads them, failing the resource where its model validation does.
+     * reads them, failing the resource where its model validation does. What is left goes through
+     * RegisterTaskDefinition's own parser in the API's shape, so a member a template declares is kept,
+     * checked and applied as one the API is given.
      */
     private void provisionTaskDefinition(StackResource r, JsonNode template, ProvisionContext ctx) {
         JsonNode props = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(TASK_DEFINITION, template);
@@ -273,21 +354,17 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (family == null || family.isBlank()) {
             family = ctx.generatePhysicalName(r.getLogicalId(), 255, false);
         }
-        RegisterTaskDefinitionRequest request = new RegisterTaskDefinitionRequest();
-        request.setFamily(family);
-        request.setContainerDefinitions(parseContainerDefinitions(props.get("ContainerDefinitions"), ctx));
-        JsonNode volumes = props.path("Volumes");
-        request.setVolumes(ecsJsonHandler.parseVolumes(normalizeCfnEcsArray(volumes)));
-        EcsJsonHandler.validateMountSources(request.getContainerDefinitions(), request.getVolumes());
-        request.setNetworkMode(parseEnum(NetworkMode.class, ctx.resolveOptional(props, "NetworkMode")));
-        request.setCpu(ctx.resolveOptional(props, "Cpu"));
-        request.setMemory(ctx.resolveOptional(props, "Memory"));
-        request.setTaskRoleArn(ctx.resolveOptional(props, "TaskRoleArn"));
-        request.setExecutionRoleArn(ctx.resolveOptional(props, "ExecutionRoleArn"));
-        request.setRequiresCompatibilities(ctx.resolveStringList(props, "RequiresCompatibilities"));
-        request.setRuntimePlatform(parseRuntimePlatform(props.path("RuntimePlatform")));
-
-        TaskDefinition td = ecsService.registerTaskDefinition(request, ctx.region());
+        ObjectNode request = (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
+        request.put("family", family);
+        for (JsonNode container : request.path("containerDefinitions")) {
+            // CloudFormation's handler always sends these two lists, empty when the template has none (measured).
+            if (container.path("linuxParameters") instanceof ObjectNode linuxParameters) {
+                linuxParameters.withArrayProperty("devices");
+                linuxParameters.withArrayProperty("tmpfs");
+            }
+        }
+        ctx.passRoles(r, template, Map.of("ecs:RegisterTaskDefinition", request));
+        TaskDefinition td = ecsService.registerTaskDefinition(ecsJsonHandler.parseTaskDefinition(request), ctx.region());
 
         r.setPhysicalId(td.getTaskDefinitionArn());
         r.getAttributes().put("TaskDefinitionArn", td.getTaskDefinitionArn());
@@ -296,8 +373,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The physical id is the service ARN, not the name, so the name an unnamed service got at
      * create time is read back from the {@code Name} attribute rather than the prior id. An update
-     * that keeps the name and the cluster updates the service in place; a changed name or a
-     * changed cluster (both create-only) is a replacement: the new service is created and the
+     * that keeps the name and the cluster updates the service in place; a changed name, cluster or
+     * scheduling strategy (all create-only) is a replacement: the new service is created and the
      * displaced one deleted once the stack update commits, through the replacement cleanup. Either
      * way the resource completes only once the service is stable, as CloudFormation's does; an
      * in-place update that does not stabilize is put back on the prior configuration.
@@ -321,19 +398,52 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         List<Map<String, Object>> serviceRegistries =
                 parseServiceRegistries(props != null ? props.get("ServiceRegistries") : null, ctx);
 
-        Set<String> dropped = ctx.changes(SERVICE, props).dropped();
+        Integer healthCheckGracePeriodSeconds = parseHealthCheckGracePeriod(
+                ctx.resolveOptional(props, "HealthCheckGracePeriodSeconds"));
+        String platformVersion = ctx.resolveOptional(props, "PlatformVersion");
+        Boolean enableExecuteCommand = parseFlag(ctx.resolveOptional(props, "EnableExecuteCommand"),
+                "EnableExecuteCommand");
+        String propagateTags = parsePropagateTags(ctx.resolveOptional(props, "PropagateTags"));
+        String schedulingStrategy = parseSchedulingStrategy(ctx.resolveOptional(props, "SchedulingStrategy"));
+        Boolean enableManagedTags = parseFlag(ctx.resolveOptional(props, "EnableECSManagedTags"),
+                "EnableECSManagedTags");
+        String zoneRebalancing = parseZoneRebalancing(ctx.resolveOptional(props, "AvailabilityZoneRebalancing"));
+        String deploymentController = parseDeploymentController(props, ctx);
+        String role = ctx.resolveOptional(props, "Role");
+        Map<String, Object> serviceConnect = objectMember(props, "ServiceConnectConfiguration", ctx);
+        Map<String, Object> storedMembers = storedMembers(props, ctx);
+        boolean forceNewDeployment = forceNewDeployment(props, ctx);
+        Map<String, String> tags = declaredTags(props, ctx);
+        PropertyChanges changes = ctx.changes(SERVICE, props);
+        Set<String> dropped = changes.dropped();
         String priorName = r.getAttributes().get("Name");
         String serviceName = ctx.resolveOptional(props, "ServiceName");
-        if (serviceName == null || serviceName.isBlank()) {
+        boolean named = serviceName != null && !serviceName.isBlank();
+        if (!named) {
             serviceName = priorName;
         }
         if (serviceName == null || serviceName.isBlank()) {
             serviceName = ctx.generatePhysicalName(r.getLogicalId(), 255, false);
         }
 
+        if (ctx.checksPassedRoles()) {
+            // A create's request, which names every role an update's does.
+            ObjectNode roles = props == null ? MAPPER.createObjectNode()
+                    : (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
+            ctx.passRoles(r, props, Map.of("ecs:CreateService", roles.put("taskDefinition", taskDefinition)));
+        }
+
         EcsServiceModel svc;
         boolean inPlace = ctx.isUpdate() && serviceName.equals(priorName)
                 && clusterName(clusterRef).equals(clusterOfServiceArn(ctx.priorPhysicalId()));
+        if (inPlace && changesCreateOnlyMember(ctx, changes)) {
+            // The displaced service keeps its name in the cluster until the update commits.
+            if (named) {
+                throw CfnExceptions.customNamedReplacement(serviceName);
+            }
+            serviceName = ctx.generatePhysicalName(r.getLogicalId(), 255, false);
+            inPlace = false;
+        }
         UpdateServiceRequest restore;
         boolean clearDeploymentConfiguration = false;
         boolean restoreDeploymentConfiguration = false;
@@ -343,13 +453,38 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             update.setCluster(clusterRef);
             update.setService(serviceName);
             update.setTaskDefinition(taskDefinition);
-            // A missing count is left out of the update, as AWS omits it, so the stored count stays.
-            update.setDesiredCount(desiredCount);
+            // A missing count is left out of the update, as AWS omits it, so the stored count stays. A daemon
+            // service's count is the number of its container instances, whatever the template says.
+            update.setDesiredCount(EcsService.SCHEDULING_DAEMON.equals(schedulingStrategy) ? null : desiredCount);
             update.setNetworkConfiguration(networkConfiguration);
             update.setDeploymentConfiguration(deploymentConfiguration);
-            // A dropped strategy or registries stay null, so the stored value stays; only a declared empty list clears it.
+            // Dropped load balancers, a dropped strategy or registries stay null, so the stored value stays; only a
+            // declared empty list clears it.
+            update.setLoadBalancers(props != null && props.hasNonNull("LoadBalancers") ? loadBalancers : null);
             update.setCapacityProviderStrategy(capacityProviderStrategy);
             update.setServiceRegistries(serviceRegistries);
+            // A removed grace period is AWS's default, 0, and a removed platform version is LATEST; a value the
+            // template never declared leaves the stored one alone.
+            // A removed EnableExecuteCommand is AWS's default, false, and a removed PropagateTags is NONE.
+            update.setEnableExecuteCommand(enableExecuteCommand != null ? enableExecuteCommand
+                    : dropped.contains("EnableExecuteCommand") ? Boolean.FALSE : null);
+            update.setPropagateTags(propagateTags != null ? propagateTags
+                    : dropped.contains("PropagateTags") ? "NONE" : null);
+            update.setHealthCheckGracePeriodSeconds(healthCheckGracePeriodSeconds != null
+                    ? healthCheckGracePeriodSeconds
+                    : dropped.contains("HealthCheckGracePeriodSeconds") ? 0 : null);
+            update.setPlatformVersion(platformVersion != null ? platformVersion
+                    : dropped.contains("PlatformVersion") ? EcsService.PLATFORM_VERSION_LATEST : null);
+            // A removed EnableECSManagedTags and a removed AvailabilityZoneRebalancing keep the stored value, as AWS
+            // defaults an update that does not name them to the service's existing one; a dropped service connect
+            // configuration or placement is not touched either, and only an explicit empty list clears a placement.
+            update.setEnableECSManagedTags(enableManagedTags);
+            update.setAvailabilityZoneRebalancing(zoneRebalancing);
+            update.setServiceConnectConfiguration(serviceConnect);
+            update.setUnparsed(storedMembers);
+            // The update runs only for a service whose declaration changed, and a deployment forced by it ends
+            // with the rest of the update; a restore needs no such flag.
+            update.setForceNewDeployment(forceNewDeployment);
             clearDeploymentConfiguration = deploymentConfiguration == null
                     && dropped.contains("DeploymentConfiguration");
             // Built before updateService, which changes this same model in place.
@@ -365,6 +500,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setServiceName(serviceName);
             create.setTaskDefinition(taskDefinition);
             create.setDesiredCount(desiredCount != null ? desiredCount : 1);
+            create.setSchedulingStrategy(schedulingStrategy);
             create.setLaunchType(launchType);
             create.setLoadBalancers(loadBalancers);
             create.setNetworkConfiguration(networkConfiguration);
@@ -372,6 +508,17 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setCapacityProviderStrategy(
                     capacityProviderStrategy != null && capacityProviderStrategy.isEmpty() ? null : capacityProviderStrategy);
             create.setServiceRegistries(serviceRegistries);
+            create.setHealthCheckGracePeriodSeconds(healthCheckGracePeriodSeconds);
+            create.setPlatformVersion(platformVersion);
+            create.setEnableExecuteCommand(Boolean.TRUE.equals(enableExecuteCommand));
+            create.setPropagateTags(propagateTags);
+            create.setEnableECSManagedTags(Boolean.TRUE.equals(enableManagedTags));
+            create.setAvailabilityZoneRebalancing(zoneRebalancing);
+            create.setDeploymentControllerType(deploymentController);
+            create.setRoleArn(role);
+            create.setServiceConnectConfiguration(serviceConnect);
+            create.setUnparsed(storedMembers);
+            create.setTags(tags.isEmpty() ? null : tags);
             restore = null;
             svc = ecsService.createService(create, ctx.region());
         }
@@ -393,6 +540,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                     ecsService.replaceServiceDeploymentConfiguration(clusterRef, service, null, ctx.region());
                 }
                 ecsService.awaitServiceStable(svc);
+                // After the wait, so a service put back by a failed update keeps its tags.
+                applyTags(svc.getServiceArn(), svc.getTags(), tags, true);
             } catch (RuntimeException failure) {
                 restoreInPlace(r, failure, () -> {
                     EcsServiceModel restored = ecsService.updateService(restore, ctx.region());
@@ -413,13 +562,13 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The update that puts {@code prior} back on what {@code update} changed: its task definition
      * and network configuration, and each setting the update declared, the desired count among
-     * them. A capacity provider strategy or service registries the service did not have are put
+     * them. Load balancers, a capacity provider strategy or service registries the service did not have are put
      * back empty, so a registry the update added is deregistered; a setting the update left
      * unchanged is left unchanged again, so the restore rolls no deployment for registries nobody
      * touched. The deployment configuration is not here: updateService cannot put back none, so
      * the caller restores it exactly through replaceServiceDeploymentConfiguration.
      */
-    private static UpdateServiceRequest restoreRequest(UpdateServiceRequest update, EcsServiceModel prior) {
+    static UpdateServiceRequest restoreRequest(UpdateServiceRequest update, EcsServiceModel prior) {
         UpdateServiceRequest restore = new UpdateServiceRequest();
         restore.setCluster(update.getCluster());
         restore.setService(update.getService());
@@ -431,11 +580,40 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             restore.setDesiredCount(prior.getDesiredCount());
         }
         restore.setNetworkConfiguration(prior.getNetworkConfiguration());
+        if (update.getHealthCheckGracePeriodSeconds() != null) {
+            restore.setHealthCheckGracePeriodSeconds(Objects.requireNonNullElse(
+                    prior.getHealthCheckGracePeriodSeconds(), 0));
+        }
+        if (update.getEnableExecuteCommand() != null) {
+            restore.setEnableExecuteCommand(prior.isEnableExecuteCommand());
+        }
+        if (update.getPropagateTags() != null) {
+            restore.setPropagateTags(Objects.requireNonNullElse(prior.getPropagateTags(), "NONE"));
+        }
+        if (update.getPlatformVersion() != null) {
+            restore.setPlatformVersion(
+                    Objects.requireNonNullElse(prior.getPlatformVersion(), EcsService.PLATFORM_VERSION_LATEST));
+        }
         if (update.getCapacityProviderStrategy() != null) {
             restore.setCapacityProviderStrategy(Objects.requireNonNullElse(prior.getCapacityProviderStrategy(), List.of()));
         }
+        if (update.getLoadBalancers() != null) {
+            restore.setLoadBalancers(Objects.requireNonNullElse(prior.getLoadBalancers(), List.of()));
+        }
         if (update.getServiceRegistries() != null) {
             restore.setServiceRegistries(Objects.requireNonNullElse(prior.getServiceRegistries(), List.of()));
+        }
+        if (update.getEnableECSManagedTags() != null) {
+            restore.setEnableECSManagedTags(prior.isEnableECSManagedTags());
+        }
+        if (update.getAvailabilityZoneRebalancing() != null && prior.getAvailabilityZoneRebalancing() != null) {
+            restore.setAvailabilityZoneRebalancing(prior.getAvailabilityZoneRebalancing());
+        }
+        if (update.getServiceConnectConfiguration() != null && prior.getServiceConnectConfiguration() != null) {
+            restore.setServiceConnectConfiguration(prior.getServiceConnectConfiguration());
+        }
+        if (update.getUnparsed() != null) {
+            restore.setUnparsed(restoredMembers(update.getUnparsed(), prior.getUnparsed()));
         }
         return restore;
     }
@@ -535,210 +713,6 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         final String name = serviceName;
         CfnDeletes.safeDelete("ECS service", serviceArn,
                 () -> ecsService.deleteService(cluster, name, true, region), "ServiceNotFoundException");
-    }
-
-    private List<ContainerDefinition> parseContainerDefinitions(JsonNode node, ProvisionContext ctx) {
-        List<ContainerDefinition> result = new ArrayList<>();
-        if (node == null || node.isNull()) {
-            return result;
-        }
-        JsonNode resolved = ctx.engine().resolveNode(node);
-        if (resolved == null || !resolved.isArray()) {
-            return result;
-        }
-        for (JsonNode item : resolved) {
-            ContainerDefinition def = new ContainerDefinition();
-            def.setName(JsonNodes.asText(item.path("Name"), null));
-            def.setImage(JsonNodes.asText(item.path("Image"), null));
-            def.setEssential(JsonNodes.asBoolean(item.path("Essential"), true));
-            if (item.hasNonNull("Cpu")) {
-                def.setCpu(JsonNodes.asInt(item.path("Cpu"), 0));
-            }
-            if (item.hasNonNull("Memory")) {
-                def.setMemory(JsonNodes.asInt(item.path("Memory"), 0));
-            }
-            if (item.hasNonNull("MemoryReservation")) {
-                def.setMemoryReservation(JsonNodes.asInt(item.path("MemoryReservation"), 0));
-            }
-            def.setPortMappings(parsePortMappings(item.path("PortMappings")));
-            def.setMountPoints(ecsJsonHandler.parseMountPoints(normalizeCfnEcsArray(item.path("MountPoints"))));
-            def.setEnvironment(parseEnvironment(item.path("Environment")));
-            def.setSecrets(parseSecrets(item.path("Secrets")));
-            def.setLogConfiguration(parseLogConfiguration(item.path("LogConfiguration")));
-            def.setFirelensConfiguration(parseFirelensConfiguration(item.path("FirelensConfiguration")));
-            Map<String, Object> linuxParameters = parseLinuxParameters(item.path("LinuxParameters"));
-            if (linuxParameters != null) {
-                Map<String, Object> unparsed = new LinkedHashMap<>();
-                unparsed.put("linuxParameters", linuxParameters);
-                def.setUnparsed(unparsed);
-            }
-            if (item.path("Command").isArray()) {
-                def.setCommand(toStringList(item.path("Command")));
-            }
-            if (item.path("EntryPoint").isArray()) {
-                def.setEntryPoint(toStringList(item.path("EntryPoint")));
-            }
-            if (item.hasNonNull("User")) {
-                def.setUser(JsonNodes.asText(item.path("User")));
-            }
-            def.setHealthCheck(parseHealthCheck(item.path("HealthCheck")));
-            result.add(def);
-        }
-        return result;
-    }
-
-    private static HealthCheck parseHealthCheck(JsonNode node) {
-        if (!node.isObject()) {
-            return null;
-        }
-        return new HealthCheck(toStringList(node.path("Command")), optionalInt(node, "Interval"),
-                optionalInt(node, "Timeout"), optionalInt(node, "Retries"), optionalInt(node, "StartPeriod"));
-    }
-
-    private static ArrayNode normalizeCfnEcsArray(JsonNode node) {
-        ArrayNode result = MAPPER.createArrayNode();
-        if (node != null && node.isArray()) {
-            node.forEach(item -> {
-                if (item.isObject()) {
-                    result.add(ApiShapeConverter.convert(item, API_SHAPE));
-                }
-            });
-        }
-        return result;
-    }
-
-    private static Integer optionalInt(JsonNode node, String member) {
-        return node.hasNonNull(member) ? JsonNodes.asInt(node.path(member), 0) : null;
-    }
-
-    private static RuntimePlatform parseRuntimePlatform(JsonNode node) {
-        String cpuArchitecture = JsonNodes.asText(node.path("CpuArchitecture"), null);
-        String operatingSystemFamily = JsonNodes.asText(node.path("OperatingSystemFamily"), null);
-        if (cpuArchitecture == null && operatingSystemFamily == null) {
-            return null;
-        }
-        return new RuntimePlatform(cpuArchitecture, operatingSystemFamily);
-    }
-
-    private static LogConfiguration parseLogConfiguration(JsonNode node) {
-        if (node == null || !node.isObject() || !node.hasNonNull("LogDriver")) {
-            return null;
-        }
-        return new LogConfiguration(JsonNodes.asText(node.path("LogDriver")),
-                parseOptions(node.path("Options")),
-                node.has("SecretOptions") ? parseSecrets(node.path("SecretOptions")) : null);
-    }
-
-    /**
-     * A container's {@code LinuxParameters}, read as the ECS handler reads them, in the shape
-     * RegisterTaskDefinition takes them, and kept where that path keeps them: among the
-     * definition's unparsed members, under {@code linuxParameters}. So DescribeTaskDefinition shows
-     * them and the Fargate rules on them apply, as for a definition registered through the API.
-     * The devices and tmpfs lists are always sent, empty when the template has none, as
-     * CloudFormation's handler sends them (measured).
-     */
-    private static Map<String, Object> parseLinuxParameters(JsonNode node) {
-        if (!node.isObject()) {
-            return null;
-        }
-        Map<String, Object> result = new LinkedHashMap<>();
-        JsonNode capabilities = node.path("Capabilities");
-        if (capabilities.isObject()) {
-            Map<String, Object> kernelCapabilities = new LinkedHashMap<>();
-            putStringList(kernelCapabilities, "add", capabilities.path("Add"));
-            putStringList(kernelCapabilities, "drop", capabilities.path("Drop"));
-            result.put("capabilities", kernelCapabilities);
-        }
-        List<Map<String, Object>> devices = new ArrayList<>();
-        for (JsonNode item : node.path("Devices")) {
-            Map<String, Object> device = new LinkedHashMap<>();
-            putValue(device, "hostPath", item.path("HostPath"));
-            putValue(device, "containerPath", item.path("ContainerPath"));
-            putStringList(device, "permissions", item.path("Permissions"));
-            devices.add(device);
-        }
-        result.put("devices", devices);
-        putValue(result, "initProcessEnabled", node.path("InitProcessEnabled"));
-        putValue(result, "maxSwap", node.path("MaxSwap"));
-        putValue(result, "sharedMemorySize", node.path("SharedMemorySize"));
-        putValue(result, "swappiness", node.path("Swappiness"));
-        List<Map<String, Object>> mounts = new ArrayList<>();
-        for (JsonNode item : node.path("Tmpfs")) {
-            Map<String, Object> mount = new LinkedHashMap<>();
-            putValue(mount, "containerPath", item.path("ContainerPath"));
-            putStringList(mount, "mountOptions", item.path("MountOptions"));
-            putValue(mount, "size", item.path("Size"));
-            mounts.add(mount);
-        }
-        result.put("tmpfs", mounts);
-        return result;
-    }
-
-    /** A member the template sets, as the text, integer or boolean the handler converted it to. */
-    private static void putValue(Map<String, Object> target, String key, JsonNode value) {
-        if (value.isString()) {
-            target.put(key, value.stringValue(null));
-        } else if (value.isInt()) {
-            target.put(key, JsonNodes.intValue(value));
-        } else if (value.isBoolean()) {
-            target.put(key, value.booleanValue());
-        }
-    }
-
-    private static void putStringList(Map<String, Object> target, String key, JsonNode value) {
-        if (value.isArray()) {
-            target.put(key, toStringList(value));
-        }
-    }
-
-    private static FirelensConfiguration parseFirelensConfiguration(JsonNode node) {
-        if (node == null || !node.isObject() || !node.hasNonNull("Type")) {
-            return null;
-        }
-        return new FirelensConfiguration(JsonNodes.asText(node.path("Type")), parseOptions(node.path("Options")));
-    }
-
-    private static LinkedHashMap<String, String> parseOptions(JsonNode node) {
-        if (node == null || !node.isObject()) {
-            return null;
-        }
-        LinkedHashMap<String, String> options = new LinkedHashMap<>();
-        node.properties().iterator().forEachRemaining(entry -> options.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
-        return options;
-    }
-
-    private static List<PortMapping> parsePortMappings(JsonNode node) {
-        List<PortMapping> result = new ArrayList<>();
-        if (node == null || !node.isArray()) {
-            return result;
-        }
-        for (JsonNode item : node) {
-            result.add(new PortMapping(JsonNodes.asInt(item.path("ContainerPort"), 0), JsonNodes.asInt(item.path("HostPort"), 0),
-                    JsonNodes.asText(item.path("Protocol"), "tcp")));
-        }
-        return result;
-    }
-
-    private static List<KeyValuePair> parseEnvironment(JsonNode node) {
-        List<KeyValuePair> result = new ArrayList<>();
-        if (node == null || !node.isArray()) {
-            return result;
-        }
-        for (JsonNode item : node) {
-            result.add(new KeyValuePair(JsonNodes.asText(item.path("Name")), JsonNodes.asText(item.path("Value"))));
-        }
-        return result;
-    }
-
-    private static List<Secret> parseSecrets(JsonNode node) {
-        List<Secret> result = new ArrayList<>();
-        if (node == null || !node.isArray()) {
-            return result;
-        }
-        for (JsonNode item : node) {
-            result.add(new Secret(JsonNodes.asText(item.path("Name")), JsonNodes.asText(item.path("ValueFrom"))));
-        }
-        return result;
     }
 
     private static List<EcsLoadBalancer> parseLoadBalancers(JsonNode node, ProvisionContext ctx) {
@@ -917,11 +891,217 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static List<String> toStringList(JsonNode node) {
-        List<String> result = new ArrayList<>();
-        if (node != null && node.isArray()) {
-            node.forEach(v -> result.add(JsonNodes.asText(v)));
+    /** An absent flag is null, which leaves the stored value alone at update; anything present has to be true or false. */
+    private static Boolean parseFlag(String value, String property) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) {
+            throw new AwsException("ValidationError", "Value of property " + property + " must be a boolean.", 400);
+        }
+        return Boolean.parseBoolean(value);
+    }
+
+    /** SchedulingStrategy is REPLICA or DAEMON; an absent one is null, which ECS takes as REPLICA. */
+    private static String parseSchedulingStrategy(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        if (!EcsService.DEFAULT_SCHEDULING_STRATEGY.equals(value) && !EcsService.SCHEDULING_DAEMON.equals(value)) {
+            throw new AwsException("ValidationError",
+                    "Value of property SchedulingStrategy must be one of REPLICA or DAEMON.", 400);
+        }
+        return value;
+    }
+
+    /**
+     * Whether the update changes a create-only member the service is built from, its scheduling
+     * strategy or its role. As the change set decides it, so adding or removing the property counts too.
+     */
+    private static boolean changesCreateOnlyMember(ProvisionContext ctx, PropertyChanges changes) {
+        if (ctx.priorProperties() == null) {
+            return false;
+        }
+        for (String member : List.of("SchedulingStrategy", "Role")) {
+            PropertyChanges.Kind kind = changes.kindOf(member);
+            if (kind != null && kind != PropertyChanges.Kind.UNCHANGED) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** AvailabilityZoneRebalancing is ENABLED or DISABLED; an absent one is null. */
+    private static String parseZoneRebalancing(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        if (!"ENABLED".equals(value) && !"DISABLED".equals(value)) {
+            throw new AwsException("ValidationError",
+                    "Value of property AvailabilityZoneRebalancing must be one of ENABLED or DISABLED.", 400);
+        }
+        return value;
+    }
+
+    /** The deployment controller type: ECS, CODE_DEPLOY or EXTERNAL; an absent one is null. */
+    private static String parseDeploymentController(JsonNode props, ProvisionContext ctx) {
+        JsonNode controller = props != null && props.hasNonNull("DeploymentController")
+                ? ctx.engine().resolveNode(props.get("DeploymentController")) : null;
+        String type = controller != null && controller.isObject()
+                ? JsonNodes.asText(controller.path("Type"), null) : null;
+        if (type == null || type.isBlank()) {
+            return null;
+        }
+        if (!"ECS".equals(type) && !"CODE_DEPLOY".equals(type) && !"EXTERNAL".equals(type)) {
+            throw new AwsException("ValidationError",
+                    "Value of property DeploymentController.Type must be one of ECS, CODE_DEPLOY or EXTERNAL.", 400);
+        }
+        return type;
+    }
+
+    /**
+     * The members a service keeps without acting on them, in the API's names: placement constraints and
+     * strategies, volume and VPC Lattice configurations, gateway connectors and monitoring. An update
+     * replaces only the member it names, so an explicit empty list clears one and an undeclared one is left alone.
+     */
+    private static Map<String, Object> storedMembers(JsonNode props, ProvisionContext ctx) {
+        Map<String, Object> members = new LinkedHashMap<>();
+        putList(members, "placementConstraints", objectListMember(props, "PlacementConstraints", ctx));
+        putList(members, "placementStrategy", objectListMember(props, "PlacementStrategies", ctx));
+        putList(members, "volumeConfigurations", objectListMember(props, "VolumeConfigurations", ctx));
+        putList(members, "vpcLatticeConfigurations", objectListMember(props, "VpcLatticeConfigurations", ctx));
+        putList(members, "gatewayConnectors", objectListMember(props, "GatewayConnectors", ctx));
+        Map<String, Object> monitoring = objectMember(props, "Monitoring", ctx);
+        if (monitoring != null) {
+            members.put("monitoring", monitoring);
+        }
+        return members.isEmpty() ? null : members;
+    }
+
+    private static void putList(Map<String, Object> members, String name, List<Map<String, Object>> value) {
+        if (value != null) {
+            members.put(name, value);
+        }
+    }
+
+    /**
+     * What puts the stored members an update named back where {@code prior} had them: the prior value, or null
+     * for a member it did not have, which an update takes as removing it.
+     */
+    private static Map<String, Object> restoredMembers(Map<String, Object> named, Map<String, Object> prior) {
+        Map<String, Object> restored = new LinkedHashMap<>();
+        for (String member : named.keySet()) {
+            restored.put(member, prior == null ? null : prior.get(member));
+        }
+        return restored;
+    }
+
+    /**
+     * Whether the template asks for a new deployment: its ForceNewDeployment declares EnableForceNewDeployment as
+     * true. The nonce only makes the declaration differ, so that the update runs.
+     */
+    private static boolean forceNewDeployment(JsonNode props, ProvisionContext ctx) {
+        JsonNode member = apiMember(props, "ForceNewDeployment", ctx);
+        if (member == null || !member.isObject()) {
+            return false;
+        }
+        return Boolean.TRUE.equals(parseFlag(JsonNodes.asText(member.path("enableForceNewDeployment"), null),
+                "ForceNewDeployment.EnableForceNewDeployment"));
+    }
+
+    /** The {@code Tags} the template declares, as the key and value pairs ECS stores. */
+    private static Map<String, String> declaredTags(JsonNode props, ProvisionContext ctx) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        JsonNode resolved = props != null && props.hasNonNull("Tags")
+                ? ctx.engine().resolveNode(props.get("Tags")) : null;
+        if (resolved == null || !resolved.isArray()) {
+            return tags;
+        }
+        for (JsonNode entry : resolved) {
+            // An entry that resolved to AWS::NoValue is not an object.
+            if (entry.isObject() && entry.hasNonNull("Key")) {
+                tags.put(JsonNodes.asText(entry.path("Key")), JsonNodes.asText(entry.path("Value"), ""));
+            }
+        }
+        return tags;
+    }
+
+    /** A declared object member in the API's shape, or null when the template leaves it out. */
+    private static Map<String, Object> objectMember(JsonNode props, String name, ProvisionContext ctx) {
+        JsonNode member = apiMember(props, name, ctx);
+        return member != null && member.isObject() ? MAPPER.convertValue(member, MEMBERS) : null;
+    }
+
+    /** A declared list of objects in the API's shape, or null when the template leaves it out; an empty list stays empty. */
+    private static List<Map<String, Object>> objectListMember(JsonNode props, String name, ProvisionContext ctx) {
+        JsonNode member = apiMember(props, name, ctx);
+        if (member == null || !member.isArray()) {
+            return null;
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (JsonNode item : member) {
+            // An entry that resolved to AWS::NoValue is not an object.
+            if (item.isObject()) {
+                result.add(MAPPER.convertValue(item, MEMBERS));
+            }
         }
         return result;
+    }
+
+    private static JsonNode apiMember(JsonNode props, String name, ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull(name)) {
+            return null;
+        }
+        JsonNode resolved = ctx.engine().resolveNode(props.get(name));
+        if (resolved == null || resolved.isNull() || resolved.isMissingNode()) {
+            return null;
+        }
+        return coerceFlags(ApiShapeConverter.convert(resolved, MEMBER_SHAPE));
+    }
+
+    /** A boolean a {@code String} parameter gave arrives as text, which the API's shape wants as a boolean. */
+    private static JsonNode coerceFlags(JsonNode node) {
+        if (node instanceof ObjectNode object) {
+            for (Map.Entry<String, JsonNode> field : new ArrayList<>(object.properties())) {
+                if (FLAG_MEMBERS.contains(field.getKey()) && field.getValue().isString()) {
+                    object.put(field.getKey(), Boolean.parseBoolean(JsonNodes.asText(field.getValue()).trim()));
+                } else {
+                    coerceFlags(field.getValue());
+                }
+            }
+        } else if (node != null && node.isArray()) {
+            for (JsonNode item : node) {
+                coerceFlags(item);
+            }
+        }
+        return node;
+    }
+
+    /** PropagateTags is SERVICE, TASK_DEFINITION or NONE; an absent one is null. */
+    private static String parsePropagateTags(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        if (!"SERVICE".equals(value) && !"TASK_DEFINITION".equals(value) && !"NONE".equals(value)) {
+            throw new AwsException("ValidationError",
+                    "Value of property PropagateTags must be one of SERVICE, TASK_DEFINITION or NONE.", 400);
+        }
+        return value;
+    }
+
+    /**
+     * An absent HealthCheckGracePeriodSeconds is null (0 at create, left alone at update); anything present has
+     * to be an integer.
+     */
+    private static Integer parseHealthCheckGracePeriod(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError",
+                    "Value of property HealthCheckGracePeriodSeconds must be an integer.", 400);
+        }
     }
 }

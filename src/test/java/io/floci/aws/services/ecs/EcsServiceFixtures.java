@@ -47,6 +47,7 @@ final class EcsServiceFixtures {
         private EcsServiceDiscoveryRegistrar discoveryRegistrar;
         private Clock clock = Clock.systemUTC();
         private boolean dockerMode;
+        private int minHealthCheckGracePeriodSeconds;
 
         private Builder() {
         }
@@ -94,9 +95,17 @@ final class EcsServiceFixtures {
             return this;
         }
 
+        /** The shortest health check grace period of every service; none unless the test gives one. */
+        Builder minHealthCheckGracePeriodSeconds(int seconds) {
+            this.minHealthCheckGracePeriodSeconds = seconds;
+            return this;
+        }
+
         EcsService build() {
             EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
             when(config.services().ecs().mock()).thenReturn(!dockerMode);
+            when(config.services().ecs().minHealthCheckGracePeriodSeconds())
+                    .thenReturn(minHealthCheckGracePeriodSeconds);
             when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
             EcsService service = new EcsService(new RegionResolver(REGION, ACCOUNT), containerManager, config,
                     loadBalancerRegistrar,

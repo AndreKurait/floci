@@ -5,6 +5,9 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -157,6 +160,24 @@ class S3RequestAuthorizationParserTest {
         assertTrue(parsed.signed());
         assertEquals("AKIAPRESIGNED", parsed.accessKeyId());
         assertEquals("query-token", parsed.sessionToken());
+    }
+
+    @Test
+    void underIamEnforcementAloneTheCallerKeepsTheAlgorithmItSignedWith() {
+        // S3's own checks of a signed request, such as a copy source's bucket policy, offer s3:signatureversion.
+        S3Service.RequestAuthorization header = S3RequestAuthorizationParser.parseIfRequired(false, true,
+                "AWS4-HMAC-SHA256 Credential=AKIAHEADER/20260101/us-east-1/s3/aws4_request, "
+                        + "SignedHeaders=host, Signature=abc", query(), null);
+        MultivaluedMap<String, String> query = query();
+        query.add("X-Amz-Algorithm", "AWS4-HMAC-SHA256");
+        query.add("X-Amz-Credential", "AKIAPRESIGNED/20260101/us-east-1/s3/aws4_request");
+        S3Service.RequestAuthorization presigned = S3RequestAuthorizationParser.parseIfRequired(
+                false, true, null, query, null);
+
+        for (S3Service.RequestAuthorization parsed : new S3Service.RequestAuthorization[] {header, presigned}) {
+            assertEquals("AWS4-HMAC-SHA256", parsed.signatureVersion());
+            assertEquals(Map.of("s3:signatureversion", List.of("AWS4-HMAC-SHA256")), parsed.signatureConditions());
+        }
     }
 
     @Test

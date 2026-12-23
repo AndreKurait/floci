@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.controltower.model.EnabledBaseline;
 import io.floci.aws.services.controltower.model.LandingZone;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -195,7 +196,7 @@ public class ControlTowerService {
                     "Updating or deleting the resource can cause an inconsistent state.", 409);
         }
 
-        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, "landingzone/" + shortId()).toString();
+        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, ControlTowerResourceType.LANDING_ZONE.prefix() + shortId()).toString();
         LandingZone landingZone = new LandingZone(
                 arn, version, version, STATUS_ACTIVE, DRIFT_IN_SYNC, manifest, null);
         landingZone.setTags(tags);
@@ -229,16 +230,18 @@ public class ControlTowerService {
         Map<String, String> merged = new LinkedHashMap<>(listLandingZoneTags(accountId, region, arn));
         merged.putAll(tags);
         ControlTowerTags.validate(merged);
+        Map<String, String> previous = landingZone.getTags();
         landingZone.setTags(merged);
-        landingZoneStore.put(region, landingZone);
+        TagCommits.put(landingZoneStore, region, landingZone, previous, landingZone::setTags);
     }
 
     public synchronized void untagLandingZone(String accountId, String region, String arn, List<String> tagKeys) {
         LandingZone landingZone = requireSeededLandingZone(accountId, region, arn);
         Map<String, String> remaining = new LinkedHashMap<>(listLandingZoneTags(accountId, region, arn));
         tagKeys.forEach(remaining::remove);
+        Map<String, String> previous = landingZone.getTags();
         landingZone.setTags(remaining);
-        landingZoneStore.put(region, landingZone);
+        TagCommits.put(landingZoneStore, region, landingZone, previous, landingZone::setTags);
     }
 
     public synchronized LandingZone getLandingZone(String accountId, String region, JsonNode request) {
@@ -491,7 +494,7 @@ public class ControlTowerService {
     }
 
     private boolean isIdentityCenterBaseline(String arn) {
-        return arn != null && arn.endsWith(":enabledbaseline/" + IDENTITY_CENTER_ENABLED_BASELINE_ID);
+        return arn != null && arn.endsWith((":" + ControlTowerResourceType.ENABLED_BASELINE.prefix()) + IDENTITY_CENTER_ENABLED_BASELINE_ID);
     }
 
     public synchronized EnableBaselineResult enableBaseline(String accountId, String region, JsonNode request) {
@@ -523,7 +526,7 @@ public class ControlTowerService {
             reconcileControlTowerGuardrails(accountId, targetIdentifier);
         }
 
-        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, "enabledbaseline/" + shortId()).toString();
+        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, ControlTowerResourceType.ENABLED_BASELINE.prefix() + shortId()).toString();
         String opId = UUID.randomUUID().toString();
         EnabledBaseline value = new EnabledBaseline(
                 arn, baselineIdentifier, baselineVersion, targetIdentifier, OP_SUCCEEDED, parameters);
@@ -637,7 +640,7 @@ public class ControlTowerService {
                         .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Landing zone not found.", 404));
         return new EnabledBaseline(
                 AwsArnUtils.Arn.of("controltower", region, accountId,
-                        "enabledbaseline/" + IDENTITY_CENTER_ENABLED_BASELINE_ID).toString(),
+                        ControlTowerResourceType.ENABLED_BASELINE.prefix() + IDENTITY_CENTER_ENABLED_BASELINE_ID).toString(),
                 baselineArn(region, IDENTITY_CENTER_BASELINE_ID),
                 IDENTITY_CENTER_BASELINE_VERSION,
                 lz.getArn(),
@@ -646,7 +649,7 @@ public class ControlTowerService {
     }
 
     private static String baselineArn(String region, String baselineId) {
-        return AwsArnUtils.Arn.of("controltower", region, "", "baseline/" + baselineId).toString();
+        return AwsArnUtils.Arn.of("controltower", region, "", ControlTowerResourceType.BASELINE.resource(baselineId)).toString();
     }
 
     private static String shortId() {

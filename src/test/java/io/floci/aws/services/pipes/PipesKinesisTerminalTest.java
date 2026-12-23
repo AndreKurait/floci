@@ -2,21 +2,28 @@ package io.floci.aws.services.pipes;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Vertx;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -104,6 +111,54 @@ class PipesKinesisTerminalTest {
             verify(target, times("topic".equals(outcome) ? recordCount : 0))
                     .publishDeadLetter(eq(dlq), anyString(), eq("eu-west-1"));
             assertEquals(recordCount == 0 ? 0 : 1, terminalRecordPages.get(), "the terminal record page must be consumed once");
+        } finally {
+            poller.shutdown();
+        }
+    }
+
+
+    @Test
+    void aKinesisRecordReachesTheTargetWithItsKeySequenceNumberArrivalTimeAndData() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().findAndAddModules().build();
+        StorageFactory factory = mock(StorageFactory.class);
+        Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
+        when(factory.create(anyString(), anyString(), any())).thenAnswer(inv -> stores.computeIfAbsent(
+                inv.getArgument(1), key -> AccountAwareStorageBackend.inMemory("111111111111")));
+        KinesisService kinesis = new KinesisService(factory, new RegionResolver("eu-west-1", "111111111111"));
+        kinesis.createStream("s", 1, "eu-west-1");
+        String sequenceNumber = kinesis.putRecord("s", "hello".getBytes(StandardCharsets.UTF_8), "pk-1", "eu-west-1");
+        String iterator = kinesis.getShardIterator("s", "shardId-000000000000", "TRIM_HORIZON", null, null,
+                "eu-west-1");
+        KinesisRecord stored = (KinesisRecord) ((List<?>) kinesis.getRecords(iterator, 10, "eu-west-1")
+                .get("Records")).getFirst();
+        Pipe pipe = new Pipe();
+        pipe.setName("fields");
+        pipe.setArn("arn:aws:pipes:eu-west-1:111111111111:pipe/fields");
+        pipe.setSource("arn:aws:kinesis:eu-west-1:111111111111:stream/s");
+        pipe.setTarget("arn:aws:sqs:eu-west-1:111111111111:out");
+        pipe.setSourceParameters(mapper.readTree("""
+                {"KinesisStreamParameters":{"BatchSize":1}}
+                """));
+        PipesTargetInvoker target = mock(PipesTargetInvoker.class);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        PipesPoller poller = new PipesPoller(mock(Vertx.class), mock(SqsService.class), kinesis,
+                mock(DynamoDbStreamReader.class), mock(PipesKafkaConsumerManager.class), target,
+                new PipesFilterMatcher(mapper), mapper, config);
+        try {
+            poller.pollKinesis(pipe, "eu-west-1");
+
+            ArgumentCaptor<String> event = ArgumentCaptor.forClass(String.class);
+            verify(target).invoke(eq(pipe), event.capture(), eq("eu-west-1"));
+            JsonNode delivered = mapper.readTree(event.getValue());
+            assertEquals("shardId-000000000000:" + sequenceNumber, JsonNodes.asText(delivered.path("eventID")));
+            JsonNode record = delivered;
+            assertEquals("pk-1", JsonNodes.asText(record.path("partitionKey")));
+            assertEquals(sequenceNumber, JsonNodes.asText(record.path("sequenceNumber")));
+            assertEquals(Base64.getEncoder().encodeToString("hello".getBytes(StandardCharsets.UTF_8)),
+                    JsonNodes.asText(record.path("data")));
+            assertEquals(stored.getApproximateArrivalTimestamp().toEpochMilli() / 1000.0,
+                    record.path("approximateArrivalTimestamp").asDouble());
         } finally {
             poller.shutdown();
         }

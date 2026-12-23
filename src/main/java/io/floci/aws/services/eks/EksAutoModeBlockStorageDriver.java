@@ -53,6 +53,8 @@ final class EksAutoModeBlockStorageDriver {
     /** Where Floci writes the controller's credentials token in the node, readable by root only. */
     static final String TOKEN_FILE_NAME = "controller-token";
     static final String TOKEN_FILE = STATE_DIR + "/" + TOKEN_FILE_NAME;
+    /** The token file's mode: read by root, written by no one; the controller mounts it read-only. */
+    static final int TOKEN_FILE_MODE = 0400;
 
     /** Set to {@code false}, the driver's plugin leaves Auto Mode's compute-type topology segment out. */
     static final String COMPUTE_TYPE_TOPOLOGY_ENV = "FLOCI_COMPUTE_TYPE_TOPOLOGY";

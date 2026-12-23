@@ -577,7 +577,7 @@ class OpenSearchDomainManagerTest {
         assertEquals("opensearch-data-000000000000-us-east-1-my-domain", domain.getDockerVolumeName());
         assertEquals(VolumeOwnership.OPERATOR_NAMED, domain.getVolumeOwnership());
         manager.removeDomainStorage(domain);
-        verify(lifecycleManager, never()).removeVolume(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolume(anyString());
     }
 
     /** A domain started again keeps the operator-named volume its record names, whatever the setting names now. */
@@ -642,6 +642,33 @@ class OpenSearchDomainManagerTest {
         assertEquals(VolumeOwnership.FLOCI_MANAGED, domain.getVolumeOwnership());
     }
 
+    /** A Floci-managed domain's volume is mounted only when this Floci created it. */
+    @Test
+    void aFlociManagedVolumeIsEnsuredAsOwned() {
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setDockerVolumeName("floci-aws-opensearch-abc123");
+
+        manager.startDomain(domain);
+
+        verify(lifecycleManager).ensureOwnedVolume("floci-aws-opensearch-abc123", Map.of());
+        verify(lifecycleManager, never()).ensureVolume(anyString());
+        verify(builder).withNamedVolume("floci-aws-opensearch-abc123", "/usr/share/opensearch/data");
+    }
+
+    @Test
+    void aFlociManagedVolumeThatIsNotThisFlocisIsNotMountedAndThePortIsReleased() {
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setDockerVolumeName("floci-aws-opensearch-abc123");
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycleManager).ensureOwnedVolume("floci-aws-opensearch-abc123", Map.of());
+
+        assertThrows(IllegalStateException.class, () -> manager.startDomain(domain));
+
+        verify(builder, never()).withNamedVolume(anyString(), anyString());
+        verify(lifecycleManager, never()).createAndStart(any());
+        verify(portAllocator).release(9400);
+    }
+
     /** An operator-named volume is never deleted with the domain, whatever the storage policy. */
     @Test
     void removeDomainStorageRetainsOperatorNamedVolume() {
@@ -654,7 +681,7 @@ class OpenSearchDomainManagerTest {
 
         manager.removeDomainStorage(domain);
 
-        verify(lifecycleManager, never()).removeVolume(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolume(anyString());
     }
 
     /** A volume Floci derived itself, current prefix, is still removed as before. */
@@ -669,7 +696,7 @@ class OpenSearchDomainManagerTest {
 
         manager.removeDomainStorage(domain);
 
-        verify(lifecycleManager).removeVolume("floci-aws-opensearch-abc123");
+        verify(lifecycleManager).removeOwnedVolume("floci-aws-opensearch-abc123");
     }
 
     /** A pre-migration record's legacy-named volume is as deletable as a current-prefix one. */
@@ -684,7 +711,7 @@ class OpenSearchDomainManagerTest {
 
         manager.removeDomainStorage(domain);
 
-        verify(lifecycleManager).removeVolume("floci-opensearch-abc123");
+        verify(lifecycleManager).removeOwnedVolume("floci-opensearch-abc123");
     }
 
     /**
@@ -701,7 +728,7 @@ class OpenSearchDomainManagerTest {
 
         manager.removeDomainStorage(domain);
 
-        verify(lifecycleManager, never()).removeVolume(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolume(anyString());
     }
 
     @Test
@@ -713,7 +740,7 @@ class OpenSearchDomainManagerTest {
 
         manager.removeDomainStorage(domain);
 
-        verify(lifecycleManager).removeVolume("floci-opensearch-my-domain");
+        verify(lifecycleManager).removeOwnedVolume("floci-opensearch-my-domain");
     }
 
     /**
@@ -732,7 +759,7 @@ class OpenSearchDomainManagerTest {
 
         manager.removeDomainStorage(domain);
 
-        verify(lifecycleManager, never()).removeVolume(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolume(anyString());
     }
 
     /**
@@ -752,7 +779,7 @@ class OpenSearchDomainManagerTest {
 
         manager.removeDomainStorage(domain);
 
-        verify(lifecycleManager).removeVolume("floci-aws-opensearch-abc123");
+        verify(lifecycleManager).removeOwnedVolume("floci-aws-opensearch-abc123");
     }
 
     @ParameterizedTest
@@ -817,7 +844,7 @@ class OpenSearchDomainManagerTest {
 
         manager.removeDomainStorage(domain);
 
-        verify(lifecycleManager).removeVolume("floci-opensearch-old-ns-abc123");
+        verify(lifecycleManager).removeOwnedVolume("floci-opensearch-old-ns-abc123");
     }
 
     @ParameterizedTest
@@ -829,7 +856,7 @@ class OpenSearchDomainManagerTest {
 
         manager.removeDomainStorage(domain);
 
-        verify(lifecycleManager, never()).removeVolume(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolume(anyString());
     }
 
     @ParameterizedTest
@@ -842,7 +869,7 @@ class OpenSearchDomainManagerTest {
 
         manager.removeDomainStorage(domain);
 
-        verify(lifecycleManager).removeVolume("floci-opensearch-abc123");
+        verify(lifecycleManager).removeOwnedVolume("floci-opensearch-abc123");
     }
 
     @Test

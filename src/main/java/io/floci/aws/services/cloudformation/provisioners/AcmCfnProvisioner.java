@@ -1,18 +1,27 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
+import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ValidationMethod;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53.model.ResourceRecord;
+import io.floci.aws.services.route53.model.ResourceRecordSet;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -20,8 +29,15 @@ import java.util.Set;
  * Provisions {@code AWS::CertificateManager::Certificate}.
  *
  * <p>The certificate is ISSUED as soon as it is requested. Real ACM waits for DNS or email
- * validation and CloudFormation waits with it; the emulator has nothing to validate, so
- * {@code DomainValidationOptions} is accepted and ignored.
+ * validation and CloudFormation waits with it; the emulator has nothing to validate.
+ *
+ * <p>A {@code DomainValidationOptions} entry with a {@code HostedZoneId} has the validation CNAME that
+ * DescribeCertificate returns for its domain written into that hosted zone, as CloudFormation does on
+ * AWS. A domain and its wildcard share one record, so it is written once. The zone must exist in the
+ * caller's account, and {@code HostedZoneId} is only valid with DNS validation; either failure fails the
+ * resource before any certificate is requested. The AWS documentation does not say that CloudFormation
+ * removes the record when the certificate is deleted, so a delete leaves it; it goes with the hosted zone
+ * when a stack deletes that. {@code ValidationDomain} is not applied.
  *
  * <p>{@code CertificateExport} and {@code CertificateTransparencyLoggingPreference} become the
  * certificate's options. The first is createOnly in the registry schema, so a change replaces the
@@ -40,11 +56,18 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(AcmCfnProvisioner.class);
     private static final Set<String> OPTION_VALUES = Set.of("ENABLED", "DISABLED");
 
-    private final AcmService acmService;
+    private static final long VALIDATION_RECORD_TTL_SECONDS = 300L;
 
-    public AcmCfnProvisioner(AcmService acmService) {
+    private final AcmService acmService;
+    private final Route53Service route53Service;
+
+    public AcmCfnProvisioner(AcmService acmService, Route53Service route53Service) {
         this.acmService = acmService;
+        this.route53Service = route53Service;
     }
+
+    /** A {@code DomainValidationOptions} entry that names the hosted zone to hold its validation record. */
+    private record ZonedDomain(String domainName, String hostedZoneId) { }
 
     @Override
     public Set<String> resourceTypes() {
@@ -72,6 +95,7 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
         String export = optionValue(ctx, props, "CertificateExport", "DISABLED");
         String transparencyLogging = optionValue(ctx, props, "CertificateTransparencyLoggingPreference", "ENABLED");
         CertificateOptions options = new CertificateOptions(transparencyLogging, export);
+        List<ZonedDomain> zoned = zonedDomains(ctx, props, domainName, sans, validationMethod);
 
         // DomainName, SubjectAlternativeNames, KeyAlgorithm and CertificateExport are createOnly in
         // the schema: a change to any of them replaces the certificate, and the previous one is left
@@ -83,6 +107,7 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
             // A reused certificate still inside its validation wait is completed first, as a new
             // one is, so the stack does not move on with it pending.
             acmService.completeValidation(arn, ctx.region());
+            publishValidationRecords(arn, zoned, ctx.region());
             reconcileTags(arn, tags, ctx.region());
             reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
         } else {
@@ -93,6 +118,7 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
             // engine, creating resources in one step, stands in for by completing validation.
             try {
                 acmService.completeValidation(arn, ctx.region());
+                publishValidationRecords(arn, zoned, ctx.region());
             } catch (RuntimeException e) {
                 // No physical id is recorded yet, so a rollback could not find this certificate.
                 CfnDeletes.safeDelete("certificate", arn,
@@ -133,6 +159,80 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         return ReplacementCleanup.rollback(resource, this::delete);
+    }
+
+    /**
+     * The {@code DomainValidationOptions} entries that carry a {@code HostedZoneId}, checked before any
+     * certificate is requested: DNS validation only, a domain the certificate is for, and a hosted zone
+     * of the caller's account that exists (Route 53 answers {@code NoSuchHostedZone} for one that is
+     * missing or another account's).
+     */
+    private List<ZonedDomain> zonedDomains(ProvisionContext ctx, JsonNode props, String domainName,
+                                           List<String> sans, ValidationMethod validationMethod) {
+        List<ZonedDomain> zoned = new ArrayList<>();
+        JsonNode options = props.has("DomainValidationOptions")
+                ? ctx.engine().resolveNodeOmittingNoValue(props.get("DomainValidationOptions")) : null;
+        if (options == null || !options.isArray()) {
+            return zoned;
+        }
+        Set<String> certificateNames = new HashSet<>();
+        certificateNames.add(domainName.toLowerCase(Locale.ROOT));
+        sans.forEach(san -> certificateNames.add(san.toLowerCase(Locale.ROOT)));
+        for (JsonNode option : options) {
+            String zoneId = JsonNodes.asText(option.path("HostedZoneId"), null);
+            if (zoneId == null || zoneId.isBlank()) {
+                continue;
+            }
+            String optionDomain = JsonNodes.asText(option.path("DomainName"), null);
+            if (optionDomain == null || optionDomain.isBlank()) {
+                throw new AwsException("ValidationError",
+                        "AWS::CertificateManager::Certificate DomainValidationOptions with a HostedZoneId requires DomainName", 400);
+            }
+            if (!certificateNames.contains(optionDomain.toLowerCase(Locale.ROOT))) {
+                throw new AwsException("ValidationError", "AWS::CertificateManager::Certificate DomainValidationOptions names "
+                        + optionDomain + ", which is neither DomainName nor one of SubjectAlternativeNames", 400);
+            }
+            zoned.add(new ZonedDomain(optionDomain, zoneId));
+        }
+        if (!zoned.isEmpty() && validationMethod != ValidationMethod.DNS) {
+            throw new AwsException("ValidationError",
+                    "AWS::CertificateManager::Certificate HostedZoneId can be used only when ValidationMethod is DNS", 400);
+        }
+        Set<String> zoneIds = new LinkedHashSet<>();
+        zoned.forEach(domain -> zoneIds.add(domain.hostedZoneId()));
+        zoneIds.forEach(route53Service::getHostedZone);
+        return zoned;
+    }
+
+    /**
+     * Writes the validation CNAME DescribeCertificate returns for each zoned domain into its hosted zone.
+     * A domain and its wildcard have the same record, so one is written per zone and name; an UPSERT keeps
+     * a reused certificate's repeat harmless.
+     */
+    private void publishValidationRecords(String arn, List<ZonedDomain> zoned, String region) {
+        if (zoned.isEmpty()) {
+            return;
+        }
+        List<DomainValidation> validations = acmService.describeCertificate(arn, region).getDomainValidationOptions();
+        Map<String, List<Map<String, Object>>> changesByZone = new LinkedHashMap<>();
+        Set<String> written = new HashSet<>();
+        for (ZonedDomain domain : zoned) {
+            for (DomainValidation validation : validations == null ? List.<DomainValidation>of() : validations) {
+                if (validation.resourceRecord() == null || !domain.domainName().equalsIgnoreCase(validation.domainName())
+                        || !written.add(domain.hostedZoneId() + "|" + validation.resourceRecord().name())) {
+                    continue;
+                }
+                ResourceRecordSet record = new ResourceRecordSet();
+                record.setName(validation.resourceRecord().name());
+                record.setType(validation.resourceRecord().type());
+                record.setTtl(VALIDATION_RECORD_TTL_SECONDS);
+                record.setRecords(List.of(new ResourceRecord(validation.resourceRecord().value())));
+                changesByZone.computeIfAbsent(domain.hostedZoneId(), zone -> new ArrayList<>())
+                        .add(Map.<String, Object>of("action", "UPSERT", "rrs", record));
+            }
+        }
+        changesByZone.forEach((zoneId, changes) ->
+                route53Service.changeResourceRecordSets(zoneId, changes, "CloudFormation ACM validation"));
     }
 
     private Certificate findExisting(String arn, String region) {

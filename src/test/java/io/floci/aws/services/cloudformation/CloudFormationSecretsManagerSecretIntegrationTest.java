@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.secretsmanager.SecretsManagerService.ReplicaRegion;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
@@ -8,10 +10,15 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/** What a stack update does with the {@code Description} of an {@code AWS::SecretsManager::Secret}. */
+/** What a stack does with the {@code Description} and {@code ReplicaRegions} of an {@code AWS::SecretsManager::Secret}. */
 @QuarkusTest
 class CloudFormationSecretsManagerSecretIntegrationTest {
 
@@ -99,6 +106,39 @@ class CloudFormationSecretsManagerSecretIntegrationTest {
         assertEquals(name, stored.getName());
         assertEquals("v1", secrets.getSecretValue(name, null, null, REGION).getSecretString());
         CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+    }
+
+    @Test
+    void declaredReplicaRegionsAreAddedAndDroppedAndLeaveWithTheStack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-secret-replicas-" + suffix;
+        String name = "cfn-secret-replicas/" + suffix;
+        deploy("CreateStack", stackName, secretTemplate(name, "v1",
+                ", \"ReplicaRegions\": [{\"Region\": \"us-west-2\"}]"), "CREATE_COMPLETE");
+        assertEquals("v1", secrets.getSecretValue(name, null, null, "us-west-2").getSecretString());
+        secrets.replicateSecretToRegions(name, List.of(new ReplicaRegion("eu-central-1", null)), false, REGION);
+
+        deploy("UpdateStack", stackName, secretTemplate(name, "v2",
+                ", \"ReplicaRegions\": [{\"Region\": \"eu-west-1\"}]"), "UPDATE_COMPLETE");
+
+        assertEquals(Set.of("eu-central-1", "eu-west-1"), secrets.describeSecret(name, REGION).getReplicationStatus()
+                .stream().map(Secret.ReplicaStatus::region).collect(Collectors.toSet()));
+        assertEquals("v2", secrets.getSecretValue(name, null, null, "eu-west-1").getSecretString());
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+        for (String region : List.of(REGION, "us-west-2", "eu-west-1", "eu-central-1")) {
+            assertThrows(AwsException.class, () -> secrets.describeSecret(name, region), region);
+        }
+    }
+
+    @Test
+    void aReplicaRegionThatIsTheSecretsOwnFailsTheStackAndLeavesNoSecret() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String name = "cfn-secret-own-region/" + suffix;
+
+        deploy("CreateStack", "cfn-secret-own-region-" + suffix, secretTemplate(name, "v1",
+                ", \"ReplicaRegions\": [{\"Region\": \"us-east-1\"}]"), "ROLLBACK_COMPLETE");
+
+        assertThrows(AwsException.class, () -> secrets.describeSecret(name, REGION));
     }
 
     private static void deploy(String action, String stackName, String template, String expectedStatus) {

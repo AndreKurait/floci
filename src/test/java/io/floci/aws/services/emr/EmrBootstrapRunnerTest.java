@@ -13,6 +13,9 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.FakeAwsCli;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
@@ -93,7 +96,8 @@ class EmrBootstrapRunnerTest {
         when(lifecycle.createAndStart(any()))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo(CONTAINER, Map.of()));
         when(roleCredentials.forRole(any(), any(), any())).thenReturn(Optional.empty());
-        when(awsEnv.sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT)).thenReturn(ENV);
+        when(awsEnv.sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR"))).thenReturn(ENV);
         // The container runs the release image, under whatever name an image-registry-base gave it.
         when(docker.inspectContainerCmd(CONTAINER).exec().getImageId()).thenReturn(RELEASE_IMAGE_ID);
         when(docker.inspectImageCmd(RELEASE_IMAGE_ID).exec().getConfig().getUser()).thenReturn("hadoop");
@@ -109,6 +113,45 @@ class EmrBootstrapRunnerTest {
                     }
                     return null;
                 });
+    }
+
+    @Test
+    void anotherAccountsRoleRunsNoActionUnderEnforcement() {
+        String otherAccountsRole = "arn:aws:iam::444455556666:role/emr-ec2";
+        IamService iam = mock(IamService.class);
+        when(iam.findRole("444455556666", "emr-ec2")).thenReturn(Optional.of(
+                new IamRole("AROAEMR", "emr-ec2", "/", otherAccountsRole, "{}")));
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EmrBootstrapRunner enforcing = new EmrBootstrapRunner(builder, lifecycle, awsEnv,
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), s3, config);
+        BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null,
+                null, otherAccountsRole, List.of(action("s3://bucket/bootstrap/install.sh")), null);
+
+        BootstrapRunner.Outcome outcome = enforcing.run(bootstrap, () -> false);
+
+        assertEquals(BootstrapRunner.Outcome.couldNotRun(
+                "The role " + otherAccountsRole + " belongs to another account."), outcome);
+        verify(lifecycle, never()).createAndStart(any());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void aRoleIamDoesNotHoldRunsNoActionUnderEnforcement() {
+        String missingRole = "arn:aws:iam::" + ACCOUNT + ":role/missing";
+        IamService iam = mock(IamService.class);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EmrBootstrapRunner enforcing = new EmrBootstrapRunner(builder, lifecycle, awsEnv,
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), s3, config);
+        BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null,
+                null, missingRole, List.of(action("s3://bucket/bootstrap/install.sh")), null);
+
+        BootstrapRunner.Outcome outcome = enforcing.run(bootstrap, () -> false);
+
+        assertEquals(BootstrapRunner.Outcome.couldNotRun("The role " + missingRole + " does not exist."), outcome);
+        verify(lifecycle, never()).createAndStart(any());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     // Catches: a bootstrap action, a user's script with no timeout, holding a control-plane connection for
@@ -268,6 +311,32 @@ class EmrBootstrapRunnerTest {
         verify(lifecycle).commit(eq(CONTAINER), eq(repository), eq("j-1-1-2"), eq("hadoop"), any());
         assertTrue(uploaded.containsKey("logs/j-1/node/i-00000000000000003/bootstrap-actions/1/stdout.gz"),
                 uploaded.toString());
+    }
+
+    // Catches: a bootstrap action on its cluster's network, where the relay answers its instance-metadata
+    // requests, being kept from asking for them.
+    @Test
+    void anActionOnItsClustersMetadataNetworkIsNotKeptFromInstanceMetadata() {
+        ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
+        when(awsEnv.sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR").withMetadataServed(true))).thenReturn(ENV);
+
+        runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh"))
+                .onMetadata("emr-j-1-metadata", "169.254.169.254"), () -> false);
+
+        verify(awsEnv).sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR").withMetadataServed(true));
+    }
+
+    // Catches: a bootstrap action off the metadata network, which no relay answers, being left free to ask for it.
+    @Test
+    void anActionOffAnyMetadataNetworkIsKeptFromInstanceMetadata() {
+        ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
+
+        runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh")), () -> false);
+
+        verify(awsEnv).sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR"));
     }
 
     @Test

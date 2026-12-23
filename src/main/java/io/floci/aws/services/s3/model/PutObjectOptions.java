@@ -116,4 +116,18 @@ public class PutObjectOptions {
     private S3Checksum clientChecksum;
     public S3Checksum getClientChecksum() { return clientChecksum; }
     public PutObjectOptions withClientChecksum(S3Checksum clientChecksum) { this.clientChecksum = clientChecksum; return this; }
+
+    // The ARN of the role the write is made as, where no request carries a credential: a Step Functions task's role.
+    // The KMS request an SSE-KMS write needs is checked as that role; null for a write the request's caller makes.
+    private String callerRole;
+    public String getCallerRole() { return callerRole; }
+    public PutObjectOptions withCallerRole(String callerRole) { this.callerRole = callerRole; return this; }
+
+    // The account the write expects to own the bucket (x-amz-expected-bucket-owner), null where it names none.
+    private String expectedBucketOwner;
+    public String getExpectedBucketOwner() { return expectedBucketOwner; }
+    public PutObjectOptions withExpectedBucketOwner(String expectedBucketOwner) {
+        this.expectedBucketOwner = expectedBucketOwner;
+        return this;
+    }
 }

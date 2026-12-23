@@ -10,6 +10,7 @@
     },
     "version":{
       "type":"String",
+      "default":"",
       "description":"(Optional) The version of SSM Agent to install. If you don't specify a version, the agent is updated to the latest version. Set allowDowngrade to true to install an earlier version."
     }
   },

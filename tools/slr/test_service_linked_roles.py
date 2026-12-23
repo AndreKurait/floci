@@ -412,10 +412,11 @@ class TestDocs:
             statement("AWSServiceRoleForX", "x.amazonaws.com"))) == {
             "AWSServiceRoleForX": ("/aws-service-role/XServiceRolePolicy",)}
 
-    def test_a_role_whose_sections_name_two_policies_starts_with_neither(self):
+    def test_a_role_whose_sections_name_two_policies_starts_with_both_in_the_pages_order(self):
         assert slr.policies_from_docs(docs(
             statement("AWSServiceRoleForX", "x.amazonaws.com", "XServiceRolePolicy"),
-            statement("AWSServiceRoleForX", "x.amazonaws.com", "OtherServiceRolePolicy"))) == {}
+            statement("AWSServiceRoleForX", "x.amazonaws.com", "OtherServiceRolePolicy", "XServiceRolePolicy"))) == {
+            "AWSServiceRoleForX": ("/aws-service-role/XServiceRolePolicy", "/aws-service-role/OtherServiceRolePolicy")}
 
     def test_a_statement_of_two_roles_gives_neither_a_policy(self):
         """Its section can name each role's policy, which it does not say is which."""

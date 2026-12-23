@@ -24,10 +24,16 @@ public final class ShutdownOrder {
     /** Proxies in front of sidecar containers, stopped before the containers behind them. */
     public static final int SIDECAR_PROXIES = 5_000;
 
-    /** Sidecar containers that back a resource, such as a database or a broker. */
+    /**
+     * Sidecar containers that back a resource, such as a database or a broker. The hooks of this phase run side by
+     * side, so none may rely on another of them having run.
+     */
     public static final int SIDECAR_CONTAINERS = 6_000;
 
-    /** Containers that serve the emulator as a whole rather than one resource, such as a registry or a UI. */
+    /**
+     * Containers that serve the emulator as a whole rather than one resource, such as a registry or a UI. Side by
+     * side, as in {@link #SIDECAR_CONTAINERS}.
+     */
     public static final int SHARED_CONTAINERS = 7_000;
 
     /** Stops the containers bound to the process (warm pools, tasks, instances), before the final storage shutdown. */
@@ -40,5 +46,34 @@ public final class ShutdownOrder {
     public static final int STORAGE_SHUTDOWN = 10_000;
 
     private ShutdownOrder() {
+    }
+
+    /** What the phase that owns {@code order} is called in the log. */
+    static String phase(int order) {
+        return switch (order / 1_000) {
+            case 0 -> "early steps";
+            case 1 -> "stream consumers";
+            case 2 -> "storage flush";
+            case 3 -> "container teardown preparation";
+            case 4 -> "servers";
+            case 5 -> "sidecar proxies";
+            case 6 -> "sidecar containers";
+            case 7 -> "shared containers";
+            case 8 -> "container teardown";
+            case 9 -> "backends";
+            default -> "storage shutdown";
+        };
+    }
+
+    /** Whether the steps at {@code first} and {@code second} run side by side: both in one phase of containers. */
+    static boolean sideBySide(int first, int second) {
+        return containerPhase(first) != 0 && containerPhase(first) == containerPhase(second);
+    }
+
+    private static int containerPhase(int order) {
+        if (order < SIDECAR_CONTAINERS || order >= CONTAINER_TEARDOWN) {
+            return 0;
+        }
+        return order < SHARED_CONTAINERS ? SIDECAR_CONTAINERS : SHARED_CONTAINERS;
     }
 }

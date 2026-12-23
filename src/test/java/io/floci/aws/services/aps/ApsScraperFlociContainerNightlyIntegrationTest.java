@@ -198,8 +198,10 @@ class ApsScraperFlociContainerNightlyIntegrationTest {
                 throw new AssertionError(e.getMessage() + "\nThe collector's newest log lines:\n"
                         + log(scraperId) + "\nFloci's newest log lines:\n" + log(flociContainer), e);
             }
-            assertTrue(values(workspaceId, "node_cpu_seconds_total{job=\"msk-node\"}").size() > 1,
-                    "each broker's CPU");
+            // An instant query without a time sees only samples written before the current second began.
+            await("each broker's CPU").atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                    assertTrue(values(workspaceId, "node_cpu_seconds_total{job=\"msk-node\"}").size() > 1,
+                            "each broker's CPU"));
         }
     }
 

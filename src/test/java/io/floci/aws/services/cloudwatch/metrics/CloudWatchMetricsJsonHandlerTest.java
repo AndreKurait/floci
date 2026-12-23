@@ -115,6 +115,40 @@ class CloudWatchMetricsJsonHandlerTest {
         handler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, MAPPER, null, null);
     }
 
+    @Test
+    void listMetricsDimensionFilterMatchesAllValuesWhenValueIsOmitted() throws Exception {
+        ObjectNode put = (ObjectNode) MAPPER.readTree("""
+                {"Namespace":"Filters","MetricData":[
+                  {"MetricName":"First","Value":1,"Dimensions":[{"Name":"Host","Value":"one"}]},
+                  {"MetricName":"Second","Value":1,"Dimensions":[{"Name":"Host","Value":"two"}]},
+                  {"MetricName":"Other","Value":1,"Dimensions":[{"Name":"Zone","Value":"one"}]}]}
+                """);
+        handler.handle("PutMetricData", put, REGION);
+        ObjectNode request = MAPPER.createObjectNode().put("Namespace", "Filters");
+        ObjectNode filter = request.putArray("Dimensions").addObject().put("Name", "Host");
+        JsonNode allValues = (JsonNode) handler.handle("ListMetrics", request, REGION).getEntity();
+        assertEquals(2, allValues.path("Metrics").size());
+        filter.put("Value", "one");
+        JsonNode exact = (JsonNode) handler.handle("ListMetrics", request, REGION).getEntity();
+        assertEquals("First", exact.path("Metrics").get(0).path("MetricName").asText());
+        assertEquals(1, exact.path("Metrics").size());
+        filter.put("Value", "absent");
+        JsonNode missing = (JsonNode) handler.handle("ListMetrics", request, REGION).getEntity();
+        assertEquals(0, missing.path("Metrics").size());
+    }
+
+    @Test
+    void metricDatumOmittedDimensionValueRetainsEmptyString() throws Exception {
+        JsonNode put = MAPPER.readTree("""
+                {"Namespace":"Datum","MetricData":[
+                  {"MetricName":"Requests","Value":1,"Dimensions":[{"Name":"Host"}]}]}
+                """);
+        handler.handle("PutMetricData", put, REGION);
+        JsonNode result = (JsonNode) handler.handle("ListMetrics",
+                MAPPER.createObjectNode().put("Namespace", "Datum"), REGION).getEntity();
+        assertEquals("", result.path("Metrics").get(0).path("Dimensions").get(0).path("Value").asText());
+    }
+
     /**
      * Mimics DateUtils.formatUnixTimestampInstant: epoch millis as a decimal BigDecimal
      * (epoch seconds with millisecond precision). Using BigDecimal avoids the scientific-
@@ -472,6 +506,39 @@ class CloudWatchMetricsJsonHandlerTest {
         Response describeResp = handler.handle("DescribeAlarms", describeReq, REGION);
         assertEquals(200, describeResp.getStatus());
         return ((ObjectNode) describeResp.getEntity()).get("MetricAlarms").get(0);
+    }
+
+    @Test
+    void putMetricAlarm_storesAndReturnsTheEvaluationSettings() throws Exception {
+        ObjectNode request = alarmRequest("WithSettings");
+        request.put("ThresholdMetricId", "band");
+        request.set("EvaluationWindow", MAPPER.readTree("{\"SlidingWindow\":{}}"));
+        request.set("WarmUpConfiguration", MAPPER.readTree(
+                "{\"WarmUpPeriodDurationInMinutes\":30,\"OnlyStartEvaluatingAfterWarmUpPeriodEnds\":true}"));
+        request.set("ActionConfiguration", MAPPER.readTree(
+                "{\"AlarmTagsPropagation\":{\"Enabled\":true,\"ExcludedTagKeys\":[\"secret\"]}}"));
+
+        JsonNode alarm = describeFirstAlarm(request);
+
+        assertEquals("band", alarm.path("ThresholdMetricId").asString());
+        assertTrue(alarm.path("EvaluationWindow").path("SlidingWindow").isObject());
+        assertTrue(alarm.path("EvaluationWindow").path("WallClockWindow").isMissingNode());
+        assertEquals(30, alarm.path("WarmUpConfiguration").path("WarmUpPeriodDurationInMinutes").asInt());
+        assertTrue(alarm.path("WarmUpConfiguration").path("OnlyStartEvaluatingAfterWarmUpPeriodEnds").asBoolean());
+        JsonNode propagation = alarm.path("ActionConfiguration").path("AlarmTagsPropagation");
+        assertTrue(propagation.path("Enabled").asBoolean());
+        assertEquals("secret", propagation.path("ExcludedTagKeys").get(0).asString());
+        assertTrue(propagation.path("IncludedTagKeys").isMissingNode());
+    }
+
+    @Test
+    void putMetricAlarm_leavesTheEvaluationSettingsOutWhenTheRequestHasNone() {
+        JsonNode alarm = describeFirstAlarm(alarmRequest("WithoutSettings"));
+
+        assertTrue(alarm.path("ThresholdMetricId").isMissingNode());
+        assertTrue(alarm.path("EvaluationWindow").isMissingNode());
+        assertTrue(alarm.path("WarmUpConfiguration").isMissingNode());
+        assertTrue(alarm.path("ActionConfiguration").isMissingNode());
     }
 
     @ParameterizedTest

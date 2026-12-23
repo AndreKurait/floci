@@ -19,6 +19,9 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class S3Object {
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private S3KmsEnvelope kmsEnvelope;
+
     private String bucketName;
     private String key;
     @JsonIgnore
@@ -56,7 +59,7 @@ public class S3Object {
     private boolean deleteMarker;
     private boolean isLatest = true;
 
-    private Map<String, String> tags;
+    private volatile Map<String, String> tags;
     private String objectLockMode;       // "GOVERNANCE" | "COMPLIANCE" | null
     private Instant retainUntilDate;     // null if no retention
     private String legalHoldStatus;      // "ON" | "OFF" | null
@@ -68,6 +71,13 @@ public class S3Object {
     private Instant legalHoldModifiedAt;
     private String acl;
     private String ownerAccountId;
+    /**
+     * The account whose request wrote the object, where a KMS key it is encrypted with and names by no ARN is read:
+     * "the AWS managed key (aws/s3) from the uploading account is used for encryption and required for decryption"
+     * (S3 user guide, SSE-KMS); null for an object written before it was recorded, read in its owner's account.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String uploadingAccountId;
 
     // Internal-only per-write stamp (not an S3 versionId, and set even when bucket versioning is
     // off - see S3Service#getLatestObject). A fresh value is assigned every time this key is
@@ -127,6 +137,7 @@ public class S3Object {
         this.websiteRedirectLocation = source.websiteRedirectLocation;
         this.serverSideEncryption = source.serverSideEncryption;
         this.sseKmsKeyId = source.sseKmsKeyId;
+        this.kmsEnvelope = source.kmsEnvelope;
         this.bucketKeyEnabled = source.bucketKeyEnabled;
         this.sseKmsEncryptionContext = source.sseKmsEncryptionContext == null ? null
                 : new LinkedHashMap<>(source.sseKmsEncryptionContext);
@@ -152,6 +163,7 @@ public class S3Object {
         this.legalHoldModifiedAt = source.legalHoldModifiedAt;
         this.acl = source.acl;
         this.ownerAccountId = source.ownerAccountId;
+        this.uploadingAccountId = source.uploadingAccountId;
         this.dataGeneration = source.dataGeneration;
         this.eventSequencer = source.eventSequencer;
     }
@@ -263,6 +275,9 @@ public class S3Object {
     public String getOwnerAccountId() { return ownerAccountId; }
     public void setOwnerAccountId(String ownerAccountId) { this.ownerAccountId = ownerAccountId; }
 
+    public String getUploadingAccountId() { return uploadingAccountId; }
+    public void setUploadingAccountId(String uploadingAccountId) { this.uploadingAccountId = uploadingAccountId; }
+
     public String getDataGeneration() { return dataGeneration; }
     public void setDataGeneration(String dataGeneration) { this.dataGeneration = dataGeneration; }
 
@@ -272,4 +287,7 @@ public class S3Object {
     public static String computeETag(byte[] data) {
         return "\"" + Digests.md5Hex(data) + "\"";
     }
+    public S3KmsEnvelope getKmsEnvelope() { return kmsEnvelope; }
+    public void setKmsEnvelope(S3KmsEnvelope envelope) { this.kmsEnvelope = envelope; }
+
 }

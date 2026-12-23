@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Gzip;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -25,13 +26,12 @@ import tools.jackson.core.type.TypeReference;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
@@ -163,6 +163,16 @@ public class FlowLogService {
                 null, null, null);
     }
 
+    public FlowLog createFlowLog(String region, String resourceId, String resourceType,
+                                 String trafficType, String logDestinationType,
+                                 String logDestination, String logGroupName,
+                                 String deliverLogsPermissionArn,
+                                 String logFormat, int maxAggregationInterval) {
+        return createFlowLog(region, resourceId, resourceType, trafficType, logDestinationType,
+                logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAggregationInterval,
+                null, null, null);
+    }
+
     /** The file format a flow log reports when none was sent. */
     public static String effectiveFileFormat(String fileFormat) {
         return fileFormat != null && !fileFormat.isBlank() ? fileFormat : "plain-text";
@@ -214,6 +224,26 @@ public class FlowLogService {
     }
 
     public List<FlowLog> describeFlowLogs(String region, List<String> flowLogIds) {
+        return describeFlowLogs(region, flowLogIds, List.of());
+    }
+
+    /**
+     * The names of the Filter.N list in the API reference for DescribeFlowLogs. Any other name is refused, as AWS
+     * refuses it, rather than left out of the match.
+     */
+    static final Set<String> DESCRIBE_FLOW_LOGS_FILTER_NAMES = Set.of(
+            "deliver-log-status",
+            "flow-log-id",
+            "log-destination-type",
+            "log-group-name",
+            "resource-id",
+            "tag-key",
+            "traffic-type");
+
+    List<FlowLog> describeFlowLogs(String region, List<String> flowLogIds,
+                                   List<Map.Entry<String, List<String>>> filters) {
+        Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(),
+                DESCRIBE_FLOW_LOGS_FILTER_NAMES);
         List<FlowLog> result = new ArrayList<>();
         for (FlowLog fl : flowLogs.scan(k -> true)) {
             if (region != null && fl.getRegion() != null && !region.equals(fl.getRegion())) {
@@ -222,9 +252,32 @@ public class FlowLogService {
             if (flowLogIds != null && !flowLogIds.isEmpty() && !flowLogIds.contains(fl.getFlowLogId())) {
                 continue;
             }
-            result.add(fl);
+            if (filters.stream().allMatch(filter -> matchesFilter(fl, region, filter.getKey(), filter.getValue()))) {
+                result.add(fl);
+            }
         }
         return result;
+    }
+
+    private boolean matchesFilter(FlowLog fl, String region, String name, List<String> values) {
+        if (name.startsWith("tag:") || "tag-key".equals(name)) {
+            return Ec2Service.matchesTagFilter(ec2Service.resourceTags(region, fl.getFlowLogId()), name, values,
+                    FlowLogService::admits);
+        }
+        return switch (name) {
+            case "deliver-log-status" -> admits(values, fl.getDeliverLogsStatus());
+            case "flow-log-id" -> admits(values, fl.getFlowLogId());
+            case "log-destination-type" -> admits(values, fl.getLogDestinationType());
+            case "log-group-name" -> admits(values, fl.getLogGroupName());
+            case "resource-id" -> admits(values, fl.getResourceId());
+            case "traffic-type" -> admits(values, fl.getTrafficType());
+            default -> false;
+        };
+    }
+
+    /** Whether {@code value} is one of {@code patterns}, wildcards honoured; a filter without values admits none. */
+    private static boolean admits(List<String> patterns, String value) {
+        return value != null && patterns.stream().anyMatch(pattern -> Ec2Service.wildcardMatches(pattern, value));
     }
 
     public List<String> deleteFlowLogs(String region, List<String> flowLogIds) {
@@ -582,8 +635,8 @@ public class FlowLogService {
         String ts = FILE_TS_FMT.format(when);
         String file = fl.getAccountId() + "_vpcflowlogs_" + fl.getRegion() + "_" + fl.getFlowLogId()
                 + "_" + ts + "_" + randomHex(8) + ".log.gz";
-        return String.format("AWSLogs/%s/vpcflowlogs/%s/%s/%s",
-                fl.getAccountId(), fl.getRegion(), datePath, file);
+        return String.format("%sAWSLogs/%s/vpcflowlogs/%s/%s/%s",
+                keyPrefixFromArn(fl.getLogDestination()), fl.getAccountId(), fl.getRegion(), datePath, file);
     }
 
     /**
@@ -611,10 +664,10 @@ public class FlowLogService {
      */
     static String logGroupFromArn(String arn) {
         String resource = AwsArnUtils.resourceIfArnFor(arn, "logs").orElse("");
-        if (!resource.startsWith("log-group:")) {
+        if (!resource.startsWith(CloudWatchLogsResourceType.LOG_GROUP.prefix())) {
             return null;
         }
-        String name = resource.substring("log-group:".length());
+        String name = resource.substring(CloudWatchLogsResourceType.LOG_GROUP.prefix().length());
         name = name.endsWith(":*") ? name.substring(0, name.length() - 2) : name;
         return name.isBlank() ? null : name;
     }
@@ -628,6 +681,23 @@ public class FlowLogService {
         String name = AwsArnUtils.resourceIfArnFor(arn, "s3").orElse(arn);
         int slash = name.indexOf('/');
         return slash >= 0 ? name.substring(0, slash) : name;
+    }
+
+    /**
+     * The folder a destination names after its bucket, ending in {@code /}, or the empty string
+     * when it names the bucket alone. The files go under it, ahead of {@code AWSLogs/}.
+     */
+    static String keyPrefixFromArn(String arn) {
+        if (arn == null) {
+            return "";
+        }
+        String name = AwsArnUtils.resourceIfArnFor(arn, "s3").orElse(arn);
+        int slash = name.indexOf('/');
+        String folder = slash >= 0 ? name.substring(slash + 1) : "";
+        while (folder.endsWith("/")) {
+            folder = folder.substring(0, folder.length() - 1);
+        }
+        return folder.isEmpty() ? "" : folder + "/";
     }
 
     /** Random peer IP: ~half inside the same /16 (intra-VPC), half "external". */

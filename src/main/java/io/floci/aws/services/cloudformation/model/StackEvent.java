@@ -12,12 +12,12 @@ public class StackEvent {
     private String eventId = UUID.randomUUID().toString();
     private String stackId;
     private String stackName;
+    private String clientRequestToken;
     private String logicalResourceId;
     private String physicalResourceId;
     private String resourceType;
     private String resourceStatus;
     private String resourceStatusReason;
-    private String clientRequestToken;
     private Instant timestamp = Instant.now();
 
     public String getEventId() { return eventId; }
@@ -26,6 +26,8 @@ public class StackEvent {
     public void setStackId(String stackId) { this.stackId = stackId; }
     public String getStackName() { return stackName; }
     public void setStackName(String stackName) { this.stackName = stackName; }
+    public String getClientRequestToken() { return clientRequestToken; }
+    public void setClientRequestToken(String clientRequestToken) { this.clientRequestToken = clientRequestToken; }
     public String getLogicalResourceId() { return logicalResourceId; }
     public void setLogicalResourceId(String logicalResourceId) { this.logicalResourceId = logicalResourceId; }
     public String getPhysicalResourceId() { return physicalResourceId; }
@@ -36,8 +38,6 @@ public class StackEvent {
     public void setResourceStatus(String resourceStatus) { this.resourceStatus = resourceStatus; }
     public String getResourceStatusReason() { return resourceStatusReason; }
     public void setResourceStatusReason(String reason) { this.resourceStatusReason = reason; }
-    public String getClientRequestToken() { return clientRequestToken; }
-    public void setClientRequestToken(String clientRequestToken) { this.clientRequestToken = clientRequestToken; }
     public Instant getTimestamp() { return timestamp; }
     public void setTimestamp(Instant timestamp) { this.timestamp = timestamp; }
 }

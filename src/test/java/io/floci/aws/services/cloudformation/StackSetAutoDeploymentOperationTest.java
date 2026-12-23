@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -63,7 +64,7 @@ class StackSetAutoDeploymentOperationTest {
         account.setStatus("ACTIVE");
         doReturn(account).when(organizations).describeAccount(MANAGEMENT, ACCOUNT);
         when(organizations.organizationPath(MANAGEMENT, ACCOUNT)).thenReturn("r-abcd/" + TARGET + "/" + ACCOUNT);
-        when(cloudFormation.executeChangeSet(anyString(), anyString(), anyString(), anyString()))
+        when(cloudFormation.executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         stack = new Stack();
         stack.setStackId("stack-id");
@@ -99,7 +100,7 @@ class StackSetAutoDeploymentOperationTest {
                 assertAutomaticOperation("CREATE", "SUCCEEDED", 2));
         when(organizations.describeAccount(MANAGEMENT, ACCOUNT))
                 .thenThrow(new AwsException("AccountNotFoundException", "Account left the organization", 404));
-        when(cloudFormation.deleteStack(anyString(), anyString(), anyString()))
+        when(cloudFormation.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("Delete failed")));
 
         service.accountPlacementChanged(MANAGEMENT, ACCOUNT);
@@ -112,7 +113,7 @@ class StackSetAutoDeploymentOperationTest {
     @Test
     void automaticCreateExceptionCompletesOperationAsFailed() {
         when(cloudFormation.createChangeSet(anyString(), anyString(), anyString(), anyString(),
-                isNull(), any(), any(), any(), anyString(), anyString()))
+                isNull(), any(), any(), any(), anyString(), anyString(), anyBoolean()))
                 .thenThrow(new AwsException("ValidationError", "Invalid deployment", 400));
 
         assertDoesNotThrow(() -> service.accountPlacementChanged(MANAGEMENT, ACCOUNT));
@@ -125,7 +126,7 @@ class StackSetAutoDeploymentOperationTest {
     void stackExecutionCanNotifyAccountPlacementWhileTheCallerWaits() {
         OrganizationAccount account = organizations.describeAccount(MANAGEMENT, ACCOUNT);
         when(organizations.listAccountsForParent(MANAGEMENT, TARGET)).thenReturn(List.of(account));
-        when(cloudFormation.executeChangeSet(anyString(), anyString(), anyString(), anyString()))
+        when(cloudFormation.executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean()))
                 .thenAnswer(ignored -> CompletableFuture.runAsync(() ->
                         service.accountPlacementChanged(MANAGEMENT, ACCOUNT)));
 
@@ -140,7 +141,8 @@ class StackSetAutoDeploymentOperationTest {
                 "SERVICE_MANAGED", true, false, false);
         service.createStackInstances(healthy, List.of(), List.of(REGION), List.of(TARGET), null);
         when(cloudFormation.createChangeSet(argThat(name -> name != null && name.startsWith("StackSet-" + SET + "-")),
-                anyString(), anyString(), anyString(), isNull(), any(), any(), any(), anyString(), anyString()))
+                anyString(), anyString(), anyString(), isNull(), any(), any(), any(), anyString(), anyString(),
+                anyBoolean()))
                 .thenThrow(new AwsException("ValidationError", "Invalid deployment", 400));
 
         assertDoesNotThrow(() -> service.accountPlacementChanged(MANAGEMENT, ACCOUNT));
@@ -187,7 +189,7 @@ class StackSetAutoDeploymentOperationTest {
                 assertAutomaticOperation("CREATE", "SUCCEEDED", 2));
         when(organizations.describeAccount(MANAGEMENT, ACCOUNT))
                 .thenThrow(new AwsException("AWSOrganizationsNotInUseException", "The organization was deleted", 400));
-        when(cloudFormation.deleteStack(anyString(), anyString(), anyString()))
+        when(cloudFormation.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
         service.accountPlacementChanged(MANAGEMENT, ACCOUNT);
@@ -205,7 +207,7 @@ class StackSetAutoDeploymentOperationTest {
                 assertAutomaticOperation("CREATE", "SUCCEEDED", 2));
         when(organizations.describeAccount(MANAGEMENT, ACCOUNT))
                 .thenThrow(new AwsException("AccountNotFoundException", "Account left the organization", 404));
-        when(cloudFormation.deleteStack(anyString(), anyString(), anyString()))
+        when(cloudFormation.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
                 .thenThrow(new AwsException("ValidationError", "Termination protection is enabled", 400));
 
         assertDoesNotThrow(() -> service.accountPlacementChanged(MANAGEMENT, ACCOUNT));
@@ -234,7 +236,7 @@ class StackSetAutoDeploymentOperationTest {
         doReturn(account).when(organizations).describeAccount(MANAGEMENT, ACCOUNT);
         when(cloudFormation.stackStatus(retainedName, REGION, ACCOUNT)).thenReturn("CREATE_COMPLETE");
         when(cloudFormation.createChangeSet(eq(retainedName), anyString(), anyString(), anyString(),
-                isNull(), any(), any(), any(), anyString(), anyString()))
+                isNull(), any(), any(), any(), anyString(), anyString(), anyBoolean()))
                 .thenThrow(new AwsException("AlreadyExistsException", "The retained stack exists", 400));
 
         service.accountPlacementChanged(MANAGEMENT, ACCOUNT);
@@ -260,9 +262,9 @@ class StackSetAutoDeploymentOperationTest {
                 .thenReturn(List.of(first, protectedMember, other));
         service.createStackInstances(SET, List.of(), List.of(REGION), List.of(TARGET), null);
         service.describeStackSet(SET).setRetainStacksOnAccountRemoval(true);
-        when(cloudFormation.deleteStack(anyString(), eq(REGION), anyString()))
+        when(cloudFormation.deleteStack(anyString(), eq(REGION), anyString(), anyBoolean()))
                 .thenReturn(CompletableFuture.completedFuture(null));
-        when(cloudFormation.deleteStack(anyString(), eq(REGION), eq(protectedAccount)))
+        when(cloudFormation.deleteStack(anyString(), eq(REGION), eq(protectedAccount), anyBoolean()))
                 .thenThrow(new AwsException("ValidationError", "Termination protection is enabled", 400));
 
         StackSetOperation operation = assertDoesNotThrow(() ->
@@ -279,11 +281,11 @@ class StackSetAutoDeploymentOperationTest {
         assertEquals("Termination protection is enabled",
                 service.describeStackInstance(SET, protectedAccount, REGION).getStatusReason());
         assertEquals(1, service.listStackSetAutoDeploymentTargets(SET).size());
-        verify(cloudFormation).deleteStack(anyString(), eq(REGION), eq(ACCOUNT));
-        verify(cloudFormation).deleteStack(anyString(), eq(REGION), eq(otherAccount));
+        verify(cloudFormation).deleteStack(anyString(), eq(REGION), eq(ACCOUNT), anyBoolean());
+        verify(cloudFormation).deleteStack(anyString(), eq(REGION), eq(otherAccount), anyBoolean());
 
         doReturn(CompletableFuture.completedFuture(null)).when(cloudFormation)
-                .deleteStack(anyString(), eq(REGION), eq(protectedAccount));
+                .deleteStack(anyString(), eq(REGION), eq(protectedAccount), anyBoolean());
         StackSetOperation retry = service.deleteStackInstances(
                 SET, List.of(), List.of(REGION), List.of(TARGET), false);
 
@@ -304,7 +306,7 @@ class StackSetAutoDeploymentOperationTest {
         assertEquals("SUCCEEDED", operation.getStatus());
         assertEquals(0, service.listStackInstances(SET, null, null).size());
         assertEquals(0, service.listStackSetAutoDeploymentTargets(SET).size());
-        verify(cloudFormation, never()).deleteStack(anyString(), anyString(), anyString());
+        verify(cloudFormation, never()).deleteStack(anyString(), anyString(), anyString(), anyBoolean());
     }
 
     @Test
@@ -312,7 +314,7 @@ class StackSetAutoDeploymentOperationTest {
         String name = "explicit-self-managed";
         service.createStackSet(name, "{\"Resources\":{}}", null, null, null, null);
         service.createStackInstances(name, List.of(ACCOUNT), List.of(REGION));
-        when(cloudFormation.deleteStack(anyString(), anyString(), anyString()))
+        when(cloudFormation.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
                 .thenThrow(new AwsException("ValidationError", "Termination protection is enabled", 400));
 
         StackSetOperation operation = assertDoesNotThrow(() ->

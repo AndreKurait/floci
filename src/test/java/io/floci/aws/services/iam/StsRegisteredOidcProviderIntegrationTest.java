@@ -45,6 +45,7 @@ import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -156,6 +157,23 @@ class StsRegisteredOidcProviderIntegrationTest {
         assertEquals(SUBJECT, response.subjectFromWebIdentityToken());
         assertEquals(issuer, response.provider());
         assertEquals("sts.amazonaws.com", response.audience());
+    }
+
+    @Test
+    void mixedCognitoTrustKeepsRegisteredProviderVerificationAndRejectsForgery() throws Exception {
+        String host = issuer.substring("https://".length());
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"Federated\":[\"" + providerArn + "\",\"cognito-identity.amazonaws.com\"]},"
+                + "\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\""
+                + host + ":sub\":\"" + SUBJECT + "\"}}}]}";
+        iam.updateAssumeRolePolicy(b -> b.roleName(role.roleName()).policyDocument(trust));
+        AssumeRoleWithWebIdentityResponse issued = assume(token(issuer, "sts.amazonaws.com", privateKey));
+        assertEquals(issuer, issued.provider());
+        assertEquals(SUBJECT, issued.subjectFromWebIdentityToken());
+        RSAPrivateKey forged = (RSAPrivateKey) KeyPairGenerator.getInstance("RSA").generateKeyPair().getPrivate();
+        StsException failure = assertThrows(StsException.class,
+                () -> assume(token(issuer, "sts.amazonaws.com", forged)));
+        assertEquals("InvalidIdentityToken", failure.awsErrorDetails().errorCode());
     }
 
     @Test
@@ -340,8 +358,9 @@ class StsRegisteredOidcProviderIntegrationTest {
             AssumeRoleWithWebIdentityResponse response = assume(permitting, token(issuer, "sts.amazonaws.com",
                     privateKey, KEY_ID, sourceIdentity(StringNode.valueOf("Admin"))));
             assertEquals("Admin", response.sourceIdentity());
-            assertEquals(Map.of("aws:SourceIdentity", "Admin"),
-                    iamService.callerCarriedKeys(response.credentials().accessKeyId()));
+            Map<String, List<String>> context = new LinkedHashMap<>();
+            iamService.resolveCallerArns(response.credentials().accessKeyId()).orElseThrow().putPrincipalKeys(context);
+            assertEquals(List.of("Admin"), context.get("aws:SourceIdentity"));
             StsException other = assertThrows(StsException.class, () -> assume(permitting, token(issuer,
                     "sts.amazonaws.com", privateKey, KEY_ID, sourceIdentity(StringNode.valueOf("Other")))));
             assertEquals(403, other.statusCode());

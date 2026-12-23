@@ -13,6 +13,8 @@ import java.io.Closeable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -36,8 +38,7 @@ class ContainerLifecycleManagerTeardownTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void strictRemovalRetainsLogStreamForRetryWithOptionalAnonymousVolumeCleanup(boolean removeAnonymousVolumes)
-            throws Exception {
+    void strictRemovalTakesTheAnonymousVolumesAndRetainsTheLogStreamForARetry(boolean asked) throws Exception {
         DockerClient docker = mock(DockerClient.class);
         ContainerLifecycleManager manager = new ContainerLifecycleManager(docker, docker, null, null, null);
         StopContainerCmd stop = mock(StopContainerCmd.class);
@@ -48,17 +49,13 @@ class ContainerLifecycleManagerTeardownTest {
         when(remove.withForce(true)).thenReturn(remove);
         doThrow(new IllegalStateException("daemon refused removal")).doNothing().when(remove).exec();
         Closeable logStream = mock(Closeable.class);
-        Runnable teardown = removeAnonymousVolumes
+        Runnable teardown = asked
                 ? () -> manager.stopAndRemoveStrict("retry", logStream, 5, true)
                 : () -> manager.stopAndRemoveStrict("retry", logStream);
 
         assertThrows(IllegalStateException.class, teardown::run);
         verify(logStream, never()).close();
-        if (removeAnonymousVolumes) {
-            verify(remove).withRemoveVolumes(true);
-        } else {
-            verify(remove, never()).withRemoveVolumes(true);
-        }
+        verify(remove).withRemoveVolumes(true);
         teardown.run();
         verify(logStream).close();
     }
@@ -199,6 +196,31 @@ class ContainerLifecycleManagerTeardownTest {
             verify(docker, never()).removeContainerCmd("ninth");
         } else {
             verify(docker).removeContainerCmd("ninth");
+        }
+    }
+
+    @Test
+    void removalFailuresDoNotPreventLaterOwnedCleanup() throws Exception {
+        DockerClient docker = mock(DockerClient.class);
+        ContainerLifecycleManager manager = new ContainerLifecycleManager(docker, null, null, null);
+        StopContainerCmd stop = mock(StopContainerCmd.class);
+        when(docker.stopContainerCmd(anyString())).thenReturn(stop);
+        when(stop.withTimeout(anyInt())).thenReturn(stop);
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class);
+        when(docker.removeContainerCmd(anyString())).thenReturn(remove);
+        when(remove.withForce(true)).thenReturn(remove);
+        when(remove.exec()).thenThrow(new IllegalStateException("daemon refused removal"));
+        ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            executor.submit(() -> {
+                for (int i = 0; i < 16; i++) {
+                    String id = "failed-" + i;
+                    assertThrows(IllegalStateException.class,
+                            () -> manager.stopAndRemoveStrict(id, null));
+                }
+            }).get(10, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
         }
     }
 

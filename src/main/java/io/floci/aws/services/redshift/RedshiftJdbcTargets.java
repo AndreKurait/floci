@@ -1,12 +1,16 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
+import io.floci.aws.services.secretsmanager.RoleSecretReader;
+import io.floci.aws.services.secretsmanager.RoleSecretReader.SecretReadException;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -34,14 +38,19 @@ public class RedshiftJdbcTargets {
     private final RedshiftServerlessService serverlessService;
     private final SecretsManagerService secretsManagerService;
     private final ObjectMapper mapper;
+    private final EmulatorConfig config;
+    private final RoleSecretReader roleSecrets;
 
     @Inject
     public RedshiftJdbcTargets(RedshiftService redshiftService, RedshiftServerlessService serverlessService,
-                               SecretsManagerService secretsManagerService, ObjectMapper mapper) {
+                               SecretsManagerService secretsManagerService, ObjectMapper mapper,
+                               EmulatorConfig config, RoleSecretReader roleSecrets) {
         this.redshiftService = redshiftService;
         this.serverlessService = serverlessService;
         this.secretsManagerService = secretsManagerService;
         this.mapper = mapper;
+        this.config = config;
+        this.roleSecrets = roleSecrets;
     }
 
     /**
@@ -108,12 +117,26 @@ public class RedshiftJdbcTargets {
     }
 
     /**
-     * The username and password stored in a secret.
+     * The username and password stored in a secret, which with IAM enforcement on is read as {@code role} and only
+     * once that role may read it.
      *
-     * @throws io.floci.aws.core.common.AwsException when the secret does not exist
-     * @throws IllegalStateException when the secret holds no username and password
+     * @throws io.floci.aws.core.common.AwsException when the secret does not exist and enforcement is off
+     * @throws IllegalStateException when the role may not read the secret, or the secret cannot be read or holds no
+     *         username and password
      */
-    public DatabaseSecretCredentials credentialsFromSecret(String secretId, String region) {
+    public DatabaseSecretCredentials credentialsFromSecret(ServiceRole role, String secretId, String region) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return uncheckedCredentials(secretId, region);
+        }
+        try {
+            return roleSecrets.read(role, secretId, region).credentials();
+        } catch (SecretReadException e) {
+            throw new IllegalStateException("The credentials in secret " + secretId + " cannot be read: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    private DatabaseSecretCredentials uncheckedCredentials(String secretId, String region) {
         SecretVersion secret = secretsManagerService.getSecretValue(secretId, null, null, region);
         return DatabaseSecretCredentials.parse(mapper, secret.getSecretString())
                 .orElseThrow(() -> new IllegalStateException("Secret " + secretId

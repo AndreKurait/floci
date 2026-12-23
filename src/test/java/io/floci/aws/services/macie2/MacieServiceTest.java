@@ -1,7 +1,6 @@
 package io.floci.aws.services.macie2;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.macie2.model.MacieMember;
@@ -133,7 +132,7 @@ class MacieServiceTest {
         service.enableOrganizationAdminAccount(REGION, ADMIN_ACCOUNT);
         String arn = service.createMember(REGION, ADMIN_ACCOUNT, "333333333333", "member@example.com",
                 Map.of("team", "blue")).arn();
-        MacieStoredResourceArns stored = new MacieStoredResourceArns(service, new RegionResolver(REGION, ADMIN_ACCOUNT));
+        MacieStoredResourceArns stored = new MacieStoredResourceArns(service);
 
         assertEquals(Map.of("team", "blue"), stored.storedTags(arn));
         assertEquals(Map.of(), service.storedTags(arn, MANAGEMENT_ACCOUNT));

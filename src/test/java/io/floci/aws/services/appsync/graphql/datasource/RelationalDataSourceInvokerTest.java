@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -38,6 +40,8 @@ import static org.mockito.Mockito.when;
  */
 class RelationalDataSourceInvokerTest {
 
+    private static final String ROLE = "arn:aws:iam::000000000000:role/data-source";
+
     private final RdsDataService rdsData = mock(RdsDataService.class);
     private final RegionResolver regionResolver = mock(RegionResolver.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -48,6 +52,7 @@ class RelationalDataSourceInvokerTest {
         DataSource ds = new DataSource();
         ds.setName("accountDB");
         ds.setType(DataSourceType.RELATIONAL_DATABASE);
+        ds.setServiceRoleArn(ROLE);
         ds.setRelationalDatabaseConfig(Map.of(
                 "relationalDatabaseSourceType", "RDS_HTTP_ENDPOINT",
                 "rdsHttpEndpointConfig", Map.of(
@@ -66,12 +71,13 @@ class RelationalDataSourceInvokerTest {
                 .add(mapper.createObjectNode().put("label", "id").put("typeName", "int4")));
         response.set("records", mapper.createArrayNode()
                 .add(mapper.createArrayNode().add(mapper.createObjectNode().put("longValue", 7))));
-        when(rdsData.executeStatement(any(), anyString())).thenReturn(response);
+        when(rdsData.executeStatement(any(), anyString(), any())).thenReturn(response);
     }
 
     private JsonNode captureRequest() {
         ArgumentCaptor<JsonNode> captor = ArgumentCaptor.forClass(JsonNode.class);
-        verify(rdsData).executeStatement(captor.capture(), anyString());
+        // The Data API reads the secret as the data source's role.
+        verify(rdsData).executeStatement(captor.capture(), anyString(), eq(Caller.role(ROLE)));
         return captor.getValue();
     }
 
@@ -137,21 +143,21 @@ class RelationalDataSourceInvokerTest {
 
         InOrder order = inOrder(rdsData);
         ArgumentCaptor<JsonNode> statements = ArgumentCaptor.forClass(JsonNode.class);
-        order.verify(rdsData, times(2)).executeStatement(statements.capture(), anyString());
+        order.verify(rdsData, times(2)).executeStatement(statements.capture(), anyString(), any());
         assertEquals("UPDATE t SET value = 1", statements.getAllValues().get(0).path("sql").asString());
         assertEquals("UPDATE t SET value = 2", statements.getAllValues().get(1).path("sql").asString());
         assertFalse(statements.getAllValues().get(0).has("transactionId"));
         assertFalse(statements.getAllValues().get(1).has("transactionId"));
-        verify(rdsData, never()).beginTransaction(any(), anyString());
-        verify(rdsData, never()).commitTransaction(any(), anyString());
-        verify(rdsData, never()).rollbackTransaction(any(), anyString());
+        verify(rdsData, never()).beginTransaction(any(), anyString(), any());
+        verify(rdsData, never()).commitTransaction(any(), anyString(), any());
+        verify(rdsData, never()).rollbackTransaction(any(), anyString(), any());
     }
 
     @Test
     void failedSecondVtlStatementDoesNotRollBackTheFirstWrite() {
         answersOneRow();
         AwsException failure = new AwsException("DatabaseErrorException", "second statement failed", 400);
-        when(rdsData.executeStatement(any(), anyString()))
+        when(rdsData.executeStatement(any(), anyString(), any()))
                 .thenReturn(mapper.createObjectNode())
                 .thenThrow(failure);
 
@@ -162,12 +168,12 @@ class RelationalDataSourceInvokerTest {
         assertSame(failure, actual);
         ArgumentCaptor<JsonNode> statements = ArgumentCaptor.forClass(JsonNode.class);
         InOrder order = inOrder(rdsData);
-        order.verify(rdsData, times(2)).executeStatement(statements.capture(), anyString());
+        order.verify(rdsData, times(2)).executeStatement(statements.capture(), anyString(), any());
         assertEquals("UPDATE t SET value = 1", statements.getAllValues().get(0).path("sql").asString());
         assertEquals("BAD SQL", statements.getAllValues().get(1).path("sql").asString());
-        verify(rdsData, never()).beginTransaction(any(), anyString());
-        verify(rdsData, never()).commitTransaction(any(), anyString());
-        verify(rdsData, never()).rollbackTransaction(any(), anyString());
+        verify(rdsData, never()).beginTransaction(any(), anyString(), any());
+        verify(rdsData, never()).commitTransaction(any(), anyString(), any());
+        verify(rdsData, never()).rollbackTransaction(any(), anyString(), any());
     }
 
     @Test

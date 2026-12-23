@@ -45,7 +45,7 @@ public class IotTlsHostnameContributor implements TlsHostnameContributor {
     }
 
     /** The host of an IoT endpoint address in host[:port] form, or null when it is not one. */
-    static String endpointHost(String endpointAddress) throws URISyntaxException {
+    public static String endpointHost(String endpointAddress) throws URISyntaxException {
         String authority = endpointAddress.strip();
         URI uri = new URI("//" + authority);
         return uri.getUserInfo() == null && authority.equals(uri.getRawAuthority()) ? uri.getHost() : null;

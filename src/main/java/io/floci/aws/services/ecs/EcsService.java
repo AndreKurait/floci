@@ -1,24 +1,34 @@
 package io.floci.aws.services.ecs;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.cloudmap.CloudMapResourceType;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsLinuxParameters;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
@@ -36,6 +46,7 @@ import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.ContainerImage;
 import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.ContainerOverride;
+import io.floci.aws.services.ecs.model.ContainerRestartPolicy;
 import io.floci.aws.services.ecs.model.CreateClusterRequest;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.CreateTaskSetRequest;
@@ -74,6 +85,7 @@ import io.floci.aws.services.ecs.model.TaskStatus;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.aws.services.iam.RunningTaskLookup;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
@@ -134,7 +146,7 @@ import static io.floci.aws.services.ecs.EcsServiceDiscoveryRegistrar.serviceConn
 
 @ApplicationScoped
 public class EcsService implements ContainerTeardown, ResourceProvider, Resettable, PassedRoleLookup,
-        StoredResourceArns {
+        RunningTaskLookup, StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(EcsService.class);
     private static final ObjectMapper IDENTITY_DOCUMENT_JSON = JacksonConfig.jsonMapper();
@@ -142,6 +154,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     private final RegionResolver regionResolver;
     private final EcsContainerManager containerManager;
+    private final EmulatorConfig config;
     private final EcsLoadBalancerRegistrar lbRegistrar;
     private final StorageFactory storageFactory;
     private final EcsEventPublisher eventPublisher;
@@ -150,10 +163,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     // what every such caller already expects.
     private final EcsServiceDiscoveryRegistrar discoveryRegistrar;
     private final CloudWatchMetricsService cloudWatchMetricsService;
+    /** Null in a service that is assembled without CDI. */
+    @Inject
+    CloudWatchLogsService cloudWatchLogsService;
     private final Clock clock;
+    private final WaitTimer waitTimer;
     private final boolean dockerMode;
     private final boolean publishAwsvpcPortsToHost;
     private final boolean dynamicAwsvpcHostPorts;
+    private final int minHealthCheckGracePeriodSeconds;
     private final boolean sweepLeftoverContainers;
     private final String baseUrl;
     // Replaced by afterReset() after a state reset, whose container teardown shuts this scheduler down.
@@ -188,6 +206,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private AccountAwareStorageBackend<TaskDefinition> taskDefinitionsStore;
     // region::family → latest revision number
     private Map<String, Integer> latestRevisions = new ConcurrentHashMap<>();
+    // Held to allocate a revision: the storage-backed map's compute() is a read followed by a write.
+    private final Object revisionAllocationLock = new Object();
     // taskArn → EcsTask
     private final Map<String, EcsTask> tasks = new ConcurrentHashMap<>();
     // taskArn → EcsTaskHandle (running containers or pending resource cleanup)
@@ -219,6 +239,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public static final String STOP_CODE_ESSENTIAL_CONTAINER_EXITED = "EssentialContainerExited";
     public static final String STOP_CODE_USER_INITIATED = "UserInitiated";
     public static final String STOP_CODE_SERVICE_SCHEDULER_INITIATED = "ServiceSchedulerInitiated";
+    public static final String STOP_CODE_TERMINATION_NOTICE = "TerminationNotice";
     public static final String PROPAGATE_TAGS_SERVICE = "SERVICE";
     public static final String PROPAGATE_TAGS_TASK_DEFINITION = "TASK_DEFINITION";
     public static final String PROPAGATE_TAGS_NONE = "NONE";
@@ -270,6 +291,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private static final int MAX_CAPACITY_PROVIDER_BASE = 100_000;
     // region::clusterArn/instanceArn → ContainerInstance
     private final Map<String, ContainerInstance> containerInstances = new ConcurrentHashMap<>();
+    // EC2 instance id → what its agent registers, while it cannot. Guarded by itself, so that an instance that ends
+    // meanwhile is not registered after all.
+    private final Map<String, AwaitingInstance> awaitingInstances = new HashMap<>();
     private EcsCapacityProviderStore capacityProviders;
     // taskSetArn → TaskSet
     private final Map<String, TaskSet> taskSets = new ConcurrentHashMap<>();
@@ -280,7 +304,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     // hand a same-key call a different lock than one still held by an in-flight call.
     // ponytail: distinct services sharing a stripe serialize too; widen if contention shows.
     private static final int SERVICE_LOCK_STRIPES = 64;
-    private final Object[] serviceLocks = newServiceLocks();
+    private final StripedLocks serviceLocks = new StripedLocks(SERVICE_LOCK_STRIPES);
     // serviceDeploymentArn → ServiceDeployment
     private final Map<String, ServiceDeployment> serviceDeployments = new ConcurrentHashMap<>();
     // serviceRevisionArn → ServiceRevision
@@ -310,7 +334,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 execSessions, discoveryRegistrar, cloudWatchMetricsService, Clock.systemUTC());
     }
 
-    /** With the clock for Container Insights samples, task protection deadlines and target drains. */
+    /** With the clock every timestamp, task protection deadline and Container Insights sample is read from. */
     EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
                EmulatorConfig config, EcsLoadBalancerRegistrar lbRegistrar,
                StorageFactory storageFactory, EcsEventPublisher eventPublisher,
@@ -328,13 +352,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                EcsExecSessionRegistry execSessions,
                EcsServiceDiscoveryRegistrar discoveryRegistrar,
                CloudWatchMetricsService cloudWatchMetricsService, Clock clock,
-               ExecutorService taskLauncher, ExecutorService taskStopper) {
+               ExecutorService taskLauncher, ExecutorService taskStopper, WaitTimer waitTimer) {
         this.regionResolver = regionResolver;
         this.capacityProviders = new EcsCapacityProviderStore(regionResolver, null);
         this.containerManager = containerManager;
+        this.config = config;
         this.dockerMode = !config.services().ecs().mock();
         this.publishAwsvpcPortsToHost = config.services().ecs().publishAwsvpcPortsToHost();
         this.dynamicAwsvpcHostPorts = config.services().ecs().dynamicAwsvpcHostPorts();
+        this.minHealthCheckGracePeriodSeconds = config.services().ecs().minHealthCheckGracePeriodSeconds();
         this.sweepLeftoverContainers = dockerMode && config.services().ecs().reconcileContainersOnStartup();
         this.leftoverTaskVolumesRemoved = !sweepLeftoverContainers;
         this.baseUrl = config.effectiveBaseUrl();
@@ -347,6 +373,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         this.clock = clock;
         this.taskLauncher = taskLauncher;
         this.taskStopper = taskStopper;
+        this.waitTimer = waitTimer;
     }
 
     public EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
@@ -433,21 +460,39 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         this.clustersStore = storageFactory.create("ecs", "ecs-clusters.json",
                 new TypeReference<Map<String, EcsCluster>>() {});
-        this.clusters = new StorageBackedMap<>(this.clustersStore);
+        this.clusters = writeLocked(new StorageBackedMap<>(this.clustersStore));
         this.taskDefinitionsStore = storageFactory.create("ecs", "ecs-task-definitions.json",
                 new TypeReference<Map<String, TaskDefinition>>() {});
-        this.taskDefinitions = new StorageBackedMap<>(this.taskDefinitionsStore);
+        this.taskDefinitions = writeLocked(new StorageBackedMap<>(this.taskDefinitionsStore));
         this.latestRevisions = storageBacked("ecs-latest-revisions.json",
                 new TypeReference<Map<String, Integer>>() {});
         this.servicesStore = storageFactory.create("ecs", "ecs-services.json",
                 new TypeReference<Map<String, EcsServiceModel>>() {});
-        this.services = new StorageBackedMap<>(this.servicesStore);
+        this.services = writeLocked(new StorageBackedMap<>(this.servicesStore));
         this.capacityProviders = new EcsCapacityProviderStore(regionResolver, storageFactory.create(
                 "ecs", "ecs-capacity-providers.json", new TypeReference<Map<String, CapacityProvider>>() {}));
         this.attributes = storageBacked("ecs-attributes.json",
                 new TypeReference<Map<String, List<Attribute>>>() {});
         this.accountSettings = storageBacked("ecs-account-settings.json",
                 new TypeReference<Map<String, String>>() {});
+    }
+
+    /**
+     * The map of a taggable record kind, its writes holding the monitor the tag writers hold from setting a tag map
+     * to the store accepting or refusing it, so a write cannot store a record whose tags are still in flight. The
+     * monitor is a leaf: the tag writers and the capacity provider writers take no other lock inside it.
+     */
+    private <V> Map<String, V> writeLocked(Map<String, V> map) {
+        return new WriteLockedMap<>(map, this);
+    }
+
+    /**
+     * A copy of the tags of a record, taken under the monitor the tag writers hold while a tag change is stored, so a
+     * record made from the copy, a task launched from its task definition or service, carries tags the store accepted.
+     */
+    private synchronized Map<String, String> storedTagsOf(Object resource) {
+        Map<String, String> tags = getTagsFromResource(resource);
+        return tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags);
     }
 
     private <V> Map<String, V> storageBacked(String fileName, TypeReference<Map<String, V>> typeReference) {
@@ -525,30 +570,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public void stopManagedContainers() {
         beginTeardown();
         drainTaskStopper();
-        for (String taskArn : new ArrayList<>(taskHandles.keySet())) {
-            if (taskStops.containsKey(taskArn)) {
-                // Only after an interrupted drain: stopping its containers beside that stop would race it.
-                LOG.warnv("Leaving ECS task {0} to the stop still running for it", taskArn);
-                continue;
-            }
-            EcsTaskHandle claimed = taskHandles.remove(taskArn);
-            if (claimed == null) {
-                continue;
-            }
-            try {
-                containerManager.stopTask(claimed);
-                for (int attempt = 0; attempt < 2 && claimed.hasTaskVolumes(); attempt++) {
-                    containerManager.cleanupStoppedTask(claimed);
-                }
-            } catch (Exception e) {
-                LOG.warnv("Failed to stop ECS task {0} on shutdown: {1}", taskArn, e.getMessage());
-            } finally {
-                if (claimed.hasTaskVolumes()) {
-                    taskHandles.put(taskArn, claimed);
-                    shutdownCleanupTasks.add(taskArn);
-                }
-            }
-        }
+        ContainerTeardowns.stopContainers(new ArrayList<>(taskHandles.keySet()),
+                taskArn -> RequestScopes.runAs(taskAccountId(taskArn), () -> stopTaskOnShutdown(taskArn)),
+                "Could not stop every ECS task");
         // Task state is memory-only, so an ENI left behind here would outlive every task that
         // could claim it and reload from EC2's store as an orphan on the next start.
         for (EcsTask task : tasks.values()) {
@@ -559,6 +583,32 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         task.getTaskArn(), e.getMessage());
             }
         }
+        containerManager.allInstancesGone();
+    }
+
+    private void stopTaskOnShutdown(String taskArn) {
+        if (taskStops.containsKey(taskArn)) {
+            // Only after an interrupted drain: stopping its containers beside that stop would race it.
+            LOG.warnv("Leaving ECS task {0} to the stop still running for it", taskArn);
+            return;
+        }
+        EcsTaskHandle claimed = taskHandles.remove(taskArn);
+        if (claimed == null) {
+            return;
+        }
+        try {
+            containerManager.stopTask(claimed);
+            for (int attempt = 0; attempt < 2 && claimed.hasTaskVolumes(); attempt++) {
+                containerManager.cleanupStoppedTask(claimed);
+            }
+        } catch (Exception e) {
+            LOG.warnv("Failed to stop ECS task {0} on shutdown: {1}", taskArn, e.getMessage());
+        } finally {
+            if (claimed.hasTaskVolumes()) {
+                taskHandles.put(taskArn, claimed);
+                shutdownCleanupTasks.add(taskArn);
+            }
+        }
     }
 
     /**
@@ -566,12 +616,22 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * as usual, rather than stopping the same containers again beside it. The stopper takes no new
      * stop until {@link #afterReset()} replaces it. The wait is no longer than stopping those tasks
      * here would have taken: each stop is bounded by its containers' stop timeouts and Docker's API
-     * timeout, and they run side by side.
+     * timeout, and they run side by side. A limit for a shutdown holds for them as well.
      */
     private void drainTaskStopper() {
         ExecutorService current = taskStopper;
         current.shutdown();
         try {
+            int longestStop = config.services().ecs().maxShutdownStopTimeoutSeconds();
+            if (longestStop > 0) {
+                taskHandles.values().forEach(handle -> handle.limitStopTimeouts(longestStop));
+                // Docker keeps to the time it was given for a stop that has begun, so that one is cut short here.
+                List<String> stopping = taskHandles.values().stream()
+                        .flatMap(handle -> handle.getStopping().stream()).toList();
+                if (!stopping.isEmpty() && !current.awaitTermination(longestStop, TimeUnit.SECONDS)) {
+                    stopping.forEach(containerManager::killIfStillRunning);
+                }
+            }
             current.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -580,14 +640,24 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     @Override
     public void clear() {
-        // The stores hold the ECS state and afterReset() restarts the reconciler. The reset also
-        // wipes CloudWatch, so the Container Insights samples it held must be written again.
+        // The stores hold the durable ECS state and afterReset() restarts the reconciler. The reset
+        // also wipes CloudWatch, so the Container Insights samples it held must be written again.
         launchFailures.clear();
         publishedInsights.clear();
+        // Kept in memory only, so the storage wipe does not reach them: left here, a cluster or
+        // service created again under its old name would list what the reset was to remove. The
+        // teardown before this has stopped the containers; the handles it kept for volume cleanup
+        // stay, and the reconciler finishes them without the task record.
+        tasks.clear();
+        containerInstances.clear();
+        synchronized (awaitingInstances) {
+            awaitingInstances.clear();
+        }
         taskSets.clear();
         scheduledTaskSetIds.clear();
         serviceDeployments.clear();
         serviceRevisions.clear();
+        inProgressEmitted.clear();
     }
 
     /**
@@ -660,8 +730,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     void awaitServiceStable(EcsServiceModel svc, Duration timeout) {
         String serviceArn = svc.getServiceArn();
         recordLaunchFailure(svc, null, null);
-        Instant waitStarted = Instant.now();
-        long deadline = System.nanoTime() + timeout.toNanos();
+        Instant waitStarted = clock.instant();
+        long deadline = waitTimer.nanoTime() + timeout.toNanos();
         Future<?> pass = null;
         int passes = 0;
         while (true) {
@@ -681,17 +751,36 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 pass = reconcileNow();
                 passes++;
             }
-            if (System.nanoTime() - deadline >= 0) {
+            if (waitTimer.nanoTime() - deadline >= 0) {
                 throw notStabilized(serviceArn, "");
             }
             try {
-                Thread.sleep(SERVICE_STABLE_POLL_MILLIS);
+                waitTimer.sleepMillis(SERVICE_STABLE_POLL_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AwsException("InternalError", "Interrupted while waiting for ECS service "
                         + serviceArn + " to stabilize", 500);
             }
         }
+    }
+
+    /** Monotonic time and the sleep between polls of {@link #awaitServiceStable}; tests pass a controlled one. */
+    interface WaitTimer {
+        WaitTimer SYSTEM = new WaitTimer() {
+            @Override
+            public long nanoTime() {
+                return System.nanoTime();
+            }
+
+            @Override
+            public void sleepMillis(long millis) throws InterruptedException {
+                Thread.sleep(millis);
+            }
+        };
+
+        long nanoTime();
+
+        void sleepMillis(long millis) throws InterruptedException;
     }
 
     /**
@@ -817,21 +906,62 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = new EcsCluster();
         cluster.setClusterName(name);
-        cluster.setClusterArn(regionResolver.buildArn("ecs", region, "cluster/" + name));
+        cluster.setClusterArn(regionResolver.buildArn("ecs", region, EcsResourceType.CLUSTER.prefix() + name));
         cluster.setStatus(STATUS_ACTIVE);
         if (request.getTags() != null && !request.getTags().isEmpty()) {
             cluster.setTags(new LinkedHashMap<>(request.getTags()));
         }
-        if (request.getSettings() != null && !request.getSettings().isEmpty()) {
-            cluster.setSettings(new ArrayList<>(request.getSettings()));
+        List<ClusterSetting> settings = new ArrayList<>(
+                Objects.requireNonNullElse(request.getSettings(), List.<ClusterSetting>of()));
+        // "When you set the containerInsights account setting to enabled, all new clusters have Container Insights
+        // enabled by default", and a value the request gives for the cluster overrides it.
+        String accountInsights = effectiveAccountSetting(rootPrincipalArn(), CONTAINER_INSIGHTS, region);
+        if (CONTAINER_INSIGHTS_ON.contains(accountInsights)
+                && settings.stream().noneMatch(setting -> CONTAINER_INSIGHTS.equals(setting.name()))) {
+            settings.add(new ClusterSetting(CONTAINER_INSIGHTS, accountInsights));
+        }
+        if (!settings.isEmpty()) {
+            cluster.setSettings(settings);
         }
         cluster.setConfiguration(request.getConfiguration());
         cluster.setServiceConnectDefaults(request.getServiceConnectDefaults());
         cluster.setCapacityProviders(request.getCapacityProviders());
         cluster.setDefaultCapacityProviderStrategy(request.getDefaultCapacityProviderStrategy());
-        clusters.put(key, cluster);
+        // One step with the check that the name is free: of two racing creates of one name the loser returns the
+        // cluster the winner stored, as a repeated create does, and stores nothing.
+        EcsCluster existing = clusters.putIfAbsent(key, cluster);
+        if (existing != null) {
+            return existing;
+        }
+        createInsightsLogGroup(cluster, region);
         LOG.infov("Created ECS cluster: {0} in {1}", name, region);
         return cluster;
+    }
+
+    private static final String CONTAINER_INSIGHTS = "containerInsights";
+    /** The values of {@code containerInsights} that turn it on, without and with enhanced observability. */
+    private static final Set<String> CONTAINER_INSIGHTS_ON = Set.of("enabled", "enhanced");
+
+    private static boolean hasContainerInsights(EcsCluster cluster) {
+        return cluster.getSettings() != null && cluster.getSettings().stream().anyMatch(setting ->
+                CONTAINER_INSIGHTS.equals(setting.name()) && CONTAINER_INSIGHTS_ON.contains(setting.value()));
+    }
+
+    /**
+     * Container Insights keeps a cluster's performance log events for a day in this log group, which metric filters
+     * and subscriptions are made for. As on AWS, it stays when the cluster no longer needs it.
+     */
+    private void createInsightsLogGroup(EcsCluster cluster, String region) {
+        if (cloudWatchLogsService == null || !hasContainerInsights(cluster)) {
+            return;
+        }
+        try {
+            cloudWatchLogsService.createLogGroup(
+                    "/aws/ecs/containerinsights/" + cluster.getClusterName() + "/performance", 1, null, region);
+        } catch (AwsException e) {
+            LOG.debugv("No new log group for the Container Insights of {0}: {1}", cluster.getClusterName(),
+                    e.getMessage());
+        }
     }
 
     public List<EcsCluster> describeClusters(List<String> clusterIds, String region) {
@@ -858,7 +988,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 result.add(cluster);
             } else {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(id)
-                        ? id : regionResolver.buildArn("ecs", region, "cluster/" + id)));
+                        ? id : regionResolver.buildArn("ecs", region, EcsResourceType.CLUSTER.prefix() + id)));
             }
         }
         return new DescribeClustersResult(result, failures);
@@ -997,6 +1127,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             cluster.setServiceConnectDefaults(serviceConnectDefaults);
         }
         persistCluster(region, cluster);
+        createInsightsLogGroup(cluster, region);
         return cluster;
     }
 
@@ -1004,6 +1135,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsCluster cluster = resolveClusterOrThrow(clusterRef, region);
         cluster.setSettings(settings);
         persistCluster(region, cluster);
+        createInsightsLogGroup(cluster, region);
         return cluster;
     }
 
@@ -1049,9 +1181,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         List<ContainerDefinition> containerDefs = request.getContainerDefinitions();
         boolean fargate = request.isFargate();
         validateHealthChecks(containerDefs);
+        validateRestartPolicies(containerDefs);
         validateTaskSize(request, fargate);
         validateEphemeralStorage(request.getEphemeralStorage());
         validateContainerDependencies(containerDefs);
+        validateExtraHosts(containerDefs);
         validateFirelensS3Config(containerDefs, fargate);
         EcsLinuxParameters.validate(containerDefs);
         if (fargate) {
@@ -1062,8 +1196,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsLinuxParameters.normalize(containerDefs);
         String family = request.getFamily();
-        int revision = latestRevisions.compute(familyKey(region, family),
-                (key, latest) -> (latest != null ? latest : latestRevision(region, family)) + 1);
+        int revision;
+        synchronized (revisionAllocationLock) {
+            revision = latestRevisions.compute(familyKey(region, family),
+                    (key, latest) -> (latest != null ? latest : latestRevision(region, family)) + 1);
+        }
 
         TaskDefinition td = new TaskDefinition();
         td.setFamily(family);
@@ -1072,8 +1209,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         td.setNetworkMode(request.getNetworkMode() != null ? request.getNetworkMode() : NetworkMode.bridge);
         td.setCpu(request.getCpu());
         td.setMemory(request.getMemory());
-        td.setTaskRoleArn(request.getTaskRoleArn());
-        td.setExecutionRoleArn(request.getExecutionRoleArn());
+        td.setTaskRoleArn(roleArn(request.getTaskRoleArn()));
+        td.setExecutionRoleArn(roleArn(request.getExecutionRoleArn()));
         td.setContainerDefinitions(containerDefs != null ? containerDefs : List.of());
         td.setRequiresCompatibilities(request.getRequiresCompatibilities());
         td.setVolumes(request.getVolumes());
@@ -1082,14 +1219,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         td.setPidMode(request.getPidMode());
         td.setIpcMode(request.getIpcMode());
         td.setUnparsed(request.getUnparsed());
-        td.setRegisteredAt(Instant.now());
-        td.setRegisteredBy(regionResolver.buildGlobalArn("iam", "root"));
+        td.setRegisteredAt(clock.instant());
+        td.setRegisteredBy(regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
 
         td.setCompatibilities(deriveCompatibilities(request, fargate));
         td.setRequiresAttributes(deriveRequiresAttributes(request));
 
         td.setTaskDefinitionArn(regionResolver.buildArn("ecs", region,
-                "task-definition/" + family + ":" + revision));
+                EcsResourceType.TASK_DEFINITION.prefix() + family + ":" + revision));
         if (request.getTags() != null && !request.getTags().isEmpty()) {
             td.setTags(new LinkedHashMap<>(request.getTags()));
         }
@@ -1235,6 +1372,71 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             HealthCheck healthCheck = def.getHealthCheck();
             if (healthCheck != null && (healthCheck.command() == null || healthCheck.command().isEmpty())) {
                 throw new AwsException("ClientException", "HealthCheck command is required.", 400);
+            }
+        }
+    }
+
+    /** The bounds the ContainerRestartPolicy reference gives. The refusals are in Floci's words, not measured. */
+    private static void validateRestartPolicies(List<ContainerDefinition> containerDefs) {
+        if (containerDefs == null) {
+            return;
+        }
+        for (ContainerDefinition def : containerDefs) {
+            ContainerRestartPolicy policy = def.getRestartPolicy();
+            if (policy == null) {
+                continue;
+            }
+            Integer period = policy.restartAttemptPeriod();
+            if (period != null && (period < ContainerRestartPolicy.MIN_ATTEMPT_PERIOD_SECONDS
+                    || period > ContainerRestartPolicy.MAX_ATTEMPT_PERIOD_SECONDS)) {
+                throw new AwsException("ClientException", "The restartAttemptPeriod of container '" + def.getName()
+                        + "' must be between " + ContainerRestartPolicy.MIN_ATTEMPT_PERIOD_SECONDS + " and "
+                        + ContainerRestartPolicy.MAX_ATTEMPT_PERIOD_SECONDS + " seconds.", 400);
+            }
+            if (policy.ignoredExitCodes() != null
+                    && policy.ignoredExitCodes().size() > ContainerRestartPolicy.MAX_IGNORED_EXIT_CODES) {
+                throw new AwsException("ClientException", "The restartPolicy of container '" + def.getName()
+                        + "' can name at most " + ContainerRestartPolicy.MAX_IGNORED_EXIT_CODES
+                        + " ignoredExitCodes.", 400);
+            }
+        }
+    }
+
+    /**
+     * A HostEntry requires both {@code hostname} and {@code ipAddress}. The task container's
+     * runtime writes each as one hosts-file line, so a hostname cannot carry whitespace, a colon
+     * (the separator Docker splits the entry on) or control characters.
+     */
+    private static void validateExtraHosts(List<ContainerDefinition> containerDefs) {
+        if (containerDefs == null) {
+            return;
+        }
+        for (ContainerDefinition def : containerDefs) {
+            Object declared = def.getUnparsed() == null ? null : def.getUnparsed().get("extraHosts");
+            if (declared == null) {
+                continue;
+            }
+            if (!(declared instanceof List<?> entries)) {
+                throw new AwsException("ClientException", "Container.extraHosts should be a list.", 400);
+            }
+            for (Object entry : entries) {
+                if (!(entry instanceof Map<?, ?> host)) {
+                    throw new AwsException("ClientException", "Container.extraHosts should contain HostEntry objects.", 400);
+                }
+                String hostname = host.get("hostname") instanceof String value ? value.strip() : "";
+                String ipAddress = host.get("ipAddress") instanceof String value ? value.strip() : "";
+                if (hostname.isEmpty()) {
+                    throw new AwsException("ClientException",
+                            "Container.extraHosts.hostname should not be null or empty.", 400);
+                }
+                if (ipAddress.isEmpty()) {
+                    throw new AwsException("ClientException",
+                            "Container.extraHosts.ipAddress should not be null or empty.", 400);
+                }
+                if (!EcsContainerManager.isHostsFileSafe(hostname, ipAddress)) {
+                    throw new AwsException("ClientException",
+                            "Invalid extraHosts entry for container " + def.getName() + ": " + hostname, 400);
+                }
             }
         }
     }
@@ -1473,7 +1675,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public TaskDefinition describeTaskDefinition(String taskDefinitionRef, String region) {
-        return resolveTaskDefinitionOrThrow(taskDefinitionRef, region);
+        return resolveRequestedTaskDefinitionOrThrow(taskDefinitionRef, region);
     }
 
     /**
@@ -1532,10 +1734,17 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return STATUS_ACTIVE.equals(status) == hasActiveRevision;
     }
 
+    /**
+     * Deregisters one revision. An ARN has to carry its revision, as AWS requires: one without it names no
+     * revision here, rather than the family's latest one.
+     */
     public TaskDefinition deregisterTaskDefinition(String taskDefinitionRef, String region) {
+        if (AwsArnUtils.looksLikeArn(taskDefinitionRef) && !namesARevision(taskDefinitionRef)) {
+            throw new AwsException("ClientException", "Unable to describe task definition: " + taskDefinitionRef, 400);
+        }
         TaskDefinition td = resolveTaskDefinitionOrThrow(taskDefinitionRef, region);
         td.setStatus(STATUS_INACTIVE);
-        td.setDeregisteredAt(Instant.now());
+        td.setDeregisteredAt(clock.instant());
         storeTaskDefinition(td);
         return td;
     }
@@ -1565,7 +1774,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         "Task definition " + ref + " must be INACTIVE before deletion.", 400);
             }
             td.setStatus(STATUS_DELETE_IN_PROGRESS);
-            td.setDeleteRequestedAt(Instant.now());
+            td.setDeleteRequestedAt(clock.instant());
             storeTaskDefinition(td);
             deleted.add(td);
         }
@@ -1631,10 +1840,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * in both keeps the request's value, the one authorized as the request's tags ({@code aws:RequestTag}), so the
      * tags checked are the tags the task carries.
      */
-    private static Map<String, String> taskTags(TaskDefinition taskDef, RunTaskRequest request) {
+    private Map<String, String> taskTags(TaskDefinition taskDef, RunTaskRequest request) {
         Map<String, String> tags = new LinkedHashMap<>();
-        if (PROPAGATE_TAGS_TASK_DEFINITION.equals(request.getPropagateTags()) && taskDef.getTags() != null) {
-            tags.putAll(taskDef.getTags());
+        if (PROPAGATE_TAGS_TASK_DEFINITION.equals(request.getPropagateTags())) {
+            tags.putAll(storedTagsOf(taskDef));
         }
         if (request.getTags() != null) {
             tags.putAll(request.getTags());
@@ -1647,7 +1856,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * names and the task definition's it propagates, a key in both counted once, as {@link #taskTags} merges them.
      * Every key counts, as the handler counts a request's own list, with the same refusal.
      */
-    private static void checkTaskTagCount(TaskDefinition taskDef, RunTaskRequest request) {
+    private void checkTaskTagCount(TaskDefinition taskDef, RunTaskRequest request) {
         if (taskTags(taskDef, request).size() > MAX_TAGS_PER_RESOURCE) {
             throw new AwsException("InvalidParameterException",
                     "Too many tags specified. A resource takes at most " + MAX_TAGS_PER_RESOURCE + " tags.", 400);
@@ -1668,7 +1877,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
         checkTaskTagCount(taskDef, request);
-        return launchTasks(cluster, taskDef, request, null, null, region);
+        return launchTasks(cluster, taskDef, request, null, null, false, region);
     }
 
     public List<EcsTask> startTask(String clusterRef, List<String> containerInstanceRefs,
@@ -1706,7 +1915,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         for (String instanceRef : instanceRefs) {
             ContainerInstance instance = resolveContainerInstanceOrThrow(cluster.getClusterArn(), instanceRef);
             result.addAll(launchTasks(cluster, taskDef, request,
-                    instance.getContainerInstanceArn(), null, region));
+                    instance.getContainerInstanceArn(), null, false, region));
         }
         return result;
     }
@@ -1720,7 +1929,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     private List<EcsTask> launchTasks(EcsCluster cluster, TaskDefinition taskDef, RunTaskRequest request,
                                        String containerInstanceArn,
-                                       String owningServiceArn, String region) {
+                                       String owningServiceArn, boolean byScheduler, String region) {
         // Fail loudly instead of silently launching zero containers and leaving
         // a task that looks RUNNING with nothing behind it.
         if (taskDef.getContainerDefinitions() == null || taskDef.getContainerDefinitions().isEmpty()) {
@@ -1741,8 +1950,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         for (int i = 0; i < count; i++) {
             String taskId = UUID.randomUUID().toString().replace("-", "");
             String taskArn = regionResolver.buildArn("ecs", region,
-                    "task/" + cluster.getClusterName() + "/" + taskId);
+                    EcsResourceType.TASK.prefix() + cluster.getClusterName() + "/" + taskId);
             Placement placement = placements.get(i);
+
+            String placedInstanceArn = containerInstanceArn;
+            ContainerInstance placedInstance = null;
+            if (placement.launchType() == LaunchType.EC2 && placement.capacityProviderName() == null) {
+                placedInstance = placeOnContainerInstance(cluster, containerInstanceArn, taskDef, i);
+                placedInstanceArn = placedInstance.getContainerInstanceArn();
+            }
 
             EcsTask task = new EcsTask();
             task.setTaskArn(taskArn);
@@ -1771,8 +1987,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             task.setDesiredStatus(TaskStatus.RUNNING.name());
             task.setCpu(effectiveCpu(taskDef, request));
             task.setMemory(effectiveMemory(taskDef, request));
-            task.setCreatedAt(Instant.now());
-            task.setContainerInstanceArn(containerInstanceArn);
+            task.setCreatedAt(clock.instant());
+            task.setContainers(List.of());
+            task.setContainerInstanceArn(placedInstanceArn);
+            if (placedInstance != null) {
+                task.setEc2InstanceId(placedInstance.getEc2InstanceId());
+                task.setOnSelfRegisteredInstance(placedInstance.isSelfRegistered());
+                String zone = containerInstanceAttribute(placedInstance, AVAILABILITY_ZONE_ATTRIBUTE);
+                if (zone != null) {
+                    task.setAvailabilityZone(zone);
+                }
+                String profile = containerInstanceAttribute(placedInstance, IAM_INSTANCE_PROFILE_ATTRIBUTE);
+                task.setIamInstanceProfileArn(profile != null ? profile : placedInstance.getIamInstanceProfileArn());
+            }
             task.setNetworkConfiguration(networkConfiguration);
             task.setOverrides(request.getOverrides());
             task.setEnableExecuteCommand(request.isEnableExecuteCommand());
@@ -1789,9 +2016,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
             task.setContainers(mockContainers(task, taskDef, region, TaskStatus.PENDING));
             if (owningServiceArn != null) {
-                // The service scheduler counts only RUNNING tasks, so its launch stays inline.
                 tasks.put(taskArn, task);
-                launchTask(cluster, task, taskDef, containerOverrides, region);
+                if (byScheduler && dockerMode && waitsForContainers(taskDef)) {
+                    // The wait can last as long as a container runs, and the scheduler has other services' tasks to start.
+                    task.setLaunchToCount(true);
+                    submitLaunch(cluster, task, taskDef, containerOverrides, region);
+                } else {
+                    launchTask(cluster, task, taskDef, containerOverrides, region);
+                }
                 launched.add(task);
                 continue;
             }
@@ -1806,23 +2038,46 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return launched;
     }
 
+    /** Whether a container of the definition waits for another one to exit or to get healthy. */
+    private static boolean waitsForContainers(TaskDefinition definition) {
+        return definition.getContainerDefinitions().stream()
+                .filter(container -> container.getDependsOn() != null)
+                .flatMap(container -> container.getDependsOn().stream())
+                .anyMatch(ContainerDependency::waits);
+    }
+
     /**
      * Pulls and starts a task's containers, or in mock mode just marks it RUNNING. RunTask and
      * StartTask run this on the task launcher once they have answered; the service scheduler runs
-     * it inline. A StopTask that came first lands the task STOPPED without starting anything.
+     * it inline, unless the task's containers wait for each other. A StopTask that came first lands
+     * the task STOPPED without starting anything.
      */
     private EcsTaskHandle startTaskContainers(EcsTask task, TaskDefinition definition,
                                               List<ContainerOverride> overrides, String region) {
+        ContainerInstance host = task.getContainerInstanceArn() == null ? null
+                : resolveContainerInstance(task.getClusterArn(), task.getContainerInstanceArn());
+        boolean needsInstanceCredentials = task.getLaunchType() == LaunchType.EC2
+                && task.getContainerInstanceArn() != null
+                && definition.getContainerDefinitions().stream()
+                        .anyMatch(def -> EcrRegistryManager.ecrImage(def.getImage(), config).isPresent())
+                && config.services().iam().enforcementEnabled();
+        if (needsInstanceCredentials && (host == null || host.getEc2InstanceId() == null)) {
+            throw new AwsException("ResourceInitializationError", "The container instance is unavailable.", 400);
+        }
+        ClientVpc origin = null;
         if (definition.getNetworkMode() != NetworkMode.awsvpc && definition.getNetworkMode() != NetworkMode.none
-                && task.getContainerInstanceArn() != null) {
-            ContainerInstance host = resolveContainerInstance(task.getClusterArn(), task.getContainerInstanceArn());
-            if (host != null) {
-                Optional<ClientVpc> origin = containerManager.vpcForInstance(
-                        taskAccountId(task.getTaskArn()), region, host.getEc2InstanceId());
-                if (origin.isPresent()) {
-                    return containerManager.startTask(task, definition, overrides, region, origin.orElseThrow());
-                }
-            }
+                && host != null) {
+            origin = containerManager.vpcForInstance(
+                    taskAccountId(task.getTaskArn()), region, host.getEc2InstanceId()).orElse(null);
+        }
+        if (needsInstanceCredentials && origin != null) {
+            return containerManager.startTask(task, definition, overrides, region, host.getEc2InstanceId(), origin);
+        }
+        if (needsInstanceCredentials) {
+            return containerManager.startTask(task, definition, overrides, region, host.getEc2InstanceId());
+        }
+        if (origin != null) {
+            return containerManager.startTask(task, definition, overrides, region, origin);
         }
         return containerManager.startTask(task, definition, overrides, region);
     }
@@ -1856,9 +2111,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     throw new IllegalStateException(
                             "the containers a previous run of Floci left on the Docker daemon could not be removed yet");
                 }
-                task.setPullStartedAt(Instant.now());
+                task.setPullStartedAt(clock.instant());
                 EcsTaskHandle handle = startTaskContainers(task, taskDef, containerOverrides, region);
-                task.setPullStoppedAt(Instant.now());
+                task.setPullStoppedAt(clock.instant());
                 boolean stopRequested;
                 synchronized (task) {
                     taskHandles.put(taskArn, handle);
@@ -1882,7 +2137,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 if (e instanceof EcsTaskLaunchException failedLaunch) {
                     retainPendingCleanupHandle(taskArn, failedLaunch.getHandle());
                 }
-                LOG.errorv("Failed to start ECS task {0}: {1}", taskArn, e.getMessage());
+                if (TaskStatus.STOPPED.name().equals(task.getDesiredStatus())) {
+                    LOG.infov("ECS task {0} was stopped before all its containers ran: {1}", taskArn, e.getMessage());
+                } else {
+                    LOG.errorv(e, "Failed to start ECS task {0}: {1}", taskArn, e.getMessage());
+                }
                 // A ResourceInitializationError is already AWS's exact stopped-reason wording
                 // (e.g. a secret that could not be resolved), so pass it through verbatim.
                 // Other start failures keep the generic prefix.
@@ -1912,7 +2171,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * counted as running, so the cluster's count stays as it is. Called holding the task's monitor.
      */
     private void landUnstartedTask(EcsTask task, String region) {
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         task.setLastStatus(TaskStatus.STOPPED.name());
         task.setDesiredStatus(TaskStatus.STOPPED.name());
         if (task.getStoppingAt() == null) {
@@ -1933,7 +2192,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Hands a RunTask or StartTask launch to the task launcher, so the call answers before the
      * images are pulled, as AWS does. A launcher thread has no request context, and account-aware
-     * storage reads the account from it.
+     * storage reads the account from it. A service's task that runs then is counted at once; one that
+     * failed to start is replaced on the next tick, as one launched inline is.
      */
     private void submitLaunch(EcsCluster cluster, EcsTask task, TaskDefinition taskDef,
                               List<ContainerOverride> containerOverrides, String region) {
@@ -1944,6 +2204,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     RequestScopes.runAs(accountId, () -> launchTask(cluster, task, taskDef, containerOverrides, region));
                 } catch (RuntimeException e) {
                     LOG.warnv(e, "Could not launch ECS task {0}: {1}", task.getTaskArn(), e.getMessage());
+                }
+                if (task.isLaunchToCount() && TaskStatus.RUNNING.name().equals(task.getLastStatus())) {
+                    reconcileNow();
                 }
             });
         } catch (RejectedExecutionException e) {
@@ -1961,7 +2224,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     private List<Container> mockContainers(EcsTask task, TaskDefinition taskDef, String region,
                                            TaskStatus status) {
-        String taskId = task.getTaskArn().substring(task.getTaskArn().lastIndexOf('/') + 1);
+        String taskId = id(task.getTaskArn());
         List<Container> containers = new ArrayList<>();
         for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
             Container container = new Container();
@@ -1970,7 +2233,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             container.setImage(def.getImage());
             container.setLastStatus(status.name());
             container.setContainerArn(regionResolver.buildArn("ecs", region,
-                    "container/" + taskId + "/" + def.getName()));
+                    EcsResourceType.CONTAINER.prefix() + taskId + "/" + def.getName()));
             container.setNetworkBindings(List.of());
             if (def.getCpu() != null) {
                 container.setCpu(String.valueOf(def.getCpu()));
@@ -1987,7 +2250,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             }
             if (task.isEnableExecuteCommand()) {
                 container.setManagedAgents(List.of(status == TaskStatus.RUNNING
-                        ? ManagedAgent.executeCommandAgent(Instant.now())
+                        ? ManagedAgent.executeCommandAgent(clock.instant())
                         : new ManagedAgent(ManagedAgent.EXECUTE_COMMAND_AGENT, ManagedAgent.PENDING, null, null)));
             }
             containers.add(container);
@@ -2000,11 +2263,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * as ECS can tell. {@code healthStatus} stays UNKNOWN unless a container declares a health
      * check, which is what AWS reports for a task nothing is probing.
      */
-    private static void markTaskRunning(EcsTask task) {
+    private void markTaskRunning(EcsTask task) {
         task.setLastStatus(TaskStatus.RUNNING.name());
-        task.setStartedAt(Instant.now());
+        task.setStartedAt(clock.instant());
         task.setConnectivity(CONNECTIVITY_CONNECTED);
-        task.setConnectivityAt(Instant.now());
+        task.setConnectivityAt(clock.instant());
         task.setHealthStatus(HEALTH_STATUS_UNKNOWN);
         task.bumpVersion();
     }
@@ -2033,17 +2296,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // Read before the task definition: UpdateService sets it first, so a launch it overtakes is stamped stale.
         String deploymentId = deploymentId(svc);
         return launchDeploymentTask(cluster, svc, deploymentId, svc.getTaskDefinition(),
-                svc.getNetworkConfiguration(), svc.getPlatformVersion(), placement, containerInstanceArn, region);
+                svc.getNetworkConfiguration(), svc.getPlatformVersion(), placement, containerInstanceArn, true, region);
     }
 
     /**
      * Launches one task of a service's deployment, or of a CodeDeploy task set, which is a deployment
-     * of its own that the service adopts once CodeDeploy makes it the primary task set.
+     * of its own that the service adopts once CodeDeploy makes it the primary task set. The service
+     * scheduler ({@code byScheduler}) gets a task back that is still starting when its containers wait
+     * for each other.
      */
     private EcsTask launchDeploymentTask(EcsCluster cluster, EcsServiceModel svc, String deploymentId,
                                          String taskDefinition, NetworkConfiguration networkConfiguration,
                                          String platformVersion, Placement placement,
-                                         String containerInstanceArn, String region) {
+                                         String containerInstanceArn, boolean byScheduler, String region) {
         TaskDefinition taskDef = resolveTaskDefinitionOrThrow(taskDefinition, region);
         RunTaskRequest request = new RunTaskRequest();
         request.setCount(1);
@@ -2060,13 +2325,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             request.setLaunchType(placement.launchType());
         }
         if (EcsService.PROPAGATE_TAGS_SERVICE.equals(svc.getPropagateTags())) {
-            request.setTags(svc.getTags());
+            request.setTags(storedTagsOf(svc));
         }
         if (PROPAGATE_TAGS_TASK_DEFINITION.equals(svc.getPropagateTags())) {
             request.setPropagateTags(PROPAGATE_TAGS_TASK_DEFINITION);
         }
         EcsTask task = launchTasks(cluster, taskDef, request, containerInstanceArn,
-                svc.getServiceArn(), region).getFirst();
+                svc.getServiceArn(), byScheduler, region).getFirst();
         task.setDeploymentId(deploymentId);
         return task;
     }
@@ -2074,11 +2339,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The container instance an EC2 replica task runs on: the ACTIVE instance of the cluster running
      * the fewest tasks, among those registered for the placement's capacity provider when any are,
-     * otherwise among those registered for none. Null for a Fargate placement, and when the cluster
-     * has no instance to offer, which leaves the task running without one as before container
-     * instances were considered.
+     * otherwise among those registered for none, and there among those where its ports are free. Null
+     * for a Fargate placement, and when the cluster has no instance to offer, which leaves the task
+     * running without one as before container instances were considered.
      */
-    private String containerInstanceFor(EcsCluster cluster, Placement placement) {
+    private String containerInstanceFor(EcsCluster cluster, Placement placement, String taskDefinition, String region) {
         if (placement.launchType() != LaunchType.EC2) {
             return null;
         }
@@ -2086,7 +2351,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         List<ContainerInstance> active = containerInstances.entrySet().stream()
                 .filter(e -> e.getKey().startsWith(prefix))
                 .map(Map.Entry::getValue)
-                .filter(ci -> "ACTIVE".equals(ci.getStatus()))
+                .filter(EcsService::acceptsTasks)
                 .toList();
         String provider = placement.capacityProviderName();
         List<ContainerInstance> candidates = active;
@@ -2101,6 +2366,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (candidates.isEmpty()) {
             return null;
         }
+        candidates = withFreePorts(candidates, resolveTaskDefinitionOrThrow(taskDefinition, region));
         Map<String, Long> load = tasks.values().stream()
                 .filter(t -> t.getContainerInstanceArn() != null)
                 .filter(t -> !TaskStatus.STOPPED.name().equals(t.getLastStatus()))
@@ -2109,6 +2375,29 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 .min(Comparator.comparingLong(ci -> load.getOrDefault(ci.getContainerInstanceArn(), 0L)))
                 .map(ContainerInstance::getContainerInstanceArn)
                 .orElse(null);
+    }
+
+    /**
+     * The instances whose ports a {@code host} task of the definition can take: "A port number on a host can't be used
+     * by multiple tasks." All of them when there is none, so that the task's own failure shows the conflict.
+     */
+    private List<ContainerInstance> withFreePorts(List<ContainerInstance> instances, TaskDefinition definition) {
+        if (definition.getNetworkMode() != NetworkMode.host) {
+            return instances;
+        }
+        Set<Integer> ports = fixedPorts(definition);
+        Set<String> taken = tasks.values().stream()
+                .filter(task -> task.getContainerInstanceArn() != null
+                        && !TaskStatus.STOPPED.name().equals(task.getLastStatus()))
+                .filter(task -> {
+                    TaskDefinition other = taskDefinitionOf(task);
+                    return other != null && other.getNetworkMode() == NetworkMode.host
+                            && !Collections.disjoint(ports, fixedPorts(other));
+                })
+                .map(EcsTask::getContainerInstanceArn).collect(Collectors.toSet());
+        List<ContainerInstance> free = instances.stream()
+                .filter(instance -> !taken.contains(instance.getContainerInstanceArn())).toList();
+        return free.isEmpty() ? instances : free;
     }
 
     /** Where a task runs: a launch type, or the capacity provider that chose one for it. */
@@ -2145,8 +2434,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      *
      * <p>A capacity provider strategy wins over a launch type (the two are mutually exclusive on
      * the wire), and an absent strategy falls back to the cluster's default one. With neither,
-     * the task keeps Floci's FARGATE default: a local cluster has no container instances, so EC2
-     * would have nowhere to place it.
+     * the task is an EC2 task, as on ECS, and is placed on a registered container instance.
      */
     private List<Placement> resolvePlacements(EcsCluster cluster, RunTaskRequest request, int count) {
         List<CapacityProviderStrategyItem> strategy = request.getCapacityProviderStrategy();
@@ -2159,7 +2447,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             strategy = clusterDefaultStrategy(cluster);
         }
         if (strategy == null || strategy.isEmpty()) {
-            LaunchType launchType = request.getLaunchType() != null ? request.getLaunchType() : LaunchType.FARGATE;
+            LaunchType launchType = request.getLaunchType() != null ? request.getLaunchType() : LaunchType.EC2;
             return Collections.nCopies(count, new Placement(launchType, null));
         }
         return distribute(strategy, count, regionResolver.regionOf(cluster.getClusterArn()));
@@ -2363,8 +2651,39 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 ? ephemeralStorage : new EphemeralStorage(EphemeralStorage.DEFAULT_SIZE_IN_GIB));
     }
 
+    /**
+     * StopTask as ECS answers it: in Docker mode the task is marked {@code STOPPING} and returned at
+     * once, and its containers get their stop grace and are torn down on another thread, the task
+     * reaching {@code STOPPED} when they are gone (a teardown that fails is retried by the
+     * reconciler, as before). Without Docker there is nothing to wait for and the task is
+     * {@code STOPPED} on return.
+     */
     public EcsTask stopTask(String clusterRef, String taskRef, String reason, String region) {
-        return stopTask(clusterRef, taskRef, reason, STOP_CODE_USER_INITIATED, region);
+        if (!dockerMode) {
+            return stopTask(clusterRef, taskRef, reason, STOP_CODE_USER_INITIATED, region);
+        }
+        EcsTask task = resolveTaskOrThrow(taskRef, region);
+        synchronized (task) {
+            // The Docker stop goes to the task stopper, as the service scheduler's stops do.
+            stopTaskLocked(task, reason, STOP_CODE_USER_INITIATED, region, true);
+            // What the caller is told: the task as it is now, not as the teardown leaves it.
+            return new EcsTask(task);
+        }
+    }
+
+    /** Waits for the background stops in flight, for tests that check what a teardown left. */
+    void awaitPendingStops() throws Exception {
+        for (CompletableFuture<Void> stop : List.copyOf(taskStops.values())) {
+            stop.get(60, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Waits for one task's background stop, when one is in flight, while other stops keep running. */
+    void awaitPendingStop(String taskArn) throws Exception {
+        CompletableFuture<Void> stop = taskStops.get(taskArn);
+        if (stop != null) {
+            stop.get(60, TimeUnit.SECONDS);
+        }
     }
 
     /**
@@ -2420,7 +2739,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             // Still launching. AWS answers with the stop recorded and the task where it was; the
             // launch lands it, before starting anything or, once Docker has started it, by stopping it.
             task.setDesiredStatus(TaskStatus.STOPPED.name());
-            task.setStoppingAt(Instant.now());
+            task.setStoppingAt(clock.instant());
             task.setStoppedReason(reason != null ? reason : "Stopped by user");
             task.setStopCode(stopCode);
             task.bumpVersion();
@@ -2433,7 +2752,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             task.setStopCode(stopCode);
             Duration drain = deregisterTaskFromLoadBalancers(task, region);
             deregisterTaskFromServiceDiscovery(task, region);
-            if (inBackground && !drain.isZero() && !STOP_CODE_ESSENTIAL_CONTAINER_EXITED.equals(stopCode)) {
+            if (inBackground && !drain.isZero() && !STOP_CODE_ESSENTIAL_CONTAINER_EXITED.equals(stopCode)
+                    && !STOP_CODE_TERMINATION_NOTICE.equals(stopCode)) {
                 // As on AWS, the task stays DEACTIVATING, serving its in-flight requests, until its
                 // targets have drained; the first reconciliation tick after that stops it.
                 task.setLastStatus(TaskStatus.DEACTIVATING.name());
@@ -2447,7 +2767,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (!TaskStatus.STOPPING.name().equals(task.getLastStatus())) {
             task.setLastStatus(TaskStatus.STOPPING.name());
-            task.setStoppingAt(Instant.now());
+            task.setStoppingAt(clock.instant());
             task.bumpVersion();
         }
 
@@ -2559,8 +2879,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private void markTaskStopped(EcsTask task, Map<String, Integer> exitCodes, Map<String, Instant> finishedAt,
                                  String region) {
         task.setLastStatus(TaskStatus.STOPPED.name());
-        task.setStoppedAt(Instant.now());
-        task.setExecutionStoppedAt(Instant.now());
+        task.setStoppedAt(clock.instant());
+        task.setExecutionStoppedAt(clock.instant());
         task.bumpVersion();
         containerManager.releaseTaskNetwork(task, region);
         lbRegistrar.releaseInstancePorts(task.getTaskArn());
@@ -2587,6 +2907,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (eventPublisher != null) {
             eventPublisher.emitTaskLadder(task, TaskStatus.RUNNING, TaskStatus.STOPPED, region);
         }
+    }
+
+    /** Moves a task to STOPPING, once, taking it out of its load balancers and Cloud Map. */
+    private void markStopping(EcsTask task, String reason, String stopCode, String region) {
+        if (TaskStatus.STOPPING.name().equals(task.getLastStatus())) {
+            return;
+        }
+        task.setDesiredStatus(TaskStatus.STOPPED.name());
+        task.setLastStatus(TaskStatus.STOPPING.name());
+        task.setStoppingAt(clock.instant());
+        task.setStoppedReason(reason != null ? reason : "Stopped by user");
+        task.setStopCode(stopCode);
+        task.bumpVersion();
+        deregisterTaskFromLoadBalancers(task, region);
+        deregisterTaskFromServiceDiscovery(task, region);
     }
 
     /** Registers a freshly-started task's containers as ELBv2 targets if its service is load-balanced. */
@@ -2705,7 +3040,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         if (lbRegistrar != null && !targetGroupArns.isEmpty()) {
-            lbRegistrar.evictUnrecordedTargets(task, targetGroupArns, targetAddresses(task), region);
+            lbRegistrar.evictUnrecordedTargets(task, targetGroupArns, targetAddresses(task, region), region);
         }
         if (discoveryRegistrar != null && !cloudMapServiceIds.isEmpty()) {
             refreshServiceConnectTargets(discoveryRegistrar.evictUnrecordedInstances(task, cloudMapServiceIds,
@@ -2715,11 +3050,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The address and port pairs at which a load balancer target reaches a running task: each
-     * container's address, on the ports its bindings declare. The ENI address is not among them,
-     * since ECS registers no target at it and it is unique only within its VPC, and a target on a
-     * port the task does not serve sends it nothing.
+     * container's address, on the ports its bindings declare. An attached VPC address is scoped
+     * to that VPC. Keep the Docker or host address too, to remove stale registrations made before
+     * protected tasks registered their VPC addresses.
      */
-    private Set<EcsTaskAddress> targetAddresses(EcsTask task) {
+    private Set<EcsTaskAddress> targetAddresses(EcsTask task, String region) {
         Set<EcsTaskAddress> addresses = new LinkedHashSet<>();
         if (task.getContainers() == null) {
             return addresses;
@@ -2729,9 +3064,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (host == null || host.isBlank() || container.getNetworkBindings() == null) {
                 continue;
             }
+            String attachedAddress = container.getAttachedVpcAddress();
+            String vpcId = attachedAddress == null ? null : containerManager.taskVpcId(task, region);
             for (NetworkBinding binding : container.getNetworkBindings()) {
                 int port = EcsTaskAddress.isLoopback(host) ? binding.hostPort() : binding.containerPort();
                 addresses.add(new EcsTaskAddress(host, port));
+                if (attachedAddress != null && vpcId != null) {
+                    addresses.add(new EcsTaskAddress(attachedAddress, binding.containerPort(), vpcId));
+                }
             }
         }
         return addresses;
@@ -2976,7 +3316,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref)
                         ? ref
                         : regionResolver.buildArn("ecs", region,
-                                "task/" + cluster.getClusterName() + "/" + ref)));
+                                EcsResourceType.TASK.prefix() + cluster.getClusterName() + "/" + ref)));
             }
         }
         return new DescribeTasksResult(result, failures);
@@ -3094,6 +3434,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterException", "The nextToken is not valid.", 400);
         }
         if (offset < 0) {
+            // No listing hands out a negative offset, and a sublist from one is an internal error.
             throw new AwsException("InvalidParameterException", "The nextToken is not valid.", 400);
         }
         return offset;
@@ -3149,6 +3490,53 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (task) {
             return isTaskProtected(task, clock.instant());
         }
+    }
+
+    private static boolean deploymentInProgress(ServiceDeployment deployment) {
+        return deployment != null && DEPLOYMENT_STATUS_IN_PROGRESS.equals(deployment.getStatus());
+    }
+
+    /**
+     * Stops one current task per tick with a load balancer target that has failed its checks for as long as its target
+     * group asks, once its service's health check grace period has passed since it started, so the reconciler starts
+     * the replacement, as AWS's scheduler does. One stop per tick keeps the replacement on the reconciler's own cadence
+     * rather than a burst of them. During the grace period, and while a target is still initial, draining or unused, a
+     * task is left alone.
+     */
+    private void replaceTasksFailingLoadBalancerChecks(EcsServiceModel svc, List<EcsTask> currentTasks, String region) {
+        if (!dockerMode || lbRegistrar == null || svc.getLoadBalancers().isEmpty()) {
+            return;
+        }
+        Instant now = clock.instant();
+        for (EcsTask task : currentTasks) {
+            if (!pastHealthCheckGracePeriod(task, svc, minHealthCheckGracePeriodSeconds, now)
+                    || !lbRegistrar.anyTargetUnhealthy(task)) {
+                continue;
+            }
+            String reason = "Task failed ELB health checks";
+            try {
+                stopServiceTaskIfUnprotected(task, reason, region);
+                LOG.infov("Service reconciler stopped task {0} of service {1}: {2}",
+                        task.getTaskArn(), svc.getServiceName(), reason);
+            } catch (Exception e) {
+                LOG.warnv("Service reconciler failed to replace task {0} that fails its load balancer checks: {1}",
+                        task.getTaskArn(), e.getMessage());
+            }
+            return;
+        }
+    }
+
+    /**
+     * Whether {@code now} is at or past the end of the health check grace period of the task: the one its service
+     * gives, or {@code minimumSeconds} if that is longer.
+     */
+    static boolean pastHealthCheckGracePeriod(EcsTask task, EcsServiceModel svc, int minimumSeconds, Instant now) {
+        Instant started = task.getStartedAt();
+        if (started == null) {
+            return false;
+        }
+        Integer grace = svc.getHealthCheckGracePeriodSeconds();
+        return !now.isBefore(started.plusSeconds(Math.max(minimumSeconds, grace != null ? grace : 0)));
     }
 
     /**
@@ -3261,7 +3649,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
             EcsServiceModel svc = new EcsServiceModel();
             svc.setServiceArn(regionResolver.buildArn("ecs", region,
-                    "service/" + cluster.getClusterName() + "/" + serviceName));
+                    EcsResourceType.SERVICE.prefix() + cluster.getClusterName() + "/" + serviceName));
             svc.setServiceName(serviceName);
             svc.setClusterArn(cluster.getClusterArn());
             svc.setTaskDefinition(taskDefinition);
@@ -3271,7 +3659,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (desiredCount < 0) {
                 throw new AwsException("InvalidParameterException", "desiredCount cannot be a negative number.", 400);
             }
-            svc.setDesiredCount(desiredCount);
+            // A daemon service runs one task on each ACTIVE container instance, whatever count the request gives.
+            svc.setDesiredCount(SCHEDULING_DAEMON.equals(request.getSchedulingStrategy())
+                    ? activeContainerInstances(cluster).size() : desiredCount);
             svc.setLoadBalancers(request.getLoadBalancers());
             svc.setServiceRegistries(request.getServiceRegistries());
             svc.setNetworkConfiguration(request.getNetworkConfiguration());
@@ -3308,7 +3698,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             svc.setUnparsed(request.getUnparsed());
             applyServicePlatform(svc, taskDef, request.getPlatformVersion());
             svc.setStatus("ACTIVE");
-            svc.setCreatedAt(Instant.now());
+            svc.setCreatedAt(clock.instant());
             svc.setLastDeploymentAt(svc.getCreatedAt());
             svc.setDeploymentId(newDeploymentId());
             if (request.getTags() != null && !request.getTags().isEmpty()) {
@@ -3457,6 +3847,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     // changes its desired count or task definition: one whose tasks are up has finished,
                     // whether or not anything read it. recordServiceDeployment stops it if it has not.
                     currentServiceDeployment(svc);
+                    if (request.getDesiredCount() != null && request.getDesiredCount() < 0) {
+                        throw new AwsException("InvalidParameterException", "desiredCount cannot be a negative number.", 400);
+                    }
+                    // Resolved before the first change: svc is the stored service, so a request refused for
+                    // its task definition after that would have left its other members applied.
+                    TaskDefinition requestedTaskDefinition = request.getTaskDefinition() != null
+                            ? resolveLaunchableTaskDefinition(request.getTaskDefinition(), region) : null;
                     if (request.getDesiredCount() != null) {
                         svc.setDesiredCount(request.getDesiredCount());
                     }
@@ -3553,7 +3950,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                             resolvePlatformVersion(svc.getPlatformVersion()));
                     if (taskDefChanged || forceNewDeployment || serviceConnectChanged || rollingChange) {
                         svc.setDeploymentId(newDeploymentId());
-                        svc.setLastDeploymentAt(Instant.now());
+                        svc.setLastDeploymentAt(clock.instant());
                         recordServiceDeployment(svc, svc.getTaskDefinition(), region);
                         if (eventPublisher != null) {
                             eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_STARTED",
@@ -3602,16 +3999,20 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * Folds an update's passthrough members into the ones the service already carries. UpdateService
      * replaces only the members a request names, so a service created with {@code
      * placementConstraints} and updated with only {@code placementStrategy} keeps its constraints.
-     * A member the update does name is replaced outright, which is how an empty array clears one.
+     * A member the update does name is replaced outright, which is how an empty array clears one; one it names
+     * as null is removed, which is how a caller puts back a service that never had it.
      */
     private static Map<String, Object> mergedUnparsed(Map<String, Object> current,
                                                        Map<String, Object> update) {
-        if (current == null || current.isEmpty()) {
-            return update;
-        }
-        Map<String, Object> merged = new LinkedHashMap<>(current);
-        merged.putAll(update);
-        return merged;
+        Map<String, Object> merged = current == null ? new LinkedHashMap<>() : new LinkedHashMap<>(current);
+        update.forEach((member, value) -> {
+            if (value == null) {
+                merged.remove(member);
+            } else {
+                merged.put(member, value);
+            }
+        });
+        return merged.isEmpty() ? null : merged;
     }
 
     /** Whether an update's awsvpc configuration differs from the one the service already had. */
@@ -3666,7 +4067,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The launch type a service's tasks get. An explicit one wins; otherwise the first entry of
      * the service's own capacity provider strategy, then the cluster's default strategy, decides
-     * it, and with neither the service keeps Floci's FARGATE default.
+     * it, and with neither the service is an EC2 service, as on ECS.
      */
     private LaunchType serviceLaunchType(EcsCluster cluster, CreateServiceRequest request) {
         if (request.getLaunchType() != null) {
@@ -3677,7 +4078,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             strategy = clusterDefaultStrategy(cluster);
         }
         if (strategy == null || strategy.isEmpty()) {
-            return LaunchType.FARGATE;
+            return LaunchType.EC2;
         }
         validateCapacityProviderStrategy(strategy, regionResolver.regionOf(cluster.getClusterArn()));
         return placementFor(strategy.getFirst().capacityProvider()).launchType();
@@ -3717,16 +4118,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return operatingSystemFamily;
     }
 
-    private static Object[] newServiceLocks() {
-        Object[] locks = new Object[SERVICE_LOCK_STRIPES];
-        for (int i = 0; i < locks.length; i++) {
-            locks[i] = new Object();
-        }
-        return locks;
-    }
-
     private Object serviceLock(String key) {
-        return serviceLocks[Math.floorMod(key.hashCode(), SERVICE_LOCK_STRIPES)];
+        return serviceLocks.lockFor(key);
     }
 
     public EcsServiceModel deleteService(String clusterRef, String serviceName, boolean force, String region) {
@@ -3832,7 +4225,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             return serviceRef;
         }
         return regionResolver.buildArn("ecs", region,
-                "service/" + cluster.getClusterName() + "/" + serviceRef);
+                EcsResourceType.SERVICE.prefix() + cluster.getClusterName() + "/" + serviceRef);
     }
 
     public List<String> listServices(String clusterRef, String region) {
@@ -3889,7 +4282,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private static boolean isNamespaceArn(String value) {
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
-            return "servicediscovery".equals(arn.service()) && arn.resource().startsWith("namespace/");
+            return "servicediscovery".equals(arn.service()) && arn.resource().startsWith(CloudMapResourceType.NAMESPACE.prefix());
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -4012,48 +4405,112 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     @Override
     public Map<String, String> storedTags(String arn) {
+        return heldTags(arn).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
+    /**
+     * Exact for an ARN of the request's account of a kind {@link #storedTags} finds, tagged or not. ECS cannot tell of
+     * a kind it keeps no tags of (a service deployment), nor of an ARN in another form than its kind's (a service's
+     * without the cluster).
+     */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        if (heldTags(arn).isPresent()) {
+            return Optional.of(true);
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.isArnFor(arn, "ecs") ? AwsArnUtils.parse(arn) : null;
+        if (parsed == null || !parsed.accountId().equals(regionResolver.getAccountId())) {
+            return Optional.empty();
+        }
+        String[] parts = parsed.resource().split("/");
+        boolean found = switch (ArnResourcePrefix.forStem(EcsResourceType.values(), parts[0])) {
+            case CLUSTER, TASK_DEFINITION, CAPACITY_PROVIDER -> parts.length == 2;
+            case SERVICE, TASK, CONTAINER_INSTANCE -> parts.length == 3;
+            case TASK_SET -> parts.length == 4;
+            case null, default -> false;
+        };
+        return found ? Optional.of(false) : Optional.empty();
+    }
+
+    private Optional<Map<String, String>> heldTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "ecs")) {
-            return Map.of();
+            return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String account = parsed.accountId();
         String resource = parsed.resource();
         int slash = resource.indexOf('/');
         if (!account.equals(regionResolver.getAccountId()) || slash < 0) {
-            return Map.of();
+            return Optional.empty();
         }
         String region = parsed.region();
         String id = resource.substring(slash + 1);
         int idSlash = id.indexOf('/');
-        Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
-            case "cluster" -> readInAccount(clustersStore, clusters, account, clusterKey(region, id))
-                    .filter(c -> arn.equals(c.getClusterArn())).map(EcsCluster::getTags);
-            // The key taskDefinitionKey builds from the family and revision the ARN ends in, then the one without the
-            // Region a definition was saved under before.
-            case "task-definition" -> readInAccount(taskDefinitionsStore, taskDefinitions, account, region + "::" + id)
-                    .or(() -> readInAccount(taskDefinitionsStore, taskDefinitions, account, id))
-                    .filter(td -> arn.equals(td.getTaskDefinitionArn())).map(TaskDefinition::getTags);
-            case "service" -> idSlash < 0 ? Optional.empty()
+        return switch (ArnResourcePrefix.forStem(
+                EcsResourceType.values(), resource.substring(0, slash))) {
+            case CLUSTER -> readInAccount(clustersStore, clusters, account, clusterKey(region, id))
+                    .filter(c -> arn.equals(c.getClusterArn())).map(cluster -> tagsOrNone(cluster.getTags()));
+            case TASK_DEFINITION -> storedTaskDefinition(arn).map(definition -> tagsOrNone(definition.getTags()));
+            case SERVICE -> idSlash < 0 ? Optional.empty()
                     : readInAccount(servicesStore, services, account,
                             serviceKey(region, id.substring(0, idSlash), id.substring(idSlash + 1)))
-                    .filter(s -> arn.equals(s.getServiceArn())).map(EcsServiceModel::getTags);
-            case "capacity-provider" -> Optional.ofNullable(capacityProviders.find(arn, region))
-                    .map(CapacityProvider::getTags);
-            case "task" -> Optional.ofNullable(tasks.get(arn)).map(EcsTask::getTags);
-            case "task-set" -> Optional.ofNullable(taskSets.get(arn))
-                    .filter(ts -> arn.equals(ts.getTaskSetArn())).map(TaskSet::getTags);
+                    .filter(s -> arn.equals(s.getServiceArn())).map(s -> tagsOrNone(s.getTags()));
+            case CAPACITY_PROVIDER -> Optional.ofNullable(capacityProviders.find(arn, region))
+                    .map(provider -> tagsOrNone(provider.getTags()));
+            case TASK -> Optional.ofNullable(tasks.get(arn)).map(task -> tagsOrNone(task.getTags()));
+            case TASK_SET -> Optional.ofNullable(taskSets.get(arn))
+                    .filter(ts -> arn.equals(ts.getTaskSetArn())).map(ts -> tagsOrNone(ts.getTags()));
             // Kept under its cluster's ARN, which the instance's names: the cluster's name, in the same coordinates.
-            case "container-instance" -> idSlash < 0 ? Optional.empty()
+            case CONTAINER_INSTANCE -> idSlash < 0 ? Optional.empty()
                     : Optional.ofNullable(containerInstances.get(containerInstanceKey(new AwsArnUtils.Arn(
-                            parsed.partition(), "ecs", region, account, "cluster/" + id.substring(0, idSlash))
-                            .toString(), arn))).map(ContainerInstance::getTags);
-            default -> Optional.empty();
+                            parsed.partition(), "ecs", region, account, EcsResourceType.CLUSTER.prefix() + id.substring(0, idSlash))
+                            .toString(), arn))).map(instance -> tagsOrNone(instance.getTags()));
+            case null, default -> Optional.empty();
         };
-        return new LinkedHashMap<>(tags.orElse(Map.of()));
+    }
+
+    private static Map<String, String> tagsOrNone(Map<String, String> tags) {
+        return tags == null ? Map.of() : tags;
+    }
+
+    /** The task definition {@code arn} names, read in that ARN's own account, whatever account the request is in. */
+    private Optional<TaskDefinition> storedTaskDefinition(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String revision = parsed.resourceId();
+        // The key taskDefinitionKey builds from the family and revision the ARN ends in, then the one without the
+        // Region a definition was saved under before.
+        return readInAccount(taskDefinitionsStore, taskDefinitions, account, familyKey(parsed.region(), revision))
+                .or(() -> readInAccount(taskDefinitionsStore, taskDefinitions, account, revision))
+                .filter(td -> arn.equals(td.getTaskDefinitionArn()));
+    }
+
+    /** Read without the task's monitor, which a stop can hold until Docker has stopped its containers. */
+    @Override
+    public Optional<RunningTask> runningTask(String taskArn, String roleArn) {
+        return Optional.ofNullable(tasks.get(taskArn))
+                .filter(EcsService::isServing)
+                .filter(task -> storedTaskDefinition(task.getTaskDefinitionArn())
+                        .map(definition -> EcsContainerManager.taskRoleArn(task, definition))
+                        .filter(roleArn::equals).isPresent())
+                .map(task -> new RunningTask(task.getOwningServiceArn()));
+    }
+
+    /**
+     * Whether a task's containers serve, or will once launched. A stop is recorded in the desired status first. A task
+     * that already ran then serves its in-flight requests, DEACTIVATING until its load balancer targets have drained;
+     * one still launching is stopped before it serves anything.
+     */
+    private static boolean isServing(EcsTask task) {
+        return switch (TaskStatus.valueOf(task.getLastStatus())) {
+            case PROVISIONING, PENDING, ACTIVATING -> !TaskStatus.STOPPED.name().equals(task.getDesiredStatus());
+            case RUNNING, DEACTIVATING -> true;
+            case STOPPING, DEPROVISIONING, STOPPED -> false;
+        };
     }
 
     private Object findByArn(String arn) {
-        if (AwsArnUtils.resourceIfArnFor(arn, "ecs").orElse("").startsWith("capacity-provider/")) {
+        if (AwsArnUtils.resourceIfArnFor(arn, "ecs").orElse("").startsWith(EcsResourceType.CAPACITY_PROVIDER.prefix())) {
             return findActiveCapacityProvider(arn, regionResolver.regionOf(arn));
         }
         for (EcsCluster c : clusters.values()) {
@@ -4076,18 +4533,16 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Gives the resource a new map, its tags with {@code tags} added, so a reader holds one whole set of tags. */
     private void mergeTagsOnResource(Object resource, Map<String, String> tags) {
-        Map<String, String> merged = new LinkedHashMap<>(tagsOf(resource));
-        merged.putAll(tags);
-        setTagsOnResource(resource, merged);
-        persistTaggedResource(resource);
+        Map<String, String> previous = getTagsFromResource(resource);
+        setTagsOnResource(resource, TagCommits.with(previous, tags));
+        TagCommits.commit(() -> persistTaggedResource(resource), previous, old -> setTagsOnResource(resource, old));
     }
 
     /** Gives the resource a new map, its tags without {@code tagKeys}, so a reader holds one whole set of tags. */
     private void removeTagsFromResource(Object resource, List<String> tagKeys) {
-        Map<String, String> kept = new LinkedHashMap<>(tagsOf(resource));
-        tagKeys.forEach(kept::remove);
-        setTagsOnResource(resource, kept);
-        persistTaggedResource(resource);
+        Map<String, String> previous = getTagsFromResource(resource);
+        setTagsOnResource(resource, TagCommits.without(previous, tagKeys));
+        TagCommits.commit(() -> persistTaggedResource(resource), previous, old -> setTagsOnResource(resource, old));
     }
 
     private static void setTagsOnResource(Object resource, Map<String, String> tags) {
@@ -4100,12 +4555,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             case CapacityProvider cp -> cp.setTags(tags);
             default -> throw new IllegalArgumentException("Not a taggable ECS resource: " + resource);
         }
-    }
-
-    /** The resource's tags, none when a stored record holds no map. */
-    private Map<String, String> tagsOf(Object resource) {
-        Map<String, String> tags = getTagsFromResource(resource);
-        return tags == null ? Map.of() : tags;
     }
 
     /** Writes back a tag mutation to the owning durable map. Tasks and container instances are
@@ -4287,7 +4736,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private String rootPrincipalArn() {
-        return regionResolver.buildGlobalArn("iam", "root");
+        return regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix());
     }
 
     private static void requireAccountSettingName(String name) {
@@ -4318,7 +4767,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     // ── Attributes ────────────────────────────────────────────────────────────
 
     /** The only target an attribute can be applied to. */
-    private static final String ATTRIBUTE_TARGET_TYPE = "container-instance";
+    private static final String ATTRIBUTE_TARGET_TYPE = EcsResourceType.CONTAINER_INSTANCE.stem();
     /** "You can specify up to 10 custom attributes for each resource." */
     private static final int MAX_ATTRIBUTES_PER_TARGET = 10;
 
@@ -4450,6 +4899,47 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private static final Map<String, Object> DEFAULT_VERSION_INFO =
             Map.of("agentVersion", "1.0.0", "agentHash", "floci", "dockerVersion", "DockerVersion: 24.0.0");
 
+    static final String AVAILABILITY_ZONE_ATTRIBUTE = "ecs.availability-zone";
+    static final String INSTANCE_TYPE_ATTRIBUTE = "ecs.instance-type";
+    /**
+     * Emulator control knob, not an ECS attribute: the instance-profile ARN of the EC2 instance a
+     * container instance stands for. Real ECS has no such attribute because the agent's host simply
+     * has an instance profile; Floci's container instances have no EC2 instance behind them, so the
+     * registration names the profile, and the instance's IMDS serves that profile's role.
+     */
+    public static final String IAM_INSTANCE_PROFILE_ATTRIBUTE = "floci.iam-instance-profile";
+    private static final ObjectMapper IDENTITY_DOCUMENT_MAPPER = new ObjectMapper();
+
+    /** The fields of an EC2 instance identity document, or none for an absent or unreadable one. */
+    static Map<String, Object> parseInstanceIdentityDocument(String document) {
+        if (document == null || document.isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, Object> fields = IDENTITY_DOCUMENT_MAPPER.readValue(document, new TypeReference<>() {});
+            return fields != null ? fields : Map.of();
+        } catch (Exception e) {
+            LOG.warnv("Ignoring an unreadable instance identity document: {0}", e.getMessage());
+            return Map.of();
+        }
+    }
+
+    private static void addDocumentAttribute(List<Attribute> attributes, String name, Object value) {
+        if (value instanceof String text && !text.isBlank()
+                && attributes.stream().noneMatch(a -> name.equals(a.name()))) {
+            attributes.add(new Attribute(name, text, null, null));
+        }
+    }
+
+    /** An instance attribute's value, or null. */
+    static String containerInstanceAttribute(ContainerInstance instance, String name) {
+        if (instance.getAttributes() == null) {
+            return null;
+        }
+        return instance.getAttributes().stream()
+                .filter(a -> name.equals(a.name())).map(Attribute::value).findFirst().orElse(null);
+    }
+
     public ContainerInstance registerContainerInstance(String clusterRef, String instanceIdentityDocument,
                                                         List<Attribute> instanceAttributes, String region) {
         RegisterContainerInstanceRequest request = new RegisterContainerInstanceRequest();
@@ -4466,28 +4956,45 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     public ContainerInstance registerContainerInstance(RegisterContainerInstanceRequest request,
                                                         String region) {
+        return registerContainerInstance(request, region, null);
+    }
+
+    /** @param self the EC2 instance whose own agent registers it; null for a call of the API */
+    private ContainerInstance registerContainerInstance(RegisterContainerInstanceRequest request, String region,
+                                                        Instance self) {
+        Map<String, Object> identity = parseInstanceIdentityDocument(request.getInstanceIdentityDocument());
         String instanceId = identityDocumentInstanceId(request.getInstanceIdentityDocument())
-                .orElseGet(() -> "i-floci-" + UUID.randomUUID().toString().substring(0, 8));
+                .orElseGet(ContainerInstance::generatedEc2InstanceId);
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         String instanceArn = request.getContainerInstanceArn() != null
                 ? request.getContainerInstanceArn()
                 : regionResolver.buildArn("ecs", region,
-                        "container-instance/" + cluster.getClusterName() + "/" + UUID.randomUUID());
+                        EcsResourceType.CONTAINER_INSTANCE.prefix() + cluster.getClusterName() + "/" + UUID.randomUUID());
 
+        checkInstanceProfileAttribute(request.getAttributes(), region);
         ContainerInstance instance = new ContainerInstance();
         instance.setContainerInstanceArn(instanceArn);
         instance.setEc2InstanceId(instanceId);
+        if (self != null) {
+            instance.setSelfRegistered(true);
+            instance.setIamInstanceProfileArn(self.getIamInstanceProfileArn());
+        }
         instance.setStatus(STATUS_ACTIVE);
         instance.setAgentConnected(true);
         instance.setVersion(1);
-        instance.setRegisteredAt(Instant.now());
+        instance.setRegisteredAt(clock.instant());
         instance.setVersionInfo(request.getVersionInfo() != null
                 ? request.getVersionInfo() : DEFAULT_VERSION_INFO);
         instance.setRegisteredResources(request.getTotalResources());
         instance.setRemainingResources(request.getTotalResources());
+        List<Attribute> attributes = new ArrayList<>();
         if (request.getAttributes() != null) {
-            instance.setAttributes(new ArrayList<>(request.getAttributes()));
+            attributes.addAll(request.getAttributes());
         }
+        // ECS adds these for every instance, from the identity document.
+        addDocumentAttribute(attributes, AVAILABILITY_ZONE_ATTRIBUTE, identity.get("availabilityZone"));
+        addDocumentAttribute(attributes, INSTANCE_TYPE_ATTRIBUTE, identity.get("instanceType"));
+        instance.setAttributes(attributes);
         if (request.getTags() != null && !request.getTags().isEmpty()) {
             instance.setTags(new LinkedHashMap<>(request.getTags()));
         }
@@ -4497,6 +5004,143 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         refreshRegisteredInstanceCount(cluster, region);
         LOG.infov("Registered container instance: {0} in cluster {1}", instanceArn, cluster.getClusterName());
         return instance;
+    }
+
+    /** The time a Docker daemon gives its containers when its host shuts down, whatever their definitions ask for. */
+    private static final int HOST_SHUTDOWN_SECONDS = 15;
+
+    private record AwaitingInstance(Instance instance, RegisterContainerInstanceRequest registration,
+                                    Function<String, Optional<String>> refusal, String reason) {}
+
+    /** Whether new tasks may be placed on the container instance: it is ACTIVE and its agent is there to start them. */
+    private static boolean acceptsTasks(ContainerInstance instance) {
+        return STATUS_ACTIVE.equals(instance.getStatus()) && instance.isAgentConnected();
+    }
+
+    /**
+     * The agent of an EC2 instance started: it sends its {@code registration}, or connects again when the instance is
+     * registered with that cluster already. As the agent does, it goes on trying while there is no such cluster or the
+     * instance may not join it. An instance that somebody registered there by hand stays as that call made it.
+     *
+     * @param refusal why the instance may not join the cluster of an ARN, or empty when it may
+     */
+    void connectInstance(Instance instance, RegisterContainerInstanceRequest registration,
+                         Function<String, Optional<String>> refusal) {
+        String region = instance.getRegion();
+        String clusterRef = registration.getCluster();
+        synchronized (awaitingInstances) {
+            boolean foreign = isForeign(clusterRef, instance);
+            EcsCluster cluster = foreign ? null : DEFAULT_CLUSTER.equals(clusterRef) ? getOrCreateDefaultCluster(region)
+                    : resolveCluster(clusterRef, region);
+            String reason = foreign ? "An instance joins only a cluster of its own account and Region."
+                    : cluster == null ? "There is no such cluster."
+                    : refusal.apply(cluster.getClusterArn()).orElse(null);
+            if (reason != null) {
+                AwaitingInstance before = awaitingInstances.put(instance.getInstanceId(),
+                        new AwaitingInstance(instance, registration, refusal, reason));
+                if (before == null || !before.reason().equals(reason)) {
+                    LOG.warnv("EC2 instance {0} cannot join ECS cluster {1} yet: {2}", instance.getInstanceId(),
+                            clusterRef, reason);
+                }
+                return;
+            }
+            awaitingInstances.remove(instance.getInstanceId());
+            ContainerInstance registered = registeredInstances(instance).stream()
+                    .filter(ci -> containerInstances.containsKey(
+                            containerInstanceKey(cluster.getClusterArn(), ci.getContainerInstanceArn())))
+                    .findFirst().orElse(null);
+            if (registered == null) {
+                registerContainerInstance(registration, region, instance);
+            } else if (registered.isSelfRegistered()) {
+                registered.setAgentConnected(true);
+                registered.setVersion(registered.getVersion() + 1);
+            }
+        }
+    }
+
+    /** Whether {@code clusterRef} is the ARN of a cluster in another account or Region than the instance's. */
+    private static boolean isForeign(String clusterRef, Instance instance) {
+        if (!AwsArnUtils.isArn(clusterRef)) {
+            return false;
+        }
+        AwsArnUtils.Arn cluster = AwsArnUtils.parse(clusterRef);
+        return !cluster.accountId().equals(instance.getOwnerId()) || !cluster.region().equals(instance.getRegion());
+    }
+
+    /** Has the agents try again that could not register their instance yet. */
+    void connectAwaitingInstances() {
+        List<AwaitingInstance> awaiting;
+        synchronized (awaitingInstances) {
+            awaiting = List.copyOf(awaitingInstances.values());
+        }
+        for (AwaitingInstance waiting : awaiting) {
+            Instance instance = waiting.instance();
+            RequestScopes.runAs(instance.getOwnerId(), instance.getRegion(), () -> {
+                synchronized (awaitingInstances) {
+                    if (awaitingInstances.containsKey(instance.getInstanceId())) {
+                        connectInstance(instance, waiting.registration(), waiting.refusal());
+                    }
+                }
+            });
+        }
+    }
+
+    /**
+     * The EC2 instance stopped, or is {@code terminated}, and its agent and tasks with it. A connected agent
+     * deregisters an instance that is terminated: "Stopped container instances or instances with disconnected agents are
+     * not automatically deregistered when terminated." A registration made by hand has no such agent and stays.
+     */
+    void disconnectInstance(Instance instance, boolean terminated) {
+        synchronized (awaitingInstances) {
+            awaitingInstances.remove(instance.getInstanceId());
+        }
+        for (ContainerInstance registered : registeredInstances(instance)) {
+            if (!registered.isSelfRegistered() || !registered.isAgentConnected()) {
+                continue;
+            }
+            registered.setAgentConnected(false);
+            registered.setVersion(registered.getVersion() + 1);
+            String arn = registered.getContainerInstanceArn();
+            if (terminated) {
+                registered.setStatus(STATUS_INACTIVE);
+                clusters.values().stream()
+                        .filter(cluster -> containerInstances.containsKey(containerInstanceKey(cluster.getClusterArn(), arn)))
+                        .forEach(cluster -> refreshRegisteredInstanceCount(cluster, instance.getRegion()));
+            }
+            String reason = "Host EC2 (instance " + instance.getInstanceId() + ") "
+                    + (terminated ? "terminated." : "stopped.");
+            for (EcsTask task : tasks.values()) {
+                if (arn.equals(task.getContainerInstanceArn())) {
+                    synchronized (task) {
+                        EcsTaskHandle handle = taskHandles.get(task.getTaskArn());
+                        if (handle != null) {
+                            handle.limitStopTimeouts(HOST_SHUTDOWN_SECONDS);
+                        }
+                        stopTaskLocked(task, reason, STOP_CODE_TERMINATION_NOTICE, instance.getRegion(), true);
+                    }
+                }
+            }
+        }
+        if (terminated && dockerMode) {
+            containerManager.instanceTerminated(instance.getInstanceId());
+        }
+    }
+
+    /**
+     * Whether tasks can run on EC2 instances of Floci, where a host volume names a directory of the instance and not of
+     * the Docker host. Whether one does is known at its launch only, as an instance can still come. A launch anywhere
+     * else checks the volume against the policy for the Docker host.
+     */
+    boolean canRunTasksOnInstances() {
+        return dockerMode && !config.services().ec2().mock();
+    }
+
+    /** The registrations of the EC2 instance that still count, in whatever cluster. */
+    private List<ContainerInstance> registeredInstances(Instance instance) {
+        return containerInstances.values().stream()
+                .filter(ci -> instance.getInstanceId().equals(ci.getEc2InstanceId()))
+                .filter(ci -> !STATUS_INACTIVE.equals(ci.getStatus()))
+                .toList();
     }
 
     /**
@@ -4521,6 +5165,32 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "instanceIdentityDocument does not name an instanceId.", 400);
         }
         return Optional.of(instanceId);
+    }
+
+    /**
+     * Validates the profile advertised by a registering container instance.
+     */
+    private void checkInstanceProfileAttribute(List<Attribute> attributes, String region) {
+        if (attributes == null) {
+            return;
+        }
+        for (Attribute attribute : attributes) {
+            if (!IAM_INSTANCE_PROFILE_ATTRIBUTE.equals(attribute.name())) {
+                continue;
+            }
+            String value = attribute.value();
+            String account = regionResolver.getAccountId();
+            String partition = AwsRegions.partitionFor(region);
+            AwsArnUtils.Arn arn = AwsArnUtils.isArn(value) ? AwsArnUtils.parse(value) : null;
+            if (arn == null || !"iam".equals(arn.service()) || !arn.region().isEmpty()
+                    || !partition.equals(arn.partition()) || !account.equals(arn.accountId())
+                    || !arn.resource().matches(IamResourceType.INSTANCE_PROFILE.prefix()
+                    + "([\\w+=,.@-]+/)*[\\w+=,.@-]{1,128}")) {
+                throw new AwsException("InvalidParameterException", "Attribute " + IAM_INSTANCE_PROFILE_ATTRIBUTE
+                        + " must be the ARN of an instance profile in account " + account
+                        + " and partition " + partition + ": " + value, 400);
+            }
+        }
     }
 
     /**
@@ -4590,7 +5260,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     private String containerInstanceArnFor(EcsCluster cluster, String ref, String region) {
         return regionResolver.buildArn("ecs", region,
-                "container-instance/" + cluster.getClusterName() + "/" + ref);
+                EcsResourceType.CONTAINER_INSTANCE.prefix() + cluster.getClusterName() + "/" + ref);
     }
 
     public List<String> listContainerInstances(String clusterRef, String status, String region) {
@@ -4750,7 +5420,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         CapacityProvider cp = new CapacityProvider();
         cp.setName(name);
-        cp.setCapacityProviderArn(regionResolver.buildArn("ecs", region, "capacity-provider/" + name));
+        cp.setCapacityProviderArn(regionResolver.buildArn("ecs", region, EcsResourceType.CAPACITY_PROVIDER.prefix() + name));
         cp.setStatus("ACTIVE");
         cp.setUpdateStatus("CREATE_COMPLETE");
         cp.setType(CAPACITY_PROVIDER_TYPE_EC2);
@@ -4846,7 +5516,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             };
             if (cp == null) {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
-                        : regionResolver.buildArn("ecs", region, "capacity-provider/" + ref)));
+                        : regionResolver.buildArn("ecs", region, EcsResourceType.CAPACITY_PROVIDER.prefix() + ref)));
                 continue;
             }
             found.add(cp);
@@ -4921,7 +5591,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         cp.setName(name);
         cp.setStatus("ACTIVE");
         cp.setType(name);
-        cp.setCapacityProviderArn(regionResolver.buildArn("ecs", region, "capacity-provider/" + name));
+        cp.setCapacityProviderArn(regionResolver.buildArn("ecs", region, EcsResourceType.CAPACITY_PROVIDER.prefix() + name));
         return cp;
     }
 
@@ -4956,7 +5626,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public TaskSet createTaskSet(CreateTaskSetRequest request, String region) {
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), request.getService(), region);
-        TaskDefinition taskDef = resolveTaskDefinitionOrThrow(request.getTaskDefinition(), region);
+        TaskDefinition taskDef = resolveRequestedTaskDefinitionOrThrow(request.getTaskDefinition(), region);
 
         String controller = svc.getDeploymentController() != null
                 ? svc.getDeploymentController() : "ECS";
@@ -5005,8 +5675,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     || PLATFORM_VERSION_LATEST.equals(requested) ? DEFAULT_PLATFORM_VERSION : requested);
             ts.setPlatformFamily(platformFamilyOf(taskDef));
         }
-        ts.setCreatedAt(Instant.now());
-        ts.setUpdatedAt(Instant.now());
+        ts.setCreatedAt(clock.instant());
+        ts.setUpdatedAt(clock.instant());
         applyTaskSetScale(ts, svc);
 
         taskSets.put(ts.getTaskSetArn(), ts);
@@ -5040,7 +5710,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             try {
                 EcsTask launched = launchDeploymentTask(cluster, svc, ts.getId(), ts.getTaskDefinition(),
                         ts.getNetworkConfiguration(), ts.getPlatformVersion(), placement,
-                        containerInstanceFor(cluster, placement), region);
+                        containerInstanceFor(cluster, placement, ts.getTaskDefinition(), region), false, region);
                 LOG.infov("Started task {0} for task set {1} of service {2}",
                         launched.getTaskArn(), ts.getId(), svc.getServiceName());
             } catch (Exception e) {
@@ -5093,7 +5763,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     static String taskSetArn(String serviceArn, String taskSetId) {
         AwsArnUtils.Arn service = AwsArnUtils.parse(serviceArn);
         return new AwsArnUtils.Arn(service.partition(), "ecs", service.region(), service.accountId(),
-                "task-set/" + service.resourceAfterType() + "/" + taskSetId).toString();
+                EcsResourceType.TASK_SET.prefix() + service.resourceAfterType() + "/" + taskSetId).toString();
     }
 
     private TaskSet newTaskSet(String id, EcsServiceModel svc, EcsCluster cluster,
@@ -5153,7 +5823,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         String stability = running == desired && pending == 0 ? STABILITY_STATUS_STEADY_STATE : "STABILIZING";
         if (!stability.equals(ts.getStabilityStatus())) {
             ts.setStabilityStatus(stability);
-            ts.setStabilityStatusAt(Instant.now());
+            ts.setStabilityStatusAt(clock.instant());
         }
     }
 
@@ -5188,7 +5858,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         ts.setComputedDesiredCount(
                 (int) Math.ceil(svc.getDesiredCount() * ts.getScaleValue() / 100.0));
         ts.setStabilityStatus(STABILITY_STATUS_STEADY_STATE);
-        ts.setStabilityStatusAt(Instant.now());
+        ts.setStabilityStatusAt(clock.instant());
     }
 
     public TaskSet updateTaskSet(String clusterRef, String serviceRef, String taskSetRef,
@@ -5202,7 +5872,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         ts.setScaleValue(scaleValue);
         ts.setScaleUnit(SCALE_UNIT_PERCENT);
-        ts.setUpdatedAt(Instant.now());
+        ts.setUpdatedAt(clock.instant());
         applyTaskSetScale(ts, svc);
         refreshScheduledTaskSet(ts, svc);
         return ts;
@@ -5224,7 +5894,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                             + "Use the force flag to delete it anyway.", 400);
         }
         ts.setStatus("DRAINING");
-        ts.setUpdatedAt(Instant.now());
+        ts.setUpdatedAt(clock.instant());
         taskSets.remove(ts.getTaskSetArn());
         if (scheduledTaskSetIds.remove(ts.getId()) && !ts.getId().equals(deploymentId(svc))) {
             stopTaskSetTasks(cluster, svc, ts.getId(), region);
@@ -5293,7 +5963,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 .forEach(ts -> ts.setStatus(ts.getTaskSetArn().equals(primary.getTaskSetArn())
                         ? "PRIMARY" : STATUS_ACTIVE));
 
-        primary.setUpdatedAt(Instant.now());
+        primary.setUpdatedAt(clock.instant());
         if (scheduledTaskSetIds.contains(primary.getId()) && "CODE_DEPLOY".equals(svc.getDeploymentController())) {
             adoptTaskSet(svc, primary);
         }
@@ -5307,7 +5977,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private void adoptTaskSet(EcsServiceModel svc, TaskSet primary) {
         svc.setTaskDefinition(primary.getTaskDefinition());
         svc.setDeploymentId(primary.getId());
-        svc.setLastDeploymentAt(Instant.now());
+        svc.setLastDeploymentAt(clock.instant());
         if (primary.getLoadBalancers() != null && !primary.getLoadBalancers().isEmpty()) {
             svc.setLoadBalancers(primary.getLoadBalancers());
         }
@@ -5536,7 +6206,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * ({@code service-revision/<cluster>/<service>/<id>}) or was minted before it was ({@code service-revision/<id>}).
      */
     private static String revisionTaskSetId(String revisionArn) {
-        return revisionArn.substring(revisionArn.lastIndexOf('/') + 1);
+        return id(revisionArn);
     }
 
     /**
@@ -5555,17 +6225,17 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * The ARN of a deployment or a revision of the service, {@code <type>/<cluster>/<service>/<id>}, as AWS mints them
      * and as the Service Authorization Reference gives their formats.
      */
-    private String underService(EcsServiceModel svc, String type, String id, String region) {
-        String cluster = svc.getClusterArn().substring(svc.getClusterArn().lastIndexOf('/') + 1);
-        return regionResolver.buildArn("ecs", region, type + "/" + cluster + "/" + svc.getServiceName() + "/" + id);
+    private String underService(EcsServiceModel svc, EcsResourceType type, String id, String region) {
+        String cluster = id(svc.getClusterArn());
+        return regionResolver.buildArn("ecs", region, type.resource(cluster + "/" + svc.getServiceName() + "/" + id));
     }
 
     private void recordServiceDeployment(EcsServiceModel svc, String taskDefinition, String region) {
         svc.setFailedDeploymentId(null);
         String deploymentId = UUID.randomUUID().toString().replace("-", "");
-        String deploymentArn = underService(svc, "service-deployment", deploymentId, region);
-        String revisionArn = underService(svc, "service-revision", taskSetId(svc), region);
-        Instant now = Instant.now();
+        String deploymentArn = underService(svc, EcsResourceType.SERVICE_DEPLOYMENT, deploymentId, region);
+        String revisionArn = underService(svc, EcsResourceType.SERVICE_REVISION, taskSetId(svc), region);
+        Instant now = clock.instant();
 
         List<String> priorRevisions = serviceRevisions.values().stream()
                 .filter(r -> svc.getServiceArn().equals(r.getServiceArn()))
@@ -5665,7 +6335,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     && STATUS_ACTIVE.equals(svc.getStatus())
                     && runningOnCurrentDeployment(svc) >= svc.getDesiredCount()
                     && !hasProtectedStaleTask(svc)) {
-                Instant now = Instant.now();
+                Instant now = clock.instant();
                 deployment.setStatus(DEPLOYMENT_STATUS_SUCCESSFUL);
                 if (deployment.getAlarmNames() != null) {
                     deployment.setAlarmStatus("MONITORING_COMPLETE");
@@ -5765,7 +6435,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     return false;
                 }
                 String failedId = deploymentId(svc);
-                Instant now = Instant.now();
+                Instant now = clock.instant();
                 deployment.setStatus(rollback ? DEPLOYMENT_STATUS_ROLLBACK_IN_PROGRESS
                         : DEPLOYMENT_STATUS_STOP_REQUESTED);
                 deployment.setStatusReason(reason);
@@ -5876,7 +6546,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             return false;
         }
         if (DEPLOYMENT_STATUS_STOP_REQUESTED.equals(pending.getStatus())) {
-            Instant now = Instant.now();
+            Instant now = clock.instant();
             synchronized (pending) {
                 if (DEPLOYMENT_STATUS_STOP_REQUESTED.equals(pending.getStatus())) {
                     pending.setStatus(DEPLOYMENT_STATUS_STOPPED);
@@ -5926,7 +6596,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (!DEPLOYMENT_STATUS_ROLLBACK_IN_PROGRESS.equals(deployment.getStatus())) {
                 return;
             }
-            Instant now = Instant.now();
+            Instant now = clock.instant();
             deployment.setStatus(successful ? DEPLOYMENT_STATUS_ROLLBACK_SUCCESSFUL
                     : DEPLOYMENT_STATUS_ROLLBACK_FAILED);
             if (detail != null) {
@@ -6085,6 +6755,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 LOG.warnv(e, "ECS previous-run task volume cleanup failed: {0}", e.getMessage());
             }
             try {
+                connectAwaitingInstances();
+            } catch (Exception e) {
+                LOG.warnv(e, "Could not register the EC2 instances that wait for their ECS cluster: {0}", e.getMessage());
+            }
+            try {
                 reconcileTasks();
             } catch (Exception e) {
                 LOG.warnv(e, "ECS task reconciliation tick failed: {0}", e.getMessage());
@@ -6150,7 +6825,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void reconcileTasks() {
-        for (String taskArn : taskHandles.keySet()) {
+        // Cleanup can reinsert a retained handle: retry it on the next pass, not in this traversal.
+        for (String taskArn : new ArrayList<>(taskHandles.keySet())) {
             RequestScopes.runAs(taskAccountId(taskArn), () -> {
                 try {
                     reconcileTask(taskArn);
@@ -6222,6 +6898,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             Integer code = handle.getRecordedExitCode(name);
             if (code == null) {
                 code = containerManager.getExitCodeIfStopped(entry.getValue());
+                if (code != null && restartedByPolicy(task, handle, name, code)) {
+                    continue;
+                }
             }
             if (code == null) {
                 continue;
@@ -6272,9 +6951,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
         task.setLastStatus(TaskStatus.STOPPED.name());
         task.setDesiredStatus(TaskStatus.STOPPED.name());
-        task.setStoppingAt(Instant.now());
-        task.setStoppedAt(Instant.now());
-        task.setExecutionStoppedAt(Instant.now());
+        task.setStoppingAt(clock.instant());
+        task.setStoppedAt(clock.instant());
+        task.setExecutionStoppedAt(clock.instant());
         task.setStoppedReason("Essential container in task exited");
         task.setStopCode(STOP_CODE_ESSENTIAL_CONTAINER_EXITED);
         task.bumpVersion();
@@ -6294,6 +6973,27 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (eventPublisher != null) {
             eventPublisher.emitTaskLadder(task, TaskStatus.RUNNING, TaskStatus.STOPPED, region);
         }
+    }
+
+    /** Starts an exited container again when its restart policy says so, and registers the addresses it has then. */
+    private boolean restartedByPolicy(EcsTask task, EcsTaskHandle handle, String containerName, int exitCode) {
+        String region = taskRegion(task);
+        TaskDefinition definition = findTaskDefinition(task.getTaskDefinitionArn(), region);
+        ContainerDefinition container = definition == null ? null : definition.getContainerDefinitions().stream()
+                .filter(candidate -> containerName.equals(candidate.getName()))
+                .findFirst().orElse(null);
+        if (container == null || container.getRestartPolicy() == null
+                || !containerManager.restartByPolicy(task, handle, container, exitCode, region)) {
+            return false;
+        }
+        EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
+        if (cluster != null) {
+            lbRegistrar.releaseInstancePorts(task.getTaskArn());
+            registerTaskWithLoadBalancers(task, cluster, region);
+            registerTaskForServiceDiscovery(task, cluster, region);
+            evictStaleRegistrationsAt(task, region);
+        }
+        return true;
     }
 
     /** Updates observed container exits even when another container keeps the task running. */
@@ -6423,10 +7123,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             containerIds.put(container.getName(), dockerId);
         }
         Map<String, Integer> stopTimeouts = new LinkedHashMap<>();
+        Map<String, Set<String>> dependents = Map.of();
         Set<String> taskVolumeNames = Set.of();
         try {
             TaskDefinition definition = resolveTaskDefinitionOrThrow(task.getTaskDefinitionArn(), region);
             taskVolumeNames = containerManager.taskVolumeNames(task, definition);
+            dependents = containerManager.dependents(definition);
             for (ContainerDefinition container : definition.getContainerDefinitions()) {
                 if (container.getStopTimeout() != null) {
                     stopTimeouts.put(container.getName(), container.getStopTimeout());
@@ -6438,11 +7140,33 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsTaskHandle recovered = new EcsTaskHandle(task.getTaskArn(), containerIds, Map.of(),
                 null, task.getNetworkInterfaceId(), region, stopTimeouts, taskVolumeNames);
+        recovered.recordDependents(dependents);
         // A bridge task with aliases ran its Service Connect proxy in a helper of its own, which goes with it.
         recovered.recordServiceConnectHelper(task.getNetworkInterfaceId() == null
                 && task.getServiceConnectAliases() != null && !task.getServiceConnectAliases().isEmpty());
         EcsTaskHandle existing = taskHandles.putIfAbsent(task.getTaskArn(), recovered);
         return existing != null ? existing : recovered;
+    }
+
+    /**
+     * The ARN of a role a task definition gives by "The short name or full Amazon Resource Name (ARN)". A name is one in
+     * the caller's account, with the role's path in front of it when it has one.
+     */
+    private String roleArn(String role) {
+        if (role == null || role.isBlank() || AwsArnUtils.looksLikeArn(role)) {
+            return role;
+        }
+        return regionResolver.buildGlobalArn("iam",
+                IamResourceType.ROLE.prefix() + (role.startsWith("/") ? role.substring(1) : role));
+    }
+
+    private List<ContainerInstance> activeContainerInstances(EcsCluster cluster) {
+        String prefix = containerInstanceKey(cluster.getClusterArn(), "");
+        return containerInstances.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(prefix))
+                .map(Map.Entry::getValue)
+                .filter(ci -> STATUS_ACTIVE.equals(ci.getStatus()))
+                .toList();
     }
 
     /**
@@ -6453,12 +7177,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     private void reconcileDaemonService(String key, EcsServiceModel svc, String clusterName, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterName, region);
-        String prefix = containerInstanceKey(cluster.getClusterArn(), "");
-        List<ContainerInstance> activeInstances = containerInstances.entrySet().stream()
-                .filter(e -> e.getKey().startsWith(prefix))
-                .map(Map.Entry::getValue)
-                .filter(ci -> "ACTIVE".equals(ci.getStatus()))
-                .toList();
+        List<ContainerInstance> activeInstances = activeContainerInstances(cluster);
         Set<String> activeArns = activeInstances.stream()
                 .map(ContainerInstance::getContainerInstanceArn)
                 .collect(Collectors.toSet());
@@ -6523,7 +7242,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         for (ContainerInstance ci : activeInstances) {
-            if (covered.contains(ci.getContainerInstanceArn())) {
+            if (covered.contains(ci.getContainerInstanceArn()) || !acceptsTasks(ci)) {
                 continue;
             }
             if (!leftoverContainersCleared()) {
@@ -6635,15 +7354,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The service's task definition as an ARN, resolving a {@code family} or
-     * {@code family:revision} reference without storing the result.
+     * The service's task definition as an ARN, resolving a {@code family}, {@code family:revision}
+     * or revisionless ARN reference without storing the result.
      *
      * <p>Shared with {@link #pinnedTaskDefinitionArn} so that the read path and the reconciler
      * decide staleness the same way.
      */
     private String resolvedTaskDefinitionArn(EcsServiceModel svc, String region) {
         String ref = svc.getTaskDefinition();
-        if (ref == null || AwsArnUtils.looksLikeArn(ref)) {
+        if (ref == null || (AwsArnUtils.looksLikeArn(ref) && namesARevision(ref))) {
             return ref;
         }
         try {
@@ -6689,9 +7408,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         String region = extractRegionFromServiceKey(key);
         String clusterName = extractClusterNameFromServiceKey(key);
         EcsCluster cluster = clusters.get(clusterKey(region, clusterName));
-        if (cluster == null || cluster.getSettings() == null || cluster.getSettings().stream().noneMatch(s ->
-                "containerInsights".equals(s.name())
-                        && ("enabled".equals(s.value()) || "enhanced".equals(s.value())))) {
+        if (cluster == null || !hasContainerInsights(cluster)) {
             return;
         }
         List<String> statuses = tasks.values().stream()
@@ -6819,13 +7536,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(t -> isStaleForDeployment(t, currentDeploymentId, currentTaskDefinitionArn))
                 .toList();
         long current = running - staleTasks.size();
+        if (launchFailedDeployment(svc, cluster, currentDeploymentId, currentTaskDefinitionArn)) {
+            return;
+        }
+        List<EcsTask> startingTasks = startingTasks(svc, cluster, currentDeploymentId, currentTaskDefinitionArn,
+                svc.getDesiredCount() - (int) current, region);
 
         svc.setRunningCount((int) running);
+        svc.setPendingCount(startingTasks.size());
 
         emitDeploymentProgress(key, svc, currentDeploymentId,
                 current >= svc.getDesiredCount() && !hasProtectedStaleTask(svc), region);
 
-        if (current < svc.getDesiredCount()) {
+        if (current + startingTasks.size() < svc.getDesiredCount()) {
             if (!leftoverContainersCleared()) {
                 return;
             }
@@ -6838,14 +7561,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (dockerMode && deploymentConfiguration != null
                     && deploymentConfiguration.get("minimumHealthyPercent") instanceof Number minimum
                     && minimum.doubleValue() == 0) {
-                Set<Integer> replacementPorts = fixedPublishedPorts(
+                Set<Integer> replacementPorts = fixedPorts(
                         resolveTaskDefinitionOrThrow(currentTaskDefinitionArn, region));
                 List<EcsTask> draining = tasks.values().stream()
                         .filter(task -> ownedBy(task, svc, cluster))
                         .filter(task -> isStaleForDeployment(task, currentDeploymentId, currentTaskDefinitionArn))
                         .filter(task -> !TaskStatus.STOPPED.name().equals(task.getLastStatus()))
                         .filter(task -> !Collections.disjoint(replacementPorts,
-                                fixedPublishedPorts(resolveTaskDefinitionOrThrow(task.getTaskDefinitionArn(), region))))
+                                fixedPorts(resolveTaskDefinitionOrThrow(task.getTaskDefinitionArn(), region))))
                         .toList();
                 if (!draining.isEmpty()) {
                     for (EcsTask task : draining) {
@@ -6863,15 +7586,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
             deployment = deploymentRecordForCurrentWorkload(svc);
-            int toStart = svc.getDesiredCount() - (int) current;
-            List<EcsTask> currentTasks = runningTasks.stream()
-                    .filter(task -> !isStaleForDeployment(task, currentDeploymentId, currentTaskDefinitionArn))
+            int toStart = svc.getDesiredCount() - (int) current - startingTasks.size();
+            List<EcsTask> currentTasks = Stream.concat(startingTasks.stream(), runningTasks.stream()
+                    .filter(task -> !isStaleForDeployment(task, currentDeploymentId, currentTaskDefinitionArn)))
                     .toList();
             for (Placement placement : serviceTaskPlacements(svc, currentTasks, toStart)) {
                 try {
                     EcsTask launched = launchServiceTask(cluster, svc, placement,
-                            containerInstanceFor(cluster, placement), region);
+                            containerInstanceFor(cluster, placement, svc.getTaskDefinition(), region), region);
                     recordLaunchFailure(svc, null, null);
+                    if (isUnstarted(launched)) {
+                        svc.setPendingCount(svc.getPendingCount() + 1);
+                    }
                     LOG.infov("Service reconciler started task {0} for service {1}",
                             launched.getTaskArn(), svc.getServiceName());
                     if (countLaunch(svc, deployment, launched)) {
@@ -6883,7 +7609,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                             svc.getServiceName(), e.getMessage());
                 }
             }
-        } else if (running > svc.getDesiredCount()) {
+        } else if (current >= svc.getDesiredCount() && running > svc.getDesiredCount()) {
             // Drain stale tasks first: once their replacements are RUNNING, and healthy behind
             // the service's load balancers, this is the second half of the rolling deployment.
             // Protected stale tasks cannot displace the desired number of current-revision tasks.
@@ -6910,6 +7636,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         }
                     });
         }
+        if (current >= svc.getDesiredCount() && !deploymentInProgress(deployment)) {
+            replaceTasksFailingLoadBalancerChecks(svc,
+                    runningTasks.stream().filter(t -> !staleTasks.contains(t)).toList(), region);
+        }
         // Settle on every tick, not only on a read: a deployment that has converged is finished,
         // so a task dying afterwards cannot count against it.
         ServiceDeployment settled = deploymentRecordOf(svc);
@@ -6918,12 +7648,63 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    private Set<Integer> fixedPublishedPorts(TaskDefinition definition) {
+    /**
+     * Counts how the launches ended that ran in the background, as a launch that runs inline is counted.
+     *
+     * @return whether that failed the service's deployment
+     */
+    private boolean launchFailedDeployment(EcsServiceModel svc, EcsCluster cluster, String currentDeploymentId,
+                                           String currentTaskDefinitionArn) {
+        for (EcsTask task : tasks.values()) {
+            if (!task.isLaunchToCount() || !ownedBy(task, svc, cluster) || isUnstarted(task)) {
+                continue;
+            }
+            task.setLaunchToCount(false);
+            if (!isStaleForDeployment(task, currentDeploymentId, currentTaskDefinitionArn)
+                    && countLaunch(svc, deploymentRecordForCurrentWorkload(svc), task)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The tasks of the service's current deployment that are still starting. Those of an earlier
+     * deployment, and those beyond the {@code wanted} number, are asked to stop.
+     */
+    private List<EcsTask> startingTasks(EcsServiceModel svc, EcsCluster cluster, String currentDeploymentId,
+                                        String currentTaskDefinitionArn, int wanted, String region) {
+        List<EcsTask> starting = new ArrayList<>();
+        for (EcsTask task : tasks.values()) {
+            if (!isUnstarted(task) || TaskStatus.STOPPED.name().equals(task.getDesiredStatus())
+                    || !ownedBy(task, svc, cluster) || runsForPendingTaskSet(task, svc)) {
+                continue;
+            }
+            if (isStaleForDeployment(task, currentDeploymentId, currentTaskDefinitionArn)) {
+                stopServiceTask(task, "Service deployment replaced task definition " + task.getTaskDefinitionArn(),
+                        region);
+            } else if (starting.size() >= wanted) {
+                stopServiceTask(task, "Service scale-in", region);
+            } else {
+                starting.add(task);
+            }
+        }
+        return starting;
+    }
+
+    private static boolean isUnstarted(EcsTask task) {
+        return TaskStatus.PROVISIONING.name().equals(task.getLastStatus())
+                || TaskStatus.PENDING.name().equals(task.getLastStatus());
+    }
+
+    /** The ports that two tasks of the definition cannot hold at once: published ones, or the instance's own. */
+    private Set<Integer> fixedPorts(TaskDefinition definition) {
         return definition.getContainerDefinitions().stream()
                 .filter(container -> container.getPortMappings() != null)
                 .flatMap(container -> container.getPortMappings().stream())
                 // ContainerLifecycleManager currently publishes every mapping as TCP.
-                .map(port -> EcsContainerManager.publishedHostPort(port, definition.getNetworkMode(),
+                .map(port -> definition.getNetworkMode() == NetworkMode.host ? port.containerPort()
+                        : EcsContainerManager.publishedHostPort(port, definition.getNetworkMode(),
                         publishAwsvpcPortsToHost, dynamicAwsvpcHostPorts))
                 .filter(hostPort -> hostPort > 0)
                 .collect(Collectors.toSet());
@@ -6958,13 +7739,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
 
         Instant createdAt = svc.getLastDeploymentAt() != null ? svc.getLastDeploymentAt() : svc.getCreatedAt();
-        String revisionArn = underService(svc, "service-revision", taskSetId(svc), region);
+        String revisionArn = underService(svc, EcsResourceType.SERVICE_REVISION, taskSetId(svc), region);
         ServiceRevision revision = newServiceRevision(svc, pinnedTaskDefinitionArn(svc, key, region),
                 revisionArn, createdAt, region);
         serviceRevisions.putIfAbsent(revisionArn, revision);
 
         ServiceDeployment recovered = newServiceDeployment(svc, revision.getTaskDefinition(),
-                underService(svc, "service-deployment", UUID.randomUUID().toString().replace("-", ""), region),
+                underService(svc, EcsResourceType.SERVICE_DEPLOYMENT, UUID.randomUUID().toString().replace("-", ""), region),
                 revisionArn, createdAt);
         recovered.setSourceServiceRevisionArns(List.of());
         ServiceDeployment existing = serviceDeployments.putIfAbsent(
@@ -7026,7 +7807,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return clusters.computeIfAbsent(key, k -> {
             EcsCluster c = new EcsCluster();
             c.setClusterName(DEFAULT_CLUSTER);
-            c.setClusterArn(regionResolver.buildArn("ecs", region, "cluster/" + DEFAULT_CLUSTER));
+            c.setClusterArn(regionResolver.buildArn("ecs", region, EcsResourceType.CLUSTER.prefix() + DEFAULT_CLUSTER));
             c.setStatus("ACTIVE");
             return c;
         });
@@ -7091,36 +7872,107 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return td;
     }
 
+    /** {@link #findRequestedTaskDefinition}, or a {@code ClientException} when it names none. */
+    private TaskDefinition resolveRequestedTaskDefinitionOrThrow(String ref, String region) {
+        TaskDefinition td = findRequestedTaskDefinition(ref, region);
+        if (td == null) {
+            throw taskDefinitionNotFound();
+        }
+        return td;
+    }
+
     /**
-     * The task definition {@code ref} names, null when there is none. A {@code family:revision} or an ARN with its
-     * revision names that revision; a family alone or an ARN without its revision names the family's latest
-     * {@code ACTIVE} revision.
+     * The task definition a stored reference names, a family, a {@code family:revision} or an ARN; null when there is
+     * none. A family alone, or an ARN without a revision, is the latest revision whatever its status, so a service
+     * keeps resolving to the revision it was created on after that revision is deregistered.
      */
     private TaskDefinition findTaskDefinition(String ref, String region) {
         if (ref == null || ref.isBlank()) {
             return null;
         }
+        TaskDefinition td = findExactTaskDefinition(ref, region);
+        if (td != null) { return td; }
+        if (AwsArnUtils.looksLikeArn(ref)) {
+            return latestRevisionOf(region, revisionsOfArn(ref));
+        }
+        int latest = latestRevision(region, ref);
+        if (latest > 0) {
+            td = taskDefinitions.get(taskDefinitionKey(region, ref, latest));
+            if (td != null) { return td; }
+            td = taskDefinitionsIn(region)
+                    .filter(d -> ref.equals(d.getFamily()) && d.getRevision() == latest)
+                    .findFirst().orElse(null);
+        }
+        return td;
+    }
+
+    /**
+     * The task definition a reference in a request names, as {@code DescribeTaskDefinition}, {@code RunTask} and
+     * the rest read it: a {@code family:revision} or an ARN with its revision is that revision, and a family alone,
+     * or an ARN without a revision, is the family's latest {@code ACTIVE} revision; null when there is none. An ARN
+     * without a revision names only a revision whose own ARN it is a prefix of, so one in another partition, Region
+     * or account names nothing here.
+     */
+    private TaskDefinition findRequestedTaskDefinition(String ref, String region) {
+        if (ref == null || ref.isBlank()) {
+            return null;
+        }
+        TaskDefinition td = findExactTaskDefinition(ref, region);
+        if (td != null) { return td; }
+        Predicate<TaskDefinition> named = AwsArnUtils.looksLikeArn(ref)
+                ? revisionsOfArn(ref)
+                : d -> ref.equals(d.getFamily());
+        return latestRevisionOf(region, named.and(d -> STATUS_ACTIVE.equals(d.getStatus())));
+    }
+
+    /** The definition {@code ref} names exactly, by its storage key, its ARN or its {@code family:revision}. */
+    private TaskDefinition findExactTaskDefinition(String ref, String region) {
         TaskDefinition td = taskDefinitions.get(familyKey(region, ref));
         if (td != null) { return td; }
-        td = taskDefinitionsIn(region)
+        return taskDefinitionsIn(region)
                 .filter(d -> ref.equals(d.getTaskDefinitionArn())
                         || (d.getFamily() + ":" + d.getRevision()).equals(ref))
                 .findFirst().orElse(null);
-        if (td != null) { return td; }
+    }
+
+    /** The revisions an ARN without a revision names: those whose own ARN is that ARN and their revision. */
+    private static Predicate<TaskDefinition> revisionsOfArn(String arn) {
+        return d -> (arn + ":" + d.getRevision()).equals(d.getTaskDefinitionArn());
+    }
+
+    private TaskDefinition latestRevisionOf(String region, Predicate<TaskDefinition> named) {
         return taskDefinitionsIn(region)
-                .filter(d -> STATUS_ACTIVE.equals(d.getStatus()) && namesFamilyOf(ref, d))
+                .filter(named)
                 .max(Comparator.comparingInt(TaskDefinition::getRevision))
                 .orElse(null);
     }
 
-    /** True when {@code ref} is the family of {@code td}, by name or as its ARN without the revision. */
-    private static boolean namesFamilyOf(String ref, TaskDefinition td) {
-        return ref.equals(td.getFamily()) || (ref + ":" + td.getRevision()).equals(td.getTaskDefinitionArn());
+    /** The ARN of the definition a request's {@code ref} names, the revision a task started from it runs. */
+    public Optional<String> taskDefinitionArn(String ref, String region) {
+        return Optional.ofNullable(findRequestedTaskDefinition(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
     }
 
-    /** The ARN of the definition {@code ref} names, the revision a task started from it runs. Reads only. */
-    public Optional<String> taskDefinitionArn(String ref, String region) {
-        return Optional.ofNullable(findTaskDefinition(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
+    /** A service as ECS itself names it: the cluster and service a request that named them either way acts on. */
+    public record ServiceTarget(String clusterName, String clusterArn, String serviceName, String serviceArn) {}
+
+    /**
+     * The service a request's {@code cluster} and {@code service} name, each by name or by ARN, with a blank cluster
+     * the {@code default} one, as ECS resolves them for {@code DescribeServices}, {@code CreateTaskSet} and the
+     * rest. Empty when no such service exists, or when the cluster the reference names is not the service's own.
+     * Reads only.
+     */
+    public Optional<ServiceTarget> findServiceTarget(String clusterRef, String serviceRef, String region) {
+        String cluster = clusterRef == null || clusterRef.isBlank() ? DEFAULT_CLUSTER : clusterRef;
+        EcsCluster found = resolveCluster(cluster, region);
+        if (found == null) {
+            return Optional.empty();
+        }
+        EcsServiceModel service = resolveService(found.getClusterName(), serviceRef, region);
+        if (service == null || !found.getClusterArn().equals(service.getClusterArn())) {
+            return Optional.empty();
+        }
+        return Optional.of(new ServiceTarget(found.getClusterName(), found.getClusterArn(), service.getServiceName(),
+                service.getServiceArn()));
     }
 
     @Override
@@ -7136,31 +7988,46 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The revision a task definition reference a request names resolves to, as {@code RunTask} resolves it (a family
-     * alone is its latest revision), for a request the table finds its task definition for ({@code find}). Reads only.
+     * alone, or an ARN without a revision, is its latest {@code ACTIVE} revision), for a request the table finds its
+     * task definition for ({@code find}). Reads only.
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> names, String region) {
-        return "task-definition".equals(type) && names.size() == 1
+        return EcsResourceType.TASK_DEFINITION.stem().equals(type) && names.size() == 1
                 ? taskDefinitionArn(names.getFirst(), region) : Optional.empty();
+    }
+
+    /**
+     * The revision a task definition reference names, for the request condition key holding its ARN
+     * ({@code ecs:task-definition} of CreateService, UpdateService and CreateTaskSet): the one the service or task set
+     * runs, as {@link #findByMembers} reads it. Any other type finds none.
+     */
+    @Override
+    public Optional<String> findNamedByOtherService(String type, String name, String region) {
+        return findByMembers(type, List.of(name), region);
     }
 
     /** The cluster ECS acts on for a request naming none, {@code default}, which every account has. */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        return "cluster".equals(type)
-                ? Optional.of(regionResolver.buildArn("ecs", region, "cluster/" + DEFAULT_CLUSTER)) : Optional.empty();
+        return EcsResourceType.CLUSTER.stem().equals(type)
+                ? Optional.of(regionResolver.buildArn("ecs", region, EcsResourceType.CLUSTER.prefix() + DEFAULT_CLUSTER)) : Optional.empty();
     }
 
     /**
      * The roles a task started from the definition runs with, for the {@code iam:PassRole} check of RunTask and the rest.
      * Floci keeps task definitions only: a daemon's {@code daemon-task-definition} names none of them.
      */
+    public List<String> taskDefinitionRoles(String reference, String region) {
+        return taskDefinitionRoles(EcsResourceType.TASK_DEFINITION.stem(), reference, region);
+    }
+
     @Override
     public List<String> taskDefinitionRoles(String kind, String reference, String region) {
-        if (!"task-definition".equals(kind)) {
+        if (!EcsResourceType.TASK_DEFINITION.stem().equals(kind)) {
             return List.of();
         }
-        TaskDefinition td = findTaskDefinition(reference, region);
+        TaskDefinition td = findRequestedTaskDefinition(reference, region);
         if (td == null) {
             return List.of();
         }
@@ -7216,7 +8083,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * {@code DELETE_IN_PROGRESS} revision, while the tasks already on it keep running.
      */
     private TaskDefinition resolveLaunchableTaskDefinition(String ref, String region) {
-        TaskDefinition td = findTaskDefinition(ref, region);
+        TaskDefinition td = findRequestedTaskDefinition(ref, region);
         if (td == null) {
             // a call that puts the revision to work words the miss differently from a read of it
             throw taskDefinitionMiss("TaskDefinition not found.");
@@ -7375,7 +8242,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 new SupportedResourceType("ecs:service", "ecs", true));
     }
 
-    private static void addExplorerResource(List<ExplorerResource> out, String arn, String resourceType,
+    private void addExplorerResource(List<ExplorerResource> out, String arn, String resourceType,
                                             Instant createdAt, Map<String, String> tags) {
         if (arn == null) {
             return;
@@ -7383,7 +8250,66 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         out.add(new ExplorerResource(arn, resourceType, "ecs",
                 parsed.region(), parsed.accountId(),
-                createdAt != null ? createdAt : Instant.now(),
+                createdAt != null ? createdAt : clock.instant(),
                 tags != null ? tags : Map.of()));
+    }
+
+
+private ContainerInstance placeOnContainerInstance(EcsCluster cluster, String requestedArn,
+                                                       TaskDefinition definition, int index) {
+        String prefix = containerInstanceKey(cluster.getClusterArn(), "");
+        List<ContainerInstance> active = containerInstances.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(prefix))
+                .map(Map.Entry::getValue)
+                .filter(EcsService::acceptsTasks)
+                .sorted(Comparator.comparing(ContainerInstance::getContainerInstanceArn))
+                .toList();
+        if (requestedArn != null) {
+            return active.stream().filter(ci -> requestedArn.equals(ci.getContainerInstanceArn())
+                            || requestedArn.endsWith("/" + id(ci.getContainerInstanceArn())))
+                    .findFirst()
+                    .orElseThrow(() -> new AwsException("InvalidParameterException",
+                            "Container instance " + requestedArn + " is not an ACTIVE instance of this cluster.", 400));
+        }
+        if (active.isEmpty()) {
+            throw new AwsException("InvalidParameterException",
+                    "No Container Instances were found in your cluster.", 400);
+        }
+        active = withFreePorts(active, definition);
+        return active.get(Math.floorMod(placementCursor.getAndIncrement() + index, active.size()));
+    }
+
+    private static String id(String reference) {
+        if (AwsArnUtils.isArn(reference)) {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(reference);
+            if (parsed.resource().indexOf('/') >= 0) {
+                return parsed.resourceId();
+            }
+        }
+        return reference.substring(reference.lastIndexOf('/') + 1);
+    }
+
+private final AtomicInteger placementCursor = new AtomicInteger();
+
+EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
+               EmulatorConfig config, EcsLoadBalancerRegistrar lbRegistrar,
+               StorageFactory storageFactory, EcsEventPublisher eventPublisher,
+               EcsExecSessionRegistry execSessions,
+               EcsServiceDiscoveryRegistrar discoveryRegistrar,
+               CloudWatchMetricsService cloudWatchMetricsService, Clock clock,
+               ExecutorService taskLauncher, ExecutorService taskStopper) {
+        this(regionResolver, containerManager, config, lbRegistrar, storageFactory, eventPublisher,
+                execSessions, discoveryRegistrar, cloudWatchMetricsService, clock,
+                taskLauncher, taskStopper, WaitTimer.SYSTEM);
+    }
+EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
+               EmulatorConfig config, EcsLoadBalancerRegistrar lbRegistrar,
+               StorageFactory storageFactory, EcsEventPublisher eventPublisher,
+               EcsExecSessionRegistry execSessions,
+               EcsServiceDiscoveryRegistrar discoveryRegistrar,
+               CloudWatchMetricsService cloudWatchMetricsService, Clock clock, WaitTimer waitTimer) {
+        this(regionResolver, containerManager, config, lbRegistrar, storageFactory, eventPublisher,
+                execSessions, discoveryRegistrar, cloudWatchMetricsService, clock,
+                newTaskLauncher(), newTaskStopper(), waitTimer);
     }
 }

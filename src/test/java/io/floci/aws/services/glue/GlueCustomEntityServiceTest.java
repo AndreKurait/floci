@@ -60,6 +60,8 @@ class GlueCustomEntityServiceTest {
         assertEquals("EntityNotFoundException", assertThrows(AwsException.class,
                 () -> service.get(named("first"), REGION)).getErrorCode());
         assertEquals("[A-Z]+", service.get(named("second"), REGION).get("RegexString"));
+        assertEquals(List.of("first"), service.batchGet(json("{\"Names\":[\"second\",\"first\"]}"), REGION)
+                .get("CustomEntityTypesNotFound"));
         service.create(pattern("first", "replacement"), REGION);
         assertEquals(Map.of("Name", "first", "RegexString", "replacement"), service.get(named("first"), REGION));
     }
@@ -189,9 +191,12 @@ class GlueCustomEntityServiceTest {
 
     @Test
     void invalidReadInputsAndOutOfRangePageSizesAreRefused() {
+        assertThrows(AwsException.class, () -> service.batchGet(json("{\"Names\":[null]}"), REGION));
         for (String request : List.of("{\"MaxResults\":0}", "{\"MaxResults\":1001}", "{\"MaxResults\":1.5}",
                 "{\"MaxResults\":\"1\"}", "{\"NextToken\":2}", "{\"NextToken\":\"garbage\"}")) {
-            assertThrows(AwsException.class, () -> service.list(json(request), REGION));
+            AwsException refused = assertThrows(AwsException.class, () -> service.list(json(request), REGION));
+            assertEquals("InvalidInputException", refused.getErrorCode(), request);
+            assertEquals(400, refused.getHttpStatus(), request);
         }
         assertThrows(AwsException.class, () -> service.get(json("{}"), REGION));
         assertThrows(AwsException.class, () -> service.delete(json("{}"), REGION));

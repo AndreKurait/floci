@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.LogsAuthorizationFixtures;
+import io.floci.aws.testing.LogsDeliveryFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.core.storage.StorageBackend;
@@ -14,6 +15,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -47,6 +49,24 @@ class LogsArnTagAuthorizationIntegrationTest {
 
     @TestHTTPResource
     URI endpoint;
+
+    private LogsDeliveryFixture delivery;
+
+    private LogsDeliveryFixture delivery() {
+        if (delivery == null) {
+            delivery = new LogsDeliveryFixture(endpoint, ACCOUNT, REGION);
+        }
+        return delivery;
+    }
+
+    @AfterEach
+    void closeDeliveryFixture() {
+        if (delivery != null) {
+            delivery.close();
+            delivery = null;
+        }
+    }
+
 
     @Inject
     CloudWatchLogsService logsService;
@@ -112,10 +132,9 @@ class LogsArnTagAuthorizationIntegrationTest {
             default -> throw new IllegalArgumentException(dimension);
         };
         ValidatableResponse response = invoke(caller, action, foreign);
-        // Another account's log group is that account's to grant on, and it grants nothing, so a user's allow of its
-        // own does not reach it; the account's root user is not checked, and Logs finds no such group.
-        response.statusCode(400).body(containsString("account".equals(dimension) && !root
-                ? "AccessDeniedException" : "ResourceNotFoundException"));
+        // Authorization and execution share the native local-group resolver, which rejects foreign identities
+        // before IAM policy lookup. Neither an identity allow nor the local root bypass can borrow this group.
+        response.statusCode(400).body(containsString("ResourceNotFoundException"));
         if (action.equals("ListTagsForResource")) {
             Map<String, String> returned = response.extract().path("tags");
             assertTrue(returned == null || !"blue".equals(returned.get("team")),
@@ -184,6 +203,25 @@ class LogsArnTagAuthorizationIntegrationTest {
         invoke(caller, action, arn(selected)).statusCode(400).body(containsString("AccessDeniedException"));
         assertTags(selected, Map.of("team", "blue"));
         ValidatableResponse allowed = invoke(caller, action, arn(other)).statusCode(200);
+        if (action.equals("ListTagsForResource")) {
+            allowed.body("tags", equalTo(Map.of("team", "green")));
+            assertTags(other, Map.of("team", "green"));
+        } else {
+            assertTags(other, expectedTags(action));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"TagResource", "UntagResource", "ListTagsForResource"})
+    void legacyLiteralGroupNameRetainsStoredTagDenial(String action) {
+        String selected = group();
+        String other = group(Map.of("team", "green"));
+        String caller = user(statement("Allow", "logs:" + action, "*") + ","
+                + "{\"Effect\":\"Deny\",\"Action\":\"logs:" + action + "\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"blue\"}}}");
+        invoke(caller, action, selected).statusCode(400).body(containsString("AccessDeniedException"));
+        assertTags(selected, Map.of("team", "blue"));
+        ValidatableResponse allowed = invoke(caller, action, other).statusCode(200);
         if (action.equals("ListTagsForResource")) {
             allowed.body("tags", equalTo(Map.of("team", "green")));
             assertTags(other, Map.of("team", "green"));
@@ -334,8 +372,8 @@ class LogsArnTagAuthorizationIntegrationTest {
         registerDestinationCleanup(name);
         call(endpoint.getPort(), ACCOUNT, "PutDestination", Map.of(
                 "destinationName", name,
-                "targetArn", "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/logs",
-                "roleArn", "arn:aws:iam::" + ACCOUNT + ":role/logs",
+                "targetArn", delivery().targetArn(),
+                "roleArn", delivery().roleArn(),
                 "tags", Map.of("team", team))).statusCode(200);
         return destinationArn(name);
     }
@@ -350,8 +388,8 @@ class LogsArnTagAuthorizationIntegrationTest {
     private ValidatableResponse putTaggedDestination(String caller, String name) {
         return call(endpoint.getPort(), caller, "PutDestination", Map.of(
                 "destinationName", name,
-                "targetArn", "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/logs",
-                "roleArn", "arn:aws:iam::" + ACCOUNT + ":role/logs",
+                "targetArn", delivery().targetArn(),
+                "roleArn", delivery().roleArn(),
                 "tags", Map.of("team", "blue")));
     }
 

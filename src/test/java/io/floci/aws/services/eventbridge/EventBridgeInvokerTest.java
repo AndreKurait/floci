@@ -23,6 +23,7 @@ import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -36,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.*;
@@ -84,7 +86,7 @@ class EventBridgeInvokerTest {
                         new HostVolumePolicy(emulatorConfig)),
                 stepFunctionsService,
                 redshiftDataService,
-                null,
+                allowing(RedshiftTargetAuthorizer.class),
                 serviceRegistry,
                 regionResolver,
                 JacksonConfig.jsonMapper(),
@@ -671,7 +673,7 @@ class EventBridgeInvokerTest {
         EventBridgeInvoker bare = new EventBridgeInvoker(
                 mock(LambdaService.class),
                 sqsService,
-                mock(SnsService.class),
+                mock(SnsService.class), allowing(RedshiftTargetAuthorizer.class),
                 JacksonConfig.jsonMapper(),
                 mock(EmulatorConfig.class));
         Target target = new Target("id1",
@@ -799,7 +801,8 @@ class EventBridgeInvokerTest {
         EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         return new EventBridgeInvoker(lambdaService, sqsService, mock(SnsService.class), batchService,
                 firehoseService, null, eventBridgeService, ecsService, null, stepFunctionsService,
-                mock(RedshiftDataService.class), null, mock(ServiceRegistry.class), regionResolver,
+                mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class), mock(ServiceRegistry.class),
+                regionResolver,
                 JacksonConfig.jsonMapper(), config, null, eventBridgeV2Service);
     }
 }

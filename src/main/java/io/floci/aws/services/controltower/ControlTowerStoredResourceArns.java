@@ -1,7 +1,6 @@
 package io.floci.aws.services.controltower;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -18,17 +17,14 @@ import java.util.Optional;
 @ApplicationScoped
 public class ControlTowerStoredResourceArns implements StoredResourceArns {
 
-    private static final String LANDING_ZONE_RESOURCE = "landingzone/";
-    private static final String ENABLED_CONTROL_RESOURCE = "enabledcontrol/";
+    private static final String LANDING_ZONE_RESOURCE = ControlTowerResourceType.LANDING_ZONE.prefix();
+    private static final String ENABLED_CONTROL_RESOURCE = ControlTowerResourceType.ENABLED_CONTROL.prefix();
 
-    private final RegionResolver regionResolver;
     private final ControlTowerService landingZones;
     private final ControlTowerControlService controls;
 
     @Inject
-    public ControlTowerStoredResourceArns(RegionResolver regionResolver, ControlTowerService landingZones,
-                                          ControlTowerControlService controls) {
-        this.regionResolver = regionResolver;
+    public ControlTowerStoredResourceArns(ControlTowerService landingZones, ControlTowerControlService controls) {
         this.landingZones = landingZones;
         this.controls = controls;
     }
@@ -45,8 +41,9 @@ public class ControlTowerStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The tags of the landing zone or the enabled control whose ARN is {@code arn}, in the request's account, where
-     * the tag handlers read: an ARN of another account names none. An enabled baseline holds no tags in Floci, so its
+     * The tags of the landing zone or the enabled control whose ARN is {@code arn}, in the account the ARN names,
+     * whichever account the request is made in, so a Deny on the resource's tags holds for a request of another account
+     * too. An enabled baseline holds no tags in Floci, so its
      * ARN reads none. Tags are only ever replaced by a new map, so the read is of one whole set.
      */
     @Override
@@ -55,15 +52,15 @@ public class ControlTowerStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
-        if (!account.equals(parsed.accountId()) || parsed.region().isEmpty()) {
+        String account = parsed.accountId();
+        if (account.isBlank() || parsed.region().isEmpty()) {
             return Map.of();
         }
         if (parsed.resource().startsWith(LANDING_ZONE_RESOURCE)) {
             return landingZones.storedLandingZoneTags(account, parsed.region(), arn);
         }
         if (parsed.resource().startsWith(ENABLED_CONTROL_RESOURCE)) {
-            return controls.storedTags(parsed.region(), arn);
+            return controls.storedTags(account, parsed.region(), arn);
         }
         return Map.of();
     }

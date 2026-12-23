@@ -21,14 +21,17 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.acm.AcmResourceType;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateStatus;
+import io.floci.aws.services.cloudfront.CloudFrontResourceType;
 import io.floci.aws.services.cognito.model.CognitoAuthEvent;
 import io.floci.aws.services.cognito.model.CognitoGroup;
 import io.floci.aws.services.cognito.model.CognitoUser;
@@ -222,8 +225,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final CustomSenderCodeEncryptor customSenderCodeEncryptor;
     private final TlsCertificateManager certificateManager;
     private final boolean enforceTokenValidityLimits;
-    private final Object[] userLocks = newUserLockStripes();
-    private final Object[] poolLocks = newUserLockStripes();
+    private final StripedLocks userLocks = new StripedLocks(USER_LOCK_STRIPES);
+    private final StripedLocks poolLocks = new StripedLocks(USER_LOCK_STRIPES);
     // Reserve names per account through registration callbacks, without blocking their admin requests.
     private final Set<String> userCreatesInFlight = ConcurrentHashMap.newKeySet();
 
@@ -231,18 +234,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final CognitoAuthFlowHandler authFlowHandler;
     private final CognitoWebAuthn webAuthn;
 
-    private static Object[] newUserLockStripes() {
-        Object[] stripes = new Object[USER_LOCK_STRIPES];
-        for (int i = 0; i < stripes.length; i++) {
-            stripes[i] = new Object();
-        }
-        return stripes;
-    }
-
     private Object userLock(String poolId, String username) {
         UserPool pool = poolStore.get(poolId).orElse(null);
         String key = userKey(poolId, pool == null ? username : signInKey(pool, username));
-        return userLocks[Math.floorMod(key.hashCode(), USER_LOCK_STRIPES)];
+        return userLocks.lockFor(key);
     }
 
     /**
@@ -251,7 +246,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * of these writes store a new copy in place of the instance another write is holding.
      */
     private Object poolLock(String poolId) {
-        return poolLocks[Math.floorMod(poolId.hashCode(), USER_LOCK_STRIPES)];
+        return poolLocks.lockFor(poolId);
     }
 
     @Inject
@@ -474,7 +469,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         UserPool pool = new UserPool();
         pool.setId(id);
         pool.setName(name);
-        pool.setArn(regionResolver.buildArn("cognito-idp", region, "userpool/" + id));
+        pool.setArn(regionResolver.buildArn("cognito-idp", region, CognitoResourceType.USER_POOL.prefix() + id));
         pool.setClientIdOverride(getClientIdOverride(userPoolTags));
         pool.setClientSecretOverride(ReservedTags.extractOverrideCognitoClientSecret(userPoolTags));
         populateUserPool(pool, request);
@@ -1196,11 +1191,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith("userpool/")) {
+        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith(CognitoResourceType.USER_POOL.prefix())) {
             return Map.of();
         }
         Map<String, String> tags = AccountAwareStorageBackend.readInAccount(poolStore, parsed.accountId(),
-                        parsed.resource().substring("userpool/".length()))
+                        parsed.resource().substring(CognitoResourceType.USER_POOL.prefix().length()))
                 .filter(pool -> pool.getArn() == null || arn.equals(pool.getArn()))
                 .map(UserPool::getUserPoolTags)
                 .orElse(Map.of());
@@ -1222,10 +1217,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("InvalidParameterException", "Invalid resource ARN: " + resourceArn, 400);
         }
         String resource = arn.resource();
-        if (!resource.startsWith("userpool/")) {
+        if (!resource.startsWith(CognitoResourceType.USER_POOL.prefix())) {
             throw new AwsException("InvalidParameterException", "Invalid resource ARN: " + resourceArn, 400);
         }
-        String poolId = resource.substring("userpool/".length());
+        String poolId = resource.substring(CognitoResourceType.USER_POOL.prefix().length());
         if (poolId.isBlank()) {
             throw new AwsException("InvalidParameterException", "Invalid resource ARN: " + resourceArn, 400);
         }
@@ -1339,15 +1334,36 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                List<String> supportedIdentityProviders, Map<String, String> tokenValidityUnits,
                                                List<String> writeAttributes, Map<String, Object> refreshTokenRotation,
                                                Boolean enableTokenRevocation, Integer authSessionValidity) {
+        return createUserPoolClient(userPoolId, clientName, generateSecret, allowedOAuthFlowsUserPoolClient,
+                allowedOAuthFlows, allowedOAuthScopes, analyticsConfiguration, callbackURLs,
+                defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
+                logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
+                supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
+                enableTokenRevocation, authSessionValidity, null);
+    }
+
+    public UserPoolClient createUserPoolClient(String userPoolId, String clientName,
+                                               boolean generateSecret, boolean allowedOAuthFlowsUserPoolClient,
+                                               List<String> allowedOAuthFlows, List<String> allowedOAuthScopes,
+                                               Map<String, Object> analyticsConfiguration, List<String> callbackURLs,
+                                               String defaultRedirectURI, List<String> explicitAuthFlows, Integer accessTokenValidity,
+                                               Integer idTokenValidity, List<String> logoutURLs, String preventUserExistenceErrors,
+                                               List<String> readAttributes, Integer refreshTokenValidity,
+                                               List<String> supportedIdentityProviders, Map<String, String> tokenValidityUnits,
+                                               List<String> writeAttributes, Map<String, Object> refreshTokenRotation,
+                                               Boolean enableTokenRevocation, Integer authSessionValidity,
+                                               Boolean enablePropagateAdditionalUserContextData) {
 
         validateAuthSessionValidity(authSessionValidity);
+        validatePropagateAdditionalUserContextData(enablePropagateAdditionalUserContextData, generateSecret);
         UserPool userPool = describeUserPoolRefusingSilently(userPoolId);
         String clientId = clientIdFor(userPool, clientName);
         UserPoolClient client = requestedClientSettings(clientName, allowedOAuthFlowsUserPoolClient,
                 allowedOAuthFlows, allowedOAuthScopes, analyticsConfiguration, callbackURLs, defaultRedirectURI,
                 explicitAuthFlows, accessTokenValidity, idTokenValidity, logoutURLs, preventUserExistenceErrors,
                 readAttributes, refreshTokenValidity, supportedIdentityProviders, tokenValidityUnits,
-                writeAttributes, refreshTokenRotation, enableTokenRevocation, authSessionValidity);
+                writeAttributes, refreshTokenRotation, enableTokenRevocation, authSessionValidity,
+                enablePropagateAdditionalUserContextData);
         if (client.getSupportedIdentityProviders().isEmpty()) {
             client.setSupportedIdentityProviders(List.of("COGNITO"));
         }
@@ -1529,16 +1545,38 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                List<String> supportedIdentityProviders, Map<String, String> tokenValidityUnits,
                                                List<String> writeAttributes, Map<String, Object> refreshTokenRotation,
                                                Boolean enableTokenRevocation, Integer authSessionValidity) {
+        return updateUserPoolClient(userPoolId, clientId, clientName, allowedOAuthFlowsUserPoolClient,
+                allowedOAuthFlows, allowedOAuthScopes, analyticsConfiguration, callbackURLs,
+                defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
+                logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
+                supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
+                enableTokenRevocation, authSessionValidity, null);
+    }
+
+    public UserPoolClient updateUserPoolClient(String userPoolId, String clientId, String clientName,
+                                               Boolean allowedOAuthFlowsUserPoolClient,
+                                               List<String> allowedOAuthFlows, List<String> allowedOAuthScopes,
+                                               Map<String, Object> analyticsConfiguration, List<String> callbackURLs,
+                                               String defaultRedirectURI, List<String> explicitAuthFlows,
+                                               Integer accessTokenValidity, Integer idTokenValidity,
+                                               List<String> logoutURLs, String preventUserExistenceErrors,
+                                               List<String> readAttributes, Integer refreshTokenValidity,
+                                               List<String> supportedIdentityProviders, Map<String, String> tokenValidityUnits,
+                                               List<String> writeAttributes, Map<String, Object> refreshTokenRotation,
+                                               Boolean enableTokenRevocation, Integer authSessionValidity,
+                                               Boolean enablePropagateAdditionalUserContextData) {
         validateAuthSessionValidity(authSessionValidity);
         synchronized (poolLock(userPoolId)) {
             UserPoolClient stored = addressedUserPoolClient(userPoolId, clientId);
+            validatePropagateAdditionalUserContextData(enablePropagateAdditionalUserContextData,
+                    stored.isGenerateSecret());
             UserPoolClient settings = requestedClientSettings(
                     clientName != null ? clientName : stored.getClientName(),
                     Boolean.TRUE.equals(allowedOAuthFlowsUserPoolClient), allowedOAuthFlows, allowedOAuthScopes,
                     analyticsConfiguration, callbackURLs, defaultRedirectURI, explicitAuthFlows, accessTokenValidity,
                     idTokenValidity, logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                     supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
-                    enableTokenRevocation, authSessionValidity);
+                    enableTokenRevocation, authSessionValidity, enablePropagateAdditionalUserContextData);
             UserPoolClient client = copyOf(stored);
             copyUserPoolClientSettings(settings, client);
 
@@ -1605,7 +1643,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                    List<String> supportedIdentityProviders,
                                                    Map<String, String> tokenValidityUnits, List<String> writeAttributes,
                                                    Map<String, Object> refreshTokenRotation,
-                                                   Boolean enableTokenRevocation, Integer authSessionValidity) {
+                                                   Boolean enableTokenRevocation, Integer authSessionValidity,
+                                                   Boolean enablePropagateAdditionalUserContextData) {
         List<String> normalizedAllowedOAuthFlows = normalizeStringList(allowedOAuthFlows);
         List<String> normalizedAllowedOAuthScopes = normalizeStringList(allowedOAuthScopes);
         List<String> normalizedCallbackUrls = normalizeStringList(callbackURLs);
@@ -1655,6 +1694,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         settings.setWriteAttributes(normalizeStringList(writeAttributes));
         settings.setRefreshTokenRotation(copyObjectMap(refreshTokenRotation));
         settings.setEnableTokenRevocation(enableTokenRevocation != null ? enableTokenRevocation : Boolean.TRUE);
+        settings.setEnablePropagateAdditionalUserContextData(
+                Boolean.TRUE.equals(enablePropagateAdditionalUserContextData));
         return settings;
     }
 
@@ -1680,6 +1721,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         to.setWriteAttributes(from.getWriteAttributes());
         to.setRefreshTokenRotation(from.getRefreshTokenRotation());
         to.setEnableTokenRevocation(from.getEnableTokenRevocation());
+        to.setEnablePropagateAdditionalUserContextData(from.isEnablePropagateAdditionalUserContextData());
+    }
+
+    /** AWS documents that this setting can only be turned on for an app client that has a client secret. */
+    private static void validatePropagateAdditionalUserContextData(Boolean enable, boolean hasClientSecret) {
+        if (Boolean.TRUE.equals(enable) && !hasClientSecret) {
+            throw new AwsException("InvalidParameterException",
+                    "EnablePropagateAdditionalUserContextData requires an app client with a client secret.", 400);
+        }
     }
 
     private static void validateAuthSessionValidity(Integer authSessionValidity) {
@@ -2223,7 +2273,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (!"acm".equals(arn.service()) || !certificateRegion().equals(arn.region())
                 || !arn.partition().equals(regionResolver.getPartition())
                 || !arn.accountId().equals(regionResolver.getAccountId())
-                || !arn.resource().startsWith("certificate/")) {
+                || !arn.resource().startsWith(AcmResourceType.CERTIFICATE.prefix())) {
             throw new AwsException("InvalidParameterException", CERTIFICATE_NOT_USABLE, 400);
         }
         Certificate certificate;
@@ -2248,7 +2298,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static String cloudFrontDistributionArn(String partition, UserPoolDomain userPoolDomain) {
         String name = userPoolDomain.getCloudFrontDistribution();
         String id = name.substring(0, name.indexOf('.')).toUpperCase(Locale.ROOT);
-        return AwsArnUtils.Arn.global(partition, "cloudfront", userPoolDomain.getAwsAccountId(), "distribution/" + id).toString();
+        return AwsArnUtils.Arn.global(partition, "cloudfront", userPoolDomain.getAwsAccountId(),
+                CloudFrontResourceType.DISTRIBUTION.prefix() + id).toString();
     }
 
     private String generateDomainVersion() {

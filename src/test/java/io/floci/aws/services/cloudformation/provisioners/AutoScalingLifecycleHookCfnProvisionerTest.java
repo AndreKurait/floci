@@ -7,6 +7,8 @@ import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -71,6 +73,37 @@ class AutoScalingLifecycleHookCfnProvisionerTest {
                 "arn:aws:iam::000000000000:role/asg-hook",
                 "drain-me", 120, "CONTINUE");
         assertEquals("the-hook", r.getPhysicalId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDroppedTimeoutAndResultGoBackToTheirDefaults(boolean declaredBefore) throws Exception {
+        StackResource r = resource();
+        r.setPhysicalId("the-hook");
+        String before = declaredBefore ? """
+                {"AutoScalingGroupName": "the-asg", "LifecycleHookName": "the-hook", "HeartbeatTimeout": 120,
+                 "DefaultResult": "CONTINUE", "NotificationMetadata": "drain-me"}
+                """ : """
+                {"AutoScalingGroupName": "the-asg", "LifecycleHookName": "the-hook"}
+                """;
+
+        provisioner.provision(r, mapper.createObjectNode().put("AutoScalingGroupName", "the-asg")
+                        .put("LifecycleHookName", "the-hook"),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", "the-hook", before));
+
+        verify(autoScaling).putLifecycleHook("us-east-1", "the-asg", "the-hook", null, null, null, null,
+                declaredBefore ? 3600 : null, declaredBefore ? "ABANDON" : null);
+    }
+
+    @Test
+    void aTimeoutFromAParameterIsResolved() {
+        ObjectNode template = mapper.createObjectNode().put("AutoScalingGroupName", "the-asg")
+                .put("LifecycleHookName", "the-hook");
+        template.putObject("HeartbeatTimeout").put("Fn::Sub", "120");
+
+        provisioner.provision(resource(), template, ProvisionContexts.standalone(null, null));
+
+        verify(autoScaling).putLifecycleHook("us-east-1", "the-asg", "the-hook", null, null, null, null, 120, null);
     }
 
     @Test

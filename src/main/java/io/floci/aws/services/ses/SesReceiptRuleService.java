@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
@@ -70,7 +71,7 @@ public class SesReceiptRuleService {
     // recipient-count limit (101 recipients are accepted).
     private static final Pattern SNS_TOPIC_ARN = Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":sns:[a-z0-9-]+:\\d{12}:.+$");
     private static final Pattern LAMBDA_FUNCTION_ARN =
-            Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":lambda:[a-z0-9-]+:\\d{12}:function:.+$");
+            Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":lambda:[a-z0-9-]+:\\d{12}:" + LambdaResourceType.FUNCTION.prefix() + ".+$");
     // RFC 5322 ftext: printable US-ASCII excluding the colon. Real SES rejects anything else with
     // "Invalid header name: <name>" (probed 2026-09).
     private static final Pattern HEADER_NAME_CHARS = Pattern.compile("^[\\x21-\\x39\\x3B-\\x7E]+$");
@@ -714,7 +715,8 @@ public class SesReceiptRuleService {
     /** The ARN SES names {@code rule} by as {@code aws:SourceArn}, in the rule's account. */
     private String ruleArn(String ruleSetName, ReceiptRule rule, String region) {
         return AwsArnUtils.Arn.of("ses", region, regionResolver.getAccountId(),
-                "receipt-rule-set/" + ruleSetName + ":receipt-rule/" + rule.getName()).toString();
+                SesResourceType.RECEIPT_RULE_SET.prefix() + ruleSetName + SesResourceType.RECEIPT_RULE.prefix()
+                        + rule.getName()).toString();
     }
 
     private static void applyRuleDefaults(ReceiptRule rule) {

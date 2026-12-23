@@ -38,11 +38,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.createBus;
 import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.rootClient;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -270,9 +270,5 @@ class EventBridgeV2ConfluentIntegrationTest {
     private static String message(PutRawEventsResponse response, int index) {
         assertEquals("ValidationError", response.entries().get(index).errorCode());
         return response.entries().get(index).errorMessage();
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

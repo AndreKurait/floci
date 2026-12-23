@@ -87,6 +87,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
     private static final String OTHER_TASK = "arn:aws:ecs:us-east-1:000000000000:task/test-cluster/next";
 
     private ContainerBuilder.Builder builder;
+    private ContainerBuilder containerBuilder;
+    private LaunchedContainerAwsEnv awsEnv;
     private ContainerLifecycleManager lifecycleManager;
     private DockerClient dockerClient;
     private EmulatorConfig config;
@@ -99,7 +101,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
     @BeforeEach
     void setUp() {
         builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        containerBuilder = mock(ContainerBuilder.class);
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(containerBuilder.resolveImage(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         when(containerBuilder.resolveDockerNetwork(any())).thenReturn(Optional.of(NETWORK));
@@ -117,16 +119,20 @@ class EcsContainerManagerSharedTaskNetworkTest {
         when(config.services().ecs().sharedTaskNetwork()).thenReturn(true);
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
-        LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
+        awsEnv = mock(LaunchedContainerAwsEnv.class);
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of());
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);
         when(ecrRegistryManager.rewriteImageUri(anyString())).thenAnswer(inv -> inv.getArgument(0));
 
         ec2Service = mock(Ec2Service.class);
         firewallManager = mock(SecurityGroupFirewallManager.class);
         when(firewallManager.enabled()).thenReturn(false);
-        when(firewallManager.createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(),
-                any(), any(), any())).thenReturn(new SecurityGroupFirewallManager.Namespace("helper-id", "172.18.0.9"));
+        when(firewallManager.createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), eq(List.of()))).thenReturn(new SecurityGroupFirewallManager.Namespace("helper-id", "172.18.0.9"));
+        // A bridge task's Service Connect proxy has its helper made through the overload that takes the link-local
+        // addresses and the extra hosts, which a mock does not route to the one above.
+        when(firewallManager.createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), any())).thenReturn(new SecurityGroupFirewallManager.Namespace("helper-id", "172.18.0.9"));
         taskRoleCredentials = mock(EcsTaskRoleCredentials.class);
         when(taskRoleCredentials.issue(any(), any(), any(), any())).thenReturn(Optional.of(RELATIVE_URI));
         linkLocalAddresses = new EcsTaskLinkLocalAddresses();
@@ -136,8 +142,43 @@ class EcsContainerManagerSharedTaskNetworkTest {
                 mock(ContainerDetector.class), config, regionResolver, awsEnv,
                 mock(SsmService.class), mock(SecretsManagerService.class), mock(S3Service.class),
                 ecrRegistryManager, mock(HostVolumePolicy.class),
-                ec2Service, firewallManager, taskRoleCredentials, mock(EcsCredentialsProxy.class),
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxyOnNetwork(),
                 linkLocalAddresses);
+    }
+
+    @Test
+    void withSpoofingATaskWhoseSharedHelperHasFlocisResolverGetsNoFlociEndpoint() {
+        reachesAwsByNameThroughFlocisResolver();
+        when(firewallManager.createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), eq(List.of())))
+                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper-id", "172.18.0.9", null, "172.29.0.2"));
+
+        manager.startTask(awsvpcTask(), taskDef(null, container("app", 80)), List.of(), "us-east-1");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        verify(builder).withEnv(env.capture());
+        assertFalse(env.getValue().stream().anyMatch(kv -> kv.startsWith("AWS_ENDPOINT_URL=")
+                || kv.startsWith("FLOCI_ENDPOINT=")), env.getValue().toString());
+        assertTrue(env.getValue().contains("AWS_REGION=us-east-1"), env.getValue().toString());
+    }
+
+    @Test
+    void withSpoofingATaskWhoseSharedHelperCameUpWithoutFlocisResolverIsNotStarted() {
+        // The helper the setup returns names no resolver: Floci's DNS stopped between the decision and its start.
+        reachesAwsByNameThroughFlocisResolver();
+
+        assertThrows(IllegalStateException.class, () -> manager.startTask(awsvpcTask(),
+                taskDef(null, container("app", 80)), List.of(), "us-east-1"));
+
+        verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
+    }
+
+    private void reachesAwsByNameThroughFlocisResolver() {
+        when(config.dns().spoofAwsEndpoints()).thenReturn(true);
+        when(containerBuilder.embeddedDnsServerIpReachableOn(any())).thenReturn(Optional.of("172.29.0.2"));
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of("AWS_REGION=us-east-1", "AWS_ACCESS_KEY_ID=test",
+                "FLOCI_HOSTNAME=floci", "FLOCI_ENDPOINT=http://floci:4566", "AWS_ENDPOINT_URL=http://floci:4566"));
     }
 
     @Test
@@ -189,18 +230,35 @@ class EcsContainerManagerSharedTaskNetworkTest {
         verify(builder, never()).withExposedPort(anyInt());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<Integer, Integer>> ports = ArgumentCaptor.forClass(Map.class);
-        verify(firewallManager).createSharedNamespace(eq("ecs"), eq("abc123"), eq("000000000000"),
-                eq("us-east-1"), any(), ports.capture(), any(), eq("127.0.0.1"), eq(List.of()), any());
+        verify(firewallManager).createSharedNamespace(eq("ecs"), eq("abc123"), eq("000000000000"), eq("us-east-1"), any(), ports.capture(), any(), eq("127.0.0.1"),
+                any(), anyBoolean(), eq(List.of()), eq(List.of()));
         Map<Integer, Integer> expected = new LinkedHashMap<>();
         expected.put(8081, 0);
         expected.put(80, 0);
         assertEquals(expected, ports.getValue());
         // Each container's network bindings are read off the helper, which publishes them.
         verify(dockerClient, atLeastOnce()).inspectContainerCmd("helper-id");
-        verify(firewallManager, never()).createNamespace(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(firewallManager, never()).createNamespace(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), any());
         verify(firewallManager, never()).register(any(), any(), any());
         verify(ec2Service, never()).createNetworkInterface(any(), any(), any(), any(), any(), any(), any());
         assertEquals("eni-1", handle.getNetworkInterfaceId());
+    }
+
+    private static EcsCredentialsProxy credentialsProxyOnNetwork() {
+        EcsCredentialsProxy proxy = mock(EcsCredentialsProxy.class);
+        when(proxy.addressOn(NETWORK)).thenReturn(Optional.of("172.18.0.3"));
+        return proxy;
+    }
+
+    @Test
+    void theHelperRoutesTheCredentialEndpointToTheProxyOnTheNetwork() {
+        when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(true);
+
+        manager.startTask(awsvpcTask(), taskDef(ROLE_ARN, container("app", 80)), List.of(), "us-east-1");
+
+        verify(firewallManager).runNamespaceSetup(eq("helper-id"), eq(SecurityGroupFirewallManager.LOCALHOST_ON_IPV4
+                + " || exit 1\n" + EcsCredentialsEndpointRouting.commands("172.18.0.3")), anyString());
     }
 
     @Test
@@ -210,8 +268,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
         manager.startTask(awsvpcTask(), taskDef(ROLE_ARN, container("app", 80), container("sidecar", 9000)),
                 List.of(), "us-east-1");
 
-        verify(firewallManager).createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(),
-                any(), eq(List.of("169.254.170.1")), any());
+        verify(firewallManager).createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), eq(List.of("169.254.170.1")), eq(List.of()));
         // A container joined to the helper has no network endpoint of its own to give an address to.
         verify(builder, never()).withLinkLocalIp(anyString());
         @SuppressWarnings("unchecked")
@@ -350,7 +408,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
     @Test
     void aHelperThatCannotStartFailsTheLaunchAndFreesItsAddressOnceItIsGone() {
         when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(true);
-        when(firewallManager.createSharedNamespace(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(firewallManager.createSharedNamespace(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), eq(List.of())))
                 .thenThrow(new IllegalStateException("cannot start the helper"));
 
         assertThrows(IllegalStateException.class, () -> manager.startTask(awsvpcTask(),
@@ -366,7 +425,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
     @Test
     void aHelperAFailedStartLeftBehindKeepsItsAddressAndItsCleanup() {
         when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(true);
-        when(firewallManager.createSharedNamespace(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(firewallManager.createSharedNamespace(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), eq(List.of())))
                 .thenThrow(new IllegalStateException("inspect failed after the helper started"));
         doThrow(new IllegalStateException("helper busy")).when(firewallManager).removeSharedNamespaceStrict("abc123");
 
@@ -400,7 +460,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
         manager.startTask(awsvpcTask(), taskDef(null, container("app", 80)), List.of(), "us-east-1");
 
         verify(firewallManager, never()).createSharedNamespace(any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any());
+                any(), anyBoolean(), any(), any());
         verify(builder, never()).withNetworkMode(anyString());
         verify(builder).withPortBinding(80, 0, "127.0.0.1");
     }
@@ -408,7 +468,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
     @Test
     void enforcementGivesTheTaskItsProtectedNamespaceInstead() {
         when(firewallManager.enabled()).thenReturn(true);
-        when(firewallManager.createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(firewallManager.createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), eq(List.of())))
                 .thenThrow(new IllegalStateException("stop once the protected path is taken"));
         NetworkInterface eni = new NetworkInterface();
         eni.setNetworkInterfaceId("eni-1");
@@ -419,9 +480,11 @@ class EcsContainerManagerSharedTaskNetworkTest {
         assertThrows(IllegalStateException.class, () -> manager.startTask(awsvpcTask(),
                 taskDef(null, container("app", 80)), List.of(), "us-east-1"));
 
-        verify(firewallManager).createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(firewallManager).createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), eq(List.of()));
         verify(firewallManager, never()).createSharedNamespace(any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any());
+                any(), anyBoolean(), any(), any());
+
     }
 
     @Test
@@ -432,8 +495,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
         List<ServiceConnectAlias> aliases = List.of(
                 new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders"),
                 new ServiceConnectAlias("payments.shop", 80, "127.255.0.2", "srv-payments"));
-        when(firewallManager.createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(),
-                any(), any(), any())).thenReturn(new SecurityGroupFirewallManager.Namespace("helper-id", "172.18.0.9"));
+        when(firewallManager.createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), any())).thenReturn(new SecurityGroupFirewallManager.Namespace("helper-id", "172.18.0.9"));
         when(lifecycleManager.createAndStartEphemeral(any(), any())).thenAnswer(invocation -> {
             // The proxy keeps clear of the ports the task maps.
             verify(proxy).start(TASK_ARN, "helper-id", aliases, Set.of(15000));
@@ -444,9 +507,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
 
         routing.startTask(task, taskDef(null, container("app", 15000)), List.of(), "us-east-1");
 
-        verify(firewallManager).createSharedNamespace(eq("ecs"), eq("abc123"), eq("000000000000"), eq("us-east-1"),
-                any(), any(), any(), eq("127.0.0.1"), eq(List.of()),
-                eq(List.of("orders.shop:127.255.0.1", "payments.shop:127.255.0.2")));
+        verify(firewallManager).createSharedNamespace(eq("ecs"), eq("abc123"), eq("000000000000"), eq("us-east-1"), any(), any(), any(), eq("127.0.0.1"),
+                any(), anyBoolean(), eq(List.of()), eq(List.of("orders.shop:127.255.0.1", "payments.shop:127.255.0.2")));
         verify(builder).withNetworkMode("container:helper-id");
         verify(lifecycleManager).createAndStartEphemeral(any(), any());
     }
@@ -454,8 +516,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
     @Test
     void aStoppedServiceConnectTaskLeavesNoSharedHelperWithTheSettingOff() {
         when(config.services().ecs().sharedTaskNetwork()).thenReturn(false);
-        when(firewallManager.createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(),
-                any(), any(), any())).thenReturn(new SecurityGroupFirewallManager.Namespace("helper-id", "172.18.0.9"));
+        when(firewallManager.createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), any())).thenReturn(new SecurityGroupFirewallManager.Namespace("helper-id", "172.18.0.9"));
         EcsTask task = awsvpcTask();
         task.setServiceConnectAliases(List.of(new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders")));
         EcsTaskHandle handle = managerWith(mock(EcsServiceConnectProxy.class)).startTask(task,
@@ -610,7 +672,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of());
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);
         when(ecrRegistryManager.rewriteImageUri(anyString())).thenAnswer(inv -> inv.getArgument(0));
         return new EcsContainerManager(
@@ -618,7 +680,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
                 mock(ContainerDetector.class), config, regionResolver, awsEnv,
                 mock(SsmService.class), mock(SecretsManagerService.class), mock(S3Service.class),
                 ecrRegistryManager, mock(HostVolumePolicy.class),
-                ec2Service, firewallManager, taskRoleCredentials, mock(EcsCredentialsProxy.class),
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxyOnNetwork(),
                 linkLocalAddresses, null, proxy);
     }
 
@@ -630,7 +692,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
         manager.startTask(awsvpcTask(), bridge, List.of(), "us-east-1");
 
         verify(firewallManager, never()).createSharedNamespace(any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any());
+                any(), anyBoolean(), any(), any());
         verify(builder, never()).withNetworkMode(anyString());
     }
 }

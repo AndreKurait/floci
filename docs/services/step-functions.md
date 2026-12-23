@@ -22,6 +22,7 @@
 | `UpdateStateMachineAlias` | - |
 | `DeleteStateMachineAlias` | - |
 | `ValidateStateMachineDefinition` | Validate an ASL definition without creating a state machine |
+| `TestState` | - |
 | `StartExecution` | Start a new execution |
 | `StartSyncExecution` | - |
 | `DescribeExecution` | Get execution status and output |
@@ -47,6 +48,44 @@
 definition, role, logging, tracing, encryption, and tags without replacing the state machine;
 changes to `StateMachineName` or `StateMachineType` use replacement semantics.
 
+CloudFormation `AWS::StepFunctions::Activity` creates a worker activity with a required
+`Name` and optional `Tags`. `Ref` and `Fn::GetAtt Arn` return its ARN; `Fn::GetAtt Name`
+returns its name. Workers use the existing `GetActivityTask`, `SendTaskSuccess`,
+`SendTaskFailure`, and `SendTaskHeartbeat` APIs. Tag updates preserve the activity,
+including removal of dropped tags. Renaming creates a replacement, deletes the old activity
+after the stack update commits, and honors `UpdateReplacePolicy: Retain`. Rollback restores
+the prior activity or its tags. `EncryptionConfiguration` is currently rejected explicitly;
+customer managed encryption is not implemented for activities.
+
+`DescribeStateMachineForExecution` reads the configuration captured before a Standard
+execution starts, including the resolved version when invoked through an alias.
+Later updates preserve that definition, execution role, configuration date and
+logging/tracing/encryption metadata. The response names the base state-machine ARN.
+Its revision is omitted for an unupdated configuration; after an update, the date
+and revision belong to that update, including when a version is published later.
+`METADATA_ONLY` returns the definition as `"{}"` and preserves the other fields.
+
+Both public execution readers enforce the signing Region, partition and account.
+After the owning state machine is deleted, `DescribeExecution` and
+`DescribeStateMachineForExecution` return `ExecutionDoesNotExist` for its Standard
+executions. Creating another machine with the same name does not make those old
+executions visible. Internal execution rows and callbacks retain their existing
+lifecycle; this does not add cancellation or change execution-history retention.
+
+The snapshot and machine identity use the existing storage backends. Older
+persisted executions without a captured configuration return `UnsupportedOperation`
+while their owner remains visible; the current mutable definition is never
+substituted. Legacy machines and executions without identity fields remain
+compatible, but cannot distinguish recreations that preceded those fields.
+Older published versions without a captured configuration date retain their
+recorded publication date and revision as a compatibility fallback.
+
+Express and Distributed Map child lookups, variable-reference summaries and
+KMS decryption enforcement are not implemented by this action. Existing Express
+`DescribeExecution` behavior is unchanged. Execution-name reuse after machine
+recreation and atomic deletion against concurrent machine mutation are not
+addressed by these reader checks.
+
 `ListExecutions` honors `statusFilter` when listing a state machine's executions. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
 Omitting the filter returns all statuses. Invalid filter values or types return
 `ValidationException`. Map Run execution listing and `PENDING_REDRIVE` filtering are not
@@ -60,6 +99,53 @@ concurrency pool for that qualifier can serve the task; resolving an alias to
 its version does not discard its pool identity. Unqualified invocation retains
 the normal on-demand path, and existing authorization checks still precede
 execution.
+
+## Version and alias IAM conditions
+
+`DescribeStateMachine` and `StartExecution` authorize the base state-machine ARN.
+Use `states:StateMachineQualifier` to restrict these calls to a version or alias,
+as in the [AWS authorization examples](https://docs.aws.amazon.com/step-functions/latest/dg/auth-version-alias.html).
+The condition contains the requested version number or alias name; an alias does
+not become its selected version number. An unqualified call has no qualifier key.
+Other qualifier-aware management operations do not yet populate this condition.
+
+## Testing a single pure state
+
+`TestState` evaluates one JSONPath `Pass`, `Choice`, `Succeed`, or `Fail` state.
+Send the state as `definition`, or send a complete state machine with `stateName`
+selecting a top-level state. The complete definition is still validated. The call
+returns `SUCCEEDED` with JSON text in `output` and, when applicable, `nextState`.
+A `Fail` state or runtime evaluation failure returns HTTP 200 with `FAILED`,
+`error`, and `cause`. It does not start an execution, follow a transition, write
+execution history, or call a service integration.
+
+`inspectionLevel` accepts `INFO` and `DEBUG`; `DEBUG` includes the input and
+applicable data-processing stages reached before success or failure. Inspection
+captures the actual evaluation, so a `States.UUID()` value in inspection matches
+the output from that request. Omitted input defaults to `{}`. Output is limited
+to 262144 UTF-8 bytes, including its JSON syntax.
+
+The non-mocked request requires an existing role with its exact ARN, including
+its path, in the caller's account and partition. Its trust policy must allow the
+Step Functions service. These role checks apply even when IAM enforcement is
+disabled. With IAM enforcement enabled, the caller also needs `states:TestState`
+on `*` and `iam:PassRole` on that role, with `iam:PassedToService` set to Step
+Functions when the policy uses that condition. `revealSecrets=true` additionally
+requires `states:RevealSecrets` on `*`. TestState does not create a role session
+or invent a state-machine SourceArn or SourceAccount for trust conditions.
+
+Task, Wait, Map and Parallel states, JSONata, workflow variables, Assign, context
+references, mock, context, variables and stateConfiguration are not supported
+by TestState yet and are explicitly refused. TRACE is rejected for these pure
+states. JSONPath and intrinsic evaluation use the existing execution helpers:
+this is not a complete ASL path grammar validator. Recursive-descent paths are
+rejected; general paths and reference paths are not fully distinguished by the
+pragmatic validator. Existing runtime error names are retained, including
+`States.Runtime` for an unresolved Parameters path.
+
+SDKs can inject a `sync-` prefix into the TestState endpoint. For a local Java
+SDK client, set `SdkAdvancedClientOption.DISABLE_HOST_PREFIX_INJECTION` to `true`
+in its override configuration so the call reaches the configured local endpoint.
 
 ## Task-token IAM resources
 
@@ -118,6 +204,11 @@ JSONPath `RoleArn.$` resolves against the state input after `InputPath` and befo
 The role must exist with its exact ARN in the execution's partition, with IAM enforcement off as well:
 a missing or mismatched role fails the task with `States.TaskFailed`, and `Credentials` that do not
 resolve to an object holding only `RoleArn` fail with `States.Runtime`.
+
+The execution role itself, the state machine's `roleArn`, is one of the state machine's own account with IAM
+enforcement on, as a role can be passed only to a service of its own account: `CreateStateMachine` and
+`UpdateStateMachine` refuse another account's with `AccessDeniedException`, and a task of a state machine stored with
+one before fails with `States.Permissions`. Another account's role is reached through a task's `Credentials`.
 
 With IAM enforcement on, the execution role has to be able to assume a role in another account
 before the call: one it cannot assume fails the task with `States.TaskFailed`, or `States.Permissions`
@@ -213,7 +304,7 @@ A JSONata expression that fails also records an `EvaluationFailed` event with `e
 `LambdaFunctionScheduled`/`ActivityScheduled`. `outputDetails` appears on
 `stateExitedEventDetails`, on `executionSucceededEventDetails`, and on
 `taskSucceededEventDetails`/`lambdaFunctionSucceededEventDetails`. Both are always
-`{"truncated": false}`. Floci never truncates a payload, so the value never changes.
+`{"truncated": false}`. Floci never truncates a payload in the history, so the value never changes there.
 When the request sets `includeExecutionData` to false, the details objects stay but lose
 `input`, `inputDetails`, `output`, and `outputDetails`. Every other field stays, including
 `taskScheduledEventDetails.parameters`. This matches AWS.
@@ -224,6 +315,49 @@ the three `.sync` integrations above and not yet for a `.waitForTaskToken` one, 
 records it for. A Distributed `Map` that declares no tolerance reports a failed item's own error
 rather than AWS's `States.ExceedToleratedFailureThreshold`, and emits `MapRunFailed` with that
 error. A `Map` that declares one reports `States.ExceedToleratedFailureThreshold`, as AWS does.
+
+### Execution logs
+
+A state machine's `loggingConfiguration` sends the events of its executions, Standard or Express, started with
+`StartExecution` or `StartSyncExecution`, to its CloudWatch Logs log group, in the format of the lines AWS publishes: one
+JSON object per event, with `id`, `type`, `details`, `previous_event_id`, `event_timestamp`, `execution_arn` and
+`redrive_count`. No AWS page describes the streams: `states/<state machine>/2024-04-24-11-50/00000000`, one per ten
+minutes, is Floci's reading of the names AWS's samples show. `level` picks the events as the table of
+[Logging execution history](https://docs.aws.amazon.com/step-functions/latest/dg/cw-logs.html) does, and events the
+table does not list (`Activity*`, `EvaluationFailed`, `MapRunStarted`, `MapRunSucceeded`) are logged at `ALL` alone.
+Without `includeExecutionData` a line has no `input`, `output` or `parameters`, and the cause of a failed `.sync` task
+no input of its child; with it, an `input` or `output` over 248 KiB is cut and its `truncated` flag is `true`. Lines are
+written once a second and never delay or fail an execution: those for a log group that is gone, or that belongs to
+another account, are dropped. With IAM enforcement on, so are those of a state machine with a customer managed key,
+unless its execution role is allowed `kms:GenerateDataKey` on the key, with `kms:EncryptionContext:SourceArn` as
+`arn:aws:logs:<region>:<account>:*`, and the key's policy allows `delivery.logs.amazonaws.com` to `kms:Decrypt`. The
+[encryption page](https://docs.aws.amazon.com/step-functions/latest/dg/encryption-at-rest.html) asks for both and does
+not say what fails without them: Floci checks them at delivery, and refuses no request. Floci records no
+`LambdaFunctionScheduleFailed`, `LambdaFunctionStartFailed`, `TaskStartFailed`, `TaskSubmitFailed`, `MapRunAborted`,
+`MapStateAborted` or `ParallelStateAborted`, so none are logged.
+
+The Express child executions of a Distributed `Map` log to the group of the state machine that started them, each under
+an ARN of its own, `execution:<state machine>/<label>:<name>`, the one a `ResultWriter` gives it. The guide says that
+[their executions can be examined](https://docs.aws.amazon.com/step-functions/latest/dg/redrive-map-run.html) "if you've
+enabled logging on the parent workflow", and does not show their ARN: that it has the form of a Standard child's is
+Floci's reading. A child cut because its Map Run failed or timed out logs no last event. No AWS page says whether
+Standard children log, so Floci logs none of their events.
+
+`CreateStateMachine` and `UpdateStateMachine` refuse a `logGroupArn` that does not end in `:*` with
+`InvalidLoggingConfiguration` and AWS's message. A state machine an earlier Floci version stored with one goes on
+logging until its logging configuration is updated.
+
+With IAM enforcement on, `CreateStateMachine` and `UpdateStateMachine` check the role of a state machine whose `level`
+is not `OFF`, and answer `AccessDeniedException` when Step Functions may not assume it for that state machine
+(`aws:SourceArn` holding its ARN), or when it is not allowed all of `logs:CreateLogDelivery`, `logs:GetLogDelivery`,
+`logs:UpdateLogDelivery`, `logs:DeleteLogDelivery`, `logs:ListLogDeliveries`, `logs:PutResourcePolicy`,
+`logs:DescribeResourcePolicies` and `logs:DescribeLogGroups` on `*`. The guide's policy for the role also has
+`logs:CreateLogStream` and `logs:PutLogEvents`. Floci does not ask for those two:
+[AWS's evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite) creates a state machine that logs with a
+role that has only the eight above. The messages of both refusals come from that suite too. An update is checked on the
+role and the logging it leaves the state machine, whichever of them it names. Checking an update that changes the
+definition alone is Floci's choice: no AWS source says whether AWS does. A role that loses a permission later goes on
+logging in Floci.
 
 ### Pages of history
 
@@ -246,6 +380,16 @@ Results remain in input order even when iterations finish out of order. If an it
 the Map state fails promptly, cancels its active sibling iterations, and does not start queued
 iterations. A cancelled iteration whose `Task` was waiting on a `.sync` job stops that job, the
 way a cut `Parallel` branch does.
+
+## Distributed Map child executions
+
+Each item, or batch, of a Distributed `Map` runs as an execution of its own, and that is the one its states read in the
+Context Object. `$$.Execution.Id` and `$$.Execution.Name` are the ARN and name a `ResultWriter` gives the child, as
+[AWS's evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite) expects, `$$.Execution.Input` is the
+child's input and `$$.Execution.StartTime` its start. The fields of the Map state itself, `ItemSelector` among them,
+read the parent execution, and `$$.StateMachine` is the parent's in both. Floci does not store the children, so
+`DescribeExecution`, `GetExecutionHistory` and `StopExecution` find none by its ARN. Stopping the parent stops the tasks
+its children wait on.
 
 ## Distributed Map ItemReader
 
@@ -342,7 +486,8 @@ workflows converge: the `framework-isComplete-task` throws on every not-yet-comp
 `JitterStrategy` supports `NONE` (the default) and `FULL`. `FULL` draws the delay
 uniformly between zero and the computed delay, as on AWS. One deviation. The delay
 between attempts is capped at `floci.services.stepfunctions.max-wait-seconds`
-(default 30), the same ceiling Floci applies to `Wait` states, so emulated runs stay fast.
+(default 30), unless a positive `max-wait-millis` replaces that ceiling.
+The same ceiling applies to `Wait` states, so emulated runs stay fast.
 
 ## Wait states
 
@@ -353,7 +498,15 @@ unparseable timestamp fails the execution with `States.Runtime`. In a JSONata st
 `Seconds` and `Timestamp` each accept a literal or a JSONata expression that produces the value.
 
 One deviation. Every pause is capped at `floci.services.stepfunctions.max-wait-seconds`
-(default 30) so emulated runs stay fast, where AWS sleeps the full duration.
+(default 30), unless a positive `max-wait-millis` replaces that ceiling.
+This keeps emulated runs fast, where AWS sleeps the full duration.
+
+For subsecond local waits, set `floci.services.stepfunctions.max-wait-millis`, for
+example `FLOCI_SERVICES_STEPFUNCTIONS_MAX_WAIT_MILLIS=100`. A positive value overrides
+the seconds ceiling for every Wait form and Retry backoff. Its default, `0`, keeps
+the existing seconds setting. Non-positive values also use the seconds setting.
+This local acceleration does not change the host clock, execution or task deadlines,
+heartbeat timeouts, or the polling interval of an external workflow worker.
 
 ## Timeouts
 
@@ -372,6 +525,10 @@ is `0`. The state that was cut gets no `*StateExited` event. A `Parallel` or `Ma
 on its own thread and is not cut mid-state: the budget is enforced again as soon as the branch
 returns.
 
+The workflow's maximum execution time also bounds this budget: one year (365 days) for
+Standard workflows and five minutes for Express workflows. The Express limit applies to both
+`StartExecution` and `StartSyncExecution`. A shorter state-machine `TimeoutSeconds` takes precedence.
+
 A `Task` that waits for a task token — an activity, or a `.waitForTaskToken` integration — has
 two independent bounds. `TimeoutSeconds` is the whole wait; `HeartbeatSeconds` is the longest gap
 allowed between two `SendTaskHeartbeat` calls, and every heartbeat pushes that gap forward, so a
@@ -381,13 +538,13 @@ clock ends the state the same way: an `ActivityTimedOut` event — `TaskTimedOut
 reads `FAILED` with that same error. A `Catch` on a heartbeat expiry matches under
 `States.HeartbeatTimeout` and under `States.Timeout` alike. Neither timeout carries a cause:
 `DescribeExecution` and the `ExecutionFailed` event both leave the key out, where every other
-failure reports one. A `Task` that declares no `TimeoutSeconds` waits 300 seconds, where AWS
-waits a year.
+failure reports one. A `Task` that declares no `TimeoutSeconds` uses AWS's default of
+99,999,999 seconds, constrained by the workflow's execution budget.
 
 A `Task` that waits for a `.sync` job runs under the same two clocks and no other: the execution's
 budget ends it `TIMED_OUT`, its own `TimeoutSeconds` ends it `FAILED` with a `TaskTimedOut` event
 carrying `States.Timeout` and no cause, and a job that takes longer than either simply runs until
-the earlier clock fires. The default of 300 seconds applies here too when the state declares none.
+the earlier clock fires. The same default applies here when the state declares none.
 When the `Task`'s own clock fires, the job it was waiting on is stopped the way AWS stops it: the
 ECS task reads `stopCode: UserInitiated`, the child execution reads `ABORTED` with no error, and
 both carry the cause `The Task state in AWS Step Functions execution [<arn>] which was managing
@@ -826,8 +983,11 @@ A refused permission is named as the task's other errors from its service are: t
 prefix and the exception the service's SDK raises. For SNS that is `AuthorizationErrorException`, the
 refusal `Publish` declares and the one a direct `Publish` under enforcement answers with, and for the
 others `AccessDeniedException`. `States.Permissions`, and these names for a refusal, are Floci's
-reading: they have not been verified against AWS. Only global condition keys are available to the
-policies.
+reading: they have not been verified against AWS. The policies see the global condition keys and the
+keys the target resource gives a direct request, such as its tags as `aws:ResourceTag/<key>`, so a
+Deny on a tag of a queue, a topic or a function refuses the task as it refuses the role's own request,
+and an Allow conditioned on a tag allows it when the tag matches. A resource whose keys cannot be read
+is refused.
 
 Resource policies take part as they do for a direct request under enforcement, for queues, topics and
 event buses:
@@ -860,7 +1020,7 @@ as [messaging tasks](#messaging-tasks-under-iam-enforcement):
 |---|---|---|---|
 | `arn:aws:states:::dynamodb:putItem`, `getItem`, `deleteItem`, `updateItem`, `scan` | `dynamodb:PutItem` and so on | The table `TableName` names | `DynamoDB.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:dynamodb:<api>` | See below | See below | `DynamoDb.AccessDeniedException` |
-| `arn:aws:states:::s3:putObject`, `arn:aws:states:::aws-sdk:s3:putObject` | `s3:PutObject` | `arn:<partition>:s3:::<bucket>/<key>` | `S3.AccessDeniedException` |
+| `arn:aws:states:::s3:putObject`, `arn:aws:states:::aws-sdk:s3:putObject` | `s3:PutObject`, and what its members set (see below) | `arn:<partition>:s3:::<bucket>/<key>` | `S3.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:rdsdata:executeStatement` | `rds-data:ExecuteStatement`, `secretsmanager:GetSecretValue` | `ResourceArn`, `SecretArn` | `RdsData.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:redshiftdata:<api>` | `redshift-data:<Action>` and what authenticates the call | See below | `RedshiftData.AccessDeniedException` |
 
@@ -896,7 +1056,8 @@ not hold is evaluated on `workgroup/*`.
 `secretsmanager:GetSecretValue` on an RDS Data `SecretArn` is what the Aurora user guide says the Data API needs of its
 caller: "Data API transparently calls Secrets Manager, which allows (or denies) the user's request for the secret." It
 is a generated companion of the Data API's operations, from the guide's minimum policy, so a direct Data API request
-needs it too ([RDS Data](rds-data.md)). A `SecretArn` that is not a secret's ARN needs nothing more.
+needs it too ([RDS Data](rds-data.md)). The permission is decided on the full ARN of the secret found, also when
+`SecretArn` gives its name or leaves out the random suffix.
 
 A request whose member names nothing it can reach has only the role checks, and its service answers
 it: no `TableName` in an optimized task or no recognised item in a transaction, a transaction's table
@@ -915,10 +1076,19 @@ an allowed role unless `floci.services.s3.global-bucket-namespace` is on, and wi
 role's policy and the bucket's have to allow. A DynamoDB table named by an ARN of another account is
 refused, since no table policy can grant it here.
 
+An S3 put is checked as the same `PutObject` made directly. Beside `s3:PutObject` on the object it needs
+`s3:PutObjectAcl` for an `ACL` other than `private` or a `Grant*` member, `s3:PutObjectTagging` for `Tagging`,
+`s3:PutObjectRetention` or `s3:PutObjectLegalHold` for the Object Lock members, and `s3:GetObject` on the object
+for an `IfMatch`, as each header would need on a direct request.
+
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
 AWS. A DynamoDB task's policies see the keys a direct request gives: `dynamodb:LeadingKeys` by the
 table's partition key, `dynamodb:Attributes`, `dynamodb:Select` and `dynamodb:ReturnValues`, and
-`dynamodb:EnclosingOperation` for a transaction's items. The other tasks here see only global condition keys.
+`dynamodb:EnclosingOperation` for a transaction's items. An S3 put's policies see the keys a direct `PutObject`
+gives its headers (`s3:x-amz-acl`, `s3:x-amz-server-side-encryption`, the tag and Object Lock keys).
+Every task here also sees the keys its resource gives a direct request, as the messaging tasks do: a table's
+tags as `aws:ResourceTag/<key>`, and a bucket's as `aws:ResourceTag/<key>` and `s3:BucketTag/<key>` while attribute-based access control is enabled on the
+bucket, as for a direct request. A resource whose keys cannot be read is refused.
 Global tables are not treated apart. With enforcement off nothing here is evaluated.
 
 ## Job tasks under IAM enforcement
@@ -1052,6 +1222,8 @@ self-managed StackSet naming none among them, each passed to `cloudformation.ama
 it acts on or the one it makes: the stack a `createStack` makes, `stack/<StackName>/*`, the stack set a
 `createStackSet` makes or the change set a `createChangeSet` makes. The operation
 itself is checked with each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`. A schedule takes no tags.
+A stack operation naming no `RoleARN` acts with the task's role, which then also needs what
+[the stack's resources need](cloudformation.md#permissions-for-a-stacks-resources).
 
 An HTTP Task needs what the Developer Guide lists: "Your state machine execution role must have the following
 permissions for an HTTP Task to call an HTTPS API", generated from the guide's list and its example policy, in that
@@ -1158,6 +1330,15 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 
 | Resource | Result | Notable failure |
 | --- | --- | --- |
+| `arn:aws:states:::aws-sdk:ec2:runInstances` | `{ReservationId, OwnerId, Instances}` | `Ec2.Ec2Exception`; the cause retains the EC2 error code |
+| `arn:aws:states:::aws-sdk:ec2:describeInstances` | `{Reservations, NextToken?}` | `Ec2.Ec2Exception` |
+| `arn:aws:states:::aws-sdk:ec2:terminateInstances` | `{TerminatingInstances}` | `Ec2.Ec2Exception` |
+| `arn:aws:states:::aws-sdk:ssm:describeInstanceInformation` | `{InstanceInformationList, NextToken?}` | `Ssm.InvalidFilterKeyException` |
+| `arn:aws:states:::aws-sdk:ssm:sendCommand` | `{Command}` | `Ssm.InvalidInstanceIdException` |
+| `arn:aws:states:::aws-sdk:ssm:getCommandInvocation` | invocation status and output | `Ssm.InvocationDoesNotExistException` |
+| `arn:aws:states:::aws-sdk:ssm:listCommands` | `{Commands}` | `Ssm.InvalidCommandIdException` |
+| `arn:aws:states:::aws-sdk:ssm:listCommandInvocations` | `{CommandInvocations}` | `Ssm.InvalidCommandIdException` |
+| `arn:aws:states:::aws-sdk:ssm:cancelCommand` | `{}` | `Ssm.InvalidCommandIdException` |
 | `arn:aws:states:::aws-sdk:ecs:updateService` | `{Service}` | `Ecs.ServiceNotFoundException` |
 | `arn:aws:states:::aws-sdk:ecs:listServices` | `{ServiceArns, NextToken?}` | `Ecs.ClusterNotFoundException` |
 | `arn:aws:states:::aws-sdk:ecs:describeServices` | `{Services, Failures}` | Missing services appear in `Failures` |
@@ -1203,6 +1384,27 @@ state-machine execution role's per-action IAM policies. Name-based lookups use t
 execution scope; explicit ARNs retain the underlying service's cross-account lookup
 behavior. The underlying services' validation still applies. They implement
 request-response calls, without job-completion polling.
+
+The EC2 and SSM tasks make signed requests through Floci's ordinary AWS listener.
+They use the state-machine region and execution role, or an explicitly selected
+`Credentials.RoleArn`. With IAM enforcement enabled, the role's trust, any task-role
+assumption, and the service's normal IAM/resource checks apply. EC2 Query member
+names, SDK result arrays and scalar types come from pinned botocore models.
+Version and alias starts use the base state-machine ARN for the service trust's
+`aws:SourceArn` and `$$.StateMachine.Id`. The selected version still supplies the
+definition and execution role; version descriptions retain their qualified ARN.
+SSM parameter-map keys retain their spelling; modeled timestamps become ISO strings.
+The existing service implementations remain responsible for validation and effects.
+Failures use the service's modeled SDK exception classes, with `Ec2.Ec2Exception`
+or `Ssm.SsmException` for unmodeled service errors. Their causes retain the wire error
+code and message. EC2's SDK model does not declare operation-specific exceptions.
+
+These are request-response integrations. `runInstances` returns the launch
+response; `sendCommand` returns a command ID before a guest completes the command.
+Use explicit Choice/Wait loops around instance readiness and command status.
+`CancelCommand` and `TerminateInstances` remain separate operations. Stopping
+a workflow does not automatically terminate its instances or cancel its commands.
+There are no `.sync` variants for these compute operations.
 
 For example, force a deployment of an existing disposable service:
 
@@ -1408,6 +1610,13 @@ fails the task with the given `Error` and `Cause`, which flow through `Retry` an
 mocked and real service calls can be combined in one execution. The file is re-read
 when it changes, so it can be edited without restarting Floci.
 
+With IAM enforcement enabled, `StartExecution` and `StartSyncExecution` requests
+naming a Local `#<test case>` suffix are checked against the underlying state
+machine ARN. A grant on that ARN reaches the request, and a deny on it prevents
+the request. Execution ARN resource checks use the same machine identity. Other
+operations retain the supplied selector. This authorization rule does not change
+the `StartSyncExecution` suffix restrictions below.
+
 Behavior was verified against Step Functions Local 2.0.0. As there, `StartSyncExecution`
 rejects a test case suffix with `UnsupportedOperation` and does not strip a bare trailing
 `#`, a bare trailing `#` on `StartExecution` runs the execution unmocked, and a retry
@@ -1540,7 +1749,9 @@ Literal reserved names, including `Expect`, `Upgrade`, `Authorization` and `Host
 `X-Amz-`, `X-Amzn-` and `X-Forwarded-` prefixes are rejected case-insensitively when a
 definition is created, updated or validated, including JSONata arguments and nested workflows.
 An explicit `Content-Length` must equal the serialized body size; the HTTP client writes that header.
-Private endpoints, resource-policy authentication, query parameters and `AllowNullValues` remain unsupported.
+An API with a resource policy is invoked like any other: the execute-api listener evaluates the
+policy for the signed execution role, as it does for a direct caller.
+Private endpoints, query parameters and `AllowNullValues` remain unsupported.
 
 With IAM enforcement enabled, the execution role must trust Step Functions. The task uses its
 `Credentials.RoleArn` when supplied, which the execution role must be able to assume. Whether the role may
@@ -1671,7 +1882,8 @@ unsupported resource.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_STEPFUNCTIONS_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_STEPFUNCTIONS_MAX_WAIT_SECONDS` | `30` | Ceiling in seconds on a `Wait` state pause and a `Retry` backoff |
+| `FLOCI_SERVICES_STEPFUNCTIONS_MAX_WAIT_SECONDS` | `30` | Ceiling in seconds on a `Wait` state pause and a `Retry` backoff when `max-wait-millis` is non-positive |
+| `FLOCI_SERVICES_STEPFUNCTIONS_MAX_WAIT_MILLIS` | `0` | Positive values replace the seconds ceiling for `Wait` states and `Retry` backoff; non-positive values retain it |
 | `SFN_MOCK_CONFIG` | unset | Path to a Step Functions Local compatible mock configuration file (alias: `FLOCI_SERVICES_STEPFUNCTIONS_MOCK_CONFIG_FILE`) |
 
 ## Examples
@@ -1714,3 +1926,14 @@ aws stepfunctions get-execution-history \
   --execution-arn $EXEC_ARN \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
+
+Execution history uses paginated, 24-hour continuation tokens. `maxResults` omitted or zero defaults to 100; the maximum is 1,000. A token remains valid when the page size or `includeExecutionData` changes, but is bound to its execution and `reverseOrder`.
+Floci authenticates history tokens with a process-local key. Edited or unsigned tokens return
+`InvalidToken`; restarting Floci invalidates outstanding tokens.
+
+## Synchronous callback lifetime
+
+For callback definitions accepted by Floci, `StartSyncExecution` keeps task tokens live while the
+synchronous EXPRESS execution is running. The response includes its terminal status and stop date
+after the callback completes. This does not create a stored execution for `DescribeExecution`.
+Resetting Step Functions aborts active synchronous calls and closes their pending tokens.

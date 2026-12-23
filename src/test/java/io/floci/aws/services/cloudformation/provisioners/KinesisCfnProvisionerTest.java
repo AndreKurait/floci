@@ -9,15 +9,20 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalMatchers.not;
 import static org.mockito.ArgumentMatchers.any;
@@ -25,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -53,14 +59,6 @@ class KinesisCfnProvisionerTest {
         when(kinesis.listTagsForStream(anyString(), anyString())).thenReturn(Map.of());
     }
 
-    private static JsonNode props(String json) {
-        try {
-            return MAPPER.readTree(json);
-        } catch (Exception e) {
-            throw new IllegalArgumentException(e);
-        }
-    }
-
     private static KinesisStream stream(String arn, int retentionHours) {
         KinesisStream s = new KinesisStream();
         s.setStreamArn(arn);
@@ -76,13 +74,18 @@ class KinesisCfnProvisionerTest {
     }
 
     private StackResource provision(String json, String priorPhysicalId) {
+        return provision(json, priorPhysicalId, null);
+    }
+
+    private StackResource provision(String json, String priorPhysicalId, String priorJson) {
         StackResource r = new StackResource();
         r.setLogicalId("Stream");
         r.setResourceType("AWS::Kinesis::Stream");
         r.setPhysicalId(priorPhysicalId);
         r.setAttributes(new HashMap<>());
         provisioner.provision(r, props(json),
-                new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId));
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId, event -> { },
+                        priorJson == null ? null : props(priorJson)));
         return r;
     }
 
@@ -139,6 +142,78 @@ class KinesisCfnProvisionerTest {
                 """, null);
 
         verify(kinesis).createStream("s", 1, null, null, Map.of(), null, "KMS", "alias/aws/kinesis", REGION);
+    }
+
+    @Test
+    void theRecordSizeAndTheShardLevelMetricsAreAppliedOnCreate() {
+        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
+                .thenReturn(stream("arn", 24));
+
+        provision("""
+                {"Name": "s", "MaxRecordSizeInKiB": 2048, "DesiredShardLevelMetrics": ["IncomingBytes"]}
+                """, null);
+
+        verify(kinesis).createStream("s", 1, null, 2048, Map.of(), null, null, null, REGION);
+        verify(kinesis).enableEnhancedMonitoring("s", List.of("IncomingBytes"), REGION);
+    }
+
+    @Test
+    void aStreamWhoseMetricsAreRefusedIsDeletedAgain() {
+        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
+                .thenReturn(stream("arn", 24));
+        when(kinesis.enableEnhancedMonitoring("s", List.of("Unknown"), REGION))
+                .thenThrow(new AwsException("InvalidArgumentException", "Invalid ShardLevelMetric: Unknown", 400));
+
+        assertThrows(AwsException.class, () -> provision("""
+                {"Name": "s", "DesiredShardLevelMetrics": ["Unknown"]}
+                """, null));
+
+        verify(kinesis).deleteStream("s", REGION);
+    }
+
+    @Test
+    void anUpdateTurnsOffTheMetricsItDropsAndPutsTheRecordSizeBackToOneMebibyte() {
+        KinesisStream stream = stream("arn", 24);
+        stream.setMaxRecordSizeInKiB(2048);
+        stream.setEnhancedMonitoringMetrics(new HashSet<>(Set.of("IncomingBytes", "OutgoingBytes", "IncomingRecords")));
+        when(kinesis.describeStream("s", REGION)).thenReturn(stream);
+
+        provision("""
+                {"Name": "s", "DesiredShardLevelMetrics": ["OutgoingBytes"]}
+                """, "s", """
+                {"Name": "s", "MaxRecordSizeInKiB": 2048,
+                 "DesiredShardLevelMetrics": ["IncomingBytes", "OutgoingBytes"]}
+                """);
+
+        verify(kinesis).updateMaxRecordSize("s", 1024, REGION);
+        verify(kinesis).disableEnhancedMonitoring("s", List.of("IncomingBytes"), REGION);
+        verify(kinesis, never()).enableEnhancedMonitoring(any(), any(), any());
+    }
+
+    @Test
+    void aRecordSizeAndMetricsNoTemplateDeclaredStay() {
+        KinesisStream stream = stream("arn", 24);
+        stream.setMaxRecordSizeInKiB(2048);
+        stream.setEnhancedMonitoringMetrics(new HashSet<>(Set.of("IncomingBytes")));
+        when(kinesis.describeStream("s", REGION)).thenReturn(stream);
+
+        provision("{\"Name\": \"s\"}", "s", "{\"Name\": \"s\"}");
+
+        verify(kinesis, never()).updateMaxRecordSize(any(), anyInt(), any());
+        verify(kinesis, never()).disableEnhancedMonitoring(any(), any(), any());
+    }
+
+    @Test
+    void theRecordSizeIsSetWhileTheStreamIsProvisioned() {
+        KinesisStream onDemand = stream("arn", 24);
+        onDemand.setStreamMode("ON_DEMAND");
+        when(kinesis.describeStream("s", REGION)).thenReturn(onDemand);
+
+        provision("{\"Name\": \"s\", \"MaxRecordSizeInKiB\": 2048}", "s", "{\"Name\": \"s\"}");
+
+        InOrder order = inOrder(kinesis);
+        order.verify(kinesis).updateStreamMode("s", "PROVISIONED", REGION);
+        order.verify(kinesis).updateMaxRecordSize("s", 2048, REGION);
     }
 
     @Test
@@ -223,6 +298,25 @@ class KinesisCfnProvisionerTest {
                 """, "s");
         verify(kinesis, never()).increaseStreamRetentionPeriod("s", 24, REGION);
         verify(kinesis, never()).decreaseStreamRetentionPeriod("s", 24, REGION);
+    }
+
+    @Test
+    void aRetentionPeriodTheUpdateDropsGoesBackToADayAndOneNeverDeclaredStays() {
+        when(kinesis.describeStream("s", REGION)).thenReturn(stream("arn", 48));
+
+        provision("""
+                {"Name": "s"}
+                """, "s", """
+                {"Name": "s"}
+                """);
+        verify(kinesis, never()).decreaseStreamRetentionPeriod(anyString(), anyInt(), anyString());
+
+        provision("""
+                {"Name": "s"}
+                """, "s", """
+                {"Name": "s", "RetentionPeriodHours": 48}
+                """);
+        verify(kinesis).decreaseStreamRetentionPeriod("s", 24, REGION);
     }
 
     @Test

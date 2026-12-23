@@ -15,7 +15,7 @@ public class Queue {
     private String queueName;
     private String queueUrl;
     private String accountId;
-    private Map<String, String> attributes;
+    private volatile Map<String, String> attributes;
     private volatile Map<String, String> tags;
     private Instant createdTimestamp;
     private Instant lastModifiedTimestamp;

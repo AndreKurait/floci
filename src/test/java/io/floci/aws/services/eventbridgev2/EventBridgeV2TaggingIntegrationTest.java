@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -161,9 +162,5 @@ class EventBridgeV2TaggingIntegrationTest {
 
     private static EventBridgeV2Client events() {
         return AwsTestClients.create(EventBridgeV2Client.builder(), "000000000000", Region.US_EAST_1);
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 }

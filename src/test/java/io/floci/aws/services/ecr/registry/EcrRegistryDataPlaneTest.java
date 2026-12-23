@@ -27,13 +27,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -42,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -73,6 +77,22 @@ class EcrRegistryDataPlaneTest {
     @AfterEach
     void tearDown() throws Exception {
         vertx.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void operationWordsInsideRepositoryNamesDoNotChangeTheAuthorizationTarget() {
+        for (String repository : List.of("team/manifests/image", "team/blobs/image", "team/tags/image",
+                "team/blobs/uploads/image")) {
+            for (String operation : List.of("/manifests/latest", "/blobs/sha256:abc", "/tags/list",
+                    "/blobs/uploads/", "/blobs/uploads/session")) {
+                EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
+                        "111111111111.dkr.ecr.us-east-1.localhost:4566", "/v2/" + repository + operation,
+                        null, "hostname").orElseThrow();
+                assertEquals(repository, request.repositoryName(), repository + operation);
+                assertEquals(operation.startsWith("/manifests/") ? "latest" : null, request.tag());
+                assertEquals("/v2/111111111111/us-east-1/" + repository + operation, request.backendUri());
+            }
+        }
     }
 
     @Test
@@ -122,6 +142,57 @@ class EcrRegistryDataPlaneTest {
         assertEquals("/v2/123456789012/eu-west-1/team/app/tags/list", requestNoPort.backendUri());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "us-east-1,amazonaws.com",
+            "eu-west-1,amazonaws.com",
+            "us-gov-west-1,amazonaws.com",
+            "cn-north-1,amazonaws.com.cn",
+            "us-iso-east-1,c2s.ic.gov",
+            "us-isob-east-1,sc2s.sgov.gov",
+            "eu-isoe-west-1,cloud.adc-e.uk",
+            "us-isof-south-1,csp.hci.ic.gov",
+            "eusc-de-east-1,amazonaws.eu"
+    })
+    void nativeRegistryHostPreservesAccountRegionAndUploadContinuation(String region, String suffix) {
+        String host = "123456789012.dkr.ecr." + region + "." + suffix;
+        EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
+                host, "/v2/team/app/blobs/uploads/", "mount=sha256:abc", "hostname").orElseThrow();
+
+        assertEquals("123456789012", request.accountId());
+        assertEquals(region, request.region());
+        assertEquals("team/app", request.repositoryName());
+        assertEquals("/v2/123456789012/" + region + "/team/app/blobs/uploads/?mount=sha256:abc",
+                request.backendUri());
+        assertEquals("/v2/team/app/blobs/uploads/upload-id",
+                EcrRegistryDataPlane.externalLocation(
+                        "/v2/123456789012/" + region + "/team/app/blobs/uploads/upload-id", request));
+        assertEquals("/v2/", EcrRegistryDataPlane.requestFor(
+                host + ":443", "/v2/", null, "hostname").orElseThrow().backendUri());
+        assertEquals(request.backendUri(), EcrRegistryDataPlane.requestFor(
+                "floci:4566", "/v2/team/app/blobs/uploads/",
+                "ns=" + host + "&mount=sha256:abc", "hostname").orElseThrow().backendUri());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "12345.dkr.ecr.us-east-1.amazonaws.com",
+            "abcdefghijkl.dkr.ecr.us-east-1.amazonaws.com",
+            "123456789012.dkr.ecr.cn-north-1.amazonaws.com",
+            "123456789012.dkr.ecr.us-east-1.amazonaws.com.cn",
+            "123456789012.dkr.ecr.us-isob-east-1.c2s.ic.gov",
+            "123456789012.dkr.ecr.not-a-region.amazonaws.com",
+            "123456789012.dkr.ecr.us-east-1.amazonaws.com.example.com",
+            "123456789012.api.ecr.us-east-1.amazonaws.com",
+            "123456789012.dkr.ecr.us-east-1.amazonaws.com:invalid"
+    })
+    void invalidNativeRegistryHostCannotSelectAnAccountNamespace(String host) {
+        assertTrue(EcrRegistryDataPlane.requestFor(
+                host, "/v2/team/app/manifests/v1", null, "hostname").isEmpty());
+        assertTrue(EcrRegistryDataPlane.requestFor(
+                "floci:4566", "/v2/team/app/manifests/v1", "ns=" + host, "hostname").isEmpty());
+    }
+
     @Test
     void aMirrorRequestForAnAccountsAwsRegistryHostIsServedFromThatAccountsRepository() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor("172.17.0.1:4566",
@@ -141,7 +212,7 @@ class EcrRegistryDataPlaneTest {
     }
 
     @Test
-    void anAwsRegistryHostIsServedOnlyAsAMirrorRequestsNamespaceInItsRegionsPartition() {
+    void awsRegistryHostChecksPartitionAndAllowsStandardNativeEndpoint() {
         // A region under another partition's suffix names no registry.
         assertFalse(EcrRegistryDataPlane.requestFor("172.17.0.1:4566", "/v2/app/manifests/v1",
                 "ns=111122223333.dkr.ecr.cn-north-1.amazonaws.com", "hostname").isPresent());
@@ -150,9 +221,13 @@ class EcrRegistryDataPlaneTest {
         // Another registry's namespace, such as a public registry's, is not Floci's.
         assertFalse(EcrRegistryDataPlane.requestFor("172.17.0.1:4566", "/v2/library/nginx/manifests/1",
                 "ns=docker.io", "hostname").isPresent());
-        // A request sent to the AWS host itself is not a mirror request.
-        assertFalse(EcrRegistryDataPlane.requestFor("111122223333.dkr.ecr.us-east-1.amazonaws.com",
+        // Native registry endpoints support the fork's AWS-shaped image paths.
+        assertTrue(EcrRegistryDataPlane.requestFor("111122223333.dkr.ecr.us-east-1.amazonaws.com",
                 "/v2/app/manifests/v1", null, "hostname").isPresent());
+        EcrRegistryDataPlane.RegistryRequest explicitMirrorPort = EcrRegistryDataPlane.requestFor(
+                "172.17.0.1:4566", "/v2/app/manifests/v1",
+                "ns=111122223333.dkr.ecr.eu-west-1.amazonaws.com%3A443", "hostname").orElseThrow();
+        assertEquals("/v2/111122223333/eu-west-1/app/manifests/v1", explicitMirrorPort.backendUri());
     }
 
     @Test
@@ -196,6 +271,53 @@ class EcrRegistryDataPlaneTest {
     }
 
     @Test
+    void aPathStyleRequestIsServedOnTheHostsFlociAdvertisesAsWellAsOnLoopback() {
+        Set<String> served = Set.of("floci:4566", "registry.example:443", "[2001:db8::1]:4566");
+        String path = "/v2/000000000000/us-east-1/platform/api/manifests/v1";
+        for (String host : List.of("floci:4566", "FLOCI:4566", "floci.:4566", "registry.example",
+                "registry.example:443", "[2001:db8::1]:4566")) {
+            EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
+                    host, path, null, "hostname", served).orElseThrow();
+            assertEquals("000000000000", request.accountId(), host);
+            assertEquals("platform/api", request.repositoryName(), host);
+        }
+        // Without the host being advertised, or on another port or name, the default URI style stays refused.
+        assertTrue(EcrRegistryDataPlane.requestFor("floci:4566", path, null, "hostname").isEmpty());
+        assertTrue(EcrRegistryDataPlane.requestFor("floci:5000", path, null, "hostname", served).isEmpty());
+        assertTrue(EcrRegistryDataPlane.requestFor("floci.evil:4566", path, null, "hostname", served).isEmpty());
+        assertTrue(EcrRegistryDataPlane.requestFor("registry.example:8443", path, null, "hostname", served).isEmpty());
+        assertTrue(EcrRegistryDataPlane.requestFor("[2001:db8::2]:4566", path, null, "hostname", served).isEmpty());
+    }
+
+    /** Every host pull authorization counts as ECR is one the data plane serves, whatever the URI style or enforcement. */
+    @Test
+    void theDataPlaneServesEveryHostTheClassifierCountsAsEcr() {
+        for (boolean enforced : List.of(false, true)) {
+            EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+            Mockito.when(config.port()).thenReturn(4566);
+            Mockito.when(config.hostname()).thenReturn(Optional.of("floci"));
+            Mockito.when(config.services().iam().enforcementEnabled()).thenReturn(enforced);
+            Set<String> served = EcrRegistryManager.servedRegistryHosts(config);
+            for (String host : List.of("localhost:4566", "LOCALHOST:4566", "localhost.:4566", "localhost.floci.io:4566",
+                    "LOCALHOST.FLOCI.IO:4566", "127.0.0.1:4566", "127.0.0.2:4566", "127.0.0.1.:4566", "[::1]:4566",
+                    "[0:0:0:0:0:0:0:1]:4566", "floci:4566", "FLOCI:4566", "floci.:4566", "0.0.0.0:4566", "[::]:4566",
+                    "x.localhost:4566", "registry.example:4566", "floci:5000", "floci.evil:4566", "10.0.0.7:4566")) {
+                boolean ecr = EcrRegistryManager.ecrImage(host + "/000000000000/us-east-1/platform:1", config)
+                        .isPresent();
+                for (String style : List.of("hostname", "path")) {
+                    boolean serves = EcrRegistryDataPlane.requestFor(host,
+                            "/v2/000000000000/us-east-1/platform/manifests/v1", null, style, served).isPresent();
+                    if (ecr) {
+                        assertTrue(serves, host + " is ECR to the classifier but not served in the " + style
+                                + " style, enforced=" + enforced);
+                    }
+                }
+            }
+            assertTrue(served.contains("floci:4566"));
+        }
+    }
+
+    @Test
     void mirrorNamespaceRoutesAnInNetworkK3sPullThroughTheSameDataPlane() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor("floci:4566", "/v2/platform/api/manifests/v1",
                 "ns=000000000000.dkr.ecr.us-east-1.localhost%3A4566", "hostname").orElseThrow();
@@ -225,14 +347,21 @@ class EcrRegistryDataPlaneTest {
                 "/v2/000000000000/us-east-1/platform/api/blobs/sha256:abc", null, "hostname").isPresent());
         assertTrue(EcrRegistryDataPlane.requestFor("[::1]:4566", "/v2/", null, "hostname").isPresent());
         assertTrue(EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/", null, "hostname").isPresent());
+        assertTrue(EcrRegistryDataPlane.requestFor("localhost.floci.io:4566",
+                "/v2/000000000000/us-east-1/platform/api/manifests/v1", null, "hostname").isPresent());
     }
 
     @Test
     void pathStyleOnAnotherHostIsNotClaimedInHostnameStyle() {
         assertFalse(EcrRegistryDataPlane.requestFor("floci:4566",
                 "/v2/000000000000/us-east-1/platform/api/manifests/v1", null, "hostname").isPresent());
-        assertFalse(EcrRegistryDataPlane.requestFor("localhost.floci.io:4566",
-                "/v2/000000000000/us-east-1/platform/api/manifests/v1", null, "hostname").isPresent());
+        // Floci's own DNS alias for loopback is a loopback host to the classifier and is served; a host that only
+        // looks like it, or only ends in it, is another host and is not.
+        for (String host : List.of("localhost.floci.io.example:4566", "evil-localhost.floci.io:4566",
+                "x.localhost.floci.io:4566", "floci.io:4566", "localhost.example:4566")) {
+            assertFalse(EcrRegistryDataPlane.requestFor(host,
+                    "/v2/000000000000/us-east-1/platform/api/manifests/v1", null, "hostname").isPresent(), host);
+        }
         assertFalse(EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/apis", null, "hostname").isPresent());
     }
 
@@ -339,8 +468,13 @@ class EcrRegistryDataPlaneTest {
         }
     }
 
-    @Test
-    void immutableTagRejectsReplacementBeforeItReachesTheRegistry() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "000000000000.dkr.ecr.us-east-1.localhost:4566",
+            "000000000000.dkr.ecr.us-east-1.amazonaws.com",
+            "000000000000.dkr.ecr.us-east-1.amazonaws.com:443"
+    })
+    void immutableTagRejectsReplacementBeforeItReachesTheRegistry(String host) throws Exception {
         String digest = "sha256:" + "b".repeat(64);
         AtomicBoolean tagExists = new AtomicBoolean();
         AtomicInteger manifestWrites = new AtomicInteger();
@@ -376,9 +510,9 @@ class EcrRegistryDataPlaneTest {
                     .when(ecrService).recordImagePush(eq("000000000000"), eq("us-east-1"),
                             eq("platform/api"), eq(digest), any());
 
-            assertEquals(201, putManifest(dataPlane.actualPort()).statusCode());
+            assertEquals(201, putManifest(dataPlane.actualPort(), host).statusCode());
 
-            ManifestResponse rejected = putManifest(dataPlane.actualPort());
+            ManifestResponse rejected = putManifest(dataPlane.actualPort(), host);
             assertEquals(400, rejected.statusCode());
             JsonObject json = new JsonObject(rejected.body());
             JsonArray errors = json.getJsonArray("errors");
@@ -395,6 +529,46 @@ class EcrRegistryDataPlaneTest {
             assertEquals("/v2/legacy/platform-api/manifests/v1", headPath.get());
             assertEquals("/v2/legacy/platform-api/manifests/v1", manifestPath.get());
             assertEquals("{}", manifestBody.get());
+        } finally {
+            if (dataPlane != null) {
+                dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            }
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void aTagAnExclusionFilterFreesMayBeReplacedInAnImmutableRepository() throws Exception {
+        AtomicInteger manifestWrites = new AtomicInteger();
+        HttpServer registry = vertx.createHttpServer()
+                .requestHandler(request -> {
+                    if (request.method() == HttpMethod.HEAD) {
+                        request.response().setStatusCode(manifestWrites.get() > 0 ? 200 : 404)
+                                .putHeader("Docker-Content-Digest", "sha256:existing").end();
+                    } else if (request.method() == HttpMethod.PUT) {
+                        request.bodyHandler(body -> {
+                            manifestWrites.incrementAndGet();
+                            request.response().setStatusCode(201)
+                                    .putHeader("Docker-Content-Digest", "sha256:" + "c".repeat(64)).end();
+                        });
+                    } else {
+                        request.response().setStatusCode(405).end();
+                    }
+                })
+                .listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+
+        HttpServer dataPlane = null;
+        try {
+            dataPlane = dataPlane(registry, true);
+            // The repository protects its tags (an exclusion mode is not MUTABLE) but its filter frees this one.
+            when(ecrService.isImageTagImmutable("platform/api", "000000000000", "us-east-1", "v1"))
+                    .thenReturn(false);
+
+            assertEquals(201, putManifest(dataPlane.actualPort()).statusCode());
+            assertEquals(201, putManifest(dataPlane.actualPort()).statusCode());
+            assertEquals(2, manifestWrites.get());
+            Mockito.verify(ecrService, Mockito.never()).claimImmutableTag(anyString());
         } finally {
             if (dataPlane != null) {
                 dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
@@ -1237,6 +1411,134 @@ class EcrRegistryDataPlaneTest {
         }
     }
 
+    static Stream<Arguments> foreignStorageRequests() {
+        List<Arguments> cases = new ArrayList<>();
+        for (boolean catalogReconciled : List.of(true, false)) {
+            for (String storage : List.of("111111111111/us-east-1/platform/api", "000000000000/eu-west-1/platform/api")) {
+                cases.add(Arguments.of("GET", "/v2/platform/api/manifests/latest", catalogReconciled, storage));
+                cases.add(Arguments.of("HEAD", "/v2/platform/api/manifests/latest", catalogReconciled, storage));
+                cases.add(Arguments.of("PUT", "/v2/platform/api/manifests/latest", catalogReconciled, storage));
+                cases.add(Arguments.of("POST", "/v2/platform/api/blobs/uploads/", catalogReconciled, storage));
+            }
+        }
+        return cases.stream();
+    }
+
+    @ParameterizedTest
+    @MethodSource("foreignStorageRequests")
+    void aRepositoryResolvedToStorageOfAnotherAccountOrRegionIsRefusedBeforeTheRegistry(
+            String method, String path, boolean catalogReconciled, String foreignStorage) throws Exception {
+        AtomicInteger registryRequests = new AtomicInteger();
+        HttpServer registry = vertx.createHttpServer().requestHandler(request -> {
+                    registryRequests.incrementAndGet();
+                    request.response().setStatusCode(200).end("{}");
+                })
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
+        when(manager.httpClient()).thenReturn(
+                RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
+        HttpServer dataPlane = dataPlane(manager, false, null);
+        when(manager.isCatalogReconciled()).thenReturn(catalogReconciled);
+        when(ecrService.registryRepositoryName("platform/api", "000000000000", "us-east-1"))
+                .thenReturn(foreignStorage);
+        try {
+            RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.valueOf(method), path);
+
+            assertEquals(403, response.status());
+            assertEquals("registry/2.0", response.apiVersion());
+            if (!"HEAD".equals(method)) {
+                JsonObject error = new JsonObject(response.body()).getJsonArray("errors").getJsonObject(0);
+                assertEquals("DENIED", error.getString("code"));
+                assertEquals("The repository's storage does not belong to this registry", error.getString("message"));
+            }
+            assertEquals(0, registryRequests.get());
+            Mockito.verify(ecrService, Mockito.never()).claimImmutableTag(anyString());
+            Mockito.verify(ecrService, Mockito.never()).tryLockRepositoryWrites(anyString());
+            if ("PUT".equals(method) || "POST".equals(method)) {
+                Mockito.verify(manager).releaseWriteAdmission();
+            } else {
+                Mockito.verify(manager, Mockito.never()).releaseWriteAdmission();
+            }
+        } finally {
+            dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    static Stream<Arguments> sameScopeStorageRequests() {
+        List<Arguments> cases = new ArrayList<>();
+        for (boolean catalogReconciled : List.of(true, false)) {
+            cases.add(Arguments.of("GET", "/v2/platform/api/manifests/latest", catalogReconciled));
+            cases.add(Arguments.of("PUT", "/v2/platform/api/manifests/latest", catalogReconciled));
+            cases.add(Arguments.of("POST", "/v2/platform/api/blobs/uploads/", catalogReconciled));
+        }
+        return cases.stream();
+    }
+
+    @ParameterizedTest
+    @MethodSource("sameScopeStorageRequests")
+    void aRepositoryResolvedToStorageOfAnotherRepositoryOfItsOwnScopeIsRefusedBeforeTheRegistry(
+            String method, String path, boolean catalogReconciled) throws Exception {
+        AtomicInteger registryRequests = new AtomicInteger();
+        HttpServer registry = vertx.createHttpServer().requestHandler(request -> {
+                    registryRequests.incrementAndGet();
+                    request.response().setStatusCode(200).end("{}");
+                })
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
+        when(manager.httpClient()).thenReturn(
+                RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
+        HttpServer dataPlane = dataPlane(manager, false, null);
+        when(manager.isCatalogReconciled()).thenReturn(catalogReconciled);
+        String otherRepositorysStorage = "000000000000/us-east-1/platform";
+        when(ecrService.registryRepositoryName("platform/api", "000000000000", "us-east-1"))
+                .thenReturn(otherRepositorysStorage);
+        when(ecrService.storageOfAnotherRepository(otherRepositorysStorage, "000000000000", "us-east-1",
+                "platform/api")).thenReturn(true);
+        try {
+            RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.valueOf(method), path);
+
+            assertEquals(403, response.status());
+            JsonObject error = new JsonObject(response.body()).getJsonArray("errors").getJsonObject(0);
+            assertEquals("DENIED", error.getString("code"));
+            assertEquals("The repository's storage belongs to another repository", error.getString("message"));
+            assertEquals(0, registryRequests.get());
+            Mockito.verify(ecrService, Mockito.never()).claimImmutableTag(anyString());
+            Mockito.verify(ecrService, Mockito.never()).tryLockRepositoryWrites(anyString());
+        } finally {
+            dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRepositoryResolvedToItsOwnScopesStorageNameIsStillServed(boolean catalogReconciled) throws Exception {
+        AtomicInteger registryRequests = new AtomicInteger();
+        HttpServer registry = vertx.createHttpServer().requestHandler(request -> {
+                    registryRequests.incrementAndGet();
+                    request.response().setStatusCode(200).end("{}");
+                })
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
+        when(manager.httpClient()).thenReturn(
+                RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
+        HttpServer dataPlane = dataPlane(manager, false, null);
+        when(manager.isCatalogReconciled()).thenReturn(catalogReconciled);
+        when(ecrService.registryRepositoryName("platform/api", "000000000000", "us-east-1"))
+                .thenReturn("000000000000/us-east-1/platform/api");
+        try {
+            RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.GET,
+                    "/v2/platform/api/manifests/latest");
+
+            assertEquals(200, response.status());
+            assertEquals(1, registryRequests.get());
+        } finally {
+            dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
     // Issue #6150 / PR #7437: Shared helper to build stub registry and mock manager wiring
     private StubRegistry stubRegistry() throws Exception {
         HttpServer registry = vertx.createHttpServer().requestHandler(request -> {
@@ -1328,14 +1630,7 @@ class EcrRegistryDataPlaneTest {
      * end, and with it its lock release, runs on the event loop after its answer is seen.
      */
     private static boolean acquiredWithin(Semaphore semaphore, long millis) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + millis;
-        while (!semaphore.tryAcquire()) {
-            if (System.currentTimeMillis() >= deadline) {
-                return false;
-            }
-            Thread.sleep(10);
-        }
-        return true;
+        return semaphore.tryAcquire(millis, TimeUnit.MILLISECONDS);
     }
 
     private ManifestResponse putManifest(int port) throws Exception {
@@ -1351,13 +1646,11 @@ class EcrRegistryDataPlaneTest {
                 .compose(request -> {
                     request.putHeader("Host", host);
                     request.setChunked(true);
-                    return request.send(Buffer.buffer("{}"));
+                    // Register body collection on the event loop before returning to the test thread.
+                    return request.send(Buffer.buffer("{}"))
+                            .compose(response -> response.body()
+                                    .map(body -> new ManifestResponse(response.statusCode(), body.toString())));
                 })
-                // Read the body inside the response's own future chain. A body() registered from
-                // the test thread after get() races the event loop, which may already have
-                // delivered the whole response, and then yields an empty buffer.
-                .compose(response -> response.body()
-                        .map(body -> new ManifestResponse(response.statusCode(), body.toString())))
                 .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
     }
 
@@ -1374,13 +1667,49 @@ class EcrRegistryDataPlaneTest {
                     if (authorization != null) {
                         request.putHeader("Authorization", authorization);
                     }
-                    return request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send();
+                    return request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send()
+                            .compose(response -> response.body().map(body -> new RegistryResponse(
+                                    response.statusCode(), response.getHeader("Content-Type"),
+                                    response.getHeader("Docker-Distribution-API-Version"), body.toString())));
                 })
-                .compose(response -> response.body().map(body -> new RegistryResponse(response.statusCode(),
-                        response.getHeader("Content-Type"), response.getHeader("Docker-Distribution-API-Version"),
-                        body.toString())))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 
     private record RegistryResponse(int status, String contentType, String apiVersion, String body) {}
+    @Test
+    void nativeRegistryPortRestrictionPreservesLocalPortsAndNamespaceFallback() {
+        String path = "/v2/team/image/manifests/latest";
+        assertTrue(EcrRegistryDataPlane.requestFor("123456789012.dkr.ecr.us-east-1.amazonaws.com:443",
+                path, null, "hostname").isPresent());
+        assertTrue(EcrRegistryDataPlane.requestFor("123456789012.dkr.ecr.us-east-1.amazonaws.com:4566",
+                path, null, "hostname").isEmpty());
+        assertTrue(EcrRegistryDataPlane.requestFor("123456789012.dkr.ecr.us-east-1.localhost:4566",
+                path, null, "hostname").isPresent());
+        assertTrue(EcrRegistryDataPlane.requestFor("123456789012.dkr.ecr.us-east-1.localhost.floci.io:4566",
+                path, null, "hostname").isPresent());
+        EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com:4566", path,
+                "ns=123456789012.dkr.ecr.cn-north-1.amazonaws.com.cn:443", "hostname").orElseThrow();
+        assertEquals("cn-north-1", request.region());
+    }
+
+    @Test
+    void nativeRegistryHostAndMirrorNamespaceKeepAccountRegionRouting() {
+        EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor("123456789012.dkr.ecr.cn-north-1.amazonaws.com.cn",
+                "/v2/team/image/manifests/latest", null, "hostname").orElseThrow();
+        assertEquals("/v2/123456789012/cn-north-1/team/image/manifests/latest", request.backendUri());
+        EcrRegistryDataPlane.RegistryRequest mirror = EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/team/image/manifests/latest",
+                "ns=123456789012.dkr.ecr.us-east-1.amazonaws.com", "hostname").orElseThrow();
+        assertEquals("/v2/123456789012/us-east-1/team/image/manifests/latest", mirror.backendUri());
+    }
+
+    @Test
+    void nativeRegistryRoutingRejectsForeignSuffixAndWrongPartition() {
+        for (String host : List.of("123456789012.dkr.ecr.cn-north-1.amazonaws.com",
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com.evil.example",
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com:1234")) {
+            assertTrue(EcrRegistryDataPlane.requestFor(host, "/v2/team/image/manifests/latest", null, "hostname").isEmpty());
+        }
+    }
+
 }

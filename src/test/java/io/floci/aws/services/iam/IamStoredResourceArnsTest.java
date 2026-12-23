@@ -106,9 +106,8 @@ class IamStoredResourceArnsTest {
         iam.tagRole("app", Map.of("Project", "Alpha"));
         assertEquals(Map.of("status", "terminated"), stored.storedTags("arn:aws:iam::000000000000:user/team/bob"));
         assertEquals(Map.of("Project", "Alpha"), stored.storedTags("arn:aws:iam::000000000000:role/service-role/app"));
-        // A role's ARN in another partition names the same role, as STS takes it.
-        assertEquals(Map.of("Project", "Alpha"),
-                stored.storedTags("arn:aws-cn:iam::000000000000:role/service-role/app"));
+        // A role's ARN in another partition than the role's names no role, as STS takes it.
+        assertEquals(Map.of(), stored.storedTags("arn:aws-cn:iam::000000000000:role/service-role/app"));
     }
 
     @Test

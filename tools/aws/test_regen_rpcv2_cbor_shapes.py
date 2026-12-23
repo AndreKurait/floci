@@ -1,6 +1,34 @@
 from regen_rpcv2_cbor_shapes import build, project_model
 
 
+def test_codedeploy_agent_aliases_keep_their_own_wire_types_and_unit_output(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    catalog = tmp_path / "Catalog.java"
+    catalog.write_text('Set.of("CodeDeployCommandService.", "CodeDeployCommandService_v20141006.")')
+
+    result = build(data, catalog, "test")
+
+    assert result["aliases"]["CodeDeployCommandService"] == "codedeploy-commands"
+    assert result["aliases"]["CodeDeployCommandService_v20141006"] == "codedeploy-commands"
+    assert result["services"]["codedeploy-commands"] == {
+        "timestampFormat": "unixTimestamp", "shapes": {},
+        "operations": {"PutHostCommandComplete": {"input": None, "output": None, "hasOutput": False}}}
+    assert "types.rs blob 11c19b70191a0bbb6e47868adcef9ba040259523" in result["_source"]["codedeploy-commands"]
+
+
+def test_agent_models_do_not_hide_an_unmodeled_catalog_prefix(tmp_path):
+    import pytest
+
+    data = tmp_path / "data"
+    data.mkdir()
+    catalog = tmp_path / "Catalog.java"
+    catalog.write_text('Set.of("CodeDeployCommandService.", "UnknownCommandService.")')
+
+    with pytest.raises(ValueError, match="No RPC v2 wire model.*UnknownCommandService"):
+        build(data, catalog, "test")
+
+
 def test_agent_target_prefixes_share_the_string_only_wire_model(tmp_path):
     data = tmp_path / "data"
     data.mkdir()
@@ -68,6 +96,33 @@ def test_api_gateway_json_facade_preserves_member_names_and_numeric_dates():
     assert result["timestampFormat"] == "unixTimestamp"
     assert result["shapes"]["Date"] == {"type": "timestamp"}
     assert result["shapes"]["Root"]["members"] == {"CreatedDate": {"shape": "Date"}}
+
+
+def test_athena_legacy_json_facade_survives_a_rest_only_sdk_model(tmp_path):
+    import json
+
+    data = tmp_path / "data"
+    version = data / "athena" / "2017-05-18"
+    version.mkdir(parents=True)
+    rest_model = model({
+        "Root": {"type": "structure", "members": {
+            "QueryExecutionId": {"shape": "Text", "locationName": "queryExecutionId"},
+            "SubmissionDateTime": {"shape": "Date", "locationName": "submissionDateTime"}}},
+        "Text": {"type": "string"},
+        "Date": {"type": "timestamp", "timestampFormat": "iso8601"}}, protocol="rest-json")
+    rest_model["metadata"]["serviceId"] = "Athena"
+    (version / "service-2.json").write_text(json.dumps(rest_model))
+    catalog = tmp_path / "Catalog.java"
+    catalog.write_text('Set.of("AmazonAthena.")')
+
+    result = build(data, catalog, "test")
+
+    assert result["aliases"]["AmazonAthena"] == "athena"
+    assert result["aliases"]["Athena"] == "athena"
+    assert result["services"]["athena"]["timestampFormat"] == "unixTimestamp"
+    assert result["services"]["athena"]["shapes"]["Date"] == {"type": "timestamp"}
+    assert result["services"]["athena"]["shapes"]["Root"]["members"] == {
+        "SubmissionDateTime": {"shape": "Date"}}
 
 
 def test_check_command_ignores_provenance_and_detects_data_drift(tmp_path, monkeypatch):

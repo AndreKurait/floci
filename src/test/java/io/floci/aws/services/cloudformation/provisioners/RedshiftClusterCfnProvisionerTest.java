@@ -2,8 +2,12 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.redshift.RedshiftClusterSettings;
+import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
@@ -65,6 +69,7 @@ class RedshiftClusterCfnProvisionerTest {
             return n == null || n.isNull() ? null : n.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveJsonAttribute(any())).thenAnswer(inv -> inv.getArgument(0).toString());
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             JsonNode n = inv.getArgument(0);
             List<String> out = new ArrayList<>();
@@ -74,6 +79,15 @@ class RedshiftClusterCfnProvisionerTest {
             return out;
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "test-stack", priorPhysicalId);
+    }
+
+    private static final Caller CALLER = Caller.role("arn:aws:iam::000000000000:role/stack");
+
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final RedshiftResourcePolicies resourcePolicies = mock(RedshiftResourcePolicies.class);
+
+    private RedshiftClusterCfnProvisioner provisioner(RedshiftService service) {
+        return new RedshiftClusterCfnProvisioner(service, operationCaller, resourcePolicies);
     }
 
     private Cluster availableCluster(String id) {
@@ -93,7 +107,7 @@ class RedshiftClusterCfnProvisionerTest {
 
     @Test
     void resourceTypesCoversAllFour() {
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service());
+        RedshiftClusterCfnProvisioner p = provisioner(service());
         assertEquals(Set.of("AWS::Redshift::Cluster", "AWS::Redshift::ClusterParameterGroup",
                 "AWS::Redshift::ClusterSubnetGroup", "AWS::Redshift::ClusterSecurityGroup"),
                 p.resourceTypes());
@@ -101,7 +115,7 @@ class RedshiftClusterCfnProvisionerTest {
 
     @Test
     void provisionThrowsOnUnknownResourceType() {
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service());
+        RedshiftClusterCfnProvisioner p = provisioner(service());
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::UnknownType");
         r.setLogicalId("Unknown");
@@ -111,7 +125,7 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void provisionParameterGroupMapsToService() {
         RedshiftService service = service();
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterParameterGroup");
         r.setLogicalId("Params");
@@ -126,7 +140,7 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void provisionParameterGroupWithGeneratedNameAndTags() {
         RedshiftService service = service();
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterParameterGroup");
         r.setLogicalId("Params");
@@ -145,7 +159,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         ClusterParameterGroup existing = new ClusterParameterGroup("pg1", "redshift-1.0", "d");
         when(service.getClusterParameterGroup("pg1")).thenReturn(Optional.of(existing));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterParameterGroup");
         r.setLogicalId("Params");
@@ -166,7 +180,7 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void provisionParameterGroupAppliesParametersOnCreate() {
         RedshiftService service = service();
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterParameterGroup");
         r.setLogicalId("Params");
@@ -188,7 +202,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         ClusterParameterGroup existing = new ClusterParameterGroup("pg1", "redshift-1.0", "old description");
         when(service.getClusterParameterGroup("pg1")).thenReturn(Optional.of(existing));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterParameterGroup");
@@ -210,7 +224,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         ClusterParameterGroup existing = new ClusterParameterGroup("pg1", "redshift-1.0", "d");
         when(service.getClusterParameterGroup("pg1")).thenReturn(Optional.of(existing));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterParameterGroup");
@@ -230,7 +244,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         doThrow(new AwsException("ClusterParameterGroupNotFound", "gone", 404))
                 .when(service).deleteClusterParameterGroup("pg1");
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         assertDoesNotThrow(() -> p.delete("AWS::Redshift::ClusterParameterGroup", "pg1", "us-east-1"));
     }
@@ -242,7 +256,7 @@ class RedshiftClusterCfnProvisionerTest {
                 .when(service).deleteClusterParameterGroup("pg1");
         doThrow(new AwsException("ClusterSubnetGroupNotFoundFault", "gone", 404))
                 .when(service).deleteClusterSubnetGroup("sg1");
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         assertDoesNotThrow(() -> p.delete("AWS::Redshift::ClusterParameterGroup", "pg1", "us-east-1"));
         assertDoesNotThrow(() -> p.delete("AWS::Redshift::ClusterSubnetGroup", "sg1", "us-east-1"));
@@ -253,7 +267,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         doThrow(new AwsException("InternalFailure", "boom", 500))
                 .when(service).deleteClusterParameterGroup("pg1");
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         assertThrows(AwsException.class,
                 () -> p.delete("AWS::Redshift::ClusterParameterGroup", "pg1", "us-east-1"));
@@ -264,7 +278,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         when(service.modifyClusterSubnetGroup("sg1", "d2", List.of("subnet-a")))
                 .thenReturn(new ClusterSubnetGroup("sg1", "d2", "vpc-1", List.of("subnet-a")));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterSubnetGroup");
         r.setLogicalId("Subnets");
@@ -288,7 +302,7 @@ class RedshiftClusterCfnProvisionerTest {
         ClusterSubnetGroup stored = new ClusterSubnetGroup("sg1", "d", "vpc-1", List.of("subnet-a"));
         stored.setTags(new LinkedHashMap<>(Map.of("env", "dev", "team", "data")));
         when(service.modifyClusterSubnetGroup("sg1", "d", List.of("subnet-a"))).thenReturn(stored);
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterSubnetGroup");
         r.setLogicalId("Subnets");
@@ -311,7 +325,7 @@ class RedshiftClusterCfnProvisionerTest {
         ClusterParameterGroup stored = new ClusterParameterGroup("pg1", "redshift-1.0", "d");
         stored.setTags(new LinkedHashMap<>(Map.of("env", "dev")));
         when(service.getClusterParameterGroup("pg1")).thenReturn(Optional.of(stored));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterParameterGroup");
         r.setLogicalId("Params");
@@ -330,9 +344,10 @@ class RedshiftClusterCfnProvisionerTest {
         stored.setMasterUsername("admin");
         stored.setTags(new LinkedHashMap<>(Map.of("env", "dev", "team", "data")));
         when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
-        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList()))
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(stored);
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
         r.setLogicalId("Warehouse");
@@ -348,7 +363,7 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void provisionSubnetGroupWithGeneratedName() {
         RedshiftService service = service();
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterSubnetGroup");
         r.setLogicalId("Subnets");
@@ -366,7 +381,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         doThrow(new AwsException("ClusterSubnetGroupNotFound", "gone", 404))
                 .when(service).deleteClusterSubnetGroup("sg1");
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         assertDoesNotThrow(() -> p.delete("AWS::Redshift::ClusterSubnetGroup", "sg1", "us-east-1"));
     }
@@ -376,7 +391,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         doThrow(new AwsException("InternalFailure", "boom", 500))
                 .when(service).deleteClusterSubnetGroup("sg1");
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         assertThrows(AwsException.class,
                 () -> p.delete("AWS::Redshift::ClusterSubnetGroup", "sg1", "us-east-1"));
@@ -385,7 +400,7 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void provisionSecurityGroupIsAcceptOnly() {
         RedshiftService service = service();
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterSecurityGroup");
         r.setLogicalId("SecGroup");
@@ -399,12 +414,81 @@ class RedshiftClusterCfnProvisionerTest {
         assertDoesNotThrow(() -> p.delete("AWS::Redshift::ClusterSecurityGroup", r.getPhysicalId(), "us-east-1"));
     }
 
+    private static final String PUBLIC_TEMPLATE = """
+            {"ClusterIdentifier":"warehouse","NodeType":"ra3.large","MasterUsername":"admin",
+             "MasterUserPassword":"Passw0rd!","PubliclyAccessible":true}""";
+
+    @Test
+    void aCreatedClusterIsMadePublicWhenTheTemplateSaysSo() {
+        RedshiftService service = service();
+        when(service.createCluster("warehouse", "ra3.large", "admin", "Passw0rd!", null, List.of()))
+                .thenReturn(availableCluster("warehouse"));
+        when(service.modifyCluster("warehouse", null, null, null, null, null, null, null, true))
+                .thenReturn(publicCluster("warehouse"));
+
+        provisioner(service).provision(cluster("Warehouse"), json(PUBLIC_TEMPLATE), ctx(null));
+
+        verify(service).modifyCluster("warehouse", null, null, null, null, null, null, null, true);
+    }
+
+    @Test
+    void aRestoredClusterIsMadePublicWhenTheTemplateSaysSoAndGoesWhenThatFails() {
+        RedshiftService service = service();
+        when(service.restoreFromClusterSnapshot("restored", "backup", null, null, "ra3.large", null, false, null, "us-east-1",
+                null))
+                .thenReturn(availableCluster("restored"));
+        when(service.modifyCluster("restored", null, null, null, null, null, null, null, true))
+                .thenThrow(new AwsException("InternalFailure", "The cluster could not be stored", 500));
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(cluster("Warehouse"), json("""
+                {"ClusterIdentifier":"restored","SnapshotIdentifier":"backup","NodeType":"ra3.large",
+                 "PubliclyAccessible":"true"}"""), ctx(null)));
+
+        verify(service).deleteCluster("restored");
+    }
+
+    @Test
+    void anUpdateThatDropsPubliclyAccessibleMakesTheClusterPrivate() {
+        RedshiftService service = service();
+        Cluster stored = publicCluster("warehouse");
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(stored);
+        when(service.modifyCluster("warehouse", null, null, null, null, null, null, null, false))
+                .thenReturn(availableCluster("warehouse"));
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
+
+        provisioner.provision(cluster("Warehouse"), json(PUBLIC_TEMPLATE), ctx("warehouse"));
+        verify(service, never()).modifyCluster("warehouse", null, null, null, null, null, null, null, false);
+        provisioner.provision(cluster("Warehouse"),
+                json(PUBLIC_TEMPLATE.replace(",\"PubliclyAccessible\":true", "")), ctx("warehouse"));
+
+        verify(service).modifyCluster("warehouse", null, null, null, null, null, null, null, false);
+    }
+
+    private static StackResource cluster(String logicalId) {
+        StackResource resource = new StackResource();
+        resource.setResourceType("AWS::Redshift::Cluster");
+        resource.setLogicalId(logicalId);
+        return resource;
+    }
+
+    private Cluster publicCluster(String identifier) {
+        Cluster cluster = availableCluster(identifier);
+        cluster.setMasterUsername("admin");
+        cluster.setPubliclyAccessible(true);
+        return cluster;
+    }
+
     @Test
     void snapshotPrivateAttributesUseHiddenKeys() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", null, null, "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -425,9 +509,10 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void snapshotCreateRestoresWithoutMasterPasswordAndSetsReferences() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", null, null, "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -447,11 +532,13 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void unchangedSnapshotUpdatesWithoutRestoringAgain() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", null, null, "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
-        when(service.modifyCluster(eq("restored"), eq("ra3.large"), isNull(), isNull(), isNull(), anyList()))
+        when(service.modifyCluster(eq("restored"), eq("ra3.large"), isNull(), isNull(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(availableCluster("restored"));
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -460,7 +547,8 @@ class RedshiftClusterCfnProvisionerTest {
         provisioner.provision(resource, props, ctx(null));
         provisioner.provision(resource, props, ctx("restored"));
 
-        verify(service).restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1");
+        verify(service).restoreFromClusterSnapshot("restored", "backup", null, null, "ra3.large", null, false, null, "us-east-1",
+                null);
         assertEquals("restored", resource.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(resource));
     }
@@ -468,9 +556,10 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void changedSnapshotReplacesAndRollbackRestoresPriorSnapshot() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot(anyString(), anyString(), eq("ra3.large"), isNull(), eq(false), isNull(), eq("us-east-1")))
+        when(service.restoreFromClusterSnapshot(anyString(), anyString(), isNull(), isNull(), eq("ra3.large"), isNull(), eq(false), isNull(), eq("us-east-1"),
+                isNull()))
                 .thenAnswer(invocation -> availableCluster(invocation.getArgument(0)));
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -489,7 +578,8 @@ class RedshiftClusterCfnProvisionerTest {
         assertNotEquals("restored", replacement);
         assertFalse(resource.getAttributes().containsKey("MasterPasswordSecretArn"));
         assertEquals("restored", provisioner.updateCleanupPhysicalId(resource));
-        verify(service).restoreFromClusterSnapshot(replacement, "new-backup", "ra3.large", null, false, null, "us-east-1");
+        verify(service).restoreFromClusterSnapshot(replacement, "new-backup", null, null, "ra3.large", null, false, null, "us-east-1",
+                null);
         assertTrue(provisioner.rollbackUpdate(resource));
         assertEquals("restored", resource.getPhysicalId());
         assertEquals("backup", resource.getAttributes().get("__FlociUsesRedshiftSnapshotIdentifier"));
@@ -498,7 +588,8 @@ class RedshiftClusterCfnProvisionerTest {
         assertEquals(originalPasswordHash, resource.getAttributes().get("__FlociUsesRedshiftMasterUserPasswordHash"));
         assertFalse(resource.getAttributes().containsKey("__FlociRedshiftPriorAttributes"));
         verify(service).deleteCluster(replacement);
-        when(service.modifyCluster(eq("restored"), eq("ra3.large"), isNull(), isNull(), isNull(), anyList()))
+        when(service.modifyCluster(eq("restored"), eq("ra3.large"), isNull(), isNull(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(availableCluster("restored"));
         provisioner.provision(resource, original, ctx("restored"));
         assertEquals("restored", resource.getPhysicalId());
@@ -508,9 +599,10 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void missingSnapshotPropagatesWithoutAssigningPhysicalId() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "missing", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "missing", null, null, "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenThrow(new AwsException("ClusterSnapshotNotFound", "Snapshot missing not found", 404));
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -527,9 +619,10 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         Cluster restored = availableCluster("restored");
         restored.setMasterPasswordSecretArn("secret-arn");
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", "restore-subnets",
-                true, "alias/restore", "us-east-1")).thenReturn(restored);
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        when(operationCaller.caller("us-east-1")).thenReturn(CALLER);
+        when(service.restoreFromClusterSnapshot("restored", "backup", null, null, "ra3.large", "restore-subnets",
+                true, "alias/restore", "us-east-1", CALLER)).thenReturn(restored);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -546,11 +639,12 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void snapshotCreateCleansUpWhenConfigurationFails() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", null, null, "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
         when(service.modifyCluster(eq("restored"), eq("ra3.large"), isNull(), isNull(), eq("params"), anyList()))
                 .thenThrow(new AwsException("InternalFailure", "storage failed", 500));
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -566,7 +660,7 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void blankSnapshotIsRejectedBeforeCreatingACluster() {
         RedshiftService service = service();
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -581,12 +675,13 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void unchangedTemplateAfterSnapshotReplacementKeepsTheReplacement() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot(anyString(), anyString(), anyString(), isNull(),
-                eq(false), isNull(), eq("us-east-1")))
+        when(service.restoreFromClusterSnapshot(anyString(), anyString(), isNull(), isNull(), anyString(), isNull(),
+                eq(false), isNull(), eq("us-east-1"), isNull()))
                 .thenAnswer(invocation -> availableCluster(invocation.getArgument(0)));
-        when(service.modifyCluster(anyString(), eq("ra3.large"), isNull(), isNull(), isNull(), anyList()))
+        when(service.modifyCluster(anyString(), eq("ra3.large"), isNull(), isNull(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull()))
                 .thenAnswer(invocation -> availableCluster(invocation.getArgument(0)));
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -602,7 +697,8 @@ class RedshiftClusterCfnProvisionerTest {
         provisioner.provision(resource, changed, ctx(replacement));
 
         assertEquals(replacement, resource.getPhysicalId());
-        verify(service).modifyCluster(eq(replacement), eq("ra3.large"), isNull(), isNull(), isNull(), anyList());
+        verify(service).modifyCluster(eq(replacement), eq("ra3.large"), isNull(), isNull(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull());
     }
 
     @Test
@@ -610,7 +706,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         when(service.createCluster(anyString(), eq("ra3.large"), eq("admin"), eq("Secret123"), isNull(), anyList()))
                 .thenAnswer(invocation -> availableCluster(invocation.getArgument(0)));
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -629,11 +725,12 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void snapshotCreateCleansUpWhenTaggingFails() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", null, null, "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
         doThrow(new AwsException("InternalFailure", "tag storage failed", 500))
                 .when(service).createTags(ARN_PREFIX + "cluster:restored", Map.of("env", "restore"));
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -649,7 +746,7 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void managedSnapshotCreateRejectsAnExplicitPassword() {
         RedshiftService service = service();
-        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
         resource.setLogicalId("Warehouse");
@@ -667,7 +764,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         when(service.createCluster(eq("my-cluster"), eq("ra3.large"), eq("admin"), eq("Secret123"),
                 isNull(), anyList())).thenReturn(availableCluster("my-cluster"));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -692,7 +789,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList()))
                 .thenAnswer(inv -> availableCluster(inv.getArgument(0)));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -708,13 +805,14 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void provisionSupportsManageMasterPassword() {
         RedshiftService service = service();
+        when(operationCaller.caller("us-east-1")).thenReturn(CALLER);
         when(service.createClusterWithManagedMasterPassword(anyString(), anyString(), anyString(), isNull(),
-                anyList(), anyList(), any(), anyString())).thenAnswer(inv -> {
+                anyList(), anyList(), any(), anyString(), isNull(), isNull(), eq(CALLER))).thenAnswer(inv -> {
             Cluster cluster = availableCluster(inv.getArgument(0));
             cluster.setMasterPasswordSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:redshift-managed");
             return cluster;
         });
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
         r.setLogicalId("W");
@@ -724,14 +822,15 @@ class RedshiftClusterCfnProvisionerTest {
              "MasterPasswordSecretKmsKeyId":"alias/redshift-key"}"""), ctx(null));
 
         verify(service).createClusterWithManagedMasterPassword(anyString(), eq("ra3.large"), eq("admin"),
-                isNull(), anyList(), eq(List.of()), eq("alias/redshift-key"), eq("us-east-1"));
+                isNull(), anyList(), eq(List.of()), eq("alias/redshift-key"), eq("us-east-1"),
+                isNull(), isNull(), eq(CALLER));
         assertEquals("arn:aws:secretsmanager:us-east-1:000000000000:secret:redshift-managed",
                 r.getAttributes().get("MasterPasswordSecretArn"));
     }
 
     @Test
     void provisionRejectsMissingMasterPassword() {
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service());
+        RedshiftClusterCfnProvisioner p = provisioner(service());
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
         r.setLogicalId("W");
@@ -746,7 +845,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList()))
                 .thenReturn(availableCluster("my-cluster"));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
         r.setLogicalId("W");
@@ -762,7 +861,7 @@ class RedshiftClusterCfnProvisionerTest {
     void deleteCallsDeleteClusterAndToleratesNotFound() {
         RedshiftService service = service();
         doThrow(new AwsException("ClusterNotFound", "gone", 404)).when(service).deleteCluster("my-cluster");
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         assertDoesNotThrow(() -> p.delete("AWS::Redshift::Cluster", "my-cluster", "us-east-1"));
     }
@@ -771,7 +870,7 @@ class RedshiftClusterCfnProvisionerTest {
     void deletePropagatesUnexpectedError() {
         RedshiftService service = service();
         doThrow(new AwsException("InternalFailure", "boom", 500)).when(service).deleteCluster("my-cluster");
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         assertThrows(AwsException.class,
                 () -> p.delete("AWS::Redshift::Cluster", "my-cluster", "us-east-1"));
@@ -780,9 +879,11 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void updateInPlaceCallsModifyCluster() {
         RedshiftService service = service();
+        when(operationCaller.caller("us-east-1")).thenReturn(CALLER);
         when(service.modifyCluster(eq("my-cluster"), eq("ra3.4xlarge"), isNull(), eq("NewSecret9"),
-                isNull(), anyList())).thenReturn(availableCluster("my-cluster"));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+                isNull(), anyList(), isNull(), isNull(), isNull(), eq(CALLER)))
+                .thenReturn(availableCluster("my-cluster"));
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -792,7 +893,7 @@ class RedshiftClusterCfnProvisionerTest {
              "MasterUserPassword":"NewSecret9"}"""), ctx("my-cluster"));
 
         verify(service).modifyCluster(eq("my-cluster"), eq("ra3.4xlarge"), isNull(), eq("NewSecret9"),
-                isNull(), anyList());
+                isNull(), anyList(), isNull(), isNull(), isNull(), eq(CALLER));
         verify(service, never()).createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList());
     }
 
@@ -801,7 +902,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         when(service.createCluster(eq("new-name"), anyString(), anyString(), anyString(), any(), anyList()))
                 .thenReturn(availableCluster("new-name"));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -827,7 +928,7 @@ class RedshiftClusterCfnProvisionerTest {
         when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList()))
                 .thenReturn(availableCluster("new-name"));
         doThrow(new AwsException("ClusterNotFound", "gone", 404)).when(service).deleteCluster("old-name");
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -844,7 +945,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         when(service.createCluster(eq("new-name"), anyString(), anyString(), anyString(), any(), anyList()))
                 .thenReturn(availableCluster("new-name"));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -865,7 +966,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         when(service.createCluster(eq("new-name"), anyString(), anyString(), anyString(), any(), anyList()))
                 .thenReturn(availableCluster("new-name"));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -891,7 +992,7 @@ class RedshiftClusterCfnProvisionerTest {
         when(service.describeClusters("my-cluster")).thenReturn(List.of(existing));
         when(service.createCluster(anyString(), anyString(), eq("newadmin"), anyString(), any(), anyList()))
                 .thenAnswer(inv -> availableCluster(inv.getArgument(0)));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -920,7 +1021,7 @@ class RedshiftClusterCfnProvisionerTest {
         when(service.describeClusters("my-cluster")).thenReturn(List.of(existing));
         when(service.createCluster(anyString(), anyString(), anyString(), anyString(), eq("subnet-group-2"), anyList()))
                 .thenAnswer(inv -> availableCluster(inv.getArgument(0)));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -943,9 +1044,10 @@ class RedshiftClusterCfnProvisionerTest {
         when(service.describeClusters("my-cluster")).thenReturn(List.of(existing));
         when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList()))
                 .thenAnswer(inv -> availableCluster(inv.getArgument(0)));
-        when(service.modifyCluster(eq("my-cluster"), any(), any(), any(), any(), anyList()))
+        when(service.modifyCluster(eq("my-cluster"), any(), any(), any(), any(), anyList(),
+                isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(availableCluster("my-cluster"));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -967,11 +1069,13 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void unrelatedUpdateOnSnapshotRestoredClusterPreservesInheritedPassword() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", null, null, "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
-        when(service.modifyCluster(eq("restored"), eq("ra3.xlplus"), isNull(), isNull(), isNull(), anyList()))
+        when(service.modifyCluster(eq("restored"), eq("ra3.xlplus"), isNull(), isNull(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(availableCluster("restored"));
-        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        RedshiftClusterCfnProvisioner p = provisioner(service);
 
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -987,15 +1091,387 @@ class RedshiftClusterCfnProvisionerTest {
              "MasterUserPassword":"TemplatePass1"}"""), ctx("restored"));
 
         // Password passed to modifyCluster must be null, preserving inherited password
-        verify(service).modifyCluster(eq("restored"), eq("ra3.xlplus"), isNull(), isNull(), isNull(), anyList());
+        verify(service).modifyCluster(eq("restored"), eq("ra3.xlplus"), isNull(), isNull(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull());
 
         // Now explicitly updating MasterUserPassword to a new password
-        when(service.modifyCluster(eq("restored"), eq("ra3.xlplus"), isNull(), eq("BrandNewPass2"), isNull(), anyList()))
+        when(service.modifyCluster(eq("restored"), eq("ra3.xlplus"), isNull(), eq("BrandNewPass2"), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(availableCluster("restored"));
         p.provision(r, json("""
             {"ClusterIdentifier":"restored","NodeType":"ra3.xlplus","SnapshotIdentifier":"backup",
              "MasterUserPassword":"BrandNewPass2"}"""), ctx("restored"));
 
-        verify(service).modifyCluster(eq("restored"), eq("ra3.xlplus"), isNull(), eq("BrandNewPass2"), isNull(), anyList());
+        verify(service).modifyCluster(eq("restored"), eq("ra3.xlplus"), isNull(), eq("BrandNewPass2"), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull());
+    }
+
+    private static final String CREATE_PREFIX = """
+            {"ClusterIdentifier":"warehouse","NodeType":"ra3.large","MasterUsername":"admin",
+             "MasterUserPassword":"Passw0rd!\"""";
+
+    private String template(String extra) {
+        return CREATE_PREFIX + (extra.isEmpty() ? "" : "," + extra) + "}";
+    }
+
+    private RedshiftService serviceWithCluster() {
+        RedshiftService service = service();
+        when(service.createCluster("warehouse", "ra3.large", "admin", "Passw0rd!", null, List.of()))
+                .thenReturn(availableCluster("warehouse"));
+        return service;
+    }
+
+    /** Retention, Multi-AZ and public access change through one modification, not one call each. */
+    @Test
+    void retentionMultiAzAndPublicAccessAreOneModification() {
+        // Catches: a template that sets all three property values making three separate modify calls.
+        RedshiftService service = serviceWithCluster();
+        when(service.modifyCluster("warehouse", null, null, null, null, null, true, 7, true))
+                .thenReturn(publicCluster("warehouse"));
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "AutomatedSnapshotRetentionPeriod":7,"MultiAZ":true,"PubliclyAccessible":true""")), ctx(null));
+
+        verify(service).modifyCluster("warehouse", null, null, null, null, null, true, 7, true);
+        verify(service, never()).modifyCluster(eq("warehouse"), any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
+    }
+
+    /** A cluster already at the template's retention, Multi-AZ and public access is not modified. */
+    @Test
+    void aClusterAlreadyAtTheTemplateIsNotModified() {
+        // Catches: an update that calls ModifyCluster for a value the cluster already has.
+        RedshiftService service = serviceWithCluster();
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "AutomatedSnapshotRetentionPeriod":1,"MultiAZ":false""")), ctx(null));
+
+        verify(service, never()).modifyCluster(eq("warehouse"), any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    /** An update that drops AutomatedSnapshotRetentionPeriod returns the cluster to the page's default of one day. */
+    @Test
+    void anUpdateThatDropsRetentionReturnsToTheDefault() {
+        RedshiftService service = service();
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        stored.setAutomatedSnapshotRetentionPeriod(14);
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(stored);
+        when(service.modifyCluster("warehouse", null, null, null, null, null, null, 1, null))
+                .thenReturn(stored);
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("")), ctx("warehouse"));
+
+        // Catches: a dropped retention left at its old value.
+        verify(service).modifyCluster("warehouse", null, null, null, null, null, null, 1, null);
+    }
+
+    /** The stored-and-reported settings reach the service together and are checked before a cluster exists. */
+    @Test
+    void storedSettingsAreAppliedToTheCreatedCluster() {
+        RedshiftService service = serviceWithCluster();
+        when(service.applyClusterSettings(eq("warehouse"), any())).thenReturn(availableCluster("warehouse"));
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "Encrypted":true,"KmsKeyId":"alias/data","PreferredMaintenanceWindow":"Sun:03:00-Sun:03:30",
+                "AllowVersionUpgrade":false,"EnhancedVpcRouting":true,"AvailabilityZone":"us-east-1b",
+                "AvailabilityZoneRelocation":true""")), ctx(null));
+
+        ArgumentCaptor<RedshiftClusterSettings> captor = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("warehouse"), captor.capture());
+        RedshiftClusterSettings settings = captor.getValue();
+        // Catches: a setting the template gives that is dropped on the way to the service.
+        assertEquals(Boolean.TRUE, settings.encrypted());
+        assertEquals("alias/data", settings.kmsKeyId());
+        assertEquals("sun:03:00-sun:03:30", settings.preferredMaintenanceWindow());
+        assertEquals(Boolean.FALSE, settings.allowVersionUpgrade());
+        assertEquals(Boolean.TRUE, settings.enhancedVpcRouting());
+        assertEquals("us-east-1b", settings.availabilityZone());
+        assertEquals(Boolean.TRUE, settings.availabilityZoneRelocation());
+    }
+
+    @Test
+    void anInvalidMaintenanceWindowIsRefusedBeforeACluster() {
+        // Catches: a cluster created and then deleted again for a window that could never be stored.
+        RedshiftService service = service();
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner(service)
+                .provision(cluster("Warehouse"), json(template("""
+                        "PreferredMaintenanceWindow":"sun:03:00-sun:03:10\"""")), ctx(null)));
+
+        assertEquals("InvalidParameterValue", error.getErrorCode());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), anyList());
+    }
+
+    @Test
+    void aKmsKeyOnAnUnencryptedClusterIsRefusedBeforeACluster() {
+        // Catches: KmsKeyId with Encrypted false accepted, as AWS does not.
+        RedshiftService service = service();
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner(service)
+                .provision(cluster("Warehouse"), json(template("""
+                        "Encrypted":false,"KmsKeyId":"alias/data\"""")), ctx(null)));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), anyList());
+    }
+
+    /** An update that drops AllowVersionUpgrade or EnhancedVpcRouting returns each to its page default. */
+    @Test
+    void anUpdateThatDropsSettingsReturnsThemToTheirDefaults() {
+        RedshiftService service = service();
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        stored.setAllowVersionUpgrade(false);
+        stored.setEnhancedVpcRouting(true);
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(stored);
+        when(service.applyClusterSettings(eq("warehouse"), any())).thenReturn(stored);
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("")), ctx("warehouse"));
+
+        ArgumentCaptor<RedshiftClusterSettings> captor = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("warehouse"), captor.capture());
+        // Catches: a setting that stays at the value an earlier template gave it.
+        assertEquals(Boolean.TRUE, captor.getValue().allowVersionUpgrade());
+        assertEquals(Boolean.FALSE, captor.getValue().enhancedVpcRouting());
+        assertNull(captor.getValue().encrypted());
+    }
+
+    @Test
+    void iamRolesAreDiffedAgainstTheClustersRoles() {
+        RedshiftService service = service();
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        stored.setIamRoleArns(List.of("arn:aws:iam::000000000000:role/a", "arn:aws:iam::000000000000:role/b"));
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(stored);
+        when(service.modifyClusterIamRoles(eq("warehouse"), anyList(), anyList())).thenReturn(stored);
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "IamRoles":["arn:aws:iam::000000000000:role/b","arn:aws:iam::000000000000:role/c"]""")),
+                ctx("warehouse"));
+
+        // Catches: a role added twice, or one that the template dropped left on the cluster.
+        verify(service).modifyClusterIamRoles("warehouse", List.of("arn:aws:iam::000000000000:role/c"),
+                List.of("arn:aws:iam::000000000000:role/a"));
+    }
+
+    @Test
+    void anEmptyIamRolesListRemovesEveryRoleAndAMissingOneLeavesThemAlone() {
+        RedshiftService service = service();
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        stored.setIamRoleArns(List.of("arn:aws:iam::000000000000:role/a"));
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(stored);
+        when(service.modifyClusterIamRoles(eq("warehouse"), anyList(), anyList())).thenReturn(stored);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
+
+        provisioner.provision(cluster("Warehouse"), json(template("")), ctx("warehouse"));
+        verify(service, never()).modifyClusterIamRoles(anyString(), anyList(), anyList());
+
+        provisioner.provision(cluster("Warehouse"), json(template("\"IamRoles\":[]")), ctx("warehouse"));
+        // Catches: an empty list that is read as "not given" and keeps the roles.
+        verify(service).modifyClusterIamRoles("warehouse", List.of(), List.of("arn:aws:iam::000000000000:role/a"));
+    }
+
+    @Test
+    void auditLoggingIsEnabledAsTheTemplateDescribesAndLeftAloneWhenItMatches() {
+        RedshiftService service = serviceWithCluster();
+        Cluster logging = availableCluster("warehouse");
+        logging.setLoggingEnabled(true);
+        logging.setLoggingBucketName("audit");
+        logging.setLoggingS3KeyPrefix("redshift/");
+        logging.setLoggingDestinationType("s3");
+        logging.setLoggingExports(List.of());
+        when(service.enableLogging("warehouse", "audit", "redshift/", null, List.of())).thenReturn(logging);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
+        String properties = """
+                "LoggingProperties":{"BucketName":"audit","S3KeyPrefix":"redshift/"}""";
+
+        provisioner.provision(cluster("Warehouse"), json(template(properties)), ctx(null));
+        verify(service).enableLogging("warehouse", "audit", "redshift/", null, List.of());
+
+        when(service.describeClusters("warehouse")).thenReturn(List.of(logging));
+        logging.setMasterUsername("admin");
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(logging);
+        provisioner.provision(cluster("Warehouse"), json(template(properties)), ctx("warehouse"));
+
+        // Catches: an unchanged update that enables logging again and bumps the delivery generation.
+        verify(service).enableLogging("warehouse", "audit", "redshift/", null, List.of());
+    }
+
+    @Test
+    void snapshotCopyIsEnabledRetargetedAndRetentionModified() {
+        RedshiftService service = serviceWithCluster();
+        Cluster copying = availableCluster("warehouse");
+        copying.setMasterUsername("admin");
+        copying.setSnapshotCopyDestinationRegion("us-west-2");
+        copying.setSnapshotCopyRetentionPeriod(7);
+        copying.setSnapshotCopyManualRetentionPeriod(-1);
+        when(service.enableSnapshotCopy("warehouse", "us-west-2", 7, null, null)).thenReturn(copying);
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
+
+        provisioner.provision(cluster("Warehouse"), json(template("""
+                "DestinationRegion":"us-west-2","SnapshotCopyRetentionPeriod":7""")), ctx(null));
+        verify(service).enableSnapshotCopy("warehouse", "us-west-2", 7, null, null);
+
+        when(service.describeClusters("warehouse")).thenReturn(List.of(copying));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(copying);
+        when(service.modifySnapshotCopyRetentionPeriod("warehouse", 21, false)).thenReturn(copying);
+        provisioner.provision(cluster("Warehouse"), json(template("""
+                "DestinationRegion":"us-west-2","SnapshotCopyRetentionPeriod":21""")), ctx("warehouse"));
+        // Catches: a changed retention that disables and enables the copy, or is not applied at all.
+        verify(service).modifySnapshotCopyRetentionPeriod("warehouse", 21, false);
+
+        Cluster disabled = availableCluster("warehouse");
+        when(service.disableSnapshotCopy("warehouse")).thenReturn(disabled);
+        when(service.enableSnapshotCopy("warehouse", "eu-west-1", 7, null, null)).thenReturn(copying);
+        provisioner.provision(cluster("Warehouse"), json(template("""
+                "DestinationRegion":"eu-west-1","SnapshotCopyRetentionPeriod":7""")), ctx("warehouse"));
+        // Catches: a new destination Region that is enabled over the old copy, which the service refuses.
+        verify(service).disableSnapshotCopy("warehouse");
+        verify(service).enableSnapshotCopy("warehouse", "eu-west-1", 7, null, null);
+    }
+
+    @Test
+    void snapshotCopyManualAppliesTheRetentionToManualSnapshots() {
+        RedshiftService service = serviceWithCluster();
+        when(service.enableSnapshotCopy("warehouse", "us-west-2", null, 30, "grant"))
+                .thenReturn(availableCluster("warehouse"));
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "DestinationRegion":"us-west-2","SnapshotCopyRetentionPeriod":30,"SnapshotCopyManual":true,
+                "SnapshotCopyGrantName":"grant\"""")), ctx(null));
+
+        // Catches: SnapshotCopyManual ignored so the retention lands on automated snapshots.
+        verify(service).enableSnapshotCopy("warehouse", "us-west-2", null, 30, "grant");
+    }
+
+    @Test
+    void manualSnapshotRetentionPeriodIsTheCopiesManualRetention() {
+        RedshiftService service = serviceWithCluster();
+        when(service.enableSnapshotCopy("warehouse", "us-west-2", null, 90, null))
+                .thenReturn(availableCluster("warehouse"));
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "DestinationRegion":"us-west-2","ManualSnapshotRetentionPeriod":90""")), ctx(null));
+
+        // Catches: ManualSnapshotRetentionPeriod read as a cluster default instead of the copy's manual retention.
+        verify(service).enableSnapshotCopy("warehouse", "us-west-2", null, 90, null);
+    }
+
+    @Test
+    void snapshotCopySettingsWithoutADestinationDoNotEnableACopy() {
+        RedshiftService service = serviceWithCluster();
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "SnapshotCopyRetentionPeriod":7""")), ctx(null));
+
+        // Catches: a retention with no destination enabling a copy to a Region that was never named.
+        verify(service, never()).enableSnapshotCopy(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void namespaceResourcePolicyIsAttachedToTheCluster() {
+        RedshiftService service = serviceWithCluster();
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "NamespaceResourcePolicy":{"Version":"2012-10-17","Statement":[]}""")), ctx(null));
+
+        ArgumentCaptor<String> document = ArgumentCaptor.forClass(String.class);
+        verify(resourcePolicies).put(eq(ARN_PREFIX + "cluster:warehouse"), document.capture());
+        // Catches: the policy handed over as a quoted string, or attached to a name instead of the ARN.
+        assertEquals("2012-10-17", json(document.getValue()).path("Version").asString());
+    }
+
+    @Test
+    void aTemplateWithoutAResourcePolicyLeavesTheClustersPolicyAlone() {
+        RedshiftService service = serviceWithCluster();
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("")), ctx(null));
+
+        verifyNoInteractions(resourcePolicies);
+    }
+
+    @Test
+    void ownerAccountAndSnapshotClusterIdentifierReachTheRestore() {
+        RedshiftService service = service();
+        when(service.restoreFromClusterSnapshot("restored", "backup", "source", "123456789012", "ra3.large", null,
+                false, null, "us-east-1", null)).thenReturn(availableCluster("restored"));
+        StackResource resource = cluster("Warehouse");
+
+        provisioner(service).provision(resource, json("""
+                {"ClusterIdentifier":"restored","SnapshotIdentifier":"backup","NodeType":"ra3.large",
+                 "SnapshotClusterIdentifier":"source","OwnerAccount":"123456789012"}"""), ctx(null));
+
+        // Catches: a snapshot of another account or cluster resolved in this account's snapshots by name alone.
+        verify(service).restoreFromClusterSnapshot("restored", "backup", "source", "123456789012", "ra3.large",
+                null, false, null, "us-east-1", null);
+        assertEquals("123456789012/source", resource.getAttributes().get("__FlociUsesRedshiftSnapshotSource"));
+    }
+
+    @Test
+    void aChangedSnapshotSourceReplacesTheCluster() {
+        RedshiftService service = service();
+        when(service.restoreFromClusterSnapshot(anyString(), anyString(), any(), any(), anyString(), any(),
+                eq(false), any(), anyString(), any()))
+                .thenAnswer(invocation -> availableCluster(invocation.getArgument(0)));
+        when(service.modifyCluster(anyString(), eq("ra3.large"), isNull(), isNull(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull()))
+                .thenAnswer(invocation -> availableCluster(invocation.getArgument(0)));
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
+        StackResource resource = cluster("Warehouse");
+        provisioner.provision(resource, json("""
+                {"ClusterIdentifier":"restored","SnapshotIdentifier":"backup","NodeType":"ra3.large",
+                 "SnapshotClusterIdentifier":"source"}"""), ctx(null));
+
+        provisioner.provision(resource, json("""
+                {"ClusterIdentifier":"restored","SnapshotIdentifier":"backup","NodeType":"ra3.large",
+                 "SnapshotClusterIdentifier":"other"}"""), ctx("restored"));
+
+        // Catches: a snapshot of the same name taken from another cluster treated as the snapshot already restored.
+        assertNotEquals("restored", resource.getPhysicalId());
+        assertEquals("restored", provisioner.updateCleanupPhysicalId(resource));
+    }
+
+    @Test
+    void aFreshClusterGoesWhenASettingCannotBeApplied() {
+        RedshiftService service = serviceWithCluster();
+        when(service.applyClusterSettings(eq("warehouse"), any()))
+                .thenThrow(new AwsException("InternalFailure", "storage failed", 500));
+
+        assertThrows(AwsException.class, () -> provisioner(service).provision(cluster("Warehouse"),
+                json(template("\"EnhancedVpcRouting\":true")), ctx(null)));
+
+        // Catches: a cluster left behind, unnamed by the stack, when a setting fails on create.
+        verify(service).deleteCluster("warehouse");
+    }
+
+    @Test
+    void anExistingClusterStaysWhenASettingCannotBeApplied() {
+        RedshiftService service = service();
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(stored);
+        when(service.applyClusterSettings(eq("warehouse"), any()))
+                .thenThrow(new AwsException("InternalFailure", "storage failed", 500));
+
+        assertThrows(AwsException.class, () -> provisioner(service).provision(cluster("Warehouse"),
+                json(template("\"EnhancedVpcRouting\":true")), ctx("warehouse")));
+
+        // Catches: a failed update deleting the cluster the stack already has.
+        verify(service, never()).deleteCluster(anyString());
     }
 }

@@ -28,6 +28,7 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -492,9 +493,5 @@ class CloudFormationEc2KeyPairIntegrationTest {
             token = page.getString("NextToken");
         } while (token != null && !token.isEmpty());
         return names;
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + Long.toString(System.nanoTime(), 36);
     }
 }

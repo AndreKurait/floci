@@ -28,6 +28,10 @@ public class ApiGatewayExecuteRouteContext {
         this(null, null);
     }
 
+    public ApiGatewayExecuteRouteContext(CurrentVertxRequest currentVertxRequest) {
+        this(currentVertxRequest, null);
+    }
+
     @Inject
     public ApiGatewayExecuteRouteContext(CurrentVertxRequest currentVertxRequest, ProxyPeerAddresses proxyPeers) {
         this.currentVertxRequest = currentVertxRequest;

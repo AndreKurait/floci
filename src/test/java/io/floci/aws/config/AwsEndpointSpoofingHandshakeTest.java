@@ -3,6 +3,10 @@ package io.floci.aws.config;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TlsTrust;
+import io.vertx.core.Vertx;
+import io.vertx.core.net.NetServer;
+import io.vertx.core.net.NetServerOptions;
+import io.vertx.core.net.PfxOptions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -10,44 +14,39 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
-import javax.net.ssl.KeyManagerFactory;
-import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
-import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
-import java.io.IOException;
-import java.net.InetAddress;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
-import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Hostname verification against the server certificate {@link TlsConfigSource} generates, for the EKS issuer host
- * {@code floci.dns.spoof-aws-endpoints} sends to Floci: a client that checks the name, as Terraform's
- * {@code tls_certificate} does, must complete the handshake only when the certificate covers it.
- */
+/** Real hostname verification against the managed key store emitted by bootstrap. */
 @ResourceLock(ParallelLocks.TLS_CONFIG)
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class AwsEndpointSpoofingHandshakeTest {
-
     private static final List<String> PROPERTIES = List.of("floci.tls.enabled", "floci.tls.self-signed",
             "floci.storage.persistent-path", "floci.dns.spoof-aws-endpoints");
-    private static final char[] KEY_PASSWORD = "changeit".toCharArray();
 
     @TempDir
     Path tempDir;
+    private TlsConfigSource source;
 
     @BeforeEach
     void enableTls() {
@@ -64,63 +63,104 @@ class AwsEndpointSpoofingHandshakeTest {
     @Test
     void theEksIssuerHostPassesHostnameVerificationUnderEachRegionsSuffix() throws Exception {
         System.setProperty("floci.dns.spoof-aws-endpoints", "true");
-        new TlsConfigSource();
-
-        for (String issuerHost : List.of("oidc.eks.eu-west-1.amazonaws.com", "oidc.eks.us-gov-west-1.amazonaws.com",
-                "oidc.eks.cn-north-1.amazonaws.com.cn")) {
-            assertDoesNotThrow(() -> handshake(issuerHost), issuerHost);
-        }
-        assertThrows(SSLHandshakeException.class, () -> handshake("oidc.eks.cn-north-1.amazonaws.com"));
+        source = new TlsConfigSource();
+        withServer((ca, port) -> {
+            for (String issuerHost : List.of("oidc.eks.eu-west-1.amazonaws.com", "oidc.eks.us-gov-west-1.amazonaws.com",
+                    "oidc.eks.cn-north-1.amazonaws.com.cn")) {
+                assertDoesNotThrow(() -> handshake(issuerHost, ca, port), issuerHost);
+            }
+            assertThrows(SSLHandshakeException.class, () -> handshake("oidc.eks.cn-north-1.amazonaws.com", ca, port));
+        });
     }
 
     @Test
     void withoutSpoofingTheEksIssuerHostFailsHostnameVerification() throws Exception {
-        new TlsConfigSource();
-
-        assertThrows(SSLHandshakeException.class, () -> handshake("oidc.eks.eu-west-1.amazonaws.com"));
+        source = new TlsConfigSource();
+        withServer((ca, port) -> assertThrows(SSLHandshakeException.class,
+                () -> handshake("oidc.eks.eu-west-1.amazonaws.com", ca, port)));
     }
 
-    /**
-     * Serves the generated leaf on a loopback port and connects to it as {@code host}: the TLS socket is layered
-     * over a plain connection with that name, so the client verifies the certificate against the name alone and
-     * the loopback address the certificate also carries cannot stand in for it.
-     */
-    private void handshake(String host) throws Exception {
-        Path tlsDir = tempDir.resolve("tls");
-        X509Certificate leaf = Pem.parseCertificate(Files.readString(tlsDir.resolve("floci-server.crt")));
-        PrivateKey key = Pem.parsePrivateKey(Files.readString(tlsDir.resolve("floci-server.key")));
-        X509Certificate ca = FlociCertificateAuthority.loadOrCreate(tlsDir).certificate();
+    @Test
+    void everyConfiguredSanKeepsItsKeyAndPassesHostnameVerificationThroughTheBundle() throws Exception {
+        System.setProperty("floci.dns.spoof-aws-endpoints", "true");
+        source = new TlsConfigSource();
+        X509Certificate inventory = Pem.parseCertificate(Files.readString(tempDir.resolve("tls/floci-server.crt")));
+        Set<String> expected = sans(inventory);
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        try (InputStream input = Files.newInputStream(Path.of(source.getValue("quarkus.tls.key-store.p12.path")))) {
+            store.load(input, source.getValue("quarkus.tls.key-store.p12.password").toCharArray());
+        }
+        Set<String> actual = new LinkedHashSet<>();
+        X509Certificate ca = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("tls")).certificate();
+        for (String alias : Collections.list(store.aliases())) {
+            X509Certificate leaf = (X509Certificate) store.getCertificate(alias);
+            leaf.verify(ca.getPublicKey());
+            assertArrayEquals(inventory.getPublicKey().getEncoded(), leaf.getPublicKey().getEncoded());
+            int chainBytes = 0;
+            for (Certificate certificate : store.getCertificateChain(alias)) {
+                chainBytes += certificate.getEncoded().length;
+            }
+            assertTrue(chainBytes + 128 < 32768, "certificate message must fit a normal JDK client");
+            actual.addAll(sans(leaf));
+        }
+        assertEquals(expected, actual, "splitting must neither remove nor add any SAN");
+        withServer((trusted, port) -> {
+            for (String name : expected) {
+                String host = name.startsWith("*.") ? "probe" + name.substring(1) : name;
+                assertDoesNotThrow(() -> handshake(host, trusted, port), host);
+            }
+            assertDoesNotThrow(() -> handshake("localhost.floci.io", trusted, port, false));
+            assertThrows(SSLHandshakeException.class, () -> handshake("not-covered.example.invalid", trusted, port));
+        });
+    }
 
-        KeyStore keyStore = KeyStore.getInstance("PKCS12");
-        keyStore.load(null, null);
-        keyStore.setKeyEntry("server", key, KEY_PASSWORD, new Certificate[]{leaf, ca});
-        KeyManagerFactory keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        keyManagers.init(keyStore, KEY_PASSWORD);
-        SSLContext serverContext = SSLContext.getInstance("TLS");
-        serverContext.init(keyManagers.getKeyManagers(), null, null);
+    private static Set<String> sans(X509Certificate certificate) throws Exception {
+        Set<String> names = new LinkedHashSet<>();
+        for (List<?> entry : certificate.getSubjectAlternativeNames()) {
+            names.add(String.valueOf(entry.get(1)));
+        }
+        return names;
+    }
 
-        InetAddress loopback = InetAddress.getLoopbackAddress();
-        try (SSLServerSocket server = (SSLServerSocket) serverContext.getServerSocketFactory()
-                .createServerSocket(0, 1, loopback)) {
-            CompletableFuture<Void> served = CompletableFuture.runAsync(() -> {
-                try (SSLSocket accepted = (SSLSocket) server.accept()) {
-                    accepted.startHandshake();
-                } catch (IOException expected) {
-                    // The client refused the certificate; the client's side of the handshake is what is asserted.
+    private void withServer(HandshakeChecks checks) throws Exception {
+        FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("tls"));
+        Vertx vertx = Vertx.vertx();
+        NetServer server = vertx.createNetServer(new NetServerOptions().setSsl(true).setSni(true)
+                .setKeyCertOptions(new PfxOptions().setPath(source.getValue("quarkus.tls.key-store.p12.path"))
+                        .setPassword(source.getValue("quarkus.tls.key-store.p12.password"))));
+        try {
+            server.connectHandler(socket -> {}).listen(0, "127.0.0.1")
+                    .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            checks.run(ca.certificate(), server.actualPort());
+        } finally {
+            server.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void handshake(String host, X509Certificate ca, int port) throws Exception {
+        handshake(host, ca, port, true);
+    }
+
+    private static void handshake(String host, X509Certificate ca, int port, boolean sendSni) throws Exception {
+        try (Socket plain = new Socket()) {
+            plain.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+            try (SSLSocket client = (SSLSocket) TlsTrust.trusting(ca).getSocketFactory()
+                    .createSocket(plain, host, port, false)) {
+                client.setSoTimeout(5000);
+                SSLParameters parameters = client.getSSLParameters();
+                parameters.setEndpointIdentificationAlgorithm("HTTPS");
+                if (!sendSni) {
+                    parameters.setServerNames(List.of());
                 }
-            });
-            try (Socket plain = new Socket()) {
-                plain.connect(new InetSocketAddress(loopback, server.getLocalPort()), 5000);
-                try (SSLSocket client = (SSLSocket) TlsTrust.trusting(ca).getSocketFactory()
-                        .createSocket(plain, host, server.getLocalPort(), false)) {
-                    SSLParameters parameters = client.getSSLParameters();
-                    parameters.setEndpointIdentificationAlgorithm("HTTPS");
-                    client.setSSLParameters(parameters);
-                    client.startHandshake();
-                }
-            } finally {
-                served.get(10, TimeUnit.SECONDS);
+                client.setSSLParameters(parameters);
+                client.startHandshake();
             }
         }
+    }
+
+    @FunctionalInterface
+    private interface HandshakeChecks {
+        void run(X509Certificate ca, int port) throws Exception;
     }
 }

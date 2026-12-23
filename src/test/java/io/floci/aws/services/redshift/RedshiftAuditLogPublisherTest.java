@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -63,7 +64,7 @@ class RedshiftAuditLogPublisherTest {
     @Test
     void aTargetNamesItsOwnLogGroupAndStream() {
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs,
+        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null,
                 Clock.fixed(Instant.ofEpochMilli(1234), ZoneOffset.UTC));
 
         publisher.publishConnection(namespaceTarget(null), "111111111111", "us-east-1", "dev", "admin", "authenticated",
@@ -80,7 +81,8 @@ class RedshiftAuditLogPublisherTest {
     @Test
     void aRegisteredTargetPublishesOnlyItsSelectedExportsUnderItsIdentifier() {
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, Clock.systemUTC());
+        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null,
+                Clock.systemUTC());
         publisher.register("111111111111", "us-east-1", namespaceTarget(List.of("userlog")));
 
         publisher.publishRegisteredConnection("111111111111", "serverless_us-east-1_wg", "dev", "admin", "authenticated",
@@ -114,7 +116,8 @@ class RedshiftAuditLogPublisherTest {
     @Test
     void aClusterWithMalformedExportsNeverFailsThePublishOverloads() {
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs);
+        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null,
+                Clock.systemUTC());
         Cluster cluster = enabledCluster(Arrays.asList("userlog", null));
 
         assertDoesNotThrow(() -> {
@@ -130,7 +133,7 @@ class RedshiftAuditLogPublisherTest {
     @Test
     void createsAwsNamedResourcesAndWritesSelectedExport() {
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs,
+        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null,
                 Clock.fixed(Instant.ofEpochMilli(1234), ZoneOffset.UTC));
         Cluster cluster = enabledCluster(List.of("useractivitylog"));
         cluster.setUserActivityLoggingEnabled(true);
@@ -153,7 +156,8 @@ class RedshiftAuditLogPublisherTest {
     @Test
     void skipsUnselectedExportsAndNonCloudWatchDestinations() {
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, Clock.systemUTC());
+        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null,
+                Clock.systemUTC());
         Cluster cluster = enabledCluster(List.of("connectionlog"));
 
         publisher.publish(cluster, "111111111111", "us-east-1", "userlog", Map.of("action", "Create"));
@@ -166,7 +170,8 @@ class RedshiftAuditLogPublisherTest {
     @Test
     void userActivityExportRequiresTheParameterGroupFlag() {
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, Clock.systemUTC());
+        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null,
+                Clock.systemUTC());
         Cluster cluster = enabledCluster(List.of("useractivitylog"));
 
         publisher.publishActivity(cluster, "111111111111", "us-east-1", "dev", "admin", "SELECT 1");
@@ -177,7 +182,7 @@ class RedshiftAuditLogPublisherTest {
     @Test
     void registeredConnectionsUseTheSharedCsvColumnLayout() {
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs,
+        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null,
                 Clock.fixed(Instant.ofEpochMilli(1234), ZoneOffset.UTC));
         publisher.register("111111111111", "us-west-2", enabledCluster(List.of("connectionlog")));
 
@@ -203,7 +208,8 @@ class RedshiftAuditLogPublisherTest {
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
         doThrow(new IllegalStateException("logs unavailable"))
                 .when(logs).createLogGroupForAccount(anyString(), anyString(), isNull(), anyMap(), anyString());
-        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, Clock.systemUTC());
+        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null,
+                Clock.systemUTC());
 
         assertDoesNotThrow(() -> publisher.publish(enabledCluster(List.of("userlog")),
                 "111111111111", "us-east-1", "userlog", Map.of("action", "Create")));

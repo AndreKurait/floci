@@ -1,0 +1,78 @@
+package io.floci.aws.services.redshift;
+
+import io.floci.aws.core.common.AwsException;
+
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Settings of a provisioned cluster that Floci stores and reports without acting on them: encryption, the
+ * maintenance window, version upgrades, enhanced VPC routing, and the Availability Zone and its relocation. A null
+ * member was not given and leaves the cluster's value as it is.
+ */
+public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String preferredMaintenanceWindow,
+                                      Boolean allowVersionUpgrade, Boolean enhancedVpcRouting,
+                                      String availabilityZone, Boolean availabilityZoneRelocation) {
+
+    private static final String DAY = "(mon|tue|wed|thu|fri|sat|sun)";
+    private static final String TIME = "([01][0-9]|2[0-3]):([0-5][0-9])";
+    private static final Pattern WINDOW = Pattern.compile(DAY + ":" + TIME + "-" + DAY + ":" + TIME,
+            Pattern.CASE_INSENSITIVE);
+    private static final String DAYS = "montuewedthufrisatsun";
+    private static final int MINUTES_PER_DAY = 24 * 60;
+    private static final int MINUTES_PER_WEEK = 7 * MINUTES_PER_DAY;
+    private static final int MINIMUM_WINDOW_MINUTES = 30;
+
+    public RedshiftClusterSettings {
+        kmsKeyId = blankToNull(kmsKeyId);
+        preferredMaintenanceWindow = blankToNull(preferredMaintenanceWindow);
+        availabilityZone = blankToNull(availabilityZone);
+        if (preferredMaintenanceWindow != null) {
+            preferredMaintenanceWindow = normalizedWindow(preferredMaintenanceWindow);
+        }
+        if (kmsKeyId != null) {
+            if (Boolean.FALSE.equals(encrypted)) {
+                throw new AwsException("InvalidParameterCombination",
+                        "KmsKeyId can only be set on an encrypted cluster.", 400);
+            }
+            encrypted = Boolean.TRUE;
+        }
+    }
+
+    /** True when no setting was given. */
+    public boolean isEmpty() {
+        return encrypted == null && kmsKeyId == null && preferredMaintenanceWindow == null
+                && allowVersionUpgrade == null && enhancedVpcRouting == null && availabilityZone == null
+                && availabilityZoneRelocation == null;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private static String normalizedWindow(String window) {
+        Matcher matcher = WINDOW.matcher(window);
+        if (!matcher.matches()) {
+            throw invalidWindow();
+        }
+        int start = minuteOfWeek(matcher.group(1), matcher.group(2), matcher.group(3));
+        int end = minuteOfWeek(matcher.group(4), matcher.group(5), matcher.group(6));
+        int length = Math.floorMod(end - start, MINUTES_PER_WEEK);
+        if (length < MINIMUM_WINDOW_MINUTES) {
+            throw new AwsException("InvalidParameterValue",
+                    "The maintenance window must be at least 30 minutes.", 400);
+        }
+        return window.toLowerCase(Locale.ROOT);
+    }
+
+    private static int minuteOfWeek(String day, String hour, String minute) {
+        int dayIndex = DAYS.indexOf(day.toLowerCase(Locale.ROOT)) / 3;
+        return dayIndex * MINUTES_PER_DAY + Integer.parseInt(hour) * 60 + Integer.parseInt(minute);
+    }
+
+    private static AwsException invalidWindow() {
+        return new AwsException("InvalidParameterValue",
+                "PreferredMaintenanceWindow must be in the format ddd:hh24:mi-ddd:hh24:mi.", 400);
+    }
+}

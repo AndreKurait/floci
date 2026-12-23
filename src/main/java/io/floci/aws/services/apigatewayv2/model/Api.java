@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.HashMap;
@@ -22,6 +23,11 @@ public class Api {
     private boolean disableExecuteApiEndpoint;
     private Cors corsConfiguration;
     private String version;
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean disableSchemaValidation;
+    /** {@code ipv4} or {@code dualstack}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String ipAddressType;
     /** Warnings reported when failOnWarnings is off during an OpenAPI import. */
     private List<String> warnings;
     /** Definition properties that the import ignored. */
@@ -46,6 +52,12 @@ public class Api {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }
+
+    public boolean isDisableSchemaValidation() { return disableSchemaValidation; }
+    public void setDisableSchemaValidation(boolean disableSchemaValidation) { this.disableSchemaValidation = disableSchemaValidation; }
+
+    public String getIpAddressType() { return ipAddressType; }
+    public void setIpAddressType(String ipAddressType) { this.ipAddressType = ipAddressType; }
 
     public String getRouteSelectionExpression() { return routeSelectionExpression; }
     public void setRouteSelectionExpression(String routeSelectionExpression) { this.routeSelectionExpression = routeSelectionExpression; }

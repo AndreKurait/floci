@@ -96,6 +96,19 @@ class AwsEndpointSpoofingTest {
     }
 
     @Test
+    void hostedZoneNamesAreTheNamesUnderAnAwsSuffixThatNoEndpointHas() {
+        for (String name : List.of("app.us-east-1.example.amazonaws.com", "app.cn-north-1.example.amazonaws.com.cn",
+                "alb-1.us-east-1.elb.amazonaws.com")) {
+            assertTrue(AwsEndpointSpoofing.isHostedZoneName(name), name);
+        }
+        for (String name : List.of("amazonaws.com", "sts.amazonaws.com", "sts.us-east-1.amazonaws.com",
+                "api1.execute-api.us-east-1.amazonaws.com", "bucket.s3.us-east-1.amazonaws.com",
+                "oidc.eks.us-east-1.amazonaws.com", "app.us-east-1.example.test", "localhost")) {
+            assertFalse(AwsEndpointSpoofing.isHostedZoneName(name), name);
+        }
+    }
+
+    @Test
     void bothContributorsAreDiscoveredThroughServiceLoader() {
         assertEquals(List.of(IotTlsHostnameContributor.class, AwsEndpointSpoofing.class),
                 TlsHostnameContributor.discover().stream().map(Object::getClass).toList());

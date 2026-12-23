@@ -26,18 +26,50 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import re
 import sys
 import tarfile
+import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
+
 REPOSITORY = "https://github.com/aws/api-models-aws"
 ARCHIVE = "https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main"
-COMMIT = "https://api.github.com/repos/aws/api-models-aws/commits/main"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/smithy-required-actions.json"
+
+# The commit is read from api.github.com, which limits an anonymous request per address: a shared runner's address is
+# often over its limit, and the read fails with "403 rate limit exceeded". GITHUB_TOKEN, when the environment has it, is
+# sent to api.github.com over https and to no other host, including a host a redirect names. Its value is never printed.
+GITHUB_API_HOST = "api.github.com"
+
+
+def github_auth_headers(url: str, environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The Authorization header for `url`: the environment's GITHUB_TOKEN, when `url` is an https URL on
+    api.github.com, and nothing otherwise."""
+    token = (os.environ if environ is None else environ).get("GITHUB_TOKEN", "")
+    parts = urllib.parse.urlsplit(url)
+    if not token or parts.scheme != "https" or parts.hostname != GITHUB_API_HOST:
+        return {}
+    return {"Authorization": f"Bearer {token}"}
+
+
+class _DropAuthorizationOnOtherHosts(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect as urllib does, but without the Authorization header when the redirect names another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+            new.remove_header("Authorization")
+        return new
+
+
+_OPENER = urllib.request.build_opener(_DropAuthorizationOnOtherHosts)
 
 # A model in the archive, under its top directory: models/<service>/service/<version>/<service>-<version>.json.
 MODEL_RE = re.compile(r"^[^/]+/models/[^/]+/service/[^/]+/[^/]+\.json$")
@@ -101,16 +133,26 @@ def build(archive: bytes, commit: str) -> dict:
     }
 
 
-def fetch_url(url: str, accept: str | None = None) -> bytes:
-    headers = {"User-Agent": "floci-tools", **({"Accept": accept} if accept else {})}
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300) as response:
-        return response.read()
+def fetch_url(url: str) -> bytes:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools", **github_auth_headers(url)}, timeout=300,
+                          open_url=_OPENER.open)
+
+
+def commit_of(archive: bytes) -> str:
+    """The commit an archive is of. GitHub writes it as the comment of the tar's global pax header, the field
+    `git get-tar-commit-id` reads."""
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        commit = (tar.pax_headers or {}).get("comment", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError(f"{ARCHIVE} names no commit in its header: its layout changed")
+    return commit
 
 
 def fetch_all(fetch=fetch_url) -> tuple[bytes, str]:
-    """The archive of the models' main branch, and the commit it is of."""
-    commit = fetch(COMMIT, "application/vnd.github.sha").decode("ascii").strip()
-    return fetch(f"{ARCHIVE[:ARCHIVE.rindex('/refs/')]}/{commit}"), commit
+    """The archive of the models' main branch, and the commit it is of. One download gives both, so the commit always
+    names the models read."""
+    archive = fetch(ARCHIVE)
+    return archive, commit_of(archive)
 
 
 def stale(vendored: dict, archive: bytes, commit: str) -> bool:
@@ -124,7 +166,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     args = parser.parse_args(argv)
     try:
         archive, commit = fetch_all(fetch)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         print(f"error: could not read AWS's Smithy API models ({e})", file=sys.stderr)
         return 2
     if args.verify:
@@ -143,4 +185,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

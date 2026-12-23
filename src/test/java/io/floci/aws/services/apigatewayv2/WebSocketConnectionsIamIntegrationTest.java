@@ -26,10 +26,10 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
@@ -261,10 +261,6 @@ class WebSocketConnectionsIamIntegrationTest {
     /** A session of {@code roleArn}, assumed by the root of the role's own account. */
     private static SignedSession session(String roleArn) {
         return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, roleArn, SESSION);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static RequestSpecification apiGateway() {

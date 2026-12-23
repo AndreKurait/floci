@@ -6,6 +6,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.ServiceCatalogRequests.createProduct;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -61,13 +62,6 @@ class ServiceCatalogProvisionProductValidationConsumerTest {
         .then()
             .statusCode(200)
             .body("Accounts.Email", not(hasItem(email)));
-    }
-
-    private static String createProduct(String name) {
-        return call("CreateProduct", "{\"Name\":\"" + name + "\",\"Owner\":\"floci-test\","
-                + "\"ProvisioningArtifactParameters\":[{\"Name\":\"v1\"}]}")
-                .then().statusCode(200)
-                .extract().path("ProductViewDetail.ProductViewSummary.Id");
     }
 
     private static String firstArtifactId(String productId) {

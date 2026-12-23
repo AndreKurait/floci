@@ -11,6 +11,7 @@ import io.floci.aws.services.eventbridge.model.Replay;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.config.CoreJacksonConfig;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
@@ -50,8 +52,10 @@ class EventBridgeSchedulerIntegrationTest {
         StorageBackend<String, Rule> ruleStore = new InMemoryStorage<>();
         StorageBackend<String, List<Target>> targetStore = new InMemoryStorage<>();
 
-        EventBridgeInvoker invoker = new EventBridgeInvoker(null, null, null, JacksonConfig.jsonMapper(), createConfig());
-        TargetDispatcher dispatcher = new TargetDispatcher(invoker, null, "http://localhost:4566", Clock.systemUTC(), null);
+        EventBridgeInvoker invoker = new EventBridgeInvoker(null, null, null, allowing(RedshiftTargetAuthorizer.class),
+                JacksonConfig.jsonMapper(), createConfig());
+        TargetDispatcher dispatcher = new TargetDispatcher(invoker, EventBridgeTargetAccess.withoutIam(createConfig()),
+                null, "http://localhost:4566", Clock.systemUTC(), null);
         scheduler = new RuleScheduler(vertx, createConfig(), JacksonConfig.jsonMapper(), dispatcher);
 
         ReplayDispatcher replayDispatcher = new ReplayDispatcher(vertx);
@@ -61,7 +65,7 @@ class EventBridgeSchedulerIntegrationTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, ACCOUNT),
                 JacksonConfig.jsonMapper(), scheduler, dispatcher, replayDispatcher,
-                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class), null);
+                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class));
     }
 
     @AfterEach
@@ -341,7 +345,11 @@ class EventBridgeSchedulerIntegrationTest {
             public DnsConfig dns() {
                 return new DnsConfig() {
                     @Override
+                    public Optional<String> listenAddress() { return Optional.empty(); }
+                    @Override
                     public Optional<List<String>> extraSuffixes() { return Optional.empty(); }
+                    @Override
+                    public Optional<List<String>> authoritativeSuffixes() { return Optional.empty(); }
                     @Override
                     public boolean containerFallbackEnabled() { return true; }
                     @Override
@@ -352,6 +360,8 @@ class EventBridgeSchedulerIntegrationTest {
                     public OptionalInt hostPort() { return OptionalInt.empty(); }
                     @Override
                     public boolean bridgeListenerEnabled() { return true; }
+                    @Override
+                    public Optional<Boolean> forwardEnabled() { return Optional.empty(); }
                 };
             }
             @Override
@@ -383,8 +393,13 @@ class EventBridgeSchedulerIntegrationTest {
                     @Override public Optional<String> certPath() { return Optional.empty(); }
                     @Override public Optional<String> keyPath() { return Optional.empty(); }
                     @Override public Optional<String> extraCaPath() { return Optional.empty(); }
+                    @Override public Optional<String> extraCaCerts() { return Optional.empty(); }
                     @Override public boolean selfSigned() { return true; }
                     @Override public int httpsPort() { return 443; }
+                    @Override public int awsHttpsFallbackPort() { return 0; }
+                    @Override public Optional<String> awsHttpsFallbackHost() { return Optional.empty(); }
+                    @Override public boolean awsHttpsFallbackProxyProtocol() { return false; }
+                    @Override public Optional<List<String>> awsHttpsFallbackHosts() { return Optional.empty(); }
                 };
             }
         };

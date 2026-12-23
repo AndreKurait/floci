@@ -21,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -81,6 +82,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     /** Fails unless its task reads the variable the test set. */
     private static final String DAG_FILE = """
             import datetime
+            import os
             try:
                 from airflow.sdk import Variable, dag, task
             except ImportError:
@@ -93,6 +95,8 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                 @task
                 def read():
                     assert Variable.get("%s") == "kept"
+                    assert os.environ["AIRFLOW_HOME"] == "/usr/local/airflow"
+                    assert __file__.startswith("/usr/local/airflow/dags/"), __file__
 
                 read()
 
@@ -130,6 +134,9 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
     void anEnvironmentKeepsItsMetadataAcrossARestart(String airflowVersion) throws Exception {
         String name = "restart-" + UUID.randomUUID().toString().substring(0, 8);
         given().when().put("/" + name).then().statusCode(200);
+        // Installed already, so pip only has to find that the default constraints allow it.
+        given().body("apache-airflow-providers-amazon\n").when().put("/" + name + "/requirements.txt")
+                .then().statusCode(200);
         given().body(DAG_FILE).when().put("/" + name + "/dags/" + DAG + ".py").then().statusCode(200);
         // Airflow looks for new DAG files every 5 minutes by default, and Floci copies them in once it is up.
         String refreshOption = airflowVersion.startsWith("3.")
@@ -139,6 +146,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                         {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/mwaa-execution-role",
                          "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
                          "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags",
+                         "RequirementsS3Path": "requirements.txt",
                          "AirflowVersion": "%s", "AirflowConfigurationOptions": {"%s": "10"}}
                         """.formatted(name, airflowVersion, refreshOption))
                 .when().put("/environments/" + name)
@@ -167,11 +175,21 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
             CliResult get = cli(name, "variables get " + VARIABLE);
             assertEquals(200, get.status(), get.toString());
             assertTrue(get.stdout().contains("kept"), get.toString());
+            assertEquals(0, environmentManager.lastRequirementsInstallExitCode(mwaaService.getEnvironment(name)));
             assertADagRuns(name, airflowVersion.startsWith("3."));
             assertInvokeRestApi(name, airflowVersion.startsWith("3."));
+            assertTheDefaultConstraintsRefuseAnotherVersion(name);
         } finally {
             given().when().delete("/environments/" + name);
         }
+    }
+
+    /** pip installs this version when nothing constrains it, so only the default constraints can refuse it. */
+    private void assertTheDefaultConstraintsRefuseAnotherVersion(String name) {
+        given().body("requests==2.0.0\n").when().put("/" + name + "/requirements.txt").then().statusCode(200);
+        await("requirements refused").atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(3))
+                .until(() -> environmentManager.lastRequirementsInstallExitCode(mwaaService.getEnvironment(name)),
+                        code -> code != null && code != 0);
     }
 
     /**
@@ -199,6 +217,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
         String credentials = airflow3 ? "Bearer " + cookie.substring(cookieName.length()) : cookie;
 
         await("DAG parsed").atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(3))
+                .ignoreExceptionsInstanceOf(IOException.class)
                 .until(() -> http.send(HttpRequest.newBuilder(URI.create(dag)).header(header, credentials)
                         .timeout(Duration.ofSeconds(60)).build(), HttpResponse.BodyHandlers.ofString())
                         .statusCode() == 200);
@@ -210,6 +229,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                 .build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, run.statusCode(), run.body());
         await("DAG run finished").atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(3))
+                .ignoreExceptionsInstanceOf(IOException.class)
                 .until(() -> new JsonPath(http.send(HttpRequest.newBuilder(URI.create(dag + "/dagRuns"))
                         .header(header, credentials).timeout(Duration.ofSeconds(60)).build(),
                         HttpResponse.BodyHandlers.ofString()).body()).getString("dag_runs[0].state"), state -> {

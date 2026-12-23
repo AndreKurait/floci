@@ -8,6 +8,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.sns.model.SnsSigningKey;
 import io.floci.aws.services.sns.model.Topic;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,7 @@ import java.security.cert.X509Certificate;
 import java.util.Base64;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -50,7 +52,8 @@ class SnsMessageSignerTest {
         LambdaService lambdaService = mock(LambdaService.class);
         SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), null, lambdaService, null, BASE_URL, MAPPER, signer);
+                new RegionResolver(REGION, ACCOUNT), null, lambdaService, null, BASE_URL, MAPPER, signer,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         Topic topic = service.createTopic("signed-lambda-topic", null, null, REGION);
         String functionArn = "arn:aws:lambda:us-east-1:000000000000:function:signed";
         service.subscribe(topic.getTopicArn(), "lambda", functionArn, REGION, Map.of());
@@ -76,7 +79,8 @@ class SnsMessageSignerTest {
         LambdaService lambdaService = mock(LambdaService.class);
         SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), null, lambdaService, null, BASE_URL, MAPPER, signer);
+                new RegionResolver(REGION, ACCOUNT), null, lambdaService, null, BASE_URL, MAPPER, signer,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         Topic topic = service.createTopic("unsigned-lambda-topic", null, null, REGION);
         String functionArn = "arn:aws:lambda:us-east-1:000000000000:function:unsigned";
         service.subscribe(topic.getTopicArn(), "lambda", functionArn, REGION, Map.of());

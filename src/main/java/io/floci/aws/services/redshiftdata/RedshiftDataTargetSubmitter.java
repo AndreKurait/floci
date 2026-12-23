@@ -5,6 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.redshift.RedshiftResourceType;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -29,6 +31,7 @@ import java.util.function.UnaryOperator;
 public class RedshiftDataTargetSubmitter {
 
     private static final Logger LOG = Logger.getLogger(RedshiftDataTargetSubmitter.class);
+    private static final String GET_SECRET_VALUE = "secretsmanager:GetSecretValue";
 
     /** The Data API fields of a target, as the service stored them, before any dynamic path is resolved. */
     public record Statement(String database, String dbUser, String secretArn, String sql, List<String> sqls,
@@ -62,9 +65,9 @@ public class RedshiftDataTargetSubmitter {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
         ObjectNode request = objectMapper.createObjectNode();
         String resource = arn.resource();
-        if ("redshift".equals(arn.service()) && resource.startsWith("cluster:")) {
-            request.put("ClusterIdentifier", resource.substring("cluster:".length()));
-        } else if ("redshift-serverless".equals(arn.service()) && resource.startsWith("workgroup/")) {
+        if ("redshift".equals(arn.service()) && resource.startsWith(RedshiftResourceType.CLUSTER.prefix())) {
+            request.put("ClusterIdentifier", resource.substring(RedshiftResourceType.CLUSTER.prefix().length()));
+        } else if ("redshift-serverless".equals(arn.service()) && resource.startsWith(RedshiftServerlessResourceType.WORKGROUP.prefix())) {
             request.put("WorkgroupName", targetArn);
         } else {
             LOG.warnv("Redshift Data target has an unsupported resource ARN: {0}", targetArn);
@@ -103,7 +106,9 @@ public class RedshiftDataTargetSubmitter {
     /**
      * The service assumes the target's role to call the Data API, so the role has to be allowed the Data
      * API action and whatever authenticates it: a secret, temporary credentials for the database user,
-     * or the Serverless workgroup's credentials. A refusal is an {@code AccessDeniedException}.
+     * or the Serverless workgroup's credentials. A refusal is an {@code AccessDeniedException}. The secret is
+     * decided where the Data API reads it as the role, on the secret found, with its tags and its resource policy
+     * ({@code SecretKeyAuthorizer.getSecretValue}).
      */
     private void authorize(String targetArn, ObjectNode request, boolean batch, String account, String region,
                            RoleCheck roleCheck) {
@@ -111,11 +116,13 @@ public class RedshiftDataTargetSubmitter {
         // cluster the role has to be allowed on.
         String statementTarget = request.has("ClusterIdentifier")
                 ? AwsArnUtils.Arn.of("redshift", region, account,
-                        "cluster:" + JsonNodes.asText(request.path("ClusterIdentifier"))).toString()
+                        RedshiftResourceType.CLUSTER.prefix() + JsonNodes.asText(request.path("ClusterIdentifier"))).toString()
                 : targetArn;
         List<Permission> permissions = permissions(
                 batch ? "redshift-data:BatchExecuteStatement" : "redshift-data:ExecuteStatement",
-                statementTarget, request, account, region);
+                statementTarget, request, account, region).stream()
+                .filter(permission -> !GET_SECRET_VALUE.equals(permission.action()))
+                .toList();
         Optional<String> refusal = roleCheck.refusal(permissions);
         if (refusal.isPresent()) {
             throw new AwsException("AccessDeniedException", refusal.get(), 403);
@@ -137,7 +144,7 @@ public class RedshiftDataTargetSubmitter {
             // A secret named without its ARN has no resource to authorize against, and the Data API
             // rejects it as an invalid SecretArn before reading it, so no permission is checked for it.
             if (AwsArnUtils.isArn(secret)) {
-                permissions.add(new Permission("secretsmanager:GetSecretValue", secret));
+                permissions.add(new Permission(GET_SECRET_VALUE, secret));
             }
         } else if (request.has("WorkgroupName")) {
             permissions.add(new Permission("redshift-serverless:GetCredentials", target));
@@ -145,10 +152,11 @@ public class RedshiftDataTargetSubmitter {
             String cluster = JsonNodes.asText(request.path("ClusterIdentifier"));
             permissions.add(new Permission("redshift:GetClusterCredentials",
                     AwsArnUtils.Arn.of("redshift", region, account,
-                            "dbuser:" + cluster + "/" + JsonNodes.asText(request.path("DbUser"))).toString()));
+                            RedshiftResourceType.DB_USER.prefix() + cluster + "/" + JsonNodes.asText(request.path("DbUser")))
+                            .toString()));
             permissions.add(new Permission("redshift:GetClusterCredentials",
                     AwsArnUtils.Arn.of("redshift", region, account,
-                            "dbname:" + cluster + "/" + JsonNodes.asText(request.path("Database"))).toString()));
+                            RedshiftResourceType.DB_NAME.prefix() + cluster + "/" + JsonNodes.asText(request.path("Database"))).toString()));
         }
         return permissions;
     }

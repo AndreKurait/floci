@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -71,7 +72,8 @@ class IamPolicyQuotaRollbackTest {
                 + policy(1100) + ",\"" + kind + "s\":[\"first\",\"second\"]}");
 
         AwsException error = assertThrows(AwsException.class,
-                () -> new IamPolicyCfnProvisioner(iam).provision(resource, properties, context));
+                () -> new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam))
+                        .provision(resource, properties, context));
 
         assertEquals("LimitExceeded", error.getErrorCode());
         assertEquals(409, error.getHttpStatus());
@@ -123,7 +125,8 @@ class IamPolicyQuotaRollbackTest {
                 + policy(800) + ",\"" + kind + "s\":[\"first\",\"second\"]}");
 
         assertEquals(deletionFailure, assertThrows(AwsException.class,
-                () -> new IamPolicyCfnProvisioner(iam).provision(resource, properties, context)));
+                () -> new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam))
+                        .provision(resource, properties, context)));
         assertEquals(original, get(kind, "first", "shared"));
         assertEquals(original, get(kind, "second", "shared"));
         assertEquals(collision, get(kind, "first", "new"));
@@ -209,7 +212,7 @@ class IamPolicyQuotaRollbackTest {
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "000000000000", "stack", "shared");
         JsonNode props = mapper.readTree("{\"PolicyName\":\"shared\",\"PolicyDocument\":"
                 + policy(200) + ",\"" + kind + "s\":[\"first\",\"second\"]}");
-        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(iam);
+        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
         assertEquals(failure, assertThrows(AwsException.class,
                 () -> provisioner.provision(resource, props, context)));
         assertEquals("ConcurrentModification", ((AwsException) failure.getSuppressed()[0]).getErrorCode());
@@ -380,7 +383,7 @@ class IamPolicyQuotaRollbackTest {
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "000000000000", "stack", "shared");
         JsonNode props = mapper.readTree("{\"PolicyName\":\"new\",\"PolicyDocument\":"
                 + policy(limit) + ",\"" + kind + "s\":[\"first\",\"second\"]}");
-        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(iam);
+        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
         if (failure) {
             assertEquals(injected, assertThrows(AwsException.class,
                     () -> provisioner.provision(resource, props, context)));

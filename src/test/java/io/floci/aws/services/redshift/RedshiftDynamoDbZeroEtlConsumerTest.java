@@ -214,6 +214,11 @@ class RedshiftDynamoDbZeroEtlConsumerTest {
         }
 
         @Override
+        public String partitionKeyName(Stream stream) {
+            return "pk";
+        }
+
+        @Override
         public Cursor getShardIterator(Stream stream, String shardId, Position position, String sequenceNumber) {
             iteratorRequests.add((streamShards.containsKey(stream.arn()) ? stream.arn() + " " : "")
                     + shardId + ":" + position + ":" + sequenceNumber);

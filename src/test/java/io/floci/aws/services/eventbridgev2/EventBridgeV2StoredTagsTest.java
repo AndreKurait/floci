@@ -47,8 +47,9 @@ class EventBridgeV2StoredTagsTest {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         Clock clock = Clock.fixed(Instant.parse("2026-11-27T00:00:00Z"), ZoneOffset.UTC);
         sources = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        SecretsManagerService secrets = mock(SecretsManagerService.class, RETURNS_DEEP_STUBS);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(sources,
-                mock(SecretsManagerService.class, RETURNS_DEEP_STUBS), regionResolver, clock,
+                secrets, WebhookSourceFixture.unenforced(secrets), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
                 mock(KmsService.class));
         buses = AccountAwareStorageBackend.inMemory(ACCOUNT);

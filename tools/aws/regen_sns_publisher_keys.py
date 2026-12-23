@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 import fetch_sns_source_keys
+import http_fetch
 from fetch_service_principal_grants import _strings
 from request_shapes import REPO_ROOT, generator_name, render
 
@@ -135,4 +136,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

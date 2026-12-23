@@ -16,7 +16,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Field;
+import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,14 +30,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -66,6 +71,42 @@ class StepFunctionsActivityTimeoutTest {
                 mock(StepFunctionsKeyAuthorizer.class)));
         doReturn(mock(Activity.class)).when(service).describeActivity(ACTIVITY);
         doReturn(Optional.empty()).when(service).encryptionKey(any(Execution.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {5, 60})
+    void skippingATaskRetiredDuringPollUsesTheRemainingTotalBudget(long secondsSpent) throws Exception {
+        AtomicLong elapsed = new AtomicLong();
+        BoundedWaits waits = mock(BoundedWaits.class);
+        List<Long> budgets = new ArrayList<>();
+        StepFunctionsService controlled = spy(new StepFunctionsService(storageFactory,
+                resolver, mock(AslExecutor.class), JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
+                mock(StepFunctionsEventPublisher.class), Clock.systemUTC(), elapsed::get, waits));
+        doReturn(mock(Activity.class)).when(controlled).describeActivity(ACTIVITY);
+        controlled.registerPendingToken("retired", OWNER, ACTIVITY);
+        controlled.enqueueActivityTask(ACTIVITY, "retired", "{}");
+        controlled.registerPendingToken("live", OWNER, ACTIVITY);
+        controlled.enqueueActivityTask(ACTIVITY, "live", "{}");
+        doAnswer(invocation -> {
+            BlockingQueue<ActivityTask> queue = invocation.getArgument(0);
+            budgets.add(invocation.getArgument(1));
+            ActivityTask task = queue.poll();
+            if (task != null && "retired".equals(task.getTaskToken())) {
+                controlled.discardPendingToken("retired");
+                elapsed.addAndGet(TimeUnit.SECONDS.toNanos(secondsSpent));
+            }
+            return task;
+        }).when(waits).poll(any(), anyLong());
+
+        ActivityTask task = controlled.getActivityTask(ACTIVITY, "worker");
+
+        if (secondsSpent == 60) {
+            assertNull(task);
+            assertEquals(List.of(TimeUnit.SECONDS.toNanos(60)), budgets);
+        } else {
+            assertEquals("live", task.getTaskToken());
+            assertEquals(List.of(TimeUnit.SECONDS.toNanos(60), TimeUnit.SECONDS.toNanos(55)), budgets);
+        }
     }
 
     @ParameterizedTest

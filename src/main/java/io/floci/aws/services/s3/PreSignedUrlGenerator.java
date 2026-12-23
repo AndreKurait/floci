@@ -249,7 +249,7 @@ public class PreSignedUrlGenerator {
         CredentialKey cacheKey = new CredentialKey(identity.accountId(), identity.region(), method, bucket, key);
         return temporaryCredentials.compute(cacheKey, (ignored, existing) -> {
             if (existing != null && !existing.expiration().isBefore(requiredExpiration)
-                    && iamService.findSecretKey(existing.accessKeyId(), existing.sessionToken())
+                    && iamService.findSecretKeyForVerification(existing.accessKeyId(), existing.sessionToken(), "s3")
                             .filter(existing.secretAccessKey()::equals).isPresent()) {
                 return existing;
             }
@@ -279,9 +279,10 @@ public class PreSignedUrlGenerator {
 
     private static String presignedAction(String method) {
         return switch (method) {
-            case "GET", "HEAD" -> "s3:GetObject";
-            case "PUT" -> "s3:PutObject";
-            case "DELETE" -> "s3:DeleteObject";
+            case "GET" -> S3ObjectActions.forOperation("GetObject");
+            case "HEAD" -> S3ObjectActions.forOperation("HeadObject");
+            case "PUT" -> S3ObjectActions.forOperation("PutObject");
+            case "DELETE" -> S3ObjectActions.forOperation("DeleteObject");
             default -> throw new IllegalArgumentException("Unsupported S3 presigned URL method: " + method);
         };
     }

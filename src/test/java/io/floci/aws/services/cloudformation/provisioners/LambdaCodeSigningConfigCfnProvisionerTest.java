@@ -12,11 +12,13 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -88,7 +91,7 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
 
     @Test
     void createRefsTheArnAndExposesBothAttributes() {
-        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any())).thenReturn(stored());
+        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any(), any())).thenReturn(stored());
         StackResource r = config();
 
         provisioner.provision(r, props(), ctx(null));
@@ -100,7 +103,7 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
 
     @Test
     void createPassesThePublishersAndTheDefaults() {
-        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any())).thenReturn(stored());
+        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any(), any())).thenReturn(stored());
         ArgumentCaptor<CodeSigningConfig.AllowedPublishers> publishers =
                 ArgumentCaptor.forClass(CodeSigningConfig.AllowedPublishers.class);
         ArgumentCaptor<CodeSigningConfig.CodeSigningPolicies> policies =
@@ -108,20 +111,20 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
 
         provisioner.provision(config(), props(), ctx(null));
 
-        verify(configs).create(eq(REGION), eq(ACCOUNT), eq(""), publishers.capture(), policies.capture());
+        verify(configs).create(eq(REGION), eq(ACCOUNT), eq(""), publishers.capture(), policies.capture(), any());
         assertEquals(List.of(PROFILE_VERSION_ARN), publishers.getValue().getSigningProfileVersionArns());
         assertEquals("Warn", policies.getValue().getUntrustedArtifactOnDeployment());
     }
 
     @Test
     void absentPropertiesLeaveTheMissingPublishersForLambdaToReject() {
-        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any())).thenReturn(stored());
+        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any(), any())).thenReturn(stored());
         ArgumentCaptor<CodeSigningConfig.AllowedPublishers> publishers =
                 ArgumentCaptor.forClass(CodeSigningConfig.AllowedPublishers.class);
 
         provisioner.provision(config(), null, ctx(null));
 
-        verify(configs).create(eq(REGION), eq(ACCOUNT), eq(""), publishers.capture(), any());
+        verify(configs).create(eq(REGION), eq(ACCOUNT), eq(""), publishers.capture(), any(), any());
         assertEquals(List.of(), publishers.getValue().getSigningProfileVersionArns());
     }
 
@@ -140,7 +143,7 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
 
         verify(configs).withConfigLock(eq(CSC_ARN), any());
         verify(configs).update(eq(REGION), eq(CSC_ARN), eq("signed"), any(), policies.capture());
-        verify(configs, never()).create(any(), any(), any(), any(), any());
+        verify(configs, never()).create(any(), any(), any(), any(), any(), any());
         assertEquals("Enforce", policies.getValue().getUntrustedArtifactOnDeployment());
         assertEquals(CSC_ARN, r.getPhysicalId());
     }
@@ -174,9 +177,81 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
         assertEquals(CSC_ARN, r.getPhysicalId());
     }
 
+    private static ObjectNode withTags(ObjectNode props, String... keysAndValues) {
+        ArrayNode tags = props.putArray("Tags");
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            tags.addObject().put("Key", keysAndValues[i]).put("Value", keysAndValues[i + 1]);
+        }
+        return props;
+    }
+
+    @Test
+    void createTagsTheConfigFromTheTemplate() {
+        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any(), any())).thenReturn(stored());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.forClass(Map.class);
+
+        provisioner.provision(config(), withTags(props(), "team", "signing", "env", "dev"), ctx(null));
+
+        verify(configs).create(eq(REGION), eq(ACCOUNT), eq(""), any(), any(), tags.capture());
+        assertEquals(Map.of("team", "signing", "env", "dev"), tags.getValue());
+    }
+
+    @Test
+    void updateUntagsAKeyTheTemplateDroppedAndRetagsTheRest() {
+        when(configs.get(REGION, CSC_ARN)).thenReturn(stored());
+        when(configs.update(eq(REGION), eq(CSC_ARN), any(), any(), any())).thenReturn(stored());
+        when(configs.listTags(ACCOUNT, CSC_ARN)).thenReturn(Map.of("old", "x", "keep", "1"));
+        StackResource r = config();
+        r.setPhysicalId(CSC_ARN);
+
+        provisioner.provision(r, withTags(props(), "keep", "2"), ctx(CSC_ARN));
+
+        verify(configs).untagResource(ACCOUNT, CSC_ARN, List.of("old"));
+        verify(configs).tagResource(ACCOUNT, CSC_ARN, Map.of("keep", "2"));
+    }
+
+    @Test
+    void anUpdateWithoutTagsLeavesTheConfigUntagged() {
+        when(configs.get(REGION, CSC_ARN)).thenReturn(stored());
+        when(configs.update(eq(REGION), eq(CSC_ARN), any(), any(), any())).thenReturn(stored());
+        when(configs.listTags(ACCOUNT, CSC_ARN)).thenReturn(Map.of("old", "x"));
+        StackResource r = config();
+        r.setPhysicalId(CSC_ARN);
+
+        provisioner.provision(r, props(), ctx(CSC_ARN));
+
+        verify(configs).untagResource(ACCOUNT, CSC_ARN, List.of("old"));
+        verify(configs, never()).tagResource(any(), any(), any());
+    }
+
+    @Test
+    void rollbackRestoresTheTagsTheUpdateChanged() {
+        when(configs.get(REGION, CSC_ARN)).thenReturn(stored());
+        when(configs.update(eq(REGION), eq(CSC_ARN), any(), any(), any())).thenReturn(stored());
+        Map<String, String> live = new HashMap<>(Map.of("a", "1", "b", "2"));
+        when(configs.listTags(ACCOUNT, CSC_ARN)).thenAnswer(inv -> new HashMap<>(live));
+        doAnswer(inv -> {
+            live.putAll(inv.<Map<String, String>>getArgument(2));
+            return null;
+        }).when(configs).tagResource(eq(ACCOUNT), eq(CSC_ARN), any());
+        doAnswer(inv -> {
+            inv.<List<String>>getArgument(2).forEach(live::remove);
+            return null;
+        }).when(configs).untagResource(eq(ACCOUNT), eq(CSC_ARN), any());
+        StackResource r = config();
+        r.setPhysicalId(CSC_ARN);
+        provisioner.provision(r, withTags(props(), "c", "3"), ctx(CSC_ARN));
+        assertEquals(Map.of("c", "3"), live);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(Map.of("a", "1", "b", "2"), live);
+    }
+
     @Test
     void rollbackOfAStubMigrationDeletesTheCreatedConfig() {
-        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any())).thenReturn(stored());
+        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any(), any())).thenReturn(stored());
         StackResource previous = config();
         previous.setPhysicalId("Csc-0a1b2c3d");
         previous.getAttributes().put("Arn", "arn:aws:stub:::Csc");
@@ -190,7 +265,7 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
 
     @Test
     void configARollbackCouldNotDeleteIsDeletedByTheNextCleanup() {
-        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any())).thenReturn(stored());
+        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any(), any())).thenReturn(stored());
         doThrow(new AwsException("ResourceConflictException", "attached", 409)).doNothing()
                 .when(lambda).deleteCodeSigningConfig(REGION, ACCOUNT, CSC_ARN);
         StackResource previous = config();
@@ -207,16 +282,16 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
 
     @Test
     void whitespaceDescriptionIsKept() {
-        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any())).thenReturn(stored());
+        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any(), any())).thenReturn(stored());
 
         provisioner.provision(config(), props().put("Description", "   "), ctx(null));
 
-        verify(configs).create(eq(REGION), eq(ACCOUNT), eq("   "), any(), any());
+        verify(configs).create(eq(REGION), eq(ACCOUNT), eq("   "), any(), any(), any());
     }
 
     @Test
     void blankPolicyIsLeftForLambdaToReject() {
-        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any())).thenReturn(stored());
+        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any(), any())).thenReturn(stored());
         ObjectNode props = props();
         props.putObject("CodeSigningPolicies").put("UntrustedArtifactOnDeployment", " ");
         ArgumentCaptor<CodeSigningConfig.CodeSigningPolicies> policies =
@@ -224,13 +299,13 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
 
         provisioner.provision(config(), props, ctx(null));
 
-        verify(configs).create(eq(REGION), eq(ACCOUNT), eq(""), any(), policies.capture());
+        verify(configs).create(eq(REGION), eq(ACCOUNT), eq(""), any(), policies.capture(), any());
         assertEquals(" ", policies.getValue().getUntrustedArtifactOnDeployment());
     }
 
     @Test
     void updateOfAStubFromBeforeThisProvisionerCreatesTheConfig() {
-        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any())).thenReturn(stored());
+        when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any(), any())).thenReturn(stored());
         StackResource r = config();
         r.setPhysicalId("Csc-0a1b2c3d");
 

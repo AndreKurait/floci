@@ -10,6 +10,9 @@ import jakarta.interceptor.Interceptor;
 @ApplicationScoped
 public class Ec2Startup {
 
+    /** After the lifecycle's boot hooks and persistent-path validation; what a restored instance needs goes before. */
+    public static final int RESTORE_PRIORITY = Interceptor.Priority.APPLICATION + 600;
+
     private final Ec2Service service;
 
     @Inject
@@ -17,8 +20,8 @@ public class Ec2Startup {
         this.service = service;
     }
 
-    // Run after the lifecycle's boot hooks and persistent-path validation.
-    void onStart(@Observes @Priority(Interceptor.Priority.APPLICATION + 600) StartupEvent ignored) {
+    void onStart(@Observes @Priority(RESTORE_PRIORITY) StartupEvent ignored) {
+        service.restoreMetadataRegistrations();
         service.seedDefaultRegionIfEnabled();
     }
 }

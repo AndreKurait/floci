@@ -1,5 +1,6 @@
 package io.floci.aws.services.sagemaker;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
@@ -115,8 +116,9 @@ public class SageMakerService {
         }
         ModelResource model = new ModelResource();
         model.modelName = name;
-        model.modelArn = arn(region, "model/" + name);
+        model.modelArn = arn(region, SageMakerResourceType.MODEL.resource(name));
         model.executionRoleArn = text(request, "ExecutionRoleArn");
+        model.vpcConfig = vpcConfig(request);
         model.creationTime = nowMillis();
         model.region = region;
         model.accountId = regionResolver.getAccountId();
@@ -127,6 +129,10 @@ public class SageMakerService {
         ObjectNode out = mapper.createObjectNode();
         out.put("ModelArn", model.modelArn);
         return out;
+    }
+
+    private Map<String, Object> vpcConfig(JsonNode request) {
+        return request.path("VpcConfig").isObject() ? map(request.path("VpcConfig")) : null;
     }
 
     public ObjectNode describeModel(JsonNode request, String region) {
@@ -141,6 +147,9 @@ public class SageMakerService {
         }
         if (m.executionRoleArn != null) {
             out.put("ExecutionRoleArn", m.executionRoleArn);
+        }
+        if (m.vpcConfig != null) {
+            out.set("VpcConfig", mapper.valueToTree(m.vpcConfig));
         }
         out.put("CreationTime", EpochSeconds.fromMillis(m.creationTime));
         return out;
@@ -204,7 +213,7 @@ public class SageMakerService {
         }
         EndpointConfigResource cfg = new EndpointConfigResource();
         cfg.endpointConfigName = name;
-        cfg.endpointConfigArn = arn(region, "endpoint-config/" + name);
+        cfg.endpointConfigArn = arn(region, SageMakerResourceType.ENDPOINT_CONFIG.resource(name));
         cfg.productionVariants = variants;
         cfg.creationTime = nowMillis();
         cfg.region = region;
@@ -261,7 +270,7 @@ public class SageMakerService {
         endpointConfig(region, cfgName).orElseThrow(() -> validation("Could not find endpoint configuration \"" + cfgName + "\"."));
         EndpointResource ep = new EndpointResource();
         ep.endpointName = name;
-        ep.endpointArn = arn(region, "endpoint/" + name);
+        ep.endpointArn = arn(region, SageMakerResourceType.ENDPOINT.prefix() + name);
         ep.endpointConfigName = cfgName;
         ep.endpointStatus = "Creating";
         ep.creationTime = nowMillis();
@@ -368,17 +377,19 @@ public class SageMakerService {
         }
         TrainingJobResource job = new TrainingJobResource();
         job.trainingJobName = name;
-        job.trainingJobArn = arn(region, "training-job/" + name);
+        job.trainingJobArn = arn(region, SageMakerResourceType.TRAINING_JOB.resource(name));
         job.trainingJobStatus = "InProgress";
         job.secondaryStatus = "Starting";
         job.creationTime = nowMillis();
         job.region = region;
         job.accountId = regionResolver.getAccountId();
+        job.roleArn = text(request, "RoleArn");
         job.algorithmSpecification = map(request.path("AlgorithmSpecification"));
         job.inputDataConfig = listMap(request.path("InputDataConfig"));
         job.outputDataConfig = map(request.path("OutputDataConfig"));
         job.resourceConfig = map(request.path("ResourceConfig"));
         job.stoppingCondition = map(request.path("StoppingCondition"));
+        job.vpcConfig = vpcConfig(request);
         job.hyperParameters = stringMap(request.path("HyperParameters"));
         job.tags = tagsFromList(request.path("Tags"));
         trainingJobStore.put(regionKey(region, name), job);
@@ -403,6 +414,12 @@ public class SageMakerService {
                 "StoppingCondition", job.stoppingCondition,
                 "CreationTime", EpochSeconds.fromMillis(job.creationTime)
         ));
+        if (job.roleArn != null) {
+            out.put("RoleArn", job.roleArn);
+        }
+        if (job.vpcConfig != null) {
+            out.set("VpcConfig", mapper.valueToTree(job.vpcConfig));
+        }
         if (job.trainingStartTime > 0) {
             out.put("TrainingStartTime", EpochSeconds.fromMillis(job.trainingStartTime));
         }
@@ -478,15 +495,16 @@ public class SageMakerService {
             return Map.of();
         }
         String key = regionKey(named.get().region(), named.get().name());
-        Optional<Map<String, String>> tags = switch (named.get().kind()) {
-            case "model" -> AccountAwareStorageBackend.readInAccount(modelStore, account, key).map(model -> model.tags);
-            case "endpoint-config" -> AccountAwareStorageBackend.readInAccount(endpointConfigStore, account, key)
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(
+                SageMakerResourceType.values(), named.get().kind())) {
+            case MODEL -> AccountAwareStorageBackend.readInAccount(modelStore, account, key).map(model -> model.tags);
+            case ENDPOINT_CONFIG -> AccountAwareStorageBackend.readInAccount(endpointConfigStore, account, key)
                     .map(config -> config.tags);
-            case "endpoint" -> AccountAwareStorageBackend.readInAccount(endpointStore, account, key)
+            case ENDPOINT -> AccountAwareStorageBackend.readInAccount(endpointStore, account, key)
                     .map(endpoint -> endpoint.tags);
-            case "training-job" -> AccountAwareStorageBackend.readInAccount(trainingJobStore, account, key)
+            case TRAINING_JOB -> AccountAwareStorageBackend.readInAccount(trainingJobStore, account, key)
                     .map(job -> job.tags);
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
@@ -674,16 +692,16 @@ public class SageMakerService {
         Named resource = taggable(arn);
         String region = resource.region();
         String name = resource.name();
-        return switch (resource.kind()) {
-            case "model" -> model(region, name)
+        return switch (ArnResourcePrefix.forStem(SageMakerResourceType.values(), resource.kind())) {
+            case MODEL -> model(region, name)
                     .orElseThrow(() -> validation("Could not find model \"" + name + "\".")).tags;
-            case "endpoint-config" -> endpointConfig(region, name)
+            case ENDPOINT_CONFIG -> endpointConfig(region, name)
                     .orElseThrow(() -> validation("Could not find endpoint configuration \"" + name + "\".")).tags;
-            case "endpoint" -> endpoint(region, name)
+            case ENDPOINT -> endpoint(region, name)
                     .orElseThrow(() -> validation("Could not find endpoint \"" + name + "\".")).tags;
-            case "training-job" -> trainingJob(region, name)
+            case TRAINING_JOB -> trainingJob(region, name)
                     .orElseThrow(() -> validation("Could not find training job \"" + name + "\".")).tags;
-            default -> throw validation("ResourceArn is invalid");
+            case null, default -> throw validation("ResourceArn is invalid");
         };
     }
 
@@ -692,12 +710,12 @@ public class SageMakerService {
         String region = resource.region();
         String name = resource.name();
         String key = regionKey(region, name);
-        switch (resource.kind()) {
-            case "model" -> model(region, name).ifPresent(v -> modelStore.put(key, v));
-            case "endpoint-config" -> endpointConfig(region, name).ifPresent(v -> endpointConfigStore.put(key, v));
-            case "endpoint" -> endpoint(region, name).ifPresent(v -> endpointStore.put(key, v));
-            case "training-job" -> trainingJob(region, name).ifPresent(v -> trainingJobStore.put(key, v));
-            default -> {
+        switch (ArnResourcePrefix.forStem(SageMakerResourceType.values(), resource.kind())) {
+            case MODEL -> model(region, name).ifPresent(v -> modelStore.put(key, v));
+            case ENDPOINT_CONFIG -> endpointConfig(region, name).ifPresent(v -> endpointConfigStore.put(key, v));
+            case ENDPOINT -> endpoint(region, name).ifPresent(v -> endpointStore.put(key, v));
+            case TRAINING_JOB -> trainingJob(region, name).ifPresent(v -> trainingJobStore.put(key, v));
+            case null, default -> {
                 // resourceTags refused any other kind before the tags changed.
             }
         }

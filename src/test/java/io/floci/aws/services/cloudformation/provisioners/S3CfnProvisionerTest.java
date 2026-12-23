@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudformation.CfnRolePass;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -12,6 +13,7 @@ import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.TopicNotification;
+import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,6 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -34,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -49,6 +53,7 @@ class S3CfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String NO_DUAL_STACK_REGION = "eu-isoe-west-1";
 
+    private final CfnRolePass rolePass = mock(CfnRolePass.class);
     private S3Service s3;
     private S3CfnProvisioner provisioner;
     private ProvisionContext ctx;
@@ -56,7 +61,7 @@ class S3CfnProvisionerTest {
     @BeforeEach
     void setUp() {
         s3 = mock(S3Service.class);
-        provisioner = new S3CfnProvisioner(s3);
+        provisioner = new S3CfnProvisioner(s3, rolePass);
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
@@ -90,6 +95,21 @@ class S3CfnProvisionerTest {
         StackResource r = resource("Bucket", "AWS::S3::Bucket");
         provisioner.provision(r, props(json), ctx);
         return r;
+    }
+
+    @Test
+    void aReplicationRoleTheStackMayNotPassIsRefusedBeforeTheBucketIsCreated() {
+        String role = "arn:aws:iam::000000000000:role/replication";
+        doThrow(new AwsException("AccessDeniedException", "not authorized", 403))
+                .when(rolePass).require(role, "s3", REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName": "source", "ReplicationConfiguration": {"Role": "%s", "Rules": []}}
+                """.formatted(role)));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketReplication(anyString(), anyString());
     }
 
     @Test
@@ -142,6 +162,293 @@ class S3CfnProvisionerTest {
         assertTrue(failure.getMessage().contains(reason), failure.getMessage());
         verify(s3, never()).createBucket(anyString(), anyString());
         verify(s3, never()).putBucketLogging(anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"BucketOwnerEnforced", "BucketOwnerPreferred", "ObjectWriter"})
+    void ownershipControlsUseTheSameBucketConfigurationAsTheS3Api(String ownership) {
+        provisionBucket("""
+                {"BucketName":"my-bucket","OwnershipControls":{"Rules":[
+                  {"ObjectOwnership":"%s"}]}}
+                """.formatted(ownership));
+
+        verify(s3).putBucketOwnershipControls("my-bucket",
+                "<OwnershipControls xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        + "<Rule><ObjectOwnership>" + ownership + "</ObjectOwnership></Rule></OwnershipControls>");
+    }
+
+    @Test
+    void websiteIndexAndErrorDocumentsAreSetOnCreate() {
+        provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":"index.html",
+                 "ErrorDocument":"error.html"}}
+                """);
+
+        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
+        verify(s3).putBucketWebsite(eq("site"), website.capture());
+        assertEquals("index.html", website.getValue().getIndexDocument());
+        assertEquals("error.html", website.getValue().getErrorDocument());
+    }
+
+    @Test
+    void websiteRedirectOfEveryRequestIsSet() {
+        provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"RedirectAllRequestsTo":
+                 {"HostName":"example.com","Protocol":"https"}}}
+                """);
+
+        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
+        verify(s3).putBucketWebsite(eq("site"), website.capture());
+        assertEquals("example.com", website.getValue().getRedirectAllRequestsTo().getHostName());
+        assertEquals("https", website.getValue().getRedirectAllRequestsTo().getProtocol());
+    }
+
+    @Test
+    void websiteRoutingRulesAreStoredAsTheTemplateGivesThem() {
+        provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":"index.html",
+                 "RoutingRules":[{"Condition":{"KeyPrefixEquals":"docs/"},
+                  "RedirectRule":{"HostName":"example.com","ReplaceKeyPrefixWith":"documents/"}}]}}
+                """);
+
+        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
+        verify(s3).putBucketWebsite(eq("site"), website.capture());
+        String rules = website.getValue().getRoutingRulesXml();
+        assertEquals("docs/", XmlParser.extractFirst(rules, "KeyPrefixEquals", null));
+        assertEquals("example.com", XmlParser.extractFirst(rules, "HostName", null));
+        assertEquals("documents/", XmlParser.extractFirst(rules, "ReplaceKeyPrefixWith", null));
+    }
+
+    @Test
+    void redirectAllCannotBeCombinedWithRoutingRules() {
+        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"RedirectAllRequestsTo":{"HostName":"example.com"},
+                 "RoutingRules":[{"RedirectRule":{"HostName":"other.example.com"}}]}}
+                """));
+
+        assertTrue(failure.getMessage().contains("cannot be combined"), failure.getMessage());
+        verify(s3, never()).putBucketWebsite(anyString(), any());
+    }
+
+    @Test
+    void acceleratedBucketIsPutAsAnAccelerateConfiguration() {
+        provisionBucket("""
+                {"BucketName":"site","AccelerateConfiguration":{"AccelerationStatus":"Enabled"}}
+                """);
+
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketAccelerateConfiguration(eq("site"), xml.capture());
+        assertEquals("Enabled", XmlParser.extractFirst(xml.getValue(), "Status", null));
+    }
+
+    @Test
+    void removingWebsiteAndAccelerationReturnsThemToTheirDefaults() {
+        updateBucket("""
+                {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":"index.html"},
+                 "AccelerateConfiguration":{"AccelerationStatus":"Enabled"}}
+                """, """
+                {"BucketName":"b"}
+                """);
+
+        verify(s3).deleteBucketWebsite("b");
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketAccelerateConfiguration(eq("b"), xml.capture());
+        assertEquals("Suspended", XmlParser.extractFirst(xml.getValue(), "Status", null));
+    }
+
+    @Test
+    void removingPreviouslyDeclaredOwnershipRestoresTheBucketOwnerEnforcedDefault() {
+        updateBucket("""
+                {"BucketName": "b",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).putBucketOwnershipControls("b",
+                "<OwnershipControls xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        + "<Rule><ObjectOwnership>BucketOwnerEnforced</ObjectOwnership></Rule></OwnershipControls>");
+        verify(s3, never()).deleteBucketOwnershipControls(anyString());
+    }
+
+    @Test
+    void removingPreviouslyDeclaredBucketEncryptionResetsTheDefault() {
+        updateBucket("""
+                {"BucketName": "b",
+                 "BucketEncryption": {"ServerSideEncryptionConfiguration": [
+                   {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).deleteBucketEncryption("b");
+        verify(s3, never()).putBucketEncryption(anyString(), anyString());
+    }
+
+    @Test
+    void removingPreviouslyDeclaredLifecycleDeletesEveryRule() {
+        updateBucket("""
+                {"BucketName": "b",
+                 "LifecycleConfiguration": {"Rules": [{"Id": "r", "Status": "Enabled", "ExpirationInDays": 7}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).deleteBucketLifecycle("b");
+        verify(s3, never()).putBucketLifecycle(anyString(), anyString(), any());
+    }
+
+    @Test
+    void removingPreviouslyDeclaredVersioningSuspendsTheBucket() {
+        updateBucket("""
+                {"BucketName": "b", "VersioningConfiguration": {"Status": "Enabled"}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).putBucketVersioning("b", "Suspended");
+    }
+
+    @Test
+    void versioningStaysOnWhileObjectLockIsEnabled() {
+        when(s3.isObjectLockEnabled("b")).thenReturn(true);
+        updateBucket("""
+                {"BucketName": "b", "VersioningConfiguration": {"Status": "Enabled"}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3, never()).putBucketVersioning(anyString(), anyString());
+    }
+
+    @Test
+    void anAccessControlIsWrittenOnceOwnershipEnablesAcls() {
+        provisionBucket("""
+                {"BucketName":"my-bucket","AccessControl":"LogDeliveryWrite",
+                 "OwnershipControls":{"Rules":[{"ObjectOwnership":"ObjectWriter"}]}}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketOwnershipControls(eq("my-bucket"), anyString());
+        order.verify(s3).putBucketAcl("my-bucket", "", "log-delivery-write", null, null, null, null, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PublicRead", "PublicReadWrite", "LogDeliveryWrite", "AuthenticatedRead", "AwsExecRead"})
+    void anAccessControlForOthersNeedsOwnershipThatEnablesAcls(String accessControl) {
+        AwsException error = assertThrows(AwsException.class, () -> provisionBucket(
+                "{\"BucketName\":\"my-bucket\",\"AccessControl\":\"" + accessControl + "\"}"));
+
+        assertEquals("AccessControlListNotSupported", error.getErrorCode());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Private", "BucketOwnerRead", "BucketOwnerFullControl"})
+    void anAccessControlForTheOwnerNeedsNoOwnershipAndWritesNoAcl(String accessControl) {
+        provisionBucket("{\"BucketName\":\"my-bucket\",\"AccessControl\":\"" + accessControl + "\"}");
+
+        verify(s3).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anUpdateToACannedAclForObjectsTakesThePublicAclAway() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(true);
+        updateBucket("""
+                {"BucketName": "b", "AccessControl": "PublicRead",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """, """
+                {"BucketName": "b", "AccessControl": "BucketOwnerFullControl"}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+        order.verify(s3).putBucketOwnershipControls(eq("b"), contains("BucketOwnerEnforced"));
+    }
+
+    @Test
+    void anUnknownAccessControlFailsBeforeCreatingTheBucket() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisionBucket("{\"BucketName\":\"my-bucket\",\"AccessControl\":\"Bogus\"}"));
+
+        assertEquals("Invalid AccessControl value: Bogus", error.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+    }
+
+    @Test
+    void aPublicAclBlockedByBlockPublicAccessFailsAndRemovesTheNewBucket() {
+        doThrow(new AwsException("AccessDenied", "Access Denied", 403)).when(s3)
+                .putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+
+        AwsException error = assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName":"my-bucket","AccessControl":"PublicRead",
+                 "PublicAccessBlockConfiguration":{"BlockPublicAcls":true},
+                 "OwnershipControls":{"Rules":[{"ObjectOwnership":"ObjectWriter"}]}}
+                """));
+
+        assertEquals("AccessDenied", error.getErrorCode());
+        InOrder order = inOrder(s3);
+        order.verify(s3).putPublicAccessBlock(eq("my-bucket"), anyString());
+        order.verify(s3).putBucketAcl("my-bucket", "", "public-read", null, null, null, null, null);
+        verify(s3).deleteBucket("my-bucket");
+    }
+
+    @Test
+    void removingAccessControlPutsThePrivateAclBackWhileAclsStillApply() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(true);
+        updateBucket("""
+                {"BucketName": "b", "AccessControl": "LogDeliveryWrite",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+        order.verify(s3).putBucketOwnershipControls(eq("b"), contains("BucketOwnerEnforced"));
+    }
+
+    @Test
+    void aNewlyDeclaredPrivateAccessControlReplacesAnAclSetOutsideTheStack() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(true);
+        updateBucket("{\"BucketName\": \"b\"}", "{\"BucketName\": \"b\", \"AccessControl\": \"Private\"}");
+
+        verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+    }
+
+    @Test
+    void aPrivateAccessControlIsWrittenWhenTheUpdateBringsTheStoredAclBackIntoEffect() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(false, true);
+        updateBucket("{\"BucketName\": \"b\"}", """
+                {"BucketName": "b", "AccessControl": "Private",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketOwnershipControls(eq("b"), contains("ObjectWriter"));
+        order.verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+    }
+
+    @Test
+    void removingAccessControlFromABucketWithEnforcedOwnershipWritesNoAcl() {
+        updateBucket("""
+                {"BucketName": "b", "AccessControl": "Private"}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void omittedOwnershipDoesNotChangeANewOrUnmanagedBucket() {
+        provisionBucket("{\"BucketName\":\"my-bucket\"}");
+        updateBucket("{\"BucketName\": \"b\"}", "{\"BucketName\": \"b\"}");
+
+        verify(s3, never()).deleteBucketOwnershipControls(anyString());
+        verify(s3, never()).putBucketOwnershipControls(anyString(), anyString());
     }
 
     @ParameterizedTest
@@ -876,6 +1183,33 @@ class S3CfnProvisionerTest {
         verify(s3, never()).deleteBucket(anyString());
         verify(s3, never()).putBucketNotificationConfiguration(anyString(), any(), eq(true));
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    /**
+     * A provision that replaced the configuration of a bucket it did not create, and then failed, puts the bucket's
+     * stored configuration back as stored, never as a new, re-checked request.
+     */
+    @Test
+    void aFailedProvisionRestoresTheStoredNotificationConfiguration() {
+        when(s3.ownsBucket("b")).thenReturn(true);
+        when(s3.snapshotBucketConfiguration("b")).thenReturn(null);
+        S3Service.NotificationRestorePoint stored = inlineMock(S3Service.NotificationRestorePoint.class);
+        when(s3.notificationRestorePoint("b")).thenReturn(stored);
+        doThrow(new AwsException("MalformedXML", "bad", 400)).when(s3).putBucketCors(eq("b"), anyString());
+
+        assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName": "b",
+                 "NotificationConfiguration": {"QueueConfigurations": [
+                   {"Event": "s3:ObjectCreated:*", "Queue": "arn:aws:sqs:us-east-1:000000000000:q"}]},
+                 "CorsConfiguration": {"CorsRules": [{"AllowedMethods": ["GET"], "AllowedOrigins": ["*"]}]}}
+                """));
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).notificationRestorePoint("b");
+        order.verify(s3).putBucketNotificationConfiguration(eq("b"), any());
+        order.verify(s3).restoreBucketNotificationConfiguration(stored);
+        verify(s3, never()).putBucketNotificationConfiguration(anyString(), any(), eq(true));
+        verify(s3, never()).deleteBucket(anyString());
     }
 
     /** A replacing update creates a new bucket; rejected, that one is deleted and the original stays. */

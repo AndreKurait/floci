@@ -3,11 +3,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
+import io.floci.aws.services.iam.model.LoginProfile;
 import io.floci.aws.testutil.IamInlinePolicyMock;
 import io.floci.aws.testutil.IamServiceTestHelper;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -28,6 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.returnsFirstArg;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -43,7 +49,7 @@ class IamUserCfnProvisionerTest {
     private static final String ACCOUNT_ID = "000000000000";
 
     private final IamService iam = mock(IamService.class);
-    private final IamUserCfnProvisioner provisioner = new IamUserCfnProvisioner(iam);
+    private final IamUserCfnProvisioner provisioner = new IamUserCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
@@ -85,14 +91,6 @@ class IamUserCfnProvisionerTest {
         r.setResourceType("AWS::IAM::User");
         r.setAttributes(new HashMap<>());
         return r;
-    }
-
-    private JsonNode props(String json) {
-        try {
-            return mapper.readTree(json);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
     }
 
     private IamUser stubCreate(String userName, String path) {
@@ -390,7 +388,7 @@ class IamUserCfnProvisionerTest {
     @Test
     void policyRenameAndFailedReplacementPreserveQuotaAndUntrackedPolicies() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "seed", "{}");
-        IamUserCfnProvisioner realProvisioner = new IamUserCfnProvisioner(realIam);
+        IamUserCfnProvisioner realProvisioner = new IamUserCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         String policy = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\","
                 + "\"Resource\":\"*\",\"Sid\":\"" + "x".repeat(1_200) + "\"}]}";
@@ -563,5 +561,241 @@ class IamUserCfnProvisionerTest {
 
         // The ID makes IamService refuse the delete if the name now belongs to a replacement user.
         verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+    }
+
+    private void withoutLoginProfile(String userName) {
+        when(iam.getLoginProfile(userName))
+                .thenThrow(new AwsException("NoSuchEntity", "Login Profile cannot be found.", 404));
+    }
+
+    @Test
+    void createSetsTheConsolePasswordOfTheLoginProfile() {
+        stubCreate("custom-user", "/");
+        withoutLoginProfile("custom-user");
+
+        provisioner.provision(resource(), props("""
+                {"UserName": "custom-user",
+                 "LoginProfile": {"Password": "Sup3r$ecret!", "PasswordResetRequired": true}}
+                """), ctx());
+
+        verify(iam).createLoginProfile("custom-user", "Sup3r$ecret!", true);
+    }
+
+    @Test
+    void createDoesNotRequirePasswordResetUnlessTheTemplateAsks() {
+        stubCreate("custom-user", "/");
+        withoutLoginProfile("custom-user");
+
+        provisioner.provision(resource(), props("""
+                {"UserName": "custom-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
+                """), ctx());
+
+        verify(iam).createLoginProfile("custom-user", "Sup3r$ecret!", false);
+    }
+
+    @Test
+    void createWithoutAPasswordIsRefusedBeforeAnythingIsCreated() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props("""
+                {"UserName": "custom-user", "LoginProfile": {"PasswordResetRequired": true}}
+                """), ctx()));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verify(iam, never()).createUser(any(), any(), any());
+        verify(iam, never()).createLoginProfile(any(), any(), anyBoolean());
+    }
+
+    @Test
+    void createWithoutLoginProfileLeavesTheUserWithoutAConsolePassword() {
+        stubCreate("custom-user", "/");
+
+        provisioner.provision(resource(), props("""
+                {"UserName": "custom-user"}
+                """), ctx());
+
+        verify(iam, never()).createLoginProfile(any(), any(), anyBoolean());
+        verify(iam, never()).deleteLoginProfile(any());
+    }
+
+    @Test
+    void refusedPasswordRollsBackTheUserItCreated() {
+        stubCreate("custom-user", "/");
+        withoutLoginProfile("custom-user");
+        when(iam.createLoginProfile("custom-user", "short", false))
+                .thenThrow(new AwsException("PasswordPolicyViolation", "too short", 400));
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props("""
+                {"UserName": "custom-user", "LoginProfile": {"Password": "short"}}
+                """), ctx()));
+
+        assertEquals("PasswordPolicyViolation", refused.getErrorCode());
+        verify(iam).deleteUser("custom-user");
+    }
+
+    @Test
+    void updateChangesTheConsolePasswordTheTemplateChanged() {
+        StackResource r = adoptExistingUser(null);
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "LoginProfile": {"Password": "N3w$ecret!", "PasswordResetRequired": false}}
+                """), updateCtx("my-user"));
+
+        verify(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
+        verify(iam, never()).createLoginProfile(any(), any(), anyBoolean());
+    }
+
+    @Test
+    void updateChangesOnlyTheResetFlagWhenThePasswordIsTheStoredOne() {
+        StackResource r = adoptExistingUser(null);
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", false));
+
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!", "PasswordResetRequired": true}}
+                """), updateCtx("my-user"));
+
+        verify(iam).updateLoginProfile("my-user", null, true);
+    }
+
+    @Test
+    void updateLeavesAnUnchangedLoginProfileAlone() {
+        StackResource r = adoptExistingUser(null);
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", true));
+
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!", "PasswordResetRequired": true}}
+                """), updateCtx("my-user"));
+
+        verify(iam, never()).updateLoginProfile(any(), any(), any());
+        verify(iam, never()).createLoginProfile(any(), any(), anyBoolean());
+    }
+
+    @Test
+    void updateCreatesTheLoginProfileTheUserDoesNotHaveYet() {
+        StackResource r = adoptExistingUser(null);
+        withoutLoginProfile("my-user");
+
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
+                """), updateCtx("my-user"));
+
+        verify(iam).createLoginProfile("my-user", "Sup3r$ecret!", false);
+    }
+
+    private ProvisionContext updateCtxFrom(String priorPhysicalId, String priorProperties) {
+        ProvisionContext base = ctx();
+        return new ProvisionContext(base.engine(), base.region(), base.accountId(), base.stackName(),
+                priorPhysicalId, event -> {}, props(priorProperties));
+    }
+
+    @Test
+    void updateDeletesTheLoginProfileTheTemplateDropped() {
+        StackResource r = adoptExistingUser(null);
+
+        provisioner.provision(r, props("""
+                {"UserName": "my-user"}
+                """), updateCtxFrom("my-user", """
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
+                """));
+
+        verify(iam).deleteLoginProfile("my-user");
+    }
+
+    @Test
+    void updateKeepsALoginProfileTheStackNeverDeclared() {
+        StackResource r = adoptExistingUser(null);
+
+        provisioner.provision(r, props("""
+                {"UserName": "my-user"}
+                """), updateCtxFrom("my-user", """
+                {"UserName": "my-user"}
+                """));
+
+        verify(iam, never()).deleteLoginProfile(any());
+    }
+
+    @Test
+    void updateToleratesADroppedLoginProfileThatIsAlreadyGone() {
+        StackResource r = adoptExistingUser(null);
+        doThrow(new AwsException("NoSuchEntity", "Login Profile cannot be found.", 404))
+                .when(iam).deleteLoginProfile("my-user");
+
+        provisioner.provision(r, props("""
+                {"UserName": "my-user"}
+                """), updateCtxFrom("my-user", """
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
+                """));
+
+        verify(iam).deleteLoginProfile("my-user");
+    }
+
+    @Test
+    void failedPasswordOnAnUpdateRestoresTheEarlierChangesOfThatUpdate() {
+        StackResource r = adoptExistingUser(null);
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
+                .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"UserName": "my-user", "Groups": ["ops"],
+                 "LoginProfile": {"Password": "N3w$ecret!"}}
+                """), updateCtx("my-user")));
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).addUserToGroup("ops", "my-user");
+        order.verify(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
+        order.verify(iam).removeUserFromGroup("ops", "my-user");
+        verify(iam, never()).deleteUser(any());
+    }
+
+    private IamUserCfnProvisioner provisionerRefusing(String action) {
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        doThrow(new AwsException("AccessDenied", "The caller may not " + action + ".", 403))
+                .when(access).requireIam(eq(action), anyMap());
+        return new IamUserCfnProvisioner(new CfnIam(iam, access));
+    }
+
+    @Test
+    void aCallerRefusedCreateLoginProfileGetsNoPasswordAndLosesTheUserItCreated() {
+        IamUserCfnProvisioner refusing = provisionerRefusing("iam:CreateLoginProfile");
+        stubCreate("custom-user", "/");
+        withoutLoginProfile("custom-user");
+
+        AwsException refused = assertThrows(AwsException.class, () -> refusing.provision(resource(), props("""
+                {"UserName": "custom-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
+                """), ctx()));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        verify(iam, never()).createLoginProfile(any(), any(), anyBoolean());
+        verify(iam).deleteUser("custom-user");
+    }
+
+    @Test
+    void aCallerRefusedUpdateLoginProfileLeavesThePasswordAsItWas() {
+        IamUserCfnProvisioner refusing = provisionerRefusing("iam:UpdateLoginProfile");
+        StackResource r = adoptExistingUser(null);
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+
+        AwsException refused = assertThrows(AwsException.class, () -> refusing.provision(r, props("""
+                {"UserName": "my-user", "LoginProfile": {"Password": "N3w$ecret!"}}
+                """), updateCtx("my-user")));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        verify(iam, never()).updateLoginProfile(any(), any(), any());
+        verify(iam, never()).deleteUser(any());
+    }
+
+    @Test
+    void aCallerRefusedDeleteLoginProfileKeepsTheProfileTheTemplateDropped() {
+        IamUserCfnProvisioner refusing = provisionerRefusing("iam:DeleteLoginProfile");
+        StackResource r = adoptExistingUser(null);
+
+        AwsException refused = assertThrows(AwsException.class, () -> refusing.provision(r, props("""
+                {"UserName": "my-user"}
+                """), updateCtxFrom("my-user", """
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
+                """)));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        verify(iam, never()).deleteLoginProfile(any());
     }
 }

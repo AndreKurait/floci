@@ -1,0 +1,77 @@
+Bucket	ba	s3-buckets.abacStatus	the default is written instead of none
+Bucket	ba	s3-buckets.accelerateStatus	acceleration can be suspended, not removed
+Bucket	ba	s3-buckets.analyticsConfigurations	an empty map is no configuration
+Bucket	ba	s3-buckets.intelligentTieringConfigurations	an empty map is no configuration
+Bucket	ba	s3-buckets.inventoryConfigurations	an empty map is no configuration
+Bucket	ba	s3-buckets.notificationConfiguration	an empty configuration is no notification
+Bucket	ba	s3-buckets.versioning	versioning that was on can be suspended, not removed
+Cluster	ba	cwlogs-groups	the log group of Container Insights stays when it is turned off
+Database	ba	rds-instances.autoMinorVersionUpgrade	AWS keeps it when an update drops it
+Database	ba	rds-instances.backupRetentionPeriod	AWS keeps it when an update drops it
+Database	ba	rds-instances.copyTagsToSnapshot	AWS keeps it when an update drops it
+Database	ba	rds-instances.maxAllocatedStorage	a dropped limit is set to the storage there is, which turns autoscaling off
+Database	ba	rds-instances.monitoringInterval	AWS keeps it when an update drops it
+Database	ba	rds-instances.monitoringRoleArn	AWS keeps it when an update drops it
+Database	ba	rds-instances.multiAz	AWS keeps it when an update drops it
+Database	ba	rds-instances.parameterGroupName	AWS keeps it when an update drops it
+Database	ba	rds-instances.preferredBackupWindow	AWS keeps it when an update drops it
+Database	ba	rds-instances.promotionTier	AWS keeps it when an update drops it
+Cluster	ba	ecs-clusters.configuration	open: no AWS page says what dropping it does
+Cluster	ba	ecs-clusters.configuration.executeCommandConfiguration.logging	open: no AWS page says what dropping it does
+Deployment	both	apigateway-deployment	a deployment cannot be changed, so the update makes another one
+EventInvoke	ba	lambda-event-invoke-configs	open: no AWS page says what dropping it does
+EventSource	ba	lambda-esm.functionResponseTypes	open: no AWS page says what dropping it does
+EventSource	ba	lambda-esm.parallelizationFactor	the default is written instead of none
+EventSource	ba	lambda-esm.reportBatchItemFailures	open: no AWS page says what dropping it does
+EventSource	ba	lambda-esm.tumblingWindowInSeconds	the default is written instead of none
+FileSystem	ba	efs-lifecycle	an empty configuration is no lifecycle policy
+Firehose	ba	streams.Destinations	open: UpdateDestination keeps what a call leaves out, but no AWS page says what a stack update sends
+GlobalTable	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of its attribute
+Group	ba	autoscaling-groups.defaultInstanceWarmup	open: no AWS page says what dropping it does
+Group	ba	autoscaling-groups.healthCheckType	open: no AWS page says what dropping it does
+Group	ba	autoscaling-groups.instanceMaintenancePolicy	open: no AWS page says what dropping it does
+Hook	ba	autoscaling-lifecycle-hooks.notificationMetadata	open: no AWS page says what dropping it does
+Hook	ba	autoscaling-lifecycle-hooks.notificationTargetArn	open: no AWS page says what dropping it does
+Hook	ba	autoscaling-lifecycle-hooks.roleArn	open: no AWS page says what dropping it does
+LaunchTemplate	both	ec2-launch-templates.versions	an update makes a new version
+LaunchTemplate	both	ec2-launch-templates.versionDescriptions	an update makes a new version
+LoadBalancer	ba	elbv2-load-balancers.<R>.attributes	open: no AWS page says what dropping it does
+ManagedPolicy	both	iam-policies.versions	an update makes a new version
+Pipe	ba	pipes	open: no AWS page says what dropping it does
+PrefixList	both	ec2-managed-prefix-lists	an update makes new versions
+PrefixListSize	both	ec2-managed-prefix-lists.state	the state names the last change
+Queue	ba	sqs-queues.attributes	the queue has the default without storing it
+QueueFifo	ab	sqs-queues.attributes	the queue has the default without storing it
+QueueFifo	ba	sqs-queues.attributes.DeduplicationScope	AWS keeps it when an update drops it
+QueueFifo	ba	sqs-queues.attributes.DelaySeconds	the queue has the default without storing it
+QueueFifo	ba	sqs-queues.attributes.FifoThroughputLimit	AWS keeps it when an update drops it
+QueueFifo	ba	sqs-queues.attributes.MaximumMessageSize	the queue has the default without storing it
+QueueFifo	ba	sqs-queues.attributes.ReceiveMessageWaitTimeSeconds	the queue has the default without storing it
+QueueFifo	ba	sqs-queues.attributes.VisibilityTimeout	the queue has the default without storing it
+QueueSse	both	sqs-queues.attributes	the queue has the default without storing it
+RestApi	ba	apigateway-apis.apiKeySource	open: no AWS page says what dropping it does
+RestApi	ba	apigateway-apis.binaryMediaTypes	open: no AWS page says what dropping it does
+RestApi	ba	apigateway-apis.disableExecuteApiEndpoint	open: no AWS page says what dropping it does
+Role	ba	iam-roles.description	UpdateRole can empty a description, not remove it
+ScalableTarget	ab	iam-roles	the service-linked role comes with the account's first target
+Secret	both	secretsmanager-secrets.versions	the previous version stays
+SecurityGroup	ba	ec2-security-group	AWS gives a group no default egress rule after its rules are removed
+Service	ba	ecs-services.loadBalancers	AWS removes load balancers only through an empty list
+Service	ba	ecs-services.unparsed	open: no AWS page says what dropping Monitoring, GatewayConnectors or VpcLatticeConfigurations does, and AWS removes volume configurations only through an empty list
+Stage	ba	apigateway-stages.cacheClusterEnabled	open: no AWS page says what dropping it does
+Stage	ba	apigateway-stages.cacheClusterSize	open: no AWS page says what dropping it does
+Stage	ba	apigateway-stages.cacheClusterStatus	the status follows the cache cluster, which stays
+Stage	ba	apigateway-stages.canarySettings	open: no AWS page says what dropping it does
+Stage	ba	apigateway-stages.clientCertificateId	open: no AWS page says what dropping it does
+Stream	both	kinesis-streams.shards	the shards that were split or merged stay until their records expire
+StreamMode	ab	kinesis-streams.shards	a stream keeps its shards when it becomes on demand
+Subscription	ba	sns-subscriptions.Attributes	an empty or default value is written instead of none
+Table	ab	dynamodb-tables.warm	warm throughput does not go down
+Table	ba	dynamodb-tables.kinesisStreamingDestinations	a disabled destination stays listed
+Table	ba	dynamodb-tables.stream	a stream that is switched off keeps its ARN
+Table	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of its attribute
+TargetGroup	ba	elbv2-target-groups.<R>.attributes	open: no AWS page says what dropping it does
+TaskDefinition	both	ecs-task-definitions	an update makes a new revision
+Trail	ba	cloudtrail-trails.trail.IncludeGlobalServiceEvents	open: no AWS page says what dropping it does
+Trail	ba	cloudtrail-trails.trail.SnsTopicARN	open: no AWS page says what dropping it does
+UsagePlan	ba	apigateway-usageplans.description	a dropped description is empty instead of absent

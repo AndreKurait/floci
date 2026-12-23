@@ -1,12 +1,20 @@
 name: CI
 
 on:
+  workflow_call:
+    inputs:
+      release-validation:
+        description: Use separate capacity for image publication qualification.
+        type: boolean
+        default: false
   push:
     branches:
       - main
     paths:
       - 'src/**'
       - 'pom.xml'
+      - 'mvnw'
+      - '.mvn/wrapper/maven-wrapper.properties'
       - '.github/ci/**'
       - '.github/scripts/release-binaries-*'
       - '.github/scripts/release-images-*'
@@ -15,6 +23,7 @@ on:
       - '.github/release-tooling/contributors*'
       - '.github/workflows/build-images.yml'
       - '.github/workflows/ci.yml'
+      - '.github/workflows/maven-cache.yml'
   pull_request:
     # ready_for_review is not a default type: without it, marking a draft ready
     # would not start the run the draft skipped.
@@ -22,6 +31,8 @@ on:
     paths:
       - 'src/**'
       - 'pom.xml'
+      - 'mvnw'
+      - '.mvn/wrapper/maven-wrapper.properties'
       - '.github/ci/**'
       - '.github/scripts/release-binaries-*'
       - '.github/scripts/release-images-*'
@@ -30,6 +41,12 @@ on:
       - '.github/release-tooling/contributors*'
       - '.github/workflows/build-images.yml'
       - '.github/workflows/ci.yml'
+      - '.github/workflows/maven-cache.yml'
+
+  # Runs each merge queue entry against main plus the PRs queued ahead of it. paths does not
+  # apply to merge_group, so a queued PR is always checked.
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
@@ -41,18 +58,30 @@ permissions:
 # Without cancelling, the concurrency group still holds at most one pending run: a newer
 # merge replaces the waiting one before it starts, so a burst of merges is tested once, at
 # its newest commit, and no run is stopped halfway.
+# The fork's dev image run calls this workflow, and each of its commits has a run of its own to finish. This group
+# applies inside that call, so it is per commit there too: one per ref would drop the tests of a commit still waiting.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.workflow == 'Fork dev image' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Hardcoded on purpose: strategy.job-total counts EVERY matrix job, so adding an
   # unrelated matrix entry later would change the modulus and silently leave part
   # of the suite running in no shard. Keep in sync with the matrix below.
-  SHARD_TOTAL: 5
+  SHARD_TOTAL: 8
 
 jobs:
+  # Fills the Maven cache the shards restore, when none they can read holds this pom.xml; otherwise it ends at once.
+  # Drafts skip it, as they skip the shards.
+  maven-cache:
+    name: Maven cache
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    permissions:
+      contents: read
+    uses: ./.github/workflows/maven-cache.yml
+
   test:
+    needs: maven-cache
     name: Build and Test (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     # A runaway-job kill switch, not a budget: Actions bills the minutes a job actually uses, so a
@@ -62,7 +91,7 @@ jobs:
     # shard's Run tests step was canceled at the 25-minute job limit; leave room for normal variance.
     timeout-minutes: 35
     # Drafts skip the suite to spare runners; it runs once the PR is ready for review.
-    # Written on the job rather than as a gate job so it costs no runner. Pushes to main
+    # Written on the job rather than as a gate job so it costs no runner. Pushes
     # always run; `closed` and `edited` are excluded so widening the trigger types cannot
     # let those events through.
     if: >-
@@ -71,10 +100,17 @@ jobs:
         github.event.pull_request.state != 'closed' &&
         github.event.action != 'edited'
       )
+    # Share eight ordinary test slots, one per shard, across PRs and main. Queue every shard;
+    # the default single pending job would cancel another PR's required tests.
+    # The image publisher opts into separate slots so PR traffic cannot block it.
+    concurrency:
+      group: ${{ inputs.release-validation && format('floci-release-ci-{0}-{1}', github.run_id, matrix.shard) || format('floci-ci-slot-{0}', matrix.shard) }}
+      cancel-in-progress: false
+      queue: max
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -85,27 +121,19 @@ jobs:
           # no `cache: maven` - broken in this release line (restore misses, save
           # fails with Path Validation Error); explicit cache steps below.
 
-      # Restore on every shard; save from shard 1 only. With a combined cache step
-      # every shard would race the same save key: one wins, the rest spend
-      # post-job time reserving-then-failing plus redundant multi-hundred-MB uploads.
-      - id: maven-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore only: the maven-cache job above saved it. The prefix is for a copy evicted since.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
           restore-keys: |
-            maven-${{ runner.os }}-
+            maven-all-${{ runner.os }}-
 
-      # The Maven distribution ./mvnw runs. Without it every shard downloads Maven from Maven
-      # Central with one unretried wget, and a failed fetch fails the shard at Compile. Its own
-      # cache, because the restore path is part of the cache version: adding it to the repository
-      # cache above would make every reader of that key miss.
-      - id: maven-wrapper-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The Maven distribution ./mvnw runs, saved by the same job.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
-
       # Derived from test sources, not target/test-classes, so shard.txt exists
       # before Compile and the image prefetch below overlaps the compile instead
       # of starting moments before the tests that need the images. Every test is
@@ -140,8 +168,30 @@ jobs:
           grep -v 'NightlyIntegrationTest$' shard.txt > prefetch.txt || true
           .github/ci/prefetch-images.sh prefetch.txt || true
 
+      - name: Test protected workflow helpers
+        if: matrix.shard == 1
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+
+      - name: Test Maven bootstrap
+        if: matrix.shard == 1
+        run: python3 -m unittest discover -s .github/ci -p test_bootstrap_maven.py
+
+      - name: Bootstrap Maven distribution
+        run: bash .github/ci/bootstrap-maven.sh
+
+      - name: Test Maven dependency retries
+        if: matrix.shard == 1
+        run: |
+          python3 -m unittest discover -s .github/ci -p test_maven_compile.py
+          python3 -m unittest discover -s .github/ci -p test_maven_cache.py
+
+      # A shard runs 16 to 26 minutes of its 35: a Maven Central throttle that outlasts five minutes of
+      # retries fails here, quickly, instead of at the job timeout.
       - name: Compile
-        run: ./mvnw test-compile -B
+        env:
+          MAVEN_RETRY_BUDGET_SECONDS: '300'
+        run: python3 .github/ci/maven_compile.py
 
       # all-classes.txt is derived from file names, so a test class whose name
       # differs from its file would drop out of both it and the shard union
@@ -170,6 +220,14 @@ jobs:
       # surefire's thread dump instead of the job being cancelled.
       - name: Run tests
         run: |
+          # Protected workload DNS must reach this host JVM. Bind only the
+          # Docker bridge address, and restore the ephemeral runner's port policy.
+          dns_address="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+          test -n "$dns_address"
+          port_floor="$(sysctl -n net.ipv4.ip_unprivileged_port_start)"
+          trap 'sudo sysctl -w "net.ipv4.ip_unprivileged_port_start=$port_floor" >/dev/null' EXIT
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
+          export FLOCI_TEST_HOST_DNS_ADDRESS="$dns_address"
           python3 .github/ci/split-concurrent.py shard.txt quarkus.txt plain.txt
           status=0
           if [ -s plain.txt ]; then
@@ -205,36 +263,6 @@ jobs:
             | grep -vE 'public\.ecr\.aws/(lambda|emr-serverless)/' \
             | sed 's/^/::warning title=prefetch-images.sh::pull it from Docker Hub, not ECR Public: /' || true
 
-      # Save from main only, and from shard 1 only. Actions caches are ref-scoped:
-      # a pull_request run's write lands in refs/pull/N/merge where no other PR can
-      # read it, so every open PR was storing a ~201 MB byte-identical duplicate of
-      # the copy main already publishes under this exact key — 1.61 GB across 8 PRs
-      # when measured, against a 10 GB repo budget. PRs restore main's copy instead
-      # (verified: four sampled PR runs all restored maven-Linux-a80d20aaec, the key
-      # main holds), and main gets ~15 qualifying pushes a day so it stays fresh.
-      #
-      # Trade-off: a PR that edits pom.xml misses this exact key, falls back to the
-      # restore-keys prefix for the bulk, and re-downloads its delta on each re-run
-      # rather than caching it. pom.xml changed 21 times in 30 days, so that is a
-      # small minority of PRs paying a small delta.
-      #
-      # Skipped on an exact hit: the key is immutable, so saving it again only fails to reserve it.
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: >-
-          always() && matrix.shard == 1 && github.event_name == 'push'
-          && steps.maven-cache.outputs.cache-hit != 'true'
-        with:
-          path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: >-
-          always() && matrix.shard == 1 && github.event_name == 'push'
-          && steps.maven-wrapper-cache.outputs.cache-hit != 'true'
-        with:
-          path: ~/.m2/wrapper
-          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
-
       - name: Upload shard manifest and results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -245,6 +273,7 @@ jobs:
             all-classes.txt
             prefetch-images.log
             target/surefire-reports/
+            target/autoscaling-event-wire/
           if-no-files-found: error
 
   # The enforced completeness gate: fails on any shard failure, any class assigned
@@ -252,7 +281,7 @@ jobs:
   # commit's own class list, never a hardcoded count. Intended to become the one
   # required status check; its name stays stable across re-sharding.
   # Each pom.xml change saves a new ~700 MB Maven cache and leaves the previous one behind
-  # until GitHub evicts something, so after a push to main this deletes every maven-Linux-*
+  # until GitHub evicts something, so after a push to main this deletes every maven-all-Linux-*
   # entry but the current pom's, once that one exists. Its own job, so only this one holds
   # the actions: write token, and only on main.
   prune-maven-cache:
@@ -269,15 +298,15 @@ jobs:
         with:
           sparse-checkout: pom.xml
           sparse-checkout-cone-mode: false
-      - name: Delete maven-Linux caches other than the current pom's
+      - name: Delete maven-all-Linux caches other than the current pom's
         env:
           GH_TOKEN: ${{ github.token }}
-          KEEP: maven-Linux-${{ hashFiles('pom.xml') }}
+          KEEP: maven-all-Linux-${{ hashFiles('pom.xml') }}
         run: |
           set -euo pipefail
           # main's entries only: a cache another ref saved under the same key must not stand in for
           # main's own when deciding whether the older ones can go.
-          keys=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key maven-Linux- \
+          keys=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key maven-all-Linux- \
             --limit 100 --json id,key)
           if ! jq -e --arg keep "$KEEP" 'any(.[]; .key == $keep)' <<<"$keys" >/dev/null; then
             echo "The current pom's cache ($KEEP) is not saved yet; keeping the older ones."
@@ -294,10 +323,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: test
-    # always() so a failed shard still reaches the partition check and report, but not on a
-    # draft: there the shards are skipped and this would fail on them. Same condition as the shards.
+    # Report failed shards, but let canceled revisions release their concurrency slot.
+    # Drafts skip the shards and this summary.
     if: >-
-      always() && (
+      !cancelled() && (
         github.event_name != 'pull_request' || (
           github.event.pull_request.draft == false &&
           github.event.pull_request.state != 'closed' &&

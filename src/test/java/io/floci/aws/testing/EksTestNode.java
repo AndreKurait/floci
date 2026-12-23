@@ -1,16 +1,29 @@
 package io.floci.aws.testing;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.eks.EksClusterManager;
+import io.floci.aws.services.eks.EksNodeLogTail;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.eks.model.ClusterStatus;
+import org.jboss.logging.Logger;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * The k3s node of a cluster that a Docker integration test starts, through {@link EksClusterManager} or the EKS API,
@@ -18,16 +31,32 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  */
 public final class EksTestNode {
 
+    private static final Logger LOG = Logger.getLogger(EksTestNode.class);
     private static final Duration POLL_INTERVAL = Duration.ofSeconds(2);
+    /**
+     * How often a node that exits before its API server was ever ready is started again: as often as a flaky k3s start
+     * may need, and few enough that a node which can never start still fails the test with its last lines.
+     */
+    static final int MAX_RESTARTS = 2;
+    /**
+     * How long the node's container may be seen not running before a wait for its API server gives up on it: longer
+     * than Floci takes to start again the node of a cluster it records.
+     */
+    private static final Duration NOT_RUNNING_GRACE = Duration.ofSeconds(10);
 
     private final DockerClient dockerClient;
     private final EksClusterManager eksClusterManager;
     private final Cluster cluster;
+    private final boolean restartsAnExitedNode;
+    private final AtomicInteger restarts = new AtomicInteger();
+    private volatile boolean wasReady;
 
-    private EksTestNode(DockerClient dockerClient, EksClusterManager eksClusterManager, Cluster cluster) {
+    private EksTestNode(DockerClient dockerClient, EksClusterManager eksClusterManager, Cluster cluster,
+                        boolean restartsAnExitedNode) {
         this.dockerClient = dockerClient;
         this.eksClusterManager = eksClusterManager;
         this.cluster = cluster;
+        this.restartsAnExitedNode = restartsAnExitedNode;
     }
 
     /** A cluster named {@code name} in us-east-1 of {@code account}, not started yet. */
@@ -44,12 +73,20 @@ public final class EksTestNode {
     /**
      * Starts {@code cluster}'s node and waits, up to {@code apiServerTimeout}, until its API server answers, then until
      * the controller manager has created the default service account, which a pod needs before it can be created.
+     * A node that exits before its API server was ever ready is started again, at most {@link #MAX_RESTARTS} times,
+     * as {@code EksService} starts again the node of a cluster it records: a k3s start can end by itself, its cloud
+     * controller manager failing on a permission the API server has not granted yet. A cluster that records no status
+     * is recorded as {@code CREATING}, as {@code EksService} records a cluster being created, so that a node that
+     * never was ready is made again on fresh data, which one stopped that early never recovers from.
      */
     public static EksTestNode start(DockerClient dockerClient, EksClusterManager eksClusterManager, Cluster cluster,
                                     Duration apiServerTimeout) {
+        if (cluster.getStatus() == null) {
+            cluster.setStatus(ClusterStatus.CREATING);
+        }
         eksClusterManager.startCluster(cluster);
         assertNotNull(cluster.getContainerId(), "Container ID must not be null");
-        EksTestNode node = new EksTestNode(dockerClient, eksClusterManager, cluster);
+        EksTestNode node = started(dockerClient, eksClusterManager, cluster);
         node.awaitApiServer(apiServerTimeout);
         eksClusterManager.finalizeCluster(cluster);
         await("default serviceaccount created").atMost(Duration.ofSeconds(30)).pollInterval(POLL_INTERVAL)
@@ -57,9 +94,17 @@ public final class EksTestNode {
         return node;
     }
 
-    /** The node of {@code cluster}, which was started some other way, such as through the EKS API. */
+    /** The node of {@code cluster}, which {@link #start} started, and which is started again if it exits too early. */
+    static EksTestNode started(DockerClient dockerClient, EksClusterManager eksClusterManager, Cluster cluster) {
+        return new EksTestNode(dockerClient, eksClusterManager, cluster, true);
+    }
+
+    /**
+     * The node of {@code cluster}, which was started some other way, such as through the EKS API, and which that
+     * way starts again, as {@code EksService} does: this node never starts it.
+     */
     public static EksTestNode of(DockerClient dockerClient, EksClusterManager eksClusterManager, Cluster cluster) {
-        return new EksTestNode(dockerClient, eksClusterManager, cluster);
+        return new EksTestNode(dockerClient, eksClusterManager, cluster, false);
     }
 
     /** The node's container, as the cluster names it now. */
@@ -67,10 +112,96 @@ public final class EksTestNode {
         return cluster.getContainerId();
     }
 
-    /** Waits up to {@code timeout} until the node's API server answers, as after the node starts again. */
+    /**
+     * Waits up to {@code timeout} until the node's API server answers, as after the node starts again. A node whose
+     * container stays down for {@link #NOT_RUNNING_GRACE} fails the wait at once, with its exit code and its last
+     * lines, as {@link EksNodeLogTail} filters them, rather than when the timeout runs out.
+     */
     public void awaitApiServer(Duration timeout) {
-        await("k3s API server ready").atMost(timeout).pollInterval(POLL_INTERVAL)
-                .until(() -> eksClusterManager.isReady(cluster));
+        awaitApiServer(timeout, NOT_RUNNING_GRACE);
+    }
+
+    void awaitApiServer(Duration timeout, Duration notRunningGrace) {
+        awaitApiServer(timeout, notRunningGrace, POLL_INTERVAL);
+    }
+
+    void awaitApiServer(Duration timeout, Duration notRunningGrace, Duration pollInterval) {
+        AtomicReference<Instant> downSince = new AtomicReference<>();
+        await("k3s API server ready").atMost(timeout).pollInterval(pollInterval)
+                .until(() -> {
+                    failIfTheNodeStaysDown(downSince, notRunningGrace);
+                    boolean ready = eksClusterManager.isReady(cluster);
+                    if (ready) {
+                        wasReady = true;
+                    }
+                    return ready;
+                });
+    }
+
+    private void failIfTheNodeStaysDown(AtomicReference<Instant> downSince, Duration notRunningGrace) {
+        String id = containerId();
+        InspectContainerResponse.ContainerState state;
+        try {
+            state = dockerClient.inspectContainerCmd(id).exec().getState();
+        } catch (NotFoundException gone) {
+            state = null;
+        }
+        if (state != null && Boolean.TRUE.equals(state.getRunning())) {
+            downSince.set(null);
+            return;
+        }
+        if (startedAgain(id, state)) {
+            downSince.set(null);
+            return;
+        }
+        Instant since = downSince.updateAndGet(seen -> seen != null ? seen : Instant.now());
+        if (Duration.between(since, Instant.now()).compareTo(notRunningGrace) >= 0) {
+            fail("The k3s node container " + id + " of EKS cluster " + cluster.getName() + " stayed down for "
+                    + notRunningGrace.toSeconds() + "s ("
+                    + (state == null ? "removed" : "status " + state.getStatus() + ", exit code "
+                    + state.getExitCodeLong()) + "); its last lines, filtered:\n" + lastLines(id));
+        }
+    }
+
+    /**
+     * Starts the node again, as {@code EksService} does when the node of a cluster it records exits without Floci
+     * stopping it, if it exited before its API server was ever ready and has been started again fewer than
+     * {@link #MAX_RESTARTS} times. Its exit code and last lines are logged each time, as the container is made again.
+     *
+     * @return whether the node, or another container in its place, may be running again
+     */
+    private boolean startedAgain(String id, InspectContainerResponse.ContainerState state) {
+        if (!restartsAnExitedNode || wasReady || state == null || restarts.get() >= MAX_RESTARTS) {
+            return false;
+        }
+        int exitCode = state.getExitCodeLong() == null ? -1 : state.getExitCodeLong().intValue();
+        int attempt = restarts.incrementAndGet();
+        LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}) before its API server was ready; "
+                + "starting it again (attempt {3} of {4}). Its last lines, filtered:\n{5}", id, cluster.getName(),
+                String.valueOf(exitCode), String.valueOf(attempt), String.valueOf(MAX_RESTARTS), lastLines(id));
+        EksClusterManager.NodeExitOutcome outcome = eksClusterManager.restartExitedNode(
+                new EksClusterManager.NodeExit(cluster, id, exitCode), cluster);
+        return outcome == EksClusterManager.NodeExitOutcome.RESTARTED
+                || outcome == EksClusterManager.NodeExitOutcome.RECREATED || !id.equals(containerId());
+    }
+
+    private String lastLines(String id) {
+        StringBuffer output = new StringBuffer();
+        try (ResultCallback.Adapter<Frame> reader = new ResultCallback.Adapter<>() {
+            @Override
+            public void onNext(Frame frame) {
+                output.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
+            }
+        }) {
+            dockerClient.logContainerCmd(id).withStdOut(true).withStdErr(true).withTail(EksNodeLogTail.MAX_LINES)
+                    .exec(reader).awaitCompletion(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException e) {
+            return "(its log could not be read: " + e.getMessage() + ")";
+        }
+        String tail = EksNodeLogTail.of(output.toString());
+        return tail.isEmpty() ? "(no output)" : tail;
     }
 
     /** Applies {@code yaml} with {@code kubectl apply}. */

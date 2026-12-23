@@ -7,6 +7,7 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -379,6 +380,48 @@ class CloudFormationIamUserIntegrationTest {
         CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
     }
 
+    @Test
+    void loginProfileIsCreatedChangedAndRemovedWithTheTemplate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String userName = "console-user-" + suffix;
+        String stackName = "cfn-console-user-stack-" + suffix;
+
+        String stackId = createStack(stackName, loginProfileTemplate(userName,
+                "\"LoginProfile\": {\"Password\": \"Sup3r$ecret!\", \"PasswordResetRequired\": true}"));
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE", CFN_AUTH);
+        assertThat(getLoginProfile(userName).then().statusCode(200).extract().asString(),
+                containsString("<PasswordResetRequired>true</PasswordResetRequired>"));
+
+        updateStack(stackName, loginProfileTemplate(userName,
+                "\"LoginProfile\": {\"Password\": \"An0ther$ecret!\", \"PasswordResetRequired\": false}"));
+        CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE", CFN_AUTH);
+        assertThat(getLoginProfile(userName).then().statusCode(200).extract().asString(),
+                containsString("<PasswordResetRequired>false</PasswordResetRequired>"));
+
+        updateStack(stackName, loginProfileTemplate(userName, "\"Path\": \"/console/\""));
+        CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE", CFN_AUTH);
+        getLoginProfile(userName).then()
+                .statusCode(404)
+                .body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"));
+
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
+        assertUserMissing(userName);
+    }
+
+    @Test
+    void loginProfileWithoutPasswordFailsTheStack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String userName = "console-nopass-user-" + suffix;
+        String stackName = "cfn-console-nopass-stack-" + suffix;
+
+        String stackId = createStack(stackName, loginProfileTemplate(userName,
+                "\"LoginProfile\": {\"PasswordResetRequired\": true}"));
+        CfnStackWaits.awaitStatus(stackId, "ROLLBACK_COMPLETE", CFN_AUTH);
+
+        assertUserMissing(userName);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
+    }
+
     /**
      * The CDK bootstrap template's shape: PermissionsBoundary is an Fn::If whose false branch is
      * Ref AWS::NoValue. That must create the role and user with no boundary, not fail looking up a
@@ -434,6 +477,29 @@ class CloudFormationIamUserIntegrationTest {
         }
 
         CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
+    }
+
+    private static String loginProfileTemplate(String userName, String userProperty) {
+        return """
+                {
+                  "Resources": {
+                    "ConsoleUser": {
+                      "Type": "AWS::IAM::User",
+                      "Properties": {"UserName": "%s", %s}
+                    }
+                  }
+                }
+                """.formatted(userName, userProperty);
+    }
+
+    private static Response getLoginProfile(String userName) {
+        return given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", IAM_AUTH)
+                .formParam("Action", "GetLoginProfile")
+                .formParam("UserName", userName)
+            .when()
+                .post("/");
     }
 
     private static String createStack(String stackName, String template) {

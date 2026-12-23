@@ -15,7 +15,7 @@ public class LogDestination {
     private String accessPolicy;
     private String arn;
     private long creationTime;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public String getDestinationName() { return destinationName; }
     public void setDestinationName(String destinationName) { this.destinationName = destinationName; }

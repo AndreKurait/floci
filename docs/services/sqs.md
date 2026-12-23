@@ -84,6 +84,17 @@ curl -X DELETE "http://localhost:4566/_aws/sqs/messages?QueueUrl=$QUEUE_URL"
 
 `ReceiveMessage` waits up to `WaitTimeSeconds` (0 to 20) for a message to arrive and returns as soon as one is available. Values outside that range are rejected with `InvalidParameterValue`. When the request omits `WaitTimeSeconds`, the queue's `ReceiveMessageWaitTimeSeconds` attribute applies (default `0`, short polling), matching AWS.
 
+Empty long polls wait on a versioned notification owned by that queue incarnation,
+without repeating a storage scan every second. Successful message mutations wake
+receivers, including internal redrive delivery and visibility changes. A notification
+between an empty scan and parking is retained. Nonempty queues retain periodic
+checks for visibility and retention expiry. Deletion, reset and shutdown wake old
+receivers; they cannot claim messages from a replacement queue.
+Reset also fences message-store writes across queue generations. An old write
+that finishes after reset cannot overwrite a replacement queue's persisted messages.
+Queue creation retains the message queue already opened by a concurrent receive or send
+after metadata becomes visible, preserving waiting receivers and their messages.
+
 `MaxNumberOfMessages` defaults to 1 and must be an integer from 1 to 10.
 Out-of-range, malformed, and overflowing values return `InvalidParameterValue`
 without receiving a message or changing its receive count or visibility. Both
@@ -112,6 +123,12 @@ A message body may hold only the [characters SQS allows](https://docs.aws.amazon
 A message attribute with no `DataType`, with a `DataType` whose base type (the part before the first `.`) is not `String`, `Number` or `Binary`, with no value, with an empty `StringValue` or `BinaryValue`, or with a `BinaryValue` that is not base64 is rejected by `SendMessage` with `InvalidParameterValue` on both the JSON and query protocols. The base type match is case-sensitive, so `Number.int` is accepted while `number` is not, and a `DataType` such as `.` that starts with a period is rejected because its base type is empty. In `SendMessageBatch` only the entry carrying that attribute fails; the other entries are sent. The entry still counts toward the batch payload total, so a batch over the batch payload limit fails whole with `BatchRequestTooLong` even when the excess comes from that entry.
 
 `SqsManagedSseEnabled` is `true` for a queue with no `KmsMasterKeyId`, matching AWS, and `false` once a KMS key is set. It is derived on read rather than stored, so clearing `KmsMasterKeyId` returns the queue to `true`, unless you set `SqsManagedSseEnabled` yourself, in which case your value stands. AWS does not document the cleared-key case crisply, so that behaviour is Floci's choice rather than a copied one. `CreateQueue` on an existing name compares requested attributes against these reported values, so asking for `SqsManagedSseEnabled=false` on a queue that reports `true` fails with `QueueAlreadyExists` (`QueueNameExists` over JSON).
+
+`AWS::SQS::QueuePolicy` installs its resolved `PolicyDocument` on every URL in `Queues`.
+Updates keep the resource's `Ref` and `Fn::GetAtt Id`, apply the new document, and remove the policy
+from targets dropped from the list. A failed write or later stack-update failure restores the
+previous policies and target list. Deleting the policy resource detaches its policies without
+deleting the queues; an already-deleted queue is tolerated, while other cleanup errors fail deletion.
 
 ## Message Retention
 
@@ -218,15 +235,22 @@ The region is the one the request was signed for, and the host carries that regi
 
 Under either setting every form is accepted as input. That covers the AWS URL, the Floci URL, any other host whose path ends in `/<account>/<queue-name>`, and the bare queue name. A queue is stored by account and name, so a base URL with a path of its own, such as `http://localhost:4566/sqs`, keeps the same queues under either setting. Existing queues, persisted ones included, are reported in the form the current setting and base URL give.
 
+Query clients such as Boto 2 can send signed `GET` requests to `/<account>/<queue-name>` (with an optional trailing slash), with `Action` and its parameters in the query string. The path supplies the queue URL for both authorization and dispatch. Header signatures and presigned requests are verified against the original URI. A Query request on `/queue/<region>/<account>/<queue-name>` returns `InvalidAddress` after signature verification. S3-signed object requests keep their S3 routing.
+
 ## Queue policies under IAM enforcement
 
-`GetQueueUrl` accepts `QueueOwnerAWSAccountId` to look up a named queue in another account, in both Query and JSON requests. Without an owner it looks in the caller's account. For a cross-account lookup with IAM enforcement enabled, the caller's identity policy and the owner's queue policy must both allow `sqs:GetQueueUrl` on the owner's queue ARN; an explicit deny still refuses the request. `CreateQueue` always creates in the caller's account.
+`GetQueueUrl` accepts `QueueOwnerAWSAccountId` to look up a named queue in another account, in both Query and JSON requests. Without an owner it looks in the caller's account. With IAM enforcement enabled, a cross-account lookup requires both the caller's identity policy and the owner's queue policy to allow `sqs:GetQueueUrl` on the owner's queue ARN; an explicit deny still refuses the request. `CreateQueue` always creates in the caller's account.
 
 With `floci.services.iam.enforcement-enabled` on, a queue's `Policy` attribute, written by
 `SetQueueAttributes` or `AddPermission`, takes part in the decision as IAM's policy evaluation logic
 describes. Within one account either the policy or the caller's identity policies can allow a call,
 and an explicit `Deny` in either refuses it. A `QueueUrl` whose path names another account is a
 cross-account call: the queue's policy and the caller's identity policies both have to allow it.
+
+`GetQueueUrl` and `CreateQueue` authorize the queue named by `QueueName`, including
+legacy Query GET and POST requests and SDK JSON requests. An unrelated `QueueUrl`
+does not select their authorization resource. Other queue operations continue to
+authorize their `QueueUrl`.
 
 A dead-letter queue redrive is checked as each action the Service Reference lists it as authorized by, on the queue
 the [developer guide's](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html)
@@ -244,6 +268,111 @@ destination queue"):
 not read yet, and it stays checked as `sqs:CancelMessageMoveTask` as before. A `StartMessageMoveTask` with no
 `DestinationArn`, which moves the messages back to their original source queues, is not checked for
 `sqs:SendMessage` on them, and the KMS permissions the guide gives for an encrypted queue are not checked either.
+
+### The queue's KMS key
+
+With IAM enforcement enabled, a call to a queue encrypted with a customer managed KMS key also needs the permissions
+the [developer guide](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html)
+gives for it: "the producer must have the kms:Decrypt and kms:GenerateDataKey permissions for the KMS key", and "the
+consumer must have the kms:Decrypt permission for any KMS key that is used to encrypt the messages in the specified
+queue".
+
+| Operation | KMS permissions | On the key |
+|-----------|-----------------|------------|
+| `SendMessage`, `SendMessageBatch` | `kms:GenerateDataKey`, `kms:Decrypt` | the queue is encrypted with now |
+| `ReceiveMessage` | `kms:Decrypt` | each key of the messages the receive returns |
+
+- Each request is checked against the caller's policies and the key's, with `kms:ViaService` naming
+  `sqs.<Region>.amazonaws.com` and `aws:CalledVia` naming `sqs.amazonaws.com`. A batch is checked once. The request
+  carries the encryption context `aws:sqs:arn`, the queue's ARN, so a `kms:EncryptionContext:aws:sqs:arn` condition
+  matches it. The AWS guides do not name the encryption context key SQS sends, so `aws:sqs:arn` is Floci's choice and
+  is not verified against AWS.
+- A refusal is answered as `KMS.AccessDeniedException` (`KmsAccessDenied` over JSON), the code the
+  [troubleshooting page](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/troubleshooting-access-denied.html)
+  gives, naming the action and the key. A key that KMS no longer uses, disabled or pending deletion, refuses a send as
+  `KMS.DisabledException` or `KMS.KMSInvalidStateException`, with IAM enforcement on or off. With IAM enforcement on, a
+  key that KMS holds nothing under is refused as `KMS.NotFoundException`; with it off, a queue named after a key that
+  does not exist still works.
+- A receive is checked only when it returns a message, as SQS decrypts only what it returns. The keys of the messages
+  waiting are checked before the receive takes any of them, so a refused caller takes nothing; a poll that waits and
+  then returns a message sent meanwhile is checked on the message it returns, which is put back, visible, when the
+  caller is refused. A queue with no message to return asks KMS for nothing.
+- A message keeps the key it was sent under when the queue's key changes: "existing messages encrypted with the old KMS
+  key will remain encrypted with that key". A consumer is checked on the key of each message it receives, so a caller
+  allowed on the new key only is refused while old messages wait. A message in flight or delayed is not counted, since
+  receiving does not decrypt it. A queue named by an alias is checked on the key the alias names at the time of the
+  call.
+- A data key is reused: "The data key reuse period defines the maximum duration for Amazon SQS to reuse the same data
+  key" (`KmsDataKeyReusePeriodSeconds`, 60 to 86,400 seconds, 300 by default). SQS calls KMS again only when the period
+  ends, so Floci checks a caller on the key when it sends or receives for the first time, and again once the queue's
+  reuse period has passed. A permission removed meanwhile takes effect then. The guide says that principals "don't share
+  data keys" and that the data key "is cached separately for encryption and for decryption": the period is kept for each
+  caller, queue, key and direction. Only a granted call starts a period. The caller is the access key of the request, so
+  two access keys of one user do not share a period, which is stricter than AWS.
+- The AWS managed key `alias/aws/sqs` and SQS-owned encryption (`SqsManagedSseEnabled`) need no permission of a caller
+  in the queue's account; an explicit Deny on the managed key still refuses the caller.
+- A queue in another account is checked on the key's policy as for any cross-account use of a key: the caller's policies
+  and the key's policy both have to allow it.
+- `DeleteMessage`, `ChangeMessageVisibility` and `PurgeQueue` ask nothing of the key, because SQS does not decrypt for
+  them.
+
+Services that send to an encrypted queue for the account are checked on the key's policy naming the service, as the
+guide's ["Configuring AWS KMS permissions"](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html)
+sections ask of EventBridge, S3 and SNS (`kms:GenerateDataKey`, `kms:Decrypt`); the service's request is decided by the
+key policy alone, with the source ARN and account the service sends for, and a data key SQS holds for a service is not
+reused:
+
+- S3 event notifications: `PutBucketNotificationConfiguration` refuses a queue whose key policy does not allow
+  `s3.amazonaws.com`, and an event is not delivered to one that stops allowing it.
+- EventBridge rule targets: a target with no role is checked on the key policy naming `events.amazonaws.com`, and one
+  with a role on the role's policies, as for the other permissions it needs. The same holds for a dead-letter queue of
+  the target. EventBridge's pages do not say which of the two AWS evaluates, so the role case is inferred. A queue that
+  a subscriber of an EventBridge V2 bus targets, and its dead-letter queue, is checked as the role the subscriber
+  delivers with.
+- SNS subscriptions: delivery, the dead-letter queue and the confirmation message need the key policy to allow
+  `sns.amazonaws.com`.
+- API Gateway integrations: checked as the role the integration's credentials name, or as the caller where they pass it
+  through.
+- Lambda event source mappings: the function's execution role needs `kms:Decrypt`, as the
+  [Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) says. A mapping whose role
+  is refused reads nothing and logs why. A message that arrives between that check and the receive is checked again
+  as it is returned, and a refused one is put back with its receive not counted.
+- Step Functions `SendMessage` tasks and EventBridge Scheduler targets send as the role the state machine or the
+  schedule runs as, and are checked as that role, for a queue target and for the schedule's dead-letter queue as well
+  as for the universal `sqs:sendMessage` target. Their AWS pages say nothing about KMS, so this is inferred from the
+  role making the send.
+- EventBridge Pipes: a pipe's queue target and its dead-letter queue are checked as the pipe's role. The Pipes pages
+  give that role as the one the pipe makes its
+  [enrichment and target calls](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-event-target.html)
+  as, and its [permissions page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html)
+  gives `sqs:SendMessage` on the dead-letter queue as a permission of the pipe's execution role. Neither page names a
+  KMS action for a target or a dead-letter queue, so the check on the key is inferred from the role making the send. A
+  refused target delivery fails as any other failed delivery does, and a batch the dead-letter queue's key refuses is
+  dropped, as one the queue itself refuses is.
+- EventBridge Pipes, the queue a pipe reads from: the pipe's role is checked for `kms:Decrypt` before it takes a
+  message from a queue with a customer managed key, and again for a message that arrives meanwhile, which is put back.
+  The Pipes [permissions page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html) lists
+  `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` for an SQS source and no KMS action (it names
+  `kms:Decrypt` only for a self managed Apache Kafka source), so this applies the guide's rule that a consumer needs
+  `kms:Decrypt` to the pipe's role, which is inferred. A pipe whose role is refused reads nothing and logs why.
+- Lambda asynchronous invoke: a queue named as the on-success or on-failure destination, or as the function's
+  dead-letter queue, is checked as the function's execution role. The
+  [Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html) gives
+  `sqs:SendMessage` on a destination as a permission of the execution role and says, of a dead-letter queue or topic
+  encrypted with a customer managed key, that "both your function's execution role and the key's resource-based
+  policy" need the relevant permissions. It names no KMS action for an on-success or on-failure destination, so the
+  same check there is inferred. A record the role may not send is logged and dropped.
+- AWS IoT rule actions: an `sqs` action, and an `sqs` error action, is checked as the role its `roleArn` names. The
+  IoT `sqs` rule action page (`sqs-rule-action.html`) says that for a queue encrypted with a customer managed key "the
+  service must have permission to use the AWS KMS key on the caller's behalf" and points to this guide's key
+  management section for the actions. It does not say whose permission that is, so taking it to be the action's role
+  is inferred. An action the role may not make fails like any other failed action of the rule.
+
+Not checked, because the AWS pages do not say what the caller needs: `StartMessageMoveTask`.
+
+Not checked, because the sender passes no caller to the queue: the `OnFailure` destination of a Lambda event source
+mapping on a stream or a table, which delivers a record's failure details to a queue. It sends with no role to check,
+so a Deny on the queue's key does not stop it.
 
 ## Storage write failures
 

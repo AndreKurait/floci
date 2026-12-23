@@ -9,6 +9,8 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -22,6 +24,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.ImageResolver;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
@@ -273,6 +276,7 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
     private final LambdaWebMetadataServer metadata;
     private final LambdaWebLogs logs;
     private final LambdaWebMetrics metrics;
+    private final EcrWorkloadImagePull imagePulls;
     private final byte[] runtime;
     /** The environments of each endpoint in each region. A list is only touched inside a map operation on its key. */
     private final ConcurrentHashMap<String, List<Environment>> pools = new ConcurrentHashMap<>();
@@ -290,7 +294,7 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
                                        ZipExtractor zipExtractor, LaunchedContainerAwsEnv awsEnv,
                                        LambdaExecutionRoleCredentials executionRoleCredentials,
                                        LambdaWebExecutionRole executionRole, LambdaWebMetadataServer metadata,
-                                       LambdaWebLogs logs, LambdaWebMetrics metrics) {
+                                       LambdaWebLogs logs, LambdaWebMetrics metrics, EcrWorkloadImagePull imagePulls) {
         this.config = config;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
@@ -305,9 +309,22 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
         this.metadata = metadata;
         this.logs = logs;
         this.metrics = metrics;
+        this.imagePulls = imagePulls;
         this.runtime = runtimeScript();
         long period = Math.max(1, Math.min(30, config.services().lambda().containerIdleTimeoutSeconds() / 2 + 1));
         reaper.scheduleWithFixedDelay(this::reapIdle, period, period, TimeUnit.SECONDS);
+    }
+
+    public LambdaWebEnvironmentManager(EmulatorConfig config, ContainerBuilder containerBuilder,
+                                       ContainerLifecycleManager lifecycleManager,
+                                       DockerClient streamingDocker, ImageResolver imageResolver,
+                                       EcrRegistryManager ecrRegistryManager, LambdaWebCode code,
+                                       ZipExtractor zipExtractor, LaunchedContainerAwsEnv awsEnv,
+                                       LambdaExecutionRoleCredentials executionRoleCredentials,
+                                       LambdaWebExecutionRole executionRole, LambdaWebMetadataServer metadata,
+                                       LambdaWebLogs logs, LambdaWebMetrics metrics) {
+        this(config, containerBuilder, lifecycleManager, streamingDocker, imageResolver, ecrRegistryManager, code,
+                zipExtractor, awsEnv, executionRoleCredentials, executionRole, metadata, logs, metrics, null);
     }
 
     /**
@@ -499,7 +516,8 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
 
     @Override
     public void stopManagedContainers() {
-        allEnvironments().forEach(this::discard);
+        ContainerTeardowns.stopContainers(allEnvironments(), this::discard,
+                "Could not stop every Lambda Web environment");
         metrics.awaitPublished(METRICS_WAIT);
     }
 
@@ -587,10 +605,19 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
                 .withEmbeddedDns()
                 .withLogRotation()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("lambda-web", fn.functionName, accountId, region))
+                .inNoVpc()
                 .build();
         String containerId;
         try {
-            containerId = lifecycleManager.create(spec);
+            if (config.services().iam().enforcementEnabled() && EcrRegistryManager.ecrImage(image, config).isPresent()) {
+                if (imagePulls == null || !AwsArnUtils.parse(fn.functionArn).accountId().equals(accountId)) {
+                    throw new AwsException("AccessDeniedException", "The runtime image-pull identity is unavailable", 403);
+                }
+                containerId = imagePulls.withRolePull(image, revision.serviceConfig.executionRoleArn, fn.functionArn,
+                        credential -> lifecycleManager.createWithCredentials(spec, null, credential));
+            } else {
+                containerId = lifecycleManager.create(spec);
+            }
         } catch (RuntimeException e) {
             roleCredentials.ifPresent(creds -> executionRoleCredentials.unregister(accountId, creds.accessKeyId()));
             metadata.forget(metadataToken);
@@ -713,7 +740,8 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
         env.add("AWS_LAMBDA_RUNTIME_API=" + metadataApi);
         env.add("AWS_ACCOUNT_ID=" + accountId);
         env.add("NODE_PATH=" + TASK_DIR);
-        env.addAll(awsEnv.sdkBaselineEnv(region, Optional.empty(), roleCredentials, accountId));
+        env.addAll(awsEnv.sdkBaselineEnv(region, Optional.empty(), roleCredentials, accountId,
+                LaunchedContainerAwsEnv.Launch.of("Lambda")));
         userEnv.forEach((name, value) -> env.add(name + "=" + value));
         return env;
     }

@@ -14,6 +14,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -78,7 +80,8 @@ class EventBridgeV2LambdaDeliveryTest {
         sqsService = mock(SqsService.class);
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         Clock clock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
-        delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService, config, clock,
+        delivery = new EventBridgeV2Delivery(sqsService, new SqsJsonHandler(sqsService, allowQueueKeys(),
+                JacksonConfig.jsonMapper()), mock(SnsService.class), lambdaService, config, clock,
                 new JsonataEvaluator(MAPPER), role, (duration, scope) -> false, () -> service);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
@@ -463,6 +466,52 @@ class EventBridgeV2LambdaDeliveryTest {
         assertEquals("[{\"detail\":{\"n\":1}}]", payloads(1).getFirst());
         verify(lambdaService).invoke(eq(REGION), eq(FUNCTION), any(), any(), eq(InvocationType.RequestResponse),
                 any(), any());
+    }
+
+    @Test
+    void attempt_authorizationException_recordsFailureWithoutInvokingTheFunction() {
+        SubscriberV2 subscriber = lambdaSubscriber("", null);
+        when(role.mayCall(eq(subscriber), eq("lambda:Invoke"), any()))
+                .thenThrow(new AwsException("NoSuchEntity", "The delivery role was deleted", 404));
+
+        EventBridgeV2Delivery.Failure failure = delivery.attempt(
+                deliver(subscriber, List.of(event("1", "{}"))).getFirst());
+
+        assertNotNull(failure);
+        assertEquals("COMPUTE_EXECUTION_ERROR", failure.errorCode());
+        verify(lambdaService, never()).invoke(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void invoke_authorizationException_retriesBeforeInvokingTheFunction() {
+        SubscriberV2 subscriber = lambdaSubscriber("", null);
+        subscriber.setType("FIFO");
+        subscriber.setRetryPolicy(json("{\"MaxRetryAttempts\":1}"));
+        when(role.mayCall(eq(subscriber), eq("lambda:Invoke"), any()))
+                .thenThrow(new AwsException("NoSuchEntity", "The delivery role was deleted", 404))
+                .thenReturn(true);
+
+        invokeAll(deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
+
+        verify(role, times(2)).mayCall(eq(subscriber), eq("lambda:Invoke"), any());
+        assertEquals(List.of("[{\"n\":1}]"), payloads(1));
+    }
+
+    @Test
+    void invoke_deadLetterAuthorizationException_keepsDeliveringFollowingSplitBatches() {
+        SubscriberV2 subscriber = jsonataLambdaSubscriber("{% $events.Data %}", 1);
+        subscriber.setType("FIFO");
+        subscriber.setRetryPolicy(json("{\"MaxRetryAttempts\":0}"));
+        subscriber.setOnFailureConfiguration(json("{\"Arn\":\"" + QUEUE + "\"}"));
+        when(role.mayCall(eq(subscriber), eq("lambda:Invoke"), any())).thenReturn(false, true);
+        when(role.mayPerform(eq(subscriber), eq("sqs:SendMessage"), eq(QUEUE)))
+                .thenThrow(new AwsException("NoSuchEntity", "The delivery role was deleted", 404));
+
+        delivery.invoke(deliver(subscriber,
+                List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"))).getFirst(), new OrderedQueue<>());
+
+        assertEquals(List.of("{\"n\":2}"), payloads(1));
+        verify(sqsService, never()).sendMessage(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

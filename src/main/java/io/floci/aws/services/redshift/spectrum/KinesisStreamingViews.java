@@ -7,6 +7,8 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -47,16 +49,19 @@ public class KinesisStreamingViews {
     private final KinesisViewRegistry registry;
     private final KinesisService kinesis;
     private final ServiceRoleAuthorizer authorizer;
+    private final KinesisKeyAuthorizer streamKeys;
     private final RegionResolver regionResolver;
     private final Clock clock;
     private final StreamingViewSupport<KinesisViewBinding> support;
 
     @Inject
     public KinesisStreamingViews(KinesisViewRegistry registry, KinesisService kinesis,
-                                 ServiceRoleAuthorizer authorizer, RegionResolver regionResolver, Clock clock) {
+                                 ServiceRoleAuthorizer authorizer, KinesisKeyAuthorizer streamKeys,
+                                 RegionResolver regionResolver, Clock clock) {
         this.registry = registry;
         this.kinesis = kinesis;
         this.authorizer = authorizer;
+        this.streamKeys = streamKeys;
         this.regionResolver = regionResolver;
         this.clock = clock;
         this.support = new StreamingViewSupport<>(registry, KinesisViewBinding::viewSchema,
@@ -70,7 +75,7 @@ public class KinesisStreamingViews {
     static KinesisStreamingViews inMemory() {
         return new KinesisStreamingViews(new KinesisViewRegistry(
                 AccountAwareStorageBackend.<KinesisViewBinding>inMemory("000000000000")),
-                null, null, null, Clock.systemUTC());
+                null, null, null, null, Clock.systemUTC());
     }
 
     public Optional<KinesisViewBinding> find(SpectrumSession session, String viewSchema, String viewName) {
@@ -192,7 +197,7 @@ public class KinesisStreamingViews {
 
     private void requireAuthorized(KinesisViewBinding view, KinesisSchemaBinding schema, String region) {
         String streamArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "kinesis", region,
-                view.accountId(), "stream/" + view.streamName()).toString();
+                view.accountId(), KinesisResourceType.STREAM.prefix() + view.streamName()).toString();
         List<Permission> permissions = new ArrayList<>();
         for (String action : READ_ACTIONS) {
             permissions.add(new Permission(action, streamArn));
@@ -202,6 +207,11 @@ public class KinesisStreamingViews {
                 null, permissions);
         if (refusal.isPresent()) {
             throw new SpectrumSqlException("42501", refusal.get());
+        }
+        // an encrypted stream is read with kms:Decrypt on its key, which the schema's role needs too
+        Optional<String> keyRefusal = streamKeys.roleRefusal(schema.iamRoleArn(), "GetRecords", streamArn);
+        if (keyRefusal.isPresent()) {
+            throw new SpectrumSqlException("42501", keyRefusal.get());
         }
     }
 

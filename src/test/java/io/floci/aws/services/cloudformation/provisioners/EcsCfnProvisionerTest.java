@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecs.EcsJsonHandler;
@@ -41,12 +43,13 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -120,14 +123,6 @@ class EcsCfnProvisionerTest {
             return values;
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
-    }
-
-    private StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
     }
 
     private EcsCluster cluster(String name) {
@@ -273,7 +268,7 @@ class EcsCfnProvisionerTest {
                 () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
 
         assertEquals("host path denied", failure.getMessage());
-        verifyNoInteractions(ecs);
+        verify(ecs, never()).registerTaskDefinition(any(), any());
     }
 
     @Test
@@ -658,18 +653,66 @@ class EcsCfnProvisionerTest {
         return registered().getContainerDefinitions().get(0);
     }
 
+    /**
+     * The registry schema and the API name most members alike. One that differs, or a free-form map, has to be in
+     * {@code API_SHAPE}, or what a template declares there is lost. The ARN is read-only.
+     */
     @Test
-    void taskDefinitionWithoutFamilyGeneratesOneAndIgnoresAnUnknownNetworkMode() {
+    void everyMemberOfTheTaskDefinitionSchemaIsSentUnderTheNameTheApiGivesIt() {
+        RequestShapeModel schema = CfnPropertyTypes.model();
+        RequestShapeModel api = RequestShapeModel.load("aws/ecs-request-shapes.json", "ECS request shapes");
+        List<String> lost = new ArrayList<>();
+        collectLost(schema, schema.operations().get("AWS::ECS::TaskDefinition"),
+                api, api.operations().get("RegisterTaskDefinition"), "", lost);
+
+        assertEquals(List.of("/TaskDefinitionArn"), lost);
+    }
+
+    private static void collectLost(RequestShapeModel schema, String declared, RequestShapeModel api, String taken,
+                                    String path, List<String> lost) {
+        RequestShapeModel.Shape shape = schema.shapes().get(declared);
+        switch (shape.type()) {
+            case "list" -> collectLost(schema, shape.element(), api, api.shapes().get(taken).element(), path, lost);
+            case "map" -> {
+                if (!EcsCfnProvisioner.API_SHAPE.opaqueFields().contains(path.substring(path.lastIndexOf('/') + 1))) {
+                    lost.add(path);
+                }
+            }
+            case "structure" -> shape.members().forEach((name, member) -> {
+                String apiName = EcsCfnProvisioner.API_SHAPE.names().getOrDefault(name, ApiShapeConverter.lowerFirst(name));
+                String apiMember = api.shapes().get(taken).members().get(apiName);
+                if (apiMember == null) {
+                    lost.add(path + "/" + name);
+                } else {
+                    collectLost(schema, member, api, apiMember, path + "/" + name, lost);
+                }
+            });
+            default -> { }
+        }
+    }
+
+    @Test
+    void taskDefinitionWithoutFamilyGeneratesOne() {
         TaskDefinition td = new TaskDefinition();
         td.setTaskDefinitionArn(TASK_DEF_ARN);
         when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(td);
 
         StackResource r = resource("AWS::ECS::TaskDefinition", "TaskDef");
-        provisioner.provision(r, mapper.createObjectNode().put("NetworkMode", "not-a-mode"), ctx());
+        provisioner.provision(r, mapper.createObjectNode(), ctx());
 
-        RegisterTaskDefinitionRequest request = registered();
-        assertTrue(request.getFamily().startsWith("my-stack-TaskDef-"), request.getFamily());
-        assertNull(request.getNetworkMode());
+        String family = registered().getFamily();
+        assertTrue(family.startsWith("my-stack-TaskDef-"), family);
+    }
+
+    @Test
+    void taskDefinitionWithAnUnknownNetworkModeIsRefusedBeforeRegistering() {
+        ObjectNode props = mapper.createObjectNode().put("Family", "web").put("NetworkMode", "not-a-mode");
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
+
+        assertTrue(failure.getMessage().contains("not-a-mode"), failure.getMessage());
+        verifyNoInteractions(ecs);
     }
 
     @Test
@@ -753,6 +796,69 @@ class EcsCfnProvisionerTest {
         assertNotEquals(SERVICE_ARN, r.getPhysicalId());
         assertEquals("front-v2", r.getAttributes().get("Name"));
         verify(ecs, never()).updateService(any(UpdateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void aDaemonServiceIsCreatedAsOneAndUpdatedWithoutACount() {
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+        ObjectNode props = serviceProps().put("SchedulingStrategy", "DAEMON").put("DesiredCount", "3");
+        StackResource r = resource("AWS::ECS::Service", "Service");
+
+        provisioner.provision(r, props, ctx());
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        assertEquals("DAEMON", create.getValue().getSchedulingStrategy());
+        assertNull(updateFrom(props, props).getDesiredCount(), "the service's own count follows its container instances");
+    }
+
+    /** AWS decides a create-only change on the template, so adding or removing the property is one too. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {"-, DAEMON", "DAEMON, -", "REPLICA, DAEMON", "DAEMON, REPLICA"})
+    void aChangedSchedulingStrategyReplacesTheServiceUnderANewName(String prior, String declared) {
+        String generated = "my-stack-Service-abc";
+        ObjectNode before = serviceProps().without("ServiceName");
+        ObjectNode after = before.deepCopy();
+        if (prior != null) {
+            before.put("SchedulingStrategy", prior);
+        }
+        if (declared != null) {
+            after.put("SchedulingStrategy", declared);
+        }
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenAnswer(
+                call -> service(call.<CreateServiceRequest>getArgument(0).getServiceName()));
+        StackResource r = resource("AWS::ECS::Service", "Service");
+        r.getAttributes().put("Name", generated);
+        String priorArn = SERVICE_ARN.replace("front", generated);
+
+        provisioner.provision(r, after, ctx(priorArn, before));
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        assertEquals(declared, create.getValue().getSchedulingStrategy());
+        assertNotEquals(generated, create.getValue().getServiceName());
+        assertNotEquals(priorArn, r.getPhysicalId());
+        verify(ecs, never()).updateService(any(UpdateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void aNamedServiceCannotChangeItsSchedulingStrategyUnderTheSameName() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(existingService(),
+                serviceProps().put("SchedulingStrategy", "DAEMON"), ctx(SERVICE_ARN, serviceProps())));
+
+        assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing. "
+                + "Rename front and update the stack again.", refused.getMessage());
+        verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+        verify(ecs, never()).updateService(any(UpdateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void anUnknownSchedulingStrategyIsRefused() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ECS::Service", "Service"), serviceProps().put("SchedulingStrategy", "SPREAD"), ctx()));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verifyNoInteractions(ecs);
     }
 
     @Test
@@ -1177,6 +1283,40 @@ class EcsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
         verify(ecs).updateClusterSettings("web", priorSettings, REGION);
         assertFalse(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void clusterSettingsTheUpdateDropsGoBackToNoneAndRollBack() {
+        List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "enabled"));
+        EcsCluster prior = cluster("web");
+        prior.setSettings(priorSettings);
+        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("web");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, mapper.createObjectNode().put("ClusterName", "web"),
+                ctx("web", clusterWithInsights("enabled")));
+
+        assertEquals("web", r.getPhysicalId());
+        verify(ecs).updateClusterSettings("web", null, REGION);
+        assertTrue(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ecs).updateClusterSettings("web", priorSettings, REGION);
+    }
+
+    @Test
+    void clusterSettingsNobodyDeclaredSurviveAnUpdate() {
+        EcsCluster existing = cluster("web");
+        existing.setSettings(List.of(new ClusterSetting("containerInsights", "enabled")));
+        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(existing);
+        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("web");
+        ObjectNode unchanged = mapper.createObjectNode().put("ClusterName", "web");
+
+        ProvisionContexts.provisionUpdate(provisioner, r, unchanged, ctx("web", unchanged));
+
+        verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
     }
 
     @Test
@@ -2177,5 +2317,422 @@ class EcsCfnProvisionerTest {
     void rejectsAResourceTypeItDoesNotOwn() {
         StackResource r = resource("AWS::ECS::CapacityProvider", "Cp");
         assertThrows(IllegalStateException.class, () -> provisioner.provision(r, mapper.createObjectNode(), ctx()));
+    }
+
+    private ObjectNode clusterProps() {
+        return mapper.createObjectNode().put("ClusterName", "web");
+    }
+
+    private ObjectNode withTag(ObjectNode props, String key, String value) {
+        ArrayNode tags = props.has("Tags") ? (ArrayNode) props.get("Tags") : props.putArray("Tags");
+        tags.addObject().put("Key", key).put("Value", value);
+        return props;
+    }
+
+    private StackResource existingCluster() {
+        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("web");
+        return r;
+    }
+
+    @Test
+    void aClusterIsCreatedWithItsDeclaredTags() {
+        EcsCluster created = cluster("web");
+        created.setTags(Map.of("env", "dev"));
+        when(ecs.createCluster(eq("web"), eq(Map.of("env", "dev")), anyList(), eq(REGION))).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ECS::Cluster", "Cluster"), withTag(clusterProps(), "env", "dev"), ctx());
+
+        verify(ecs, never()).tagResource(any(), any());
+        verify(ecs, never()).untagResource(any(), any());
+    }
+
+    @Test
+    void anInPlaceClusterUpdateBringsItsTagsToTheDeclaredOnesAndLeavesAwsManagedOnesAlone() {
+        EcsCluster existing = cluster("web");
+        existing.setTags(new LinkedHashMap<>(Map.of("keep", "1", "change", "old", "gone", "x",
+                "aws:cloudformation:stack-name", "my-stack")));
+        when(ecs.createCluster(eq("web"), any(), anyList(), eq(REGION))).thenReturn(existing);
+        ObjectNode props = withTag(withTag(withTag(clusterProps(), "keep", "1"), "change", "new"), "added", "y");
+
+        ProvisionContexts.provisionUpdate(provisioner, existingCluster(), props, ctx("web", clusterProps()));
+
+        verify(ecs).untagResource(CLUSTER_ARN, List.of("gone"));
+        verify(ecs).tagResource(CLUSTER_ARN, Map.of("change", "new", "added", "y"));
+    }
+
+    @Test
+    void aDroppedClusterTagsPropertyRemovesEveryTagTheStackWrote() {
+        EcsCluster existing = cluster("web");
+        existing.setTags(new LinkedHashMap<>(Map.of("env", "dev")));
+        when(ecs.createCluster(eq("web"), any(), anyList(), eq(REGION))).thenReturn(existing);
+
+        ProvisionContexts.provisionUpdate(provisioner, existingCluster(), clusterProps(),
+                ctx("web", withTag(clusterProps(), "env", "dev")));
+
+        verify(ecs).untagResource(CLUSTER_ARN, List.of("env"));
+        verify(ecs, never()).tagResource(any(), any());
+    }
+
+    private ObjectNode clusterWithMembers() {
+        ObjectNode props = clusterProps();
+        ObjectNode execute = props.putObject("Configuration").putObject("ExecuteCommandConfiguration")
+                .put("Logging", "OVERRIDE");
+        execute.putObject("LogConfiguration").put("CloudWatchEncryptionEnabled", "true")
+                .put("CloudWatchLogGroupName", "logs");
+        props.putObject("ServiceConnectDefaults").put("Namespace", "ns");
+        props.putArray("CapacityProviders").add("FARGATE").add("FARGATE_SPOT");
+        props.putArray("DefaultCapacityProviderStrategy").addObject().put("CapacityProvider", "FARGATE")
+                .put("Weight", "1").put("Base", 0);
+        return props;
+    }
+
+    private static final Map<String, Object> CLUSTER_CONFIGURATION = Map.of("executeCommandConfiguration",
+            Map.of("logging", "OVERRIDE", "logConfiguration",
+                    Map.of("cloudWatchEncryptionEnabled", true, "cloudWatchLogGroupName", "logs")));
+    private static final List<Map<String, Object>> CLUSTER_STRATEGY =
+            List.of(Map.of("capacityProvider", "FARGATE", "weight", 1, "base", 0));
+
+    @Test
+    void aClusterTakesItsConfigurationServiceConnectDefaultsAndCapacityProviders() {
+        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
+
+        provisioner.provision(resource("AWS::ECS::Cluster", "Cluster"), clusterWithMembers(), ctx());
+
+        verify(ecs).updateCluster("web", null, CLUSTER_CONFIGURATION, Map.of("namespace", "ns"), REGION);
+        verify(ecs).putClusterCapacityProviders("web", List.of("FARGATE", "FARGATE_SPOT"), CLUSTER_STRATEGY, REGION);
+    }
+
+    @Test
+    void aClusterThatAlreadyHasTheDeclaredMembersIsNotUpdated() {
+        EcsCluster existing = cluster("web");
+        existing.setConfiguration(CLUSTER_CONFIGURATION);
+        existing.setServiceConnectDefaults(Map.of("namespace", "ns"));
+        existing.setCapacityProviders(List.of("FARGATE", "FARGATE_SPOT"));
+        existing.setDefaultCapacityProviderStrategy(CLUSTER_STRATEGY);
+        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(existing);
+
+        provisioner.provision(resource("AWS::ECS::Cluster", "Cluster"), clusterWithMembers(), ctx());
+
+        verify(ecs, never()).updateCluster(any(), any(), any(), any(), any());
+        verify(ecs, never()).putClusterCapacityProviders(any(), any(), any(), any());
+    }
+
+    @Test
+    void aDroppedCapacityProvidersListIsClearedOnAnInPlaceUpdateAndTheStrategyKept() {
+        EcsCluster existing = cluster("web");
+        existing.setCapacityProviders(List.of("FARGATE", "FARGATE_SPOT"));
+        existing.setDefaultCapacityProviderStrategy(CLUSTER_STRATEGY);
+        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(existing);
+        ObjectNode props = clusterWithMembers();
+        props.remove("CapacityProviders");
+        props.remove("Configuration");
+        props.remove("ServiceConnectDefaults");
+
+        ProvisionContexts.provisionUpdate(provisioner, existingCluster(), props, ctx("web", clusterWithMembers()));
+
+        verify(ecs).putClusterCapacityProviders(eq("web"), isNull(), eq(CLUSTER_STRATEGY), eq(REGION));
+        verify(ecs, never()).updateCluster(any(), any(), any(), any(), any());
+    }
+
+    private ObjectNode serviceWithMembers() {
+        ObjectNode props = serviceProps().put("EnableECSManagedTags", "true")
+                .put("AvailabilityZoneRebalancing", "DISABLED").put("Role", "arn:aws:iam::000000000000:role/svc");
+        props.putObject("DeploymentController").put("Type", "CODE_DEPLOY");
+        withTag(props, "env", "dev");
+        ObjectNode connect = props.putObject("ServiceConnectConfiguration").put("Enabled", "true")
+                .put("Namespace", "ns");
+        connect.putArray("Services").addObject().put("PortName", "http").put("IngressPortOverride", "8080")
+                .putArray("ClientAliases").addObject().put("Port", "80").put("DnsName", "web");
+        props.putArray("PlacementConstraints").addObject().put("Type", "memberOf")
+                .put("Expression", "attribute:zone == a");
+        props.putArray("PlacementStrategies").addObject().put("Type", "spread").put("Field", "instanceId");
+        return props;
+    }
+
+    private static final Map<String, Object> SERVICE_CONNECT = Map.of("enabled", true, "namespace", "ns",
+            "services", List.of(Map.of("portName", "http", "ingressPortOverride", 8080,
+                    "clientAliases", List.of(Map.of("port", 80, "dnsName", "web")))));
+    private static final Map<String, Object> PLACEMENT = Map.of(
+            "placementConstraints", List.of(Map.of("type", "memberOf", "expression", "attribute:zone == a")),
+            "placementStrategy", List.of(Map.of("type", "spread", "field", "instanceId")));
+
+    @Test
+    void aServiceIsCreatedWithItsTagsManagedTagsRebalancingControllerRoleServiceConnectAndPlacement() {
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+
+        provisioner.provision(resource("AWS::ECS::Service", "Service"), serviceWithMembers(), ctx());
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        CreateServiceRequest request = create.getValue();
+        assertTrue(request.isEnableECSManagedTags());
+        assertEquals("DISABLED", request.getAvailabilityZoneRebalancing());
+        assertEquals("CODE_DEPLOY", request.getDeploymentControllerType());
+        assertEquals("arn:aws:iam::000000000000:role/svc", request.getRoleArn());
+        assertEquals(Map.of("env", "dev"), request.getTags());
+        assertEquals(SERVICE_CONNECT, request.getServiceConnectConfiguration());
+        assertEquals(PLACEMENT, request.getUnparsed());
+    }
+
+    @Test
+    void aServiceThatDeclaresNoneOfThemSendsNoneOfThem() {
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+
+        provisioner.provision(resource("AWS::ECS::Service", "Service"), serviceProps(), ctx());
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        CreateServiceRequest request = create.getValue();
+        assertFalse(request.isEnableECSManagedTags());
+        assertNull(request.getAvailabilityZoneRebalancing());
+        assertNull(request.getDeploymentControllerType());
+        assertNull(request.getRoleArn());
+        assertNull(request.getTags());
+        assertNull(request.getServiceConnectConfiguration());
+        assertNull(request.getUnparsed());
+    }
+
+    @Test
+    void anUnknownAvailabilityZoneRebalancingOrDeploymentControllerIsRefused() {
+        AwsException rebalancing = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ECS::Service", "Service"),
+                serviceProps().put("AvailabilityZoneRebalancing", "SOMETIMES"), ctx()));
+        ObjectNode withController = serviceProps();
+        withController.putObject("DeploymentController").put("Type", "BLUE");
+        AwsException controller = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ECS::Service", "Service"), withController, ctx()));
+
+        assertEquals("ValidationError", rebalancing.getErrorCode());
+        assertEquals("ValidationError", controller.getErrorCode());
+        verifyNoInteractions(ecs);
+    }
+
+    @Test
+    void anInPlaceServiceUpdateSendsTheDeclaredMembersAndBringsTagsToTheDeclaredOnes() {
+        EcsServiceModel live = service("front");
+        live.setTags(new LinkedHashMap<>(Map.of("a", "1", "gone", "x", "aws:cloudformation:stack-name", "s")));
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(live);
+        ObjectNode props = serviceWithMembers();
+        props.remove("Role");
+        props.remove("DeploymentController");
+        props.remove("Tags");
+        withTag(props, "a", "2");
+        props.put("EnableECSManagedTags", false);
+        ObjectNode prior = serviceProps();
+        withTag(prior, "a", "1");
+
+        provisioner.provision(existingService(), props, ctx(SERVICE_ARN, prior));
+
+        ArgumentCaptor<UpdateServiceRequest> update = ArgumentCaptor.forClass(UpdateServiceRequest.class);
+        verify(ecs).updateService(update.capture(), eq(REGION));
+        assertEquals(Boolean.FALSE, update.getValue().getEnableECSManagedTags());
+        assertEquals("DISABLED", update.getValue().getAvailabilityZoneRebalancing());
+        assertEquals(SERVICE_CONNECT, update.getValue().getServiceConnectConfiguration());
+        assertEquals(PLACEMENT, update.getValue().getUnparsed());
+        verify(ecs).untagResource(live.getServiceArn(), List.of("gone"));
+        verify(ecs).tagResource(live.getServiceArn(), Map.of("a", "2"));
+    }
+
+    @Test
+    void aDroppedServiceMemberIsLeftOutOfTheUpdateSoTheStoredOneStays() {
+        ObjectNode prior = serviceWithMembers();
+        prior.remove("Role");
+        UpdateServiceRequest request = updateFrom(prior, serviceProps());
+
+        assertNull(request.getEnableECSManagedTags());
+        assertNull(request.getAvailabilityZoneRebalancing());
+        assertNull(request.getServiceConnectConfiguration());
+        assertNull(request.getUnparsed());
+    }
+
+    @Test
+    void aDroppedServiceTagsPropertyRemovesTheTagsTheStackWrote() {
+        EcsServiceModel live = service("front");
+        live.setTags(new LinkedHashMap<>(Map.of("env", "dev")));
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(live);
+
+        provisioner.provision(existingService(), serviceProps(),
+                ctx(SERVICE_ARN, withTag(serviceProps(), "env", "dev")));
+
+        verify(ecs).untagResource(live.getServiceArn(), List.of("env"));
+        verify(ecs, never()).tagResource(any(), any());
+    }
+
+    /** Role is create-only, so AWS replaces the service when it is added, changed or removed. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {"-, arn:aws:iam::000000000000:role/a",
+            "arn:aws:iam::000000000000:role/a, -", "arn:aws:iam::000000000000:role/a, arn:aws:iam::000000000000:role/b"})
+    void aChangedRoleReplacesTheServiceUnderANewName(String prior, String declared) {
+        String generated = "my-stack-Service-abc";
+        ObjectNode before = serviceProps().without("ServiceName");
+        ObjectNode after = before.deepCopy();
+        if (prior != null) {
+            before.put("Role", prior);
+        }
+        if (declared != null) {
+            after.put("Role", declared);
+        }
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenAnswer(
+                call -> service(call.<CreateServiceRequest>getArgument(0).getServiceName()));
+        StackResource r = resource("AWS::ECS::Service", "Service");
+        r.getAttributes().put("Name", generated);
+        String priorArn = SERVICE_ARN.replace("front", generated);
+
+        provisioner.provision(r, after, ctx(priorArn, before));
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        assertEquals(declared, create.getValue().getRoleArn());
+        assertNotEquals(generated, create.getValue().getServiceName());
+        verify(ecs, never()).updateService(any(UpdateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void theRestoreOfAnUpdatePutsBackTheManagedTagsRebalancingAndServiceConnectItChanged() {
+        UpdateServiceRequest update = new UpdateServiceRequest();
+        update.setCluster("web");
+        update.setService("front");
+        update.setEnableECSManagedTags(true);
+        update.setAvailabilityZoneRebalancing("DISABLED");
+        update.setServiceConnectConfiguration(SERVICE_CONNECT);
+        EcsServiceModel prior = service("front");
+        prior.setEnableECSManagedTags(false);
+        prior.setAvailabilityZoneRebalancing("ENABLED");
+        prior.setServiceConnectConfiguration(Map.of("enabled", false));
+
+        UpdateServiceRequest restore = EcsCfnProvisioner.restoreRequest(update, prior);
+
+        assertEquals(Boolean.FALSE, restore.getEnableECSManagedTags());
+        assertEquals("ENABLED", restore.getAvailabilityZoneRebalancing());
+        assertEquals(Map.of("enabled", false), restore.getServiceConnectConfiguration());
+    }
+
+    /** A String parameter gives the numbers and the flag as text; the API takes them typed. */
+    private ObjectNode serviceWithStoredMembers() {
+        ObjectNode props = serviceProps();
+        ObjectNode volume = props.putArray("VolumeConfigurations").addObject().put("Name", "data")
+                .putObject("ManagedEBSVolume");
+        volume.put("RoleArn", "arn:aws:iam::000000000000:role/infra").put("SizeInGiB", "10").put("Iops", "3000")
+                .put("Throughput", "125").put("Encrypted", "true").put("KmsKeyId", "alias/ebs");
+        volume.putArray("TagSpecifications").addObject().put("ResourceType", "volume").put("PropagateTags", "SERVICE");
+        props.putArray("VpcLatticeConfigurations").addObject().put("RoleArn", "arn:aws:iam::000000000000:role/lattice")
+                .put("TargetGroupArn", "arn:aws:vpc-lattice:us-east-1:000000000000:targetgroup/tg-1")
+                .put("PortName", "http");
+        ObjectNode connector = props.putArray("GatewayConnectors").addObject().put("PortName", "http");
+        connector.putObject("DeregistrationDelay").put("TimeoutSeconds", "30");
+        connector.putObject("Filters").putArray("AccessTypes").add("PUBLIC");
+        connector.putObject("HealthCheck").put("HealthCheckPath", "/").put("HealthCheckPort", "8080")
+                .put("HealthyThresholdCount", "3");
+        props.putObject("Monitoring").putArray("MetricConfigurations").addObject().put("ResolutionSeconds", "20")
+                .putArray("MetricNames").add("CPUUtilization").add("MemoryUtilization");
+        return props;
+    }
+
+    private static final Map<String, Object> STORED_MEMBERS = Map.of(
+            "volumeConfigurations", List.of(Map.of("name", "data", "managedEBSVolume", Map.of(
+                    "roleArn", "arn:aws:iam::000000000000:role/infra", "sizeInGiB", 10, "iops", 3000,
+                    "throughput", 125, "encrypted", true, "kmsKeyId", "alias/ebs",
+                    "tagSpecifications", List.of(Map.of("resourceType", "volume", "propagateTags", "SERVICE"))))),
+            "vpcLatticeConfigurations", List.of(Map.of("roleArn", "arn:aws:iam::000000000000:role/lattice",
+                    "targetGroupArn", "arn:aws:vpc-lattice:us-east-1:000000000000:targetgroup/tg-1",
+                    "portName", "http")),
+            "gatewayConnectors", List.of(Map.of("portName", "http",
+                    "deregistrationDelay", Map.of("timeoutSeconds", 30),
+                    "filters", Map.of("accessTypes", List.of("PUBLIC")),
+                    "healthCheck", Map.of("healthCheckPath", "/", "healthCheckPort", 8080,
+                            "healthyThresholdCount", 3))),
+            "monitoring", Map.of("metricConfigurations", List.of(Map.of("resolutionSeconds", 20,
+                    "metricNames", List.of("CPUUtilization", "MemoryUtilization")))));
+
+    @Test
+    void aServiceIsCreatedWithItsVolumeLatticeGatewayAndMonitoringMembersTyped() {
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+
+        provisioner.provision(resource("AWS::ECS::Service", "Service"), serviceWithStoredMembers(), ctx());
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        assertEquals(STORED_MEMBERS, create.getValue().getUnparsed());
+    }
+
+    @Test
+    void anInPlaceServiceUpdateSendsTheVolumeLatticeGatewayAndMonitoringMembersItDeclares() {
+        UpdateServiceRequest request = updateFrom(serviceProps(), serviceWithStoredMembers());
+
+        assertEquals(STORED_MEMBERS, request.getUnparsed());
+        assertFalse(request.isForceNewDeployment());
+    }
+
+    @Test
+    void aDeclaredEmptyListClearsAMemberSoItIsSentAsAnEmptyList() {
+        ObjectNode props = serviceProps();
+        props.putArray("VolumeConfigurations");
+        props.putArray("GatewayConnectors");
+
+        UpdateServiceRequest request = updateFrom(serviceWithStoredMembers(), props);
+
+        assertEquals(Map.of("volumeConfigurations", List.of(), "gatewayConnectors", List.of()), request.getUnparsed());
+    }
+
+    @Test
+    void aDroppedStoredMemberIsLeftOutOfTheUpdateSoTheStoredOneStays() {
+        UpdateServiceRequest request = updateFrom(serviceWithStoredMembers(), serviceProps());
+
+        assertNull(request.getUnparsed());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, true", "TRUE, true", "false, false"})
+    void anInPlaceUpdateForcesANewDeploymentWhenForceNewDeploymentIsEnabled(String enabled, boolean forced) {
+        ObjectNode props = serviceProps();
+        props.putObject("ForceNewDeployment").put("EnableForceNewDeployment", enabled).put("ForceNewDeploymentNonce", "n1");
+
+        UpdateServiceRequest request = updateFrom(serviceProps(), props);
+
+        assertEquals(forced, request.isForceNewDeployment());
+    }
+
+    @Test
+    void aServiceThatDeclaresNoForceNewDeploymentForcesNoneAndOneThatNeverEnabledItIsLeftAlone() {
+        assertFalse(updateFrom(serviceProps(), serviceProps()).isForceNewDeployment());
+        ObjectNode noFlag = serviceProps();
+        noFlag.putObject("ForceNewDeployment").put("ForceNewDeploymentNonce", "n1");
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+
+        provisioner.provision(resource("AWS::ECS::Service", "Service"), noFlag, ctx());
+
+        verify(ecs).createService(any(CreateServiceRequest.class), eq(REGION));
+    }
+
+    @Test
+    void aForceNewDeploymentFlagThatIsNotABooleanIsRefused() {
+        ObjectNode props = serviceProps();
+        props.putObject("ForceNewDeployment").put("EnableForceNewDeployment", "sometimes");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ECS::Service", "Service"), props, ctx()));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verifyNoInteractions(ecs);
+    }
+
+    @Test
+    void theRestoreOfAnUpdatePutsBackTheStoredMembersItNamedAndRemovesTheOnesTheServiceNeverHad() {
+        UpdateServiceRequest update = new UpdateServiceRequest();
+        update.setCluster("web");
+        update.setService("front");
+        update.setUnparsed(Map.of("monitoring", Map.of("x", 1), "gatewayConnectors", List.of(),
+                "volumeConfigurations", List.of(Map.of("name", "new"))));
+        EcsServiceModel prior = service("front");
+        prior.setUnparsed(Map.of("volumeConfigurations", List.of(Map.of("name", "old")), "placementStrategy", List.of()));
+
+        UpdateServiceRequest restore = EcsCfnProvisioner.restoreRequest(update, prior);
+
+        Map<String, Object> expected = new LinkedHashMap<>();
+        expected.put("monitoring", null);
+        expected.put("gatewayConnectors", null);
+        expected.put("volumeConfigurations", List.of(Map.of("name", "old")));
+        assertEquals(expected, restore.getUnparsed());
     }
 }

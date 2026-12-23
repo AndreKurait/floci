@@ -1,8 +1,10 @@
 package io.floci.aws.services.neptune;
 
+import com.github.dockerjava.api.exception.ConflictException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.neptune.container.NeptuneContainerHandle;
@@ -13,6 +15,9 @@ import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.model.NeptuneInstanceSettings;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
+import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.model.DbSubnetGroup;
+import io.floci.aws.testing.NamedVpcs;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -20,6 +25,13 @@ import org.mockito.ArgumentCaptor;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,6 +49,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -51,6 +64,7 @@ class NeptuneServiceTest {
     private String currentAccount;
     private String currentRegion;
     private AccountAwareStorageBackend<NeptuneCluster> clusterStorage;
+    private RdsService rds;
     private String storageMode = "memory";
     /** Neptune's own storage mode, or null when it names none. */
     private String neptuneStorageMode;
@@ -96,15 +110,83 @@ class NeptuneServiceTest {
                 .thenAnswer(inv -> {
                     AccountAwareStorageBackend<?> store = AccountAwareStorageBackend.inMemory("000000000000");
                     if ("neptune-clusters.json".equals(inv.getArgument(1))) {
+                        store = spy(store);
                         clusterStorage = (AccountAwareStorageBackend<NeptuneCluster>) store;
                     }
                     return store;
                 });
         when(containerManager.tryStart(anyString(), anyString(), any(NeptuneDbType.class), anyString(), anyString(), any()))
                 .thenReturn(new NeptuneContainerHandle("cid", "c", "localhost", 8182));
-        doNothing().when(proxyManager).startProxy(anyString(), anyInt(), anyString(), anyInt());
+        doNothing().when(proxyManager).startProxy(anyString(), anyInt(), anyString(), anyInt(), any(), any(), any());
 
         service = new NeptuneService(config, regionResolver, containerManager, proxyManager, storageFactory);
+        rds = mock(RdsService.class);
+        service.rds = rds;
+    }
+
+    @Test
+    void aClusterInADbSubnetGroupThatIsNotThereIsRefusedBeforeAnythingStarts() {
+        when(rds.getDbSubnetGroup("gone", "us-east-1")).thenThrow(
+                new AwsException("DBSubnetGroupNotFoundFault", "DB subnet group 'gone' does not exist.", 404));
+        NeptuneClusterSettings settings = new NeptuneClusterSettings(null, null, null, null, null, "gone",
+                null, null, null, null, null, null, null, null, null, null, null, null);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createDbCluster("placed", null, false, settings, Map.of()));
+
+        assertEquals("DBSubnetGroupNotFoundFault", refused.getErrorCode());
+        assertFalse(service.hasCluster("placed"));
+        verify(containerManager, never()).tryStart(anyString(), anyString(), any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void anInstanceInADbSubnetGroupThatIsNotThereIsRefused() {
+        when(rds.getInstanceSubnetGroup("gone", "us-east-1")).thenThrow(
+                new AwsException("DBSubnetGroupNotFoundFault", "DBSubnetGroup 'gone' not found.", 404));
+        service.createDbCluster("placed", null, false);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createDbInstance("member", "placed",
+                null, null, false, new NeptuneInstanceSettings(null, null, null, null, null, "gone", null, null),
+                Map.of()));
+
+        assertEquals("DBSubnetGroupNotFoundFault", refused.getErrorCode());
+        assertTrue(service.getDbCluster("placed").getDbClusterMembers().isEmpty());
+        assertThrows(AwsException.class, () -> service.getDbInstance("member"));
+    }
+
+    @Test
+    void duplicateCreateDuringProvisioningCannotStartOrCleanUpTheOwner() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        AtomicInteger launches = new AtomicInteger();
+        when(containerManager.tryStart(anyString(), anyString(), any(NeptuneDbType.class), anyString(), anyString(), any()))
+                .thenAnswer(call -> {
+                    if (launches.incrementAndGet() != 1) {
+                        throw new ConflictException("The first create owns this container name");
+                    }
+                    started.countDown();
+                    assertTrue(finish.await(5, TimeUnit.SECONDS), "The test must release backend startup");
+                    return new NeptuneContainerHandle("owner-container", "shared", "localhost", 8182);
+                });
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<NeptuneCluster> owner = executor.submit(
+                    () -> service.createDbCluster("shared", "1.3.2.1", false));
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS), "The first create must enter backend startup");
+                AwsException duplicate = assertThrows(AwsException.class,
+                        () -> service.createDbCluster("shared", "1.3.2.1", false));
+                assertEquals("DBClusterAlreadyExistsFault", duplicate.getErrorCode());
+                verify(containerManager, times(1)).tryStart(
+                        anyString(), anyString(), any(NeptuneDbType.class), anyString(), anyString(), any());
+                verify(containerManager, never()).stopByClusterId(anyString());
+                verify(proxyManager, never()).stopProxy(anyString());
+            } finally {
+                finish.countDown();
+            }
+            assertEquals("owner-container", owner.get(5, TimeUnit.SECONDS).getContainerId());
+            assertEquals("owner-container", service.getDbCluster("shared").getContainerId());
+        }
     }
 
     @Test
@@ -174,6 +256,49 @@ class NeptuneServiceTest {
     }
 
     @Test
+    void pendingCreateDoesNotClaimTheSameNameInAnotherAccountOrRegion() throws Exception {
+        ThreadLocal<String> account = ThreadLocal.withInitial(() -> "000000000000");
+        ThreadLocal<String> region = ThreadLocal.withInitial(() -> "us-east-1");
+        when(regionResolver.getAccountId()).thenAnswer(call -> account.get());
+        when(regionResolver.getRegion()).thenAnswer(call -> region.get());
+        when(regionResolver.buildArn(anyString(), anyString(), anyString()))
+                .thenAnswer(call -> "arn:aws:" + call.getArgument(0) + ":" + call.getArgument(1)
+                        + ":" + account.get() + ":" + call.getArgument(2));
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        when(containerManager.tryStart(anyString(), anyString(), any(NeptuneDbType.class), anyString(), anyString(), any()))
+                .thenAnswer(call -> {
+                    if ("000000000000".equals(call.getArgument(3)) && "us-east-1".equals(call.getArgument(4))) {
+                        started.countDown();
+                        assertTrue(finish.await(5, TimeUnit.SECONDS), "The test must release backend startup");
+                    }
+                    return new NeptuneContainerHandle(
+                            call.getArgument(3) + "-" + call.getArgument(4), "shared", "localhost", 8182);
+                });
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<NeptuneCluster> owner = executor.submit(
+                    () -> service.createDbCluster("shared", "1.3.2.1", false));
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS), "The first create must enter backend startup");
+                account.set("111111111111");
+                assertEquals("111111111111-us-east-1",
+                        service.createDbCluster("shared", "1.3.2.1", false).getContainerId());
+                account.set("000000000000");
+                region.set("eu-west-1");
+                assertEquals("000000000000-eu-west-1",
+                        service.createDbCluster("shared", "1.3.2.1", false).getContainerId());
+                verify(containerManager, never()).stopByClusterId(anyString());
+            } finally {
+                finish.countDown();
+                account.remove();
+                region.remove();
+            }
+            assertEquals("000000000000-us-east-1", owner.get(5, TimeUnit.SECONDS).getContainerId());
+        }
+    }
+
+    @Test
     void sameNameClustersAreIsolatedByAccountAndRegion() {
         NeptuneCluster first = service.createDbCluster("shared", "1.3.2.1", false);
         NeptuneInstance firstInstance = service.createDbInstance(
@@ -222,7 +347,8 @@ class NeptuneServiceTest {
 
         // Proxy startup blows up after the port is reserved and the container is started.
         doThrow(new RuntimeException("proxy boom"))
-                .when(proxyManager).startProxy(eq("000000000000-us-east-1-c"), anyInt(), anyString(), anyInt());
+                .when(proxyManager).startProxy(eq("000000000000-us-east-1-c"), anyInt(), anyString(), anyInt(), any(),
+                        any(), any());
 
         // The original failure must propagate to the caller (we clean up, then rethrow).
         assertThrows(RuntimeException.class,
@@ -234,7 +360,7 @@ class NeptuneServiceTest {
 
         // The reserved proxy port was released: a subsequent successful create reuses the base port
         // instead of skipping to the next one (which is what a leak would cause).
-        doNothing().when(proxyManager).startProxy(anyString(), anyInt(), anyString(), anyInt());
+        doNothing().when(proxyManager).startProxy(anyString(), anyInt(), anyString(), anyInt(), any(), any(), any());
         NeptuneCluster recovered = service.createDbCluster("c2", "1.3.2.1", false);
         assertEquals(18182, recovered.getProxyPort(),
                 "Port from the failed create must be released so the next cluster reuses it");
@@ -249,7 +375,8 @@ class NeptuneServiceTest {
         // A JVM Error (not a RuntimeException) escapes provisioning — a catch (RuntimeException)
         // would miss it, so rollback must run from a finally instead.
         doThrow(new StackOverflowError("boom"))
-                .when(proxyManager).startProxy(eq("000000000000-us-east-1-c"), anyInt(), anyString(), anyInt());
+                .when(proxyManager).startProxy(eq("000000000000-us-east-1-c"), anyInt(), anyString(), anyInt(), any(),
+                        any(), any());
 
         assertThrows(StackOverflowError.class,
                 () -> service.createDbCluster("c", "1.3.2.1", false));
@@ -258,7 +385,7 @@ class NeptuneServiceTest {
         verify(proxyManager).stopProxy("000000000000-us-east-1-c");
         verify(containerManager).stopByClusterId("000000000000-us-east-1-c");
 
-        doNothing().when(proxyManager).startProxy(anyString(), anyInt(), anyString(), anyInt());
+        doNothing().when(proxyManager).startProxy(anyString(), anyInt(), anyString(), anyInt(), any(), any(), any());
         NeptuneCluster recovered = service.createDbCluster("c2", "1.3.2.1", false);
         assertEquals(18182, recovered.getProxyPort(),
                 "Port from the failed create must be released even when the failure is an Error");
@@ -270,7 +397,8 @@ class NeptuneServiceTest {
         // and (crucially) a readiness timeout, where start() created + registered the container
         // before throwing, so no handle ever reaches the service.
         doThrow(new RuntimeException("readiness boom"))
-                .when(containerManager).tryStart(eq("c"), anyString(), any(NeptuneDbType.class), anyString(), anyString(), any());
+                .when(containerManager).tryStart(eq("c"), anyString(), any(NeptuneDbType.class), anyString(),
+                        anyString(), any());
 
         // The original failure must propagate to the caller (we clean up, then rethrow).
         assertThrows(RuntimeException.class,
@@ -342,7 +470,7 @@ class NeptuneServiceTest {
         assertEquals("available", created.getStatus());
         assertEquals("localhost", created.getEndpoint());
         assertEquals(18182, created.getProxyPort());
-        verify(proxyManager, never()).startProxy(anyString(), anyInt(), anyString(), anyInt());
+        verify(proxyManager, never()).startProxy(anyString(), anyInt(), anyString(), anyInt(), any(), any(), any());
 
         assertEquals("no-docker-cluster", service.getDbCluster("no-docker-cluster").getDbClusterIdentifier());
 
@@ -461,6 +589,23 @@ class NeptuneServiceTest {
                 assertThrows(AwsException.class, () -> service.removeRoleFromDbCluster("roles", roleArn)).getErrorCode());
     }
 
+    /** The tags of a cluster are an authorization input: a store that refuses the write leaves the tags as they were. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfACluster() {
+        NeptuneCluster cluster = service.createDbCluster("guarded", "1.3.2.1", false,
+                NeptuneClusterSettings.defaults(), Map.of("owner", "platform", "env", "prod"));
+        String arn = cluster.getDbClusterArn();
+        doThrow(new IllegalStateException("the store refused the write")).when(clusterStorage).putForAccount(any(),
+                any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> service.addTagsToResource(arn, Map.of("env", "dev", "extra", "x")));
+        assertEquals(Map.of("owner", "platform", "env", "prod"), service.listTagsForResource(arn));
+        assertThrows(IllegalStateException.class,
+                () -> service.removeTagsFromResource(arn, List.of("owner", "env")));
+        assertEquals(Map.of("owner", "platform", "env", "prod"), service.listTagsForResource(arn));
+    }
+
     @Test
     void tagsAreResolvedByTheExactArnOnly() {
         NeptuneCluster c = service.createDbCluster("tagged", "1.3.2.1", false,
@@ -554,5 +699,47 @@ class NeptuneServiceTest {
 
         assertEquals("InvalidParameterValue", ex.getErrorCode());
         assertFalse(service.hasInstance("bad-tier"), "A rejected create must not leave an instance behind");
+    }
+
+    // Catches: a cluster admitting another VPC than its subnet group's, or every VPC when the group is not there.
+    @Test
+    void aClusterIsReachedInItsSubnetGroupsVpcUnlessAnInstanceOfItIsPublic() {
+        service.vpcResources = new NamedVpcs();
+        DbSubnetGroup group = new DbSubnetGroup();
+        group.setVpcId("vpc-1");
+        group.setSubnetIds(List.of("subnet-1", "subnet-2"));
+        when(rds.storedSubnetGroup("000000000000", "us-east-1", "graphs")).thenReturn(group);
+        service.createDbCluster("placed", null, false);
+        Supplier<VpcResource> vpc = startedProxyVpc();
+
+        assertEquals(NamedVpcs.named("000000000000", "us-east-1", NamedVpcs.DEFAULT), vpc.get());
+        placeIn("graphs");
+        assertEquals(NamedVpcs.named("000000000000", "us-east-1", "vpc-1", "subnet-1", "subnet-2"), vpc.get());
+        placeIn("stored-by-an-older-floci");
+        assertEquals(VpcResource.UNKNOWN, vpc.get());
+
+        placeIn("graphs");
+        NeptuneInstance instance = service.createDbInstance("member", "placed", null, null, false);
+        instance.setPubliclyAccessible(true);
+        assertNull(vpc.get(), "the instance's public endpoint is on the port the cluster's share");
+        instance.setPubliclyAccessible(false);
+        assertEquals(NamedVpcs.named("000000000000", "us-east-1", "vpc-1", "subnet-1", "subnet-2"), vpc.get());
+
+        clusterStorage.delete(clusterStorage.keys().iterator().next());
+        assertEquals(VpcResource.UNKNOWN, vpc.get());
+    }
+
+    private void placeIn(String subnetGroup) {
+        String key = clusterStorage.keys().iterator().next();
+        NeptuneCluster cluster = clusterStorage.get(key).orElseThrow();
+        cluster.setDbSubnetGroupName(subnetGroup);
+        clusterStorage.put(key, cluster);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Supplier<VpcResource> startedProxyVpc() {
+        ArgumentCaptor<Supplier<VpcResource>> vpc = ArgumentCaptor.forClass(Supplier.class);
+        verify(proxyManager).startProxy(anyString(), anyInt(), anyString(), anyInt(), any(), any(), vpc.capture());
+        return vpc.getValue();
     }
 }

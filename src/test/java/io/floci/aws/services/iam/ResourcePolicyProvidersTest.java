@@ -124,4 +124,38 @@ class ResourcePolicyProvidersTest {
         return ResourcePolicyProviders.withGrants(providers, evaluator, decision, SESSION, "kms:Decrypt", resource,
                 Map.of(), null);
     }
+
+    @Test
+    void companionsKeepTheCheckedPermissionsPolicyRequirementsAndOwningAccount() {
+        when(kms.getResourcePolicies("kms", "kms:RetireGrant", "kms:CreateGrant", KEY))
+                .thenReturn(List.of(new ResourcePolicy(POLICY, ACCOUNT)));
+
+        List<ResourcePolicy> policies = ResourcePolicyProviders.policiesFor(
+                providers, "kms", "kms:RetireGrant", "kms:CreateGrant", KEY);
+
+        assertEquals(1, policies.size());
+        assertEquals(ACCOUNT, policies.getFirst().ownerAccountId());
+        assertNull(policies.getFirst().policyDocument());
+        verify(kms).getResourcePolicies("kms", "kms:RetireGrant", "kms:CreateGrant", KEY);
+        verify(kms, never()).getResourcePolicies("kms", "kms:CreateGrant", KEY);
+    }
+
+    @Test
+    void providersWithoutOperationSpecificRulesKeepTheirExistingActionOverride() {
+        ResourcePolicyProvider legacy = new ResourcePolicyProvider() {
+            @Override
+            public List<ResourcePolicy> getResourcePolicies(String scope, String resource) {
+                return List.of();
+            }
+
+            @Override
+            public List<ResourcePolicy> getResourcePolicies(String scope, String action, String resource) {
+                return List.of(new ResourcePolicy(action, ACCOUNT));
+            }
+        };
+
+        assertEquals(List.of(new ResourcePolicy("kms:Decrypt", ACCOUNT)), legacy.getResourcePolicies(
+                "kms", "kms:Decrypt", "kms:CreateKey", KEY));
+    }
+
 }

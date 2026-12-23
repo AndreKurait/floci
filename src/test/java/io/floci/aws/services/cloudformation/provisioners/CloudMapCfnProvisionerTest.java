@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -12,13 +11,14 @@ import io.floci.aws.services.cloudmap.model.Service;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -57,7 +57,6 @@ class CloudMapCfnProvisionerTest {
 
     private final CloudMapService cloudMap = mock(CloudMapService.class);
     private final CloudMapCfnProvisioner provisioner = new CloudMapCfnProvisioner(cloudMap);
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void namespaceCreatePublishesIdArnAndHostedZoneId() throws Exception {
@@ -69,7 +68,7 @@ class CloudMapCfnProvisionerTest {
                  "Tags": [{"Key": "k1", "Value": "v1"}]}"""), ctx(null));
 
         verify(cloudMap).createPrivateDnsNamespace("svc.internal", "vpc-1", null, "d1",
-                Map.of("k1", "v1"), "us-east-1");
+                Map.of("k1", "v1"), "us-east-1", null);
         assertEquals("ns-1", r.getPhysicalId());
         assertEquals("ns-1", r.getAttributes().get("Id"));
         assertEquals(NS_ARN, r.getAttributes().get("Arn"));
@@ -95,13 +94,13 @@ class CloudMapCfnProvisionerTest {
     @Test
     void publicDnsNamespaceCreatePublishesIdArnAndHostedZoneId() throws Exception {
         Operation op = stubNamespace("Z0123456789ABC");
-        when(cloudMap.createPublicDnsNamespace(any(), any(), any(), any(), any())).thenReturn(op);
+        when(cloudMap.createPublicDnsNamespace(any(), any(), any(), any(), any(), any())).thenReturn(op);
         StackResource r = resource(PUBLIC_DNS_NAMESPACE, "Pub");
 
         provisioner.provision(r, props("""
                 {"Name": "example.com"}"""), ctx(null));
 
-        verify(cloudMap).createPublicDnsNamespace("example.com", null, null, Map.of(), "us-east-1");
+        verify(cloudMap).createPublicDnsNamespace("example.com", null, null, Map.of(), "us-east-1", null);
         assertEquals("ns-1", r.getPhysicalId());
         assertEquals("ns-1", r.getAttributes().get("Id"));
         assertEquals(NS_ARN, r.getAttributes().get("Arn"));
@@ -165,8 +164,8 @@ class CloudMapCfnProvisionerTest {
                 {"Name": "svc.internal", "Vpc": "vpc-1", "Description": "d2",
                  "Tags": [{"Key": "k1", "Value": "v2"}]}"""), ctx("ns-1"));
 
-        verify(cloudMap, times(1)).createPrivateDnsNamespace(any(), any(), any(), any(), any(), any());
-        verify(cloudMap).updateNamespace("ns-1", "d2");
+        verify(cloudMap, times(1)).createPrivateDnsNamespace(any(), any(), any(), any(), any(), any(), any());
+        verify(cloudMap).updateNamespace("ns-1", "d2", null);
         verify(cloudMap).untagResource(NS_ARN, List.of("stale"));
         verify(cloudMap).tagResource(NS_ARN, Map.of("k1", "v2"));
         assertEquals("ns-1", r.getPhysicalId());
@@ -291,11 +290,56 @@ class CloudMapCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(cloudMap).updateNamespace("ns-1", "d2");
-        verify(cloudMap).updateNamespace("ns-1", "d1");
+        verify(cloudMap).updateNamespace("ns-1", "d2", null);
+        verify(cloudMap).updateNamespace("ns-1", "d1", Namespace.DEFAULT_SOA_TTL);
         verify(cloudMap).tagResource(NS_ARN, Map.of("k1", "v1"));
         assertFalse(r.getAttributes().containsKey(SNAPSHOT_ATTR));
         assertEquals("ns-1", r.getPhysicalId());
+    }
+
+    @Test
+    void privateNamespaceCarriesItsSoaTtlThroughAnUpdateAndItsRollback() throws Exception {
+        stubNamespaceCreate();
+        Namespace stored = new Namespace();
+        stored.setId("ns-1");
+        stored.setArn(NS_ARN);
+        stored.setSoaTtl(60);
+        when(cloudMap.getNamespace("ns-1")).thenReturn(stored);
+        StackResource r = resource(PRIVATE_DNS_NAMESPACE, "Ns");
+
+        provisioner.provision(r, props("""
+                {"Name": "svc.internal", "Vpc": "vpc-1",
+                 "Properties": {"DnsProperties": {"SOA": {"TTL": 60}}}}"""), ctx(null));
+        provisioner.provision(r, props("""
+                {"Name": "svc.internal", "Vpc": "vpc-1",
+                 "Properties": {"DnsProperties": {"SOA": {"TTL": "90"}}}}"""), ctx("ns-1"));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(cloudMap).createPrivateDnsNamespace("svc.internal", "vpc-1", null, null, Map.of(), "us-east-1", 60);
+        verify(cloudMap).updateNamespace("ns-1", null, 90);
+        verify(cloudMap).updateNamespace("ns-1", null, 60);
+    }
+
+    @Test
+    void publicNamespaceCreatePassesATextualSoaTtlAsANumber() throws Exception {
+        Operation op = stubNamespace("Z0123456789ABC");
+        when(cloudMap.createPublicDnsNamespace(any(), any(), any(), any(), any(), any())).thenReturn(op);
+
+        provisioner.provision(resource(PUBLIC_DNS_NAMESPACE, "Pub"), props("""
+                {"Name": "example.com", "Properties": {"DnsProperties": {"SOA": {"TTL": "45"}}}}"""), ctx(null));
+
+        verify(cloudMap).createPublicDnsNamespace("example.com", null, null, Map.of(), "us-east-1", 45);
+    }
+
+    @Test
+    void namespaceSoaTtlThatIsNoIntegerIsRefusedBeforeAnythingIsCreated() {
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(PRIVATE_DNS_NAMESPACE, "Ns"), props("""
+                        {"Name": "svc.internal", "Vpc": "vpc-1",
+                         "Properties": {"DnsProperties": {"SOA": {"TTL": "soon"}}}}"""), ctx(null)));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verify(cloudMap, never()).createPrivateDnsNamespace(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -341,7 +385,7 @@ class CloudMapCfnProvisionerTest {
 
     private void stubNamespaceCreate() {
         Operation op = stubNamespace("Z0123456789ABC");
-        when(cloudMap.createPrivateDnsNamespace(any(), any(), any(), any(), any(), any())).thenReturn(op);
+        when(cloudMap.createPrivateDnsNamespace(any(), any(), any(), any(), any(), any(), any())).thenReturn(op);
     }
 
     /** Stubs the lookup of namespace ns-1 and returns the create operation that targets it. */
@@ -383,17 +427,5 @@ class CloudMapCfnProvisionerTest {
             return node == null ? null : node.deepCopy();
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
-    }
-
-    private static StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
     }
 }

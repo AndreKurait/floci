@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -16,12 +17,16 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
+
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
+import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -44,7 +49,7 @@ class StepFunctionsRdsDataIntegrationTest {
 
     @BeforeEach
     void stubExecuteStatement() {
-        when(rdsDataService.executeStatement(any(JsonNode.class), anyString())).thenAnswer(invocation -> {
+        when(rdsDataService.executeStatement(any(JsonNode.class), anyString(), any())).thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
             if ("fail".equals(request.path("sql").asString())) {
                 throw new AwsException("BadRequestException", "synthetic failure", 400);
@@ -98,7 +103,7 @@ class StepFunctionsRdsDataIntegrationTest {
         assertTrue(result.path("records").isMissingNode());
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(rdsDataService).executeStatement(request.capture(), anyString());
+        verify(rdsDataService).executeStatement(request.capture(), anyString(), any());
         assertEquals("select :id", request.getValue().path("sql").asString());
         assertEquals(7, request.getValue().path("parameters").path(0)
                 .path("value").path("longValue").asInt());
@@ -139,7 +144,7 @@ class StepFunctionsRdsDataIntegrationTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         ArgumentCaptor<String> region = ArgumentCaptor.forClass(String.class);
-        verify(rdsDataService).executeStatement(request.capture(), region.capture());
+        verify(rdsDataService).executeStatement(request.capture(), region.capture(), eq(Caller.role(ROLE_ARN)));
         assertEquals("select :id", request.getValue().path("sql").asString());
         assertEquals(11, request.getValue().path("parameters").path(0)
                 .path("value").path("longValue").asInt());
@@ -192,7 +197,7 @@ class StepFunctionsRdsDataIntegrationTest {
         Response describe = terminalExecution(definition, "{}");
         assertEquals("FAILED", describe.jsonPath().getString("status"));
         assertEquals("States.TaskFailed", describe.jsonPath().getString("error"));
-        verify(rdsDataService, never()).executeStatement(any(JsonNode.class), anyString());
+        verify(rdsDataService, never()).executeStatement(any(JsonNode.class), anyString(), any());
     }
 
     private static String succeedingOutput(String definition, String input) {
@@ -205,20 +210,7 @@ class StepFunctionsRdsDataIntegrationTest {
     private static Response terminalExecution(String definition, String input) {
         String stateMachineArn = createStateMachine(definition);
         String executionArn = startExecution(stateMachineArn, input);
-        for (int i = 0; i < 150; i++) {
-            Response response = describeExecution(executionArn);
-            if (!"RUNNING".equals(response.jsonPath().getString("status"))) {
-                return response;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                fail("Interrupted while waiting for execution " + executionArn);
-            }
-        }
-        fail("Execution did not complete within timeout: " + executionArn);
-        return null;
+        return waitForTerminalState(executionArn, Duration.ofSeconds(15));
     }
 
     private static String createStateMachine(String definition) {
@@ -243,23 +235,5 @@ class StepFunctionsRdsDataIntegrationTest {
                 .when().post("/");
         response.then().statusCode(200);
         return response.jsonPath().getString("executionArn");
-    }
-
-    private static Response describeExecution(String executionArn) {
-        return given()
-                .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                .contentType(CONTENT_TYPE)
-                .body("{\"executionArn\":\"%s\"}".formatted(executionArn))
-                .when().post("/");
-    }
-
-    private static String quote(String raw) {
-        return "\"" + raw
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                + "\"";
     }
 }

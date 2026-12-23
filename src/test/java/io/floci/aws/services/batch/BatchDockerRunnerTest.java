@@ -3,23 +3,32 @@ package io.floci.aws.services.batch;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
 import io.floci.aws.services.batch.model.BatchRunResult;
+import io.floci.aws.services.batch.model.BatchTimeout;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.testing.TestTime;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +40,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -44,6 +56,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -105,7 +118,7 @@ class BatchDockerRunnerTest {
         job.setRegion("us-east-1");
         job.setAccountId("000000000000");
 
-        runner.run(job, 1, null);
+        runner.run(job, 1, JobSubnet.NONE);
 
         ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
         verify(builder).withLabels(labels.capture());
@@ -120,6 +133,49 @@ class BatchDockerRunnerTest {
         assertTrue(labels.getValue().containsKey(BatchDockerRunner.RUN_LABEL));
         // A job's JVMs trust Floci's CA as well.
         verify(builder).withJavaTrustStore();
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aJobGetsNoPlaceholderKeysUnderIamEnforcement(boolean iamEnforced) {
+        EmulatorConfig config = batchConfig();
+        EmulatorConfig.IamServiceConfig iam = mock(EmulatorConfig.IamServiceConfig.class);
+        when(config.services().iam()).thenReturn(iam);
+        when(iam.enforcementEnabled()).thenReturn(iamEnforced);
+        ContainerDetector detector = mock(ContainerDetector.class);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        when(dockerClient.inspectContainerCmd("container-id").exec().getState().getRunning()).thenReturn(false);
+        when(dockerClient.inspectContainerCmd("container-id").exec().getState().getExitCodeLong()).thenReturn(0L);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        BatchDockerRunner runner = new BatchDockerRunner(containerBuilder, lifecycleManager,
+                mock(ContainerLogStreamer.class), config, detector, null, null);
+        BatchJob job = new BatchJob();
+        job.setJobId("job-1");
+        job.setJobName("my-job");
+        job.setJobQueueName("my-queue");
+        job.setJobDefinitionName("my-def");
+        job.setContainerImage("busybox:stable");
+        job.setRegion("us-east-1");
+        job.setAccountId("000000000000");
+
+        runner.run(job, 1, JobSubnet.NONE);
+
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
+        verify(builder).withEnv(env.capture());
+        List<String> keys = env.getValue().stream().filter(entry -> entry.startsWith("AWS_ACCESS_KEY_ID=")
+                || entry.startsWith("AWS_SECRET_ACCESS_KEY=") || entry.startsWith("AWS_SESSION_TOKEN=")).toList();
+        assertEquals(iamEnforced ? List.of()
+                : List.of("AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=test"), keys);
+        assertTrue(env.getValue().contains("AWS_REGION=us-east-1"), env.getValue().toString());
+        // With no keys, the job is kept from asking for instance metadata, which Floci does not serve for it.
+        assertEquals(iamEnforced, env.getValue().contains("AWS_EC2_METADATA_DISABLED=true"), env.getValue().toString());
     }
 
     @Test
@@ -153,7 +209,7 @@ class BatchDockerRunnerTest {
         BatchJob job = job();
         AtomicReference<BatchRunResult> result = new AtomicReference<>();
 
-        Thread runThread = Thread.startVirtualThread(() -> result.set(runner.run(job, 1, null)));
+        Thread runThread = Thread.startVirtualThread(() -> result.set(runner.run(job, 1, JobSubnet.NONE)));
         assertTrue(containerStarted.await(2, TimeUnit.SECONDS));
         runner.requestStop(job.getJobId());
         runner.stopJob(job.getJobId());
@@ -190,7 +246,7 @@ class BatchDockerRunnerTest {
         runner.requestStop("job-1");
         runner.clearStopRequest("job-1");
         runner.stopJob("job-1");
-        BatchRunResult result = runner.run(job(), 1, null);
+        BatchRunResult result = runner.run(job(), 1, JobSubnet.NONE);
 
         assertEquals(0, result.exitCode());
         verify(lifecycleManager).create(any());
@@ -241,8 +297,10 @@ class BatchDockerRunnerTest {
         AtomicReference<BatchRunResult> firstResult = new AtomicReference<>();
         AtomicReference<BatchRunResult> secondResult = new AtomicReference<>();
 
-        Thread firstThread = Thread.startVirtualThread(() -> firstResult.set(runner.run(job, 1, firstNode, null)));
-        Thread secondThread = Thread.startVirtualThread(() -> secondResult.set(runner.run(job, 1, secondNode, null)));
+        Thread firstThread = Thread.startVirtualThread(() -> 
+                firstResult.set(runner.run(job, 1, firstNode, JobSubnet.NONE)));
+        Thread secondThread = Thread.startVirtualThread(() -> 
+                secondResult.set(runner.run(job, 1, secondNode, JobSubnet.NONE)));
         assertTrue(containersStarted.await(2, TimeUnit.SECONDS));
         runner.requestStop(job.getJobId());
         runner.stopJob(job.getJobId());
@@ -255,6 +313,225 @@ class BatchDockerRunnerTest {
         assertEquals(137, secondResult.get().exitCode());
         verify(lifecycleManager).stopAndRemove("container-0", null);
         verify(lifecycleManager).stopAndRemove("container-1", null);
+    }
+
+    @Test
+    void anAttemptStillRunningPastItsTimeoutIsPolledAtTheLimitAndThenTimedOut() {
+        TestTime time = TestTime.create();
+        Instant started = time.now();
+        AtomicInteger polls = new AtomicInteger();
+        AtomicReference<Instant> lastPoll = new AtomicReference<>();
+        BatchDockerRunner runner = timedRunner(new TimelineRunTimer(time), () -> {
+            polls.incrementAndGet();
+            lastPoll.set(time.now());
+            return true;
+        });
+
+        BatchRunResult result = runner.run(jobWithTimeout(60), 1, JobSubnet.NONE);
+
+        assertTrue(result.timedOut());
+        assertEquals(137, result.exitCode());
+        assertEquals("Job timed out", result.reason());
+        // The container is looked at every 250 ms, the last time at the 60 s limit itself.
+        assertEquals(started.plusSeconds(60), lastPoll.get());
+        assertEquals(241, polls.get());
+        assertEquals(started.toEpochMilli(), result.startedAt());
+        assertEquals(started.plusSeconds(60).plusMillis(250).toEpochMilli(), result.stoppedAt());
+    }
+
+    @Test
+    void aContainerThatExitsAtItsTimeoutLimitIsNotTimedOut() {
+        TestTime time = TestTime.create();
+        Instant limit = time.now().plusSeconds(60);
+        BatchDockerRunner runner = timedRunner(new TimelineRunTimer(time), () -> time.now().isBefore(limit));
+
+        BatchRunResult result = runner.run(jobWithTimeout(60), 1, JobSubnet.NONE);
+
+        assertFalse(result.timedOut());
+        assertEquals(0, result.exitCode());
+        assertEquals(limit.toEpochMilli(), result.stoppedAt());
+    }
+
+    @Test
+    void steppingTheWallClockDuringAnAttemptDoesNotShortenItsTimeout() {
+        TestTime time = TestTime.create();
+        Instant started = time.now();
+        TimelineRunTimer timer = new TimelineRunTimer(time);
+        BatchDockerRunner runner = timedRunner(timer, () -> {
+            if (!time.now().isBefore(started.plusSeconds(1))) {
+                // The host's clock is set an hour ahead one second into the attempt.
+                timer.wallClockAhead = Duration.ofHours(1);
+            }
+            return time.now().isBefore(started.plusSeconds(30));
+        });
+
+        BatchRunResult result = runner.run(jobWithTimeout(60), 1, JobSubnet.NONE);
+
+        assertFalse(result.timedOut());
+        assertEquals(0, result.exitCode());
+        assertEquals(started.plusSeconds(30), time.now());
+    }
+
+    /** A runner on {@code timer} whose one container is running for as long as {@code running} says. */
+    private BatchDockerRunner timedRunner(BatchDockerRunner.RunTimer timer, BooleanSupplier running) {
+        EmulatorConfig config = config(Optional.empty());
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.BatchServiceConfig batch = mock(EmulatorConfig.BatchServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.batch()).thenReturn(batch);
+        when(batch.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.port()).thenReturn(4566);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        when(lifecycleManager.startCreated(eq("container-id"), any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        when(dockerClient.inspectContainerCmd("container-id").exec().getState().getRunning())
+                .thenAnswer(invocation -> running.getAsBoolean());
+        when(dockerClient.inspectContainerCmd("container-id").exec().getState().getExitCodeLong()).thenReturn(0L);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
+                config, mock(ContainerDetector.class), timer);
+    }
+
+    private BatchJob jobWithTimeout(int attemptDurationSeconds) {
+        BatchJob job = job();
+        BatchTimeout timeout = new BatchTimeout();
+        timeout.setAttemptDurationSeconds(attemptDurationSeconds);
+        job.setTimeout(timeout);
+        return job;
+    }
+
+    /**
+     * A run timer on a {@link TestTime} timeline for a run on the test's own thread: each sleep moves
+     * the timeline on. The wall clock can be set ahead of the timeline, as a host's clock can be.
+     */
+    private static final class TimelineRunTimer implements BatchDockerRunner.RunTimer {
+        private final TestTime time;
+        private volatile Duration wallClockAhead = Duration.ZERO;
+
+        TimelineRunTimer(TestTime time) {
+            this.time = time;
+        }
+
+        @Override
+        public long currentTimeMillis() {
+            return time.currentTimeMillis() + wallClockAhead.toMillis();
+        }
+
+        @Override
+        public long nanoTime() {
+            return time.nanoTime();
+        }
+
+        @Override
+        public void sleepMillis(long millis) {
+            time.sleepAdvancing(Duration.ofMillis(millis));
+        }
+    }
+
+    @Test
+    void aJobContainerIsCreatedWithTheCredentialsOfTheJobsImagePull() {
+        AuthConfig credentials = new AuthConfig().withRegistryAddress("registry.example").withPassword("per-pull");
+        Supplier<AuthConfig> source = () -> credentials;
+        BatchImagePullService imagePulls = mock(BatchImagePullService.class);
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        when(lifecycleManager.createWithCredentials(spec, null, source)).thenReturn("container-id");
+        BatchJob job = job();
+        when(imagePulls.pull(eq(job), isNull(), eq("test-image"), any())).thenAnswer(invocation -> {
+            Function<Supplier<AuthConfig>, String> create = invocation.getArgument(3);
+            return create.apply(source);
+        });
+
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, JobSubnet.NONE);
+
+        assertEquals(0, result.exitCode());
+        verify(lifecycleManager).createWithCredentials(spec, null, source);
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    @Test
+    void anImageNeedingNoCredentialIsCreatedAsBefore() {
+        BatchImagePullService imagePulls = mock(BatchImagePullService.class);
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        when(lifecycleManager.create(spec)).thenReturn("container-id");
+        BatchJob job = job();
+        when(imagePulls.pull(eq(job), isNull(), eq("test-image"), any())).thenAnswer(invocation -> {
+            Function<Supplier<AuthConfig>, String> create = invocation.getArgument(3);
+            return create.apply(null);
+        });
+
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, JobSubnet.NONE);
+
+        assertEquals(0, result.exitCode());
+        verify(lifecycleManager).create(spec);
+        verify(lifecycleManager, never()).createWithCredentials(any(), any(), any());
+    }
+
+    @Test
+    void aDeniedImagePullFailsTheAttemptWithTheReasonAndCreatesNoContainer() {
+        BatchImagePullService imagePulls = mock(BatchImagePullService.class);
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        BatchJob job = job();
+        when(imagePulls.pull(eq(job), isNull(), eq("test-image"), any())).thenThrow(new AwsException(
+                "AccessDeniedException", "Unable to pull job image: The job's execution role is unavailable", 403));
+
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, JobSubnet.NONE);
+
+        assertEquals(1, result.exitCode());
+        assertTrue(result.reason().contains("execution role is unavailable"), result.reason());
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).createWithCredentials(any(), any(), any());
+        verify(lifecycleManager, never()).startCreated(anyString(), any());
+    }
+
+    @Test
+    void eachNodeOfAMultiNodeJobPullsWithItsOwnExecutionRole() {
+        BatchImagePullService imagePulls = mock(BatchImagePullService.class);
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        when(lifecycleManager.create(spec)).thenReturn("container-id");
+        BatchJob job = job();
+        BatchNodeExecution node = node(1);
+        node.setExecutionRoleArn("arn:aws:iam::000000000000:role/node-one");
+        when(imagePulls.pull(eq(job), eq("arn:aws:iam::000000000000:role/node-one"), eq("test-image"), any()))
+                .thenAnswer(invocation -> {
+                    Function<Supplier<AuthConfig>, String> create = invocation.getArgument(3);
+                    return create.apply(null);
+                });
+
+        pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, node, JobSubnet.NONE);
+
+        verify(imagePulls).pull(eq(job), eq("arn:aws:iam::000000000000:role/node-one"), eq("test-image"), any());
+    }
+
+    private ContainerLifecycleManager pullingLifecycleManager() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.startCreated(eq("container-id"), any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        when(dockerClient.inspectContainerCmd("container-id").exec().getState().getRunning()).thenReturn(false);
+        when(dockerClient.inspectContainerCmd("container-id").exec().getState().getExitCodeLong()).thenReturn(0L);
+        return lifecycleManager;
+    }
+
+    private BatchDockerRunner pullingRunner(ContainerLifecycleManager lifecycleManager, ContainerSpec spec,
+                                            BatchImagePullService imagePulls) {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(spec);
+        return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
+                batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM,
+                imagePulls);
     }
 
     private BatchJob job() {
@@ -322,9 +599,10 @@ class BatchDockerRunnerTest {
                 mock(ContainerLogStreamer.class), batchConfig(), mock(ContainerDetector.class), regionResolver, ec2);
         runnerRef[0] = runner;
 
-        BatchRunResult result = runner.run(job(), 1, "subnet-a");
+        BatchRunResult result = runner.run(job(), 1, JobSubnet.in("subnet-a"));
 
         assertEquals(0, result.exitCode());
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-a"));
         // The job's command is the entrypoint, so the container is on the VPC network before it starts.
         InOrder order = inOrder(ec2, lifecycleManager);
         order.verify(ec2).attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-a", "container-id", "10.0.1.30");
@@ -332,6 +610,24 @@ class BatchDockerRunnerTest {
         assertTrue(heldWhileRunning.get(), "the job's address holds its subnet while it runs");
         verify(ec2).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "10.0.1.30");
         assertFalse(runner.hasSubnetDependency("us-east-1", "subnet-a"));
+    }
+
+    @Test
+    void aJobsContainerSaysWhenItsVpcCannotBeTold() {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenThrow(new IllegalStateException("told"));
+        BatchDockerRunner runner = new BatchDockerRunner(containerBuilder, mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), batchConfig(), mock(ContainerDetector.class),
+                new RegionResolver("us-east-1", "000000000000"), mock(Ec2Service.class));
+
+        runner.run(job(), 1, JobSubnet.UNKNOWN);
+
+        verify(builder).inVpc(VpcNetworkOwner.UNKNOWN);
+        verify(builder, never()).inVpcOf(any(), any(), any(), any());
+        runner.run(job(), 1, JobSubnet.NONE);
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of());
     }
 
     private static Map<String, String> withoutRunLabel(Map<String, String> labels) {

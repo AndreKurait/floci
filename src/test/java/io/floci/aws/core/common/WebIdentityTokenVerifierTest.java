@@ -91,6 +91,29 @@ class WebIdentityTokenVerifierTest {
     }
 
     @Test
+    void rs512IsAcceptedOnlyByTheExplicitRs512Verifier() throws Exception {
+        KeyPair keys = newKeyPair();
+        RSAPublicKey key = (RSAPublicKey) keys.getPublic();
+        String claims = "{\"iss\":\"" + ISSUER + "\",\"sub\":\"identity-pool-subject\","
+                + "\"aud\":\"identity-pool\",\"azp\":\"another-client\",\"exp\":"
+                + (System.currentTimeMillis() / 1000 + 3600) + "}";
+        String input = base64Url("{\"alg\":\"RS512\",\"typ\":\"JWT\"}") + "." + base64Url(claims);
+        Signature signature = Signature.getInstance("SHA512withRSA");
+        signature.initSign(keys.getPrivate());
+        signature.update(input.getBytes(StandardCharsets.UTF_8));
+        String token = input + "." + Base64Url.encode(signature.sign());
+
+        assertEquals("identity-pool-subject",
+                verifier.verifyRs512(token, key, ISSUER, "identity-pool").subject());
+        assertThrows(WebIdentityTokenVerifier.InvalidTokenException.class,
+                () -> verifier.verify(token, key, ISSUER, "identity-pool"));
+        assertThrows(WebIdentityTokenVerifier.InvalidTokenException.class,
+                () -> verifier.verify(token, key, ISSUER, List.of("identity-pool"), List.of("azp", "aud")));
+        assertThrows(WebIdentityTokenVerifier.InvalidTokenException.class,
+                () -> verifier.verifyRs512(signRs256(keys.getPrivate(), claims), key, ISSUER, "identity-pool"));
+    }
+
+    @Test
     void peeksIssuerWithoutVerifying() {
         String token = mint("my-namespace", "my-service-account", null, null);
         assertEquals(ISSUER, verifier.peekIssuer(token).orElseThrow());

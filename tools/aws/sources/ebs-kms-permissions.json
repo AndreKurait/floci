@@ -1,0 +1,152 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/ebs/latest/userguide/ebs-encryption-requirements.html",
+      "https://docs.aws.amazon.com/ebs/latest/userguide/how-ebs-encryption-works.html",
+      "https://docs.aws.amazon.com/ebs/latest/userguide/ebs-creating-volume.html",
+      "https://docs.aws.amazon.com/ebs/latest/userguide/ebs-copy-snapshot.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/services-ebs.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/ct-ec2one.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/ct-ec2two.html",
+      "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVolume.html",
+      "https://docs.aws.amazon.com/ec2/latest/devguide/errors-overview.html",
+      "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/troubleshooting-launch.html",
+      "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/service-linked-roles-spot-instance-requests.html",
+      "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-prerequisites.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/userguide/key-policy-requirements-EBS-encryption.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ts-as-instancelaunchfailure.html",
+      "https://docs.aws.amazon.com/eks/latest/userguide/auto-kms.html"
+    ],
+    "fetcher": "tools/aws/fetch_ebs_kms_permissions.py",
+    "retrieved": "2026-12-22",
+    "note": "What the EBS, AWS KMS, Amazon EC2, Amazon EC2 Auto Scaling and Amazon EKS guides say an encrypted volume needs of AWS KMS, whose requests they are and how each fails, each sentence as it stands."
+  },
+  "required": {
+    "sentence": "You must grant users permission to call the following actions in order to use EBS encryption:",
+    "actions": [
+      "kms:CreateGrant",
+      "kms:Decrypt",
+      "kms:DescribeKey",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:ReEncrypt"
+    ]
+  },
+  "encryptedSnapshot": {
+    "sentences": [
+      "Amazon EC2 sends a GenerateDataKeyWithoutPlaintext request to AWS KMS, specifying the KMS key that you chose for volume encryption.",
+      "When you attach the encrypted volume to an instance, Amazon EC2 sends a CreateGrant request to AWS KMS so that it can decrypt the data key."
+    ],
+    "create": [
+      "kms:GenerateDataKeyWithoutPlaintext"
+    ],
+    "attach": [
+      "kms:CreateGrant"
+    ]
+  },
+  "unencryptedSnapshot": {
+    "sentences": [
+      "Amazon EC2 sends a CreateGrant request to AWS KMS, so that it can encrypt the volume that is created from the snapshot.",
+      "Amazon EC2 sends a GenerateDataKeyWithoutPlaintext request to AWS KMS, specifying the KMS key that you chose for volume encryption.",
+      "Amazon EC2 sends a Decrypt request to AWS KMS to decrypt the encrypted data key, which it then uses to encrypt the volume data.",
+      "When you attach the encrypted volume to an instance, Amazon EC2 sends a CreateGrant request to AWS KMS, so that it can decrypt the data key.",
+      "When you attach the encrypted volume to an instance, Amazon EC2 sends a Decrypt request to AWS KMS, specifying the encrypted data key."
+    ],
+    "create": [
+      "kms:CreateGrant",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "attach": [
+      "kms:CreateGrant",
+      "kms:Decrypt"
+    ]
+  },
+  "volume": {
+    "sentences": [
+      "For each volume, Amazon EBS asks AWS KMS to generate a unique data key encrypted under the KMS key that you specify.",
+      "Similarly, the principalId and accountId between the two records match."
+    ],
+    "action": "kms:GenerateDataKeyWithoutPlaintext"
+  },
+  "launch": {
+    "asCaller": [
+      "kms:CreateGrant",
+      "kms:GenerateDataKeyWithoutPlaintext"
+    ],
+    "asInstance": [
+      "kms:Decrypt"
+    ],
+    "grant": {
+      "action": "kms:CreateGrant",
+      "constraint": "encryptionContextSubset",
+      "constraintKeys": [
+        "aws:ebs:id"
+      ]
+    }
+  },
+  "grantee": {
+    "sentence": "When a key grant is issued to an instance, the key grant is issued to the assumed-role session specific to that instance. The grantee principal ARN uses the following format: arn: aws-partition:sts:: account_id:assumed-role/aws:ec2-infrastructure/ instance_id",
+    "arn": "arn:<Partition>:sts::<Account>:assumed-role/aws:ec2-infrastructure/<InstanceId>"
+  },
+  "context": {
+    "key": "aws:ebs:id",
+    "actions": [
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "sentences": [
+      "In its GenerateDataKeyWithoutPlaintext and Decrypt requests to AWS KMS, Amazon EBS uses an encryption context with a name-value pair that identifies the volume or snapshot in the request. The name in the encryption context does not vary.",
+      "For all volumes and for encrypted snapshots created with the Amazon EBS CreateSnapshot operation, Amazon EBS uses the volume ID as encryption context value.",
+      "For encrypted snapshots created with the Amazon EC2 CopySnapshot operation, Amazon EBS uses the snapshot ID as encryption context value."
+    ]
+  },
+  "unnamedKey": [
+    "You can specify the KMS key to use. If you do not specify a KMS key, the volume is encrypted using the same KMS key as the source snapshot.",
+    "You can specify the KMS key to use. If you do not specify a KMS key, the volume is encrypted using the same key as the source snapshot (console), or the key specified for encryption by default (CLI/API).",
+    "You can specify the KMS key to use. If you do not specify a KMS key, the AWS managed key (aws/ebs) is used."
+  ],
+  "copy": {
+    "sentence": "To copy an encrypted snapshot, your user must have the following permissions to use Amazon EBS encryption.",
+    "actions": [
+      "kms:DescribeKey",
+      "kms:CreateGrant",
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:ReEncrypt",
+      "kms:Decrypt"
+    ],
+    "refused": "However, if you attempt to copy an encrypted snapshot without having permissions to use the encryption key, the operation fails silently and the snapshot copy receives the \"Given key ID is not accessible\" status message.",
+    "statusMessage": "Given key ID is not accessible"
+  },
+  "failure": {
+    "asynchronous": "AWS authenticates the KMS key asynchronously. Therefore, if you specify an ID, alias, or ARN that is not valid, the action can appear to complete, but eventually fails.",
+    "unusable": [
+      "When the KMS key is not usable\u2014for example, when its key state is not Enabled \u2014the volume creation or volume attachment fails.",
+      "Amazon EBS supports only symmetric KMS keys."
+    ],
+    "inaccessible": {
+      "code": "CustomerKeyHasBeenRevoked",
+      "message": "The KMS key cannot be accessed."
+    },
+    "launchNeeds": "A snapshot specified in the block device mapping for the AMI is encrypted and you do not have permissions to access the KMS key for decryption or you do not have access to the KMS key to encrypt the restored volumes.",
+    "launch": "Client.InternalError: Client error on launch \u2014 Ensure that you have the permissions required to access the AWS KMS keys used to decrypt and encrypt volumes.",
+    "stateReason": "Client.InternalError",
+    "message": "Client error on launch",
+    "autoScaling": {
+      "sentence": "Amazon EC2 Auto Scaling tries to launch an instance that has an encrypted EBS volume, but the service-linked role does not have access to the AWS KMS customer managed key used to encrypt it.",
+      "code": "Client.InternalError"
+    }
+  },
+  "roles": {
+    "spot": {
+      "sentence": "If you specify an encrypted AMI or an encrypted Amazon EBS snapshot for your Spot Instances and you use a customer managed key for encryption, you must grant the AWSServiceRoleForEC2Spot role permission to use the customer managed key so that Amazon EC2 can launch Spot Instances on your behalf.",
+      "role": "AWSServiceRoleForEC2Spot"
+    },
+    "instantFleet": "An instant EC2 Fleet does not require this role.",
+    "eksAutoMode": "The ClusterServiceRole must have the necessary IAM permissions to use the KMS key for encryption operations",
+    "autoscaling": {
+      "sentence": "Your KMS keys must have a key policy that allows Amazon EC2 Auto Scaling to launch instances with Amazon EBS volumes encrypted with a customer managed key.",
+      "role": "AWSServiceRoleForAutoScaling"
+    }
+  }
+}

@@ -39,7 +39,7 @@ public class StorageFactoryProducer {
     public static StorageFactory accountScoped(StorageSettings settings, Instance<RequestContext> requestContextInstance,
                                                String defaultAccountId) {
         StoreScoping accounts = (backend, file) -> accountStore(backend, requestContextInstance, defaultAccountId);
-        return new StorageFactory(settings, accounts, StoreScoping.unscoped());
+        return new WorkerAwareStorageFactory(settings, accounts, StoreScoping.unscoped());
     }
 
     @SuppressWarnings("unchecked")

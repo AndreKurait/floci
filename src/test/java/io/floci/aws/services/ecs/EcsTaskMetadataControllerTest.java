@@ -156,6 +156,24 @@ class EcsTaskMetadataControllerTest {
         return objectMapper.valueToTree(response.getEntity());
     }
 
+    /**
+     * The endpoint reports the five ECS agent labels the task's containers carry. A key whose value
+     * Floci does not know (a task restored without its cluster ARN) is still reported, as null, as it
+     * was before the labels moved to {@code EcsAgentLabels}.
+     */
+    @Test
+    void containerMetadataReportsTheAgentLabelsAndKeepsAnUnknownCluster() {
+        JsonNode labels = body(controller.container(METADATA_ID)).path("Labels");
+        assertEquals("arn:aws:ecs:us-east-1:000000000000:cluster/metadata-cluster",
+                labels.path("com.amazonaws.ecs.cluster").asText());
+        assertEquals("app", labels.path("com.amazonaws.ecs.container-name").asText());
+
+        task.setClusterArn(null);
+        labels = body(controller.container(METADATA_ID)).path("Labels");
+        assertTrue(labels.has("com.amazonaws.ecs.cluster"), labels.toString());
+        assertTrue(labels.path("com.amazonaws.ecs.cluster").isNull(), labels.toString());
+    }
+
     @Test
     void containerMetadataReportsTheAwsMembers() {
         Response response = controller.container(METADATA_ID);
@@ -198,6 +216,15 @@ class EcsTaskMetadataControllerTest {
 
         assertEquals("2026-01-01T10:00:00Z", node.path("CreatedAt").asString());
         assertEquals("2026-01-01T10:00:05Z", node.path("StartedAt").asString());
+    }
+
+    @Test
+    void onlyAContainerWithARestartPolicyReportsHowOftenItWasStartedAgain() {
+        assertTrue(body(controller.container(METADATA_ID)).path("RestartCount").isMissingNode());
+
+        task.getContainers().getFirst().setRestartCount(2);
+
+        assertEquals(2, body(controller.container(METADATA_ID)).path("RestartCount").asInt());
     }
 
     @Test

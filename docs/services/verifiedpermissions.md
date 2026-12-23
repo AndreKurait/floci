@@ -135,10 +135,13 @@ A policy store's ARN carries no Region, `arn:aws:verifiedpermissions::<account>:
 as AWS gives it; a policy store alias's does,
 `arn:aws:verifiedpermissions:<region>:<account>:policy-store-alias/<name>`.
 
-With IAM enforcement on, a request is checked on the policy store or alias it names. A request
-naming its policy store by an alias, in any `policyStoreId` it takes, is checked as its own action
-on the store the alias points at and as `verifiedpermissions:GetPolicyStoreAlias` on the alias, as
-the user guide's "Controlling access to policy store aliases" says. `BatchIsAuthorized`,
+With IAM enforcement on, operations with policy-store resource authorization are checked on the
+store their `policyStoreId` names. An alias identifier additionally requires
+`verifiedpermissions:GetPolicyStoreAlias` on the alias, as the user guide's "Controlling access
+to policy store aliases" says. `ListPolicyStoreAliases` has no resource type: its own action is
+checked on `*`, even when `filter.policyStoreId` is provided. An alias filter separately requires
+`verifiedpermissions:GetPolicyStoreAlias` on the alias ARN; a store-scoped list grant alone does
+not authorize the list operation. `BatchIsAuthorized`,
 `BatchIsAuthorizedWithToken` and `BatchGetPolicy` have no IAM permission of their own and are
 checked as `verifiedpermissions:IsAuthorized`, `verifiedpermissions:IsAuthorizedWithToken` and
 `verifiedpermissions:GetPolicy`, as their API reference pages say. A policy store's tags are read
@@ -161,7 +164,7 @@ for `aws:ResourceTag`.
 | --- | --- | --- |
 | `FLOCI_SERVICES_VERIFIEDPERMISSIONS_ENABLED` | `true` | Enables Amazon Verified Permissions |
 | `FLOCI_SERVICES_VERIFIEDPERMISSIONS_CEDAR_URL` | unset | Uses an externally managed Cedar sidecar URL and skips container management |
-| `FLOCI_SERVICES_VERIFIEDPERMISSIONS_CEDAR_IMAGE` | `floci/floci-sidecar-cedar:1.1.0` | Image used for the lazily managed Cedar 4 sidecar; pin an exact version |
+| `FLOCI_SERVICES_VERIFIEDPERMISSIONS_CEDAR_IMAGE` | `floci/floci-sidecar-cedar:1.1.0@sha256:3e7bfb96e5df1215fbbfb3d98be7374d598008e323b63656efc268f904325070` | Image used for the lazily managed Cedar 4 sidecar; pin an exact version |
 
 ## Examples
 

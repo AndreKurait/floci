@@ -1,9 +1,33 @@
 package io.floci.aws.services.rds.proxy;
 
+import io.floci.aws.core.common.docker.VpcResource;
+
+import java.util.function.Supplier;
+
 @FunctionalInterface
 public interface PasswordValidator {
 
     AuthResult validate(String username, String password);
+
+    /** Where the database is in its VPC, read per connection; null when any VPC reaches it. */
+    default VpcResource vpc() {
+        return VpcResource.UNKNOWN;
+    }
+
+    /** {@code logins} for a database in {@code vpc}. */
+    static PasswordValidator in(Supplier<VpcResource> vpc, PasswordValidator logins) {
+        return new PasswordValidator() {
+            @Override
+            public AuthResult validate(String username, String password) {
+                return logins.validate(username, password);
+            }
+
+            @Override
+            public VpcResource vpc() {
+                return vpc.get();
+            }
+        };
+    }
 
     /**
      * REJECT           : refuse the client.

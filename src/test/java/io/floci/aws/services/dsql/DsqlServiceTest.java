@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.dsql.DsqlService.ClusterSettings;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -137,7 +139,7 @@ class DsqlServiceTest {
 
     @Test
     void iamReadsTheTagsTheClusterItsArnNamesHoldsInTheRequestsAccount() {
-        DsqlStoredResourceArns stored = new DsqlStoredResourceArns(service, new RegionResolver(REGION, ACCOUNT));
+        DsqlStoredResourceArns stored = new DsqlStoredResourceArns(service);
         DsqlCluster cluster = service.createCluster(REGION, false, null, Map.of("team", "data"), null, null, null,
                 null, false);
         String arn = cluster.getArn();
@@ -242,6 +244,81 @@ class DsqlServiceTest {
         assertEquals("arn:aws:kms:eu-west-1:" + ACCOUNT + ":key/k", updated.getKmsEncryptionKey());
         assertEquals("eu-west-2", updated.getWitnessRegion());
         assertEquals(List.of(cluster.getArn()), updated.getLinkedClusterArns());
+    }
+
+    @Test
+    void aClusterKeepsTheMetricGroupsAndTheRecoveryPeriodItWasCreatedWith() {
+        DsqlCluster created = service.createCluster(REGION, false, null, null, null, null, null, null, false,
+                new ClusterSettings(List.of("STATEMENT_STATISTICS"), 14));
+
+        DsqlCluster stored = service.getCluster(REGION, created.getIdentifier());
+        assertEquals(List.of("STATEMENT_STATISTICS"), stored.getMetricGroups());
+        assertEquals(14, stored.getRecoveryPeriodInDays());
+        assertNull(cluster().getMetricGroups());
+        assertEquals(0, cluster().getRecoveryPeriodInDays());
+    }
+
+    @Test
+    void anUpdateReplacesTheMetricGroupsAndLeavesWhatItDoesNotName() {
+        DsqlCluster created = service.createCluster(REGION, false, null, null, null, null, null, null, false,
+                new ClusterSettings(List.of("STATEMENT_STATISTICS"), 14));
+        String id = created.getIdentifier();
+
+        service.updateCluster(REGION, id, null, null, null, null, new ClusterSettings(null, 3));
+        assertEquals(List.of("STATEMENT_STATISTICS"), service.getCluster(REGION, id).getMetricGroups());
+        assertEquals(3, service.getCluster(REGION, id).getRecoveryPeriodInDays());
+
+        service.updateCluster(REGION, id, null, null, null, null, new ClusterSettings(List.of(), null));
+        assertNull(service.getCluster(REGION, id).getMetricGroups());
+        assertEquals(3, service.getCluster(REGION, id).getRecoveryPeriodInDays());
+
+        service.updateCluster(REGION, id, null, null, null, null, ClusterSettings.NONE);
+        assertEquals(3, service.getCluster(REGION, id).getRecoveryPeriodInDays());
+        service.updateCluster(REGION, id, null, null, null, null, new ClusterSettings(null, 0));
+        assertEquals(0, service.getCluster(REGION, id).getRecoveryPeriodInDays());
+    }
+
+    @Test
+    void aMetricGroupOrRecoveryPeriodDsqlHasNoValueForIsRefusedAndNothingIsChanged() {
+        DsqlCluster created = service.createCluster(REGION, false, null, null, null, null, null, null, false,
+                new ClusterSettings(List.of("STATEMENT_STATISTICS"), 14));
+        String id = created.getIdentifier();
+        List<ClusterSettings> refused = List.of(
+                new ClusterSettings(List.of("OTHER"), null),
+                new ClusterSettings(Collections.nCopies(21, "STATEMENT_STATISTICS"), null),
+                new ClusterSettings(null, -1),
+                new ClusterSettings(null, 36));
+
+        for (ClusterSettings settings : refused) {
+            AwsException createRefused = assertThrows(AwsException.class, () -> service.createCluster(REGION, false,
+                    null, null, null, null, null, null, false, settings));
+            assertEquals("ValidationException", createRefused.getErrorCode());
+            AwsException updateRefused = assertThrows(AwsException.class,
+                    () -> service.updateCluster(REGION, id, true, null, null, null, settings));
+            assertEquals("ValidationException", updateRefused.getErrorCode());
+        }
+
+        assertEquals(1, service.listClusters(REGION, null, null).clusters().size());
+        DsqlCluster stored = service.getCluster(REGION, id);
+        assertEquals(false, stored.isDeletionProtectionEnabled());
+        assertEquals(List.of("STATEMENT_STATISTICS"), stored.getMetricGroups());
+        assertEquals(14, stored.getRecoveryPeriodInDays());
+        service.createCluster(REGION, false, null, null, null, null, null, null, false,
+                new ClusterSettings(Collections.nCopies(20, "STATEMENT_STATISTICS"), 35));
+    }
+
+    @Test
+    void aClientTokenRepeatedWithOtherRecoverySettingsIsAConflict() {
+        DsqlCluster first = service.createCluster(REGION, false, null, null, "token", null, null, null, false,
+                new ClusterSettings(null, 7));
+
+        DsqlCluster again = service.createCluster(REGION, false, null, null, "token", null, null, null, false,
+                new ClusterSettings(null, 7));
+        AwsException conflict = assertThrows(AwsException.class, () -> service.createCluster(REGION, false, null,
+                null, "token", null, null, null, false, new ClusterSettings(null, 8)));
+
+        assertEquals(first.getIdentifier(), again.getIdentifier());
+        assertEquals("ConflictException", conflict.getErrorCode());
     }
 
     @Test

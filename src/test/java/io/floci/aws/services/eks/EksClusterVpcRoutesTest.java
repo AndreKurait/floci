@@ -26,7 +26,6 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -255,7 +254,7 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         when(lifecycleManager.probeContainer(CONTAINER_ID)).thenReturn(ContainerLiveness.UNKNOWN);
 
-        manager.restartExitedNode(new EksClusterManager.NodeExit(peered, CONTAINER_ID, 137));
+        manager.restartExitedNode(new EksClusterManager.NodeExit(peered, CONTAINER_ID, 137), peered);
 
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "left stopped");
         manager.configureVpcRoutes(peered, CONTAINER_ID);
@@ -279,8 +278,8 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size());
         when(dockerClient.stopContainerCmd(CONTAINER_ID).exec()).thenThrow(new RuntimeException("stop failed"));
-        doThrow(new RuntimeException("remove failed")).when(lifecycleManager)
-                .removeIfExistsStrict(eq(peered.getDockerName()), anyBoolean());
+        when(dockerClient.renameContainerCmd(CONTAINER_ID).withName(peered.getDockerName()).exec())
+                .thenThrow(new RuntimeException("rename back failed"));
 
         assertThrows(IllegalStateException.class, () -> manager.restartForNodeCapacity(peered, null));
 

@@ -15,7 +15,7 @@ public class CacheParameterGroup {
     private String description;
     /** Only the parameters a caller set; floci does not carry AWS's per-family defaults. */
     private Map<String, String> parameters = new LinkedHashMap<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public CacheParameterGroup() {
     }

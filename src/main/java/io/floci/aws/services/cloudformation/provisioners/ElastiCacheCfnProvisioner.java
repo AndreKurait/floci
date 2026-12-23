@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -14,6 +15,7 @@ import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
+import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -47,6 +49,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private static final String SUBNET_GROUP = "AWS::ElastiCache::SubnetGroup";
     private static final String USER = "AWS::ElastiCache::User";
     private static final String USER_GROUP = "AWS::ElastiCache::UserGroup";
+    private static final String REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociReplicationGroupUpdateSnapshot";
     private static final String SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociCacheSubnetGroupUpdateSnapshot";
     private static final String USER_UPDATE_SNAPSHOT_ATTR = "__FlociUserUpdateSnapshot";
     private static final String USER_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociUserGroupUpdateSnapshot";
@@ -54,9 +57,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             "NotificationTopicArn", "AZMode", "PreferredAvailabilityZones", "LogDeliveryConfigurations",
             "SnapshotArns", "SnapshotName");
     private static final List<String> UNSUPPORTED_REPLICATION_GROUP_PROPERTIES = List.of("CacheSecurityGroupNames",
-            "NotificationTopicArn", "PreferredCacheClusterAZs", "LogDeliveryConfigurations", "SnapshotArns",
-            "SnapshotName", "GlobalReplicationGroupId", "NodeGroupConfiguration", "PrimaryClusterId",
-            "SnapshottingClusterId", "DataTieringEnabled");
+            "PreferredCacheClusterAZs", "SnapshotArns", "GlobalReplicationGroupId", "NodeGroupConfiguration",
+            "PrimaryClusterId", "SnapshottingClusterId", "DataTieringEnabled");
     private static final List<String> REPLICATION_GROUP_ENDPOINT_ATTRIBUTES = List.of(
             "PrimaryEndPoint.Address", "PrimaryEndPoint.Port", "ReaderEndPoint.Address", "ReaderEndPoint.Port",
             "ReadEndPoint.Addresses", "ReadEndPoint.Addresses.List", "ReadEndPoint.Ports", "ReadEndPoint.Ports.List",
@@ -87,6 +89,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(USER_GROUP_UPDATE_SNAPSHOT_ATTR);
@@ -114,6 +117,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
+            resource.getAttributes().remove(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR);
             resource.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
             resource.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
             resource.getAttributes().remove(USER_GROUP_UPDATE_SNAPSHOT_ATTR);
@@ -123,6 +127,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(USER_GROUP_UPDATE_SNAPSHOT_ATTR);
@@ -131,6 +136,24 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (REPLICATION_GROUP.equals(resource.getResourceType())) {
+            String rawSnapshot = resource.getAttributes().remove(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR);
+            if (rawSnapshot != null) {
+                try {
+                    ReplicationGroupSnapshot snapshot = MAPPER.readValue(rawSnapshot, ReplicationGroupSnapshot.class);
+                    elastiCacheService.modifyReplicationGroup(snapshot.groupId(), null, null, false, false,
+                            new ReplicationGroupSettings(null, null, null, null, null, null,
+                                    snapshot.autoMinorVersionUpgrade(), snapshot.preferredMaintenanceWindow(),
+                                    snapshot.notificationTopicArn() == null ? "" : snapshot.notificationTopicArn(),
+                                    snapshot.ipDiscovery(), null),
+                            null, snapshot.logDeliveryConfigurations());
+                    return true;
+                } catch (Exception e) {
+                    LOG.errorv("Could not restore replication group {0} after failed update: {1}",
+                            resource.getPhysicalId(), e.getMessage());
+                }
+            }
+        }
         if (SUBNET_GROUP.equals(resource.getResourceType())) {
             String rawSnapshot = resource.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
             if (rawSnapshot != null) {
@@ -239,14 +262,32 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void warnIgnoredClusterChanges(String id, CacheCluster cluster, JsonNode props, ProvisionContext ctx) {
+        List<String> changed = new ArrayList<>();
         String nodeType = ctx.resolveOptional(props, "CacheNodeType");
+        if (nodeType != null && !nodeType.equals(cluster.getCacheNodeType())) {
+            changed.add("CacheNodeType");
+        }
         String nodes = ctx.resolveOptional(props, "NumCacheNodes");
+        if (nodes != null && Integer.parseInt(nodes) != cluster.getNumCacheNodes()) {
+            changed.add("NumCacheNodes");
+        }
         String version = ctx.resolveOptional(props, "EngineVersion");
-        boolean changed = (nodeType != null && !nodeType.equals(cluster.getCacheNodeType()))
-                || (nodes != null && Integer.parseInt(nodes) != cluster.getNumCacheNodes())
-                || (version != null && !version.equals(cluster.getEngineVersion()));
-        if (changed) {
-            LOG.warnv("ElastiCache cache cluster {0}: in-place modification is not supported, changes to CacheNodeType, NumCacheNodes and EngineVersion are ignored", id);
+        if (version != null && !version.equals(cluster.getEngineVersion())) {
+            changed.add("EngineVersion");
+        }
+        Boolean autoMinorVersionUpgrade = ctx.resolveOptionalBoolean(props, "AutoMinorVersionUpgrade");
+        if (autoMinorVersionUpgrade != null && autoMinorVersionUpgrade != cluster.isAutoMinorVersionUpgrade()) {
+            changed.add("AutoMinorVersionUpgrade");
+        }
+        // Memcached has no TLS here, so the flag is not stored and cannot differ from the live cluster
+        Boolean transitEncryption = ctx.resolveOptionalBoolean(props, "TransitEncryptionEnabled");
+        if (transitEncryption != null && !"memcached".equalsIgnoreCase(cluster.getEngine())
+                && transitEncryption != cluster.isEncryptedInTransit()) {
+            changed.add("TransitEncryptionEnabled");
+        }
+        if (!changed.isEmpty()) {
+            LOG.warnv("ElastiCache cache cluster {0}: in-place modification is not supported, changes to {1} "
+                    + "are ignored", id, String.join(", ", changed));
         }
     }
 
@@ -274,7 +315,9 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "IpDiscovery"),
                 null,
                 ctx.region(),
-                ctx.resolveTags(props, "Tags"));
+                ctx.resolveTags(props, "Tags"),
+                ctx.resolveOptionalBoolean(props, "AutoMinorVersionUpgrade"),
+                ctx.resolveOptionalBoolean(props, "TransitEncryptionEnabled"));
         return "memcached".equalsIgnoreCase(engine)
                 ? memcachedService.createCacheCluster(request)
                 : elastiCacheService.createCacheCluster(request);
@@ -345,6 +388,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 group = createReplicationGroup(id, description, props, ctx);
             } else {
                 warnIgnoredReplicationGroupChanges(id, group, description, props, ctx);
+                group = updateReplicationGroupSettings(r, group, props, ctx);
             }
         } else {
             group = createReplicationGroup(id, description, props, ctx);
@@ -352,6 +396,105 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
         r.setPhysicalId(id);
         putReplicationGroupEndpointAttributes(r, group);
+    }
+
+    /**
+     * Applies the settings AWS changes without interruption: AutoMinorVersionUpgrade,
+     * PreferredMaintenanceWindow, NotificationTopicArn, IpDiscovery and LogDeliveryConfigurations. A property
+     * the template leaves out keeps the group's value, and an update that changes none touches nothing. The
+     * values it replaces are kept on the resource so a failed update puts them back.
+     */
+    private ReplicationGroup updateReplicationGroupSettings(StackResource r, ReplicationGroup group,
+                                                            JsonNode props, ProvisionContext ctx) {
+        Boolean autoMinorVersionUpgrade = ctx.resolveOptionalBoolean(props, "AutoMinorVersionUpgrade");
+        if (autoMinorVersionUpgrade != null && autoMinorVersionUpgrade == group.isAutoMinorVersionUpgrade()) {
+            autoMinorVersionUpgrade = null;
+        }
+        String window = ctx.resolveOptionalWritten(props, "PreferredMaintenanceWindow");
+        if (window != null && BackupWindows.lowerCase(window).equals(group.getPreferredMaintenanceWindow())) {
+            window = null;
+        }
+        // an empty topic written into the template takes the topic off
+        String topic = ctx.resolveOptionalWritten(props, "NotificationTopicArn");
+        if (topic != null
+                && topic.equals(group.getNotificationTopicArn() == null ? "" : group.getNotificationTopicArn())) {
+            topic = null;
+        }
+        String ipDiscovery = ctx.resolveOptionalWritten(props, "IpDiscovery");
+        if (ipDiscovery != null && ipDiscovery.equals(group.getIpDiscovery())) {
+            ipDiscovery = null;
+        }
+        List<LogDeliveryConfiguration> logDelivery = logDeliveryConfigurations(props, ctx);
+        if (logDelivery != null && sameDestinations(logDelivery, group.getLogDeliveryConfigurations())) {
+            logDelivery = null;
+        }
+        if (autoMinorVersionUpgrade == null && window == null && topic == null && ipDiscovery == null
+                && logDelivery == null) {
+            return group;
+        }
+
+        ReplicationGroupSnapshot snapshot = new ReplicationGroupSnapshot(
+                group.getReplicationGroupId(),
+                group.isAutoMinorVersionUpgrade(),
+                group.getPreferredMaintenanceWindow(),
+                group.getNotificationTopicArn(),
+                group.getIpDiscovery(),
+                group.getLogDeliveryConfigurations().stream().map(ElastiCacheCfnProvisioner::requested).toList());
+        try {
+            r.getAttributes().put(REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
+        } catch (JacksonException e) {
+            LOG.errorv("Could not snapshot replication group {0} before update: {1}",
+                    group.getReplicationGroupId(), e.getMessage());
+        }
+        return elastiCacheService.modifyReplicationGroup(group.getReplicationGroupId(), null, null, false, false,
+                new ReplicationGroupSettings(null, null, null, null, null, null, autoMinorVersionUpgrade, window,
+                        topic, ipDiscovery, null),
+                null, logDelivery);
+    }
+
+    /**
+     * The CloudFormation LogDeliveryConfigurations list as the service takes it, each entry still unsettled;
+     * null when the template does not carry one, as when a condition drops it.
+     */
+    private static List<LogDeliveryConfiguration> logDeliveryConfigurations(JsonNode props, ProvisionContext ctx) {
+        if (!props.hasNonNull("LogDeliveryConfigurations")) {
+            return null;
+        }
+        JsonNode entries = ctx.engine().resolveNode(props.get("LogDeliveryConfigurations"));
+        if (entries == null || !entries.isArray()) {
+            return null;
+        }
+        List<LogDeliveryConfiguration> configurations = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            JsonNode details = entry.path("DestinationDetails");
+            configurations.add(new LogDeliveryConfiguration(
+                    text(entry, "LogType"),
+                    text(entry, "DestinationType"),
+                    text(details.path("CloudWatchLogsDetails"), "LogGroup"),
+                    text(details.path("KinesisFirehoseDetails"), "DeliveryStream"),
+                    text(entry, "LogFormat"),
+                    "active", null));
+        }
+        return configurations;
+    }
+
+    private static String text(JsonNode node, String field) {
+        return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
+    }
+
+    /** A configuration as it was asked for, so a settled error status is judged afresh when it is applied. */
+    private static LogDeliveryConfiguration requested(LogDeliveryConfiguration configuration) {
+        return new LogDeliveryConfiguration(configuration.logType(), configuration.destinationType(),
+                configuration.logGroup(), configuration.deliveryStream(), configuration.logFormat(), "active", null);
+    }
+
+    private static boolean sameDestinations(List<LogDeliveryConfiguration> wanted,
+                                            List<LogDeliveryConfiguration> stored) {
+        Set<LogDeliveryConfiguration> storedAsRequested = new HashSet<>();
+        stored.forEach(c -> storedAsRequested.add(requested(c)));
+        Set<LogDeliveryConfiguration> wantedAsRequested = new HashSet<>();
+        wanted.forEach(c -> wantedAsRequested.add(requested(c)));
+        return storedAsRequested.equals(wantedAsRequested);
     }
 
     private static void warnIgnoredReplicationGroupChanges(String id, ReplicationGroup group, String description,
@@ -397,8 +540,14 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptionalInt(props, "SnapshotRetentionLimit"),
                 ctx.resolveOptional(props, "SnapshotWindow"),
                 ctx.resolveOptional(props, "TransitEncryptionMode"),
-                ctx.resolveOptionalBoolean(props, "TransitEncryptionEnabled"));
-        return elastiCacheService.createReplicationGroup(new ElastiCacheService.CreateReplicationGroupRequest(
+                ctx.resolveOptionalBoolean(props, "TransitEncryptionEnabled"),
+                ctx.resolveOptionalBoolean(props, "AutoMinorVersionUpgrade"),
+                ctx.resolveOptionalWritten(props, "PreferredMaintenanceWindow"),
+                ctx.resolveOptionalWritten(props, "NotificationTopicArn"),
+                ctx.resolveOptionalWritten(props, "IpDiscovery"),
+                ctx.resolveOptionalWritten(props, "NetworkType"));
+        List<LogDeliveryConfiguration> logDelivery = logDeliveryConfigurations(props, ctx);
+        ElastiCacheService.CreateReplicationGroupRequest request = new ElastiCacheService.CreateReplicationGroupRequest(
                 id,
                 description,
                 hasAuthToken ? AuthMode.PASSWORD : AuthMode.NO_AUTH,
@@ -419,7 +568,12 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 settings,
                 ctx.resolveTags(props, "Tags"),
                 userGroupIds.isEmpty() ? null : userGroupIds,
-                securityGroupIds.isEmpty() ? null : securityGroupIds));
+                securityGroupIds.isEmpty() ? null : securityGroupIds,
+                logDelivery == null ? List.of() : logDelivery);
+        String snapshotName = ctx.resolveOptional(props, "SnapshotName");
+        return snapshotName != null && !snapshotName.isBlank()
+                ? elastiCacheService.createReplicationGroupFromSnapshot(request, snapshotName)
+                : elastiCacheService.createReplicationGroup(request);
     }
 
     /**
@@ -652,6 +806,11 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private static Integer optionalInt(String raw) {
         return raw == null || raw.isBlank() ? null : Integer.valueOf(raw);
     }
+
+    private record ReplicationGroupSnapshot(String groupId, boolean autoMinorVersionUpgrade,
+                                            String preferredMaintenanceWindow, String notificationTopicArn,
+                                            String ipDiscovery,
+                                            List<LogDeliveryConfiguration> logDeliveryConfigurations) {}
 
     private record SubnetGroupSnapshot(String name, String description, List<String> subnetIds,
                                        Map<String, String> tags) {}

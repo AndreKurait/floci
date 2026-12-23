@@ -56,6 +56,9 @@ public interface DynamoDbStreamReader {
 
     ShardsPage describeStream(Stream stream, String exclusiveStartShardId, Integer limit);
 
+    /** The name of the partition key of the table that writes the stream. */
+    String partitionKeyName(Stream stream);
+
     Cursor getShardIterator(Stream stream, String shardId, Position position, String sequenceNumber);
 
     RecordsPage getRecords(Cursor cursor, int limit);

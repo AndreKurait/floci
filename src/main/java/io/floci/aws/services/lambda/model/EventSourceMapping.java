@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -29,10 +30,15 @@ public class EventSourceMapping {
     private List<String> functionResponseTypes = new ArrayList<>();
     private Map<String, String> shardSequenceNumbers = new HashMap<>();
     private ScalingConfig scalingConfig;
+    private MetricsConfig metricsConfig;
+    private ProvisionedPollerConfig provisionedPollerConfig;
+    private String systemLogLevel;
     private Boolean bisectBatchOnFunctionError;
     private Integer maximumRetryAttempts;
     private Integer maximumRecordAgeInSeconds;
     private Integer parallelizationFactor;
+    private Integer tumblingWindowInSeconds;
+    private Map<String, ShardWindow> shardWindows = new ConcurrentHashMap<>();
     private DestinationConfig destinationConfig;
     private FilterCriteria filterCriteria;
     private Map<String, Object> selfManagedEventSource;
@@ -108,6 +114,20 @@ public class EventSourceMapping {
     public ScalingConfig getScalingConfig() { return scalingConfig; }
     public void setScalingConfig(ScalingConfig scalingConfig) { this.scalingConfig = scalingConfig; }
 
+    /** The metrics the mapping is asked to produce, or {@code null} when none are. */
+    public MetricsConfig getMetricsConfig() { return metricsConfig; }
+    public void setMetricsConfig(MetricsConfig metricsConfig) { this.metricsConfig = metricsConfig; }
+
+    /** Provisioned mode, or {@code null} when the mapping is not in it. */
+    public ProvisionedPollerConfig getProvisionedPollerConfig() { return provisionedPollerConfig; }
+    public void setProvisionedPollerConfig(ProvisionedPollerConfig provisionedPollerConfig) {
+        this.provisionedPollerConfig = provisionedPollerConfig;
+    }
+
+    /** The {@code LoggingConfig.SystemLogLevel} of a Kafka mapping. Floci stores and returns it. */
+    public String getSystemLogLevel() { return systemLogLevel; }
+    public void setSystemLogLevel(String systemLogLevel) { this.systemLogLevel = systemLogLevel; }
+
     /** Convenience accessor: returns {@code null} when no cap is configured. */
     public Integer getMaximumConcurrency() {
         return scalingConfig != null ? scalingConfig.getMaximumConcurrency() : null;
@@ -144,6 +164,24 @@ public class EventSourceMapping {
 
     public void setParallelizationFactor(Integer parallelizationFactor) {
         this.parallelizationFactor = parallelizationFactor;
+    }
+
+    /** Seconds of a tumbling window (Kinesis and DynamoDB Streams); {@code null} or 0 means there is none. */
+    public Integer getTumblingWindowInSeconds() {
+        return tumblingWindowInSeconds;
+    }
+
+    public void setTumblingWindowInSeconds(Integer tumblingWindowInSeconds) {
+        this.tumblingWindowInSeconds = tumblingWindowInSeconds;
+    }
+
+    /** The tumbling window each shard is in, by shard ID; saved together with {@link #getShardSequenceNumbers()}. */
+    public Map<String, ShardWindow> getShardWindows() {
+        return shardWindows;
+    }
+
+    public void setShardWindows(Map<String, ShardWindow> shardWindows) {
+        this.shardWindows = shardWindows != null ? new ConcurrentHashMap<>(shardWindows) : new ConcurrentHashMap<>();
     }
 
     public DestinationConfig getDestinationConfig() {
@@ -259,6 +297,61 @@ public class EventSourceMapping {
 
         public void setPattern(String pattern) {
             this.pattern = pattern;
+        }
+    }
+
+    /**
+     * A tumbling window the function has aggregated records of: its bounds in epoch milliseconds, the state the
+     * function returned last as JSON text, and whether that state grew too large for the window to go on.
+     */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class ShardWindow {
+        private long startMillis;
+        private long endMillis;
+        private String state;
+        private boolean terminatedEarly;
+
+        public ShardWindow() {
+        }
+
+        public ShardWindow(long startMillis, long endMillis, String state, boolean terminatedEarly) {
+            this.startMillis = startMillis;
+            this.endMillis = endMillis;
+            this.state = state;
+            this.terminatedEarly = terminatedEarly;
+        }
+
+        public long getStartMillis() {
+            return startMillis;
+        }
+
+        public void setStartMillis(long startMillis) {
+            this.startMillis = startMillis;
+        }
+
+        public long getEndMillis() {
+            return endMillis;
+        }
+
+        public void setEndMillis(long endMillis) {
+            this.endMillis = endMillis;
+        }
+
+        public String getState() {
+            return state;
+        }
+
+        public void setState(String state) {
+            this.state = state;
+        }
+
+        public boolean isTerminatedEarly() {
+            return terminatedEarly;
+        }
+
+        public void setTerminatedEarly(boolean terminatedEarly) {
+            this.terminatedEarly = terminatedEarly;
         }
     }
 }

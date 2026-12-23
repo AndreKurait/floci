@@ -10,6 +10,11 @@ on:
       - 'compatibility-tests/sdk-test-java/src/**/*.java'
       - 'tools/checkstyle/**'
       - 'pom.xml'
+      - 'mvnw'
+      - '.mvn/wrapper/maven-wrapper.properties'
+      - '.github/ci/bootstrap-maven.sh'
+      - '.github/ci/test_bootstrap_maven.py'
+      - '.github/ci/maven_compile.py'
       - '.github/workflows/checkstyle.yml'
   push:
     branches:
@@ -19,6 +24,11 @@ on:
       - 'compatibility-tests/sdk-test-java/src/**/*.java'
       - 'tools/checkstyle/**'
       - 'pom.xml'
+      - 'mvnw'
+      - '.mvn/wrapper/maven-wrapper.properties'
+      - '.github/ci/bootstrap-maven.sh'
+      - '.github/ci/test_bootstrap_maven.py'
+      - '.github/ci/maven_compile.py'
       - '.github/workflows/checkstyle.yml'
 
 permissions:
@@ -33,7 +43,7 @@ jobs:
   checkstyle:
     name: Checkstyle
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -42,23 +52,33 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
-      # Restore only. CI shard 1 owns saving this cache.
+      # Restore only: maven-cache.yml, which CI calls, fills it, Checkstyle's own plugin included.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
           restore-keys: |
-            maven-${{ runner.os }}-
+            maven-all-${{ runner.os }}-
 
-      # The Maven distribution ./mvnw runs, saved by ci.yml on main, so this job does not fetch it from
-      # Maven Central with the wrapper's one unretried wget.
+      # The distribution has a separate cache from Maven's dependency repository.
+      # maven-cache.yml saves it too.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
+      - name: Test Maven bootstrap
+        run: python3 -m unittest discover -s .github/ci -p test_bootstrap_maven.py
+
+      - name: Bootstrap Maven distribution
+        run: bash .github/ci/bootstrap-maven.sh
+
+      # Retried where the cache lacks something, as after a pom.xml change. Maven asks Central for several files
+      # before it gives up, so a refused attempt takes about four of this job's fifteen minutes.
       - name: Run Checkstyle
-        run: ./mvnw -B checkstyle:check
+        env:
+          MAVEN_RETRY_BUDGET_SECONDS: '300'
+        run: python3 .github/ci/maven_compile.py -B checkstyle:check
 
       - name: Test import-order rules
         run: python3 tools/checkstyle/test_import_order.py

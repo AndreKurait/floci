@@ -8,15 +8,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -57,5 +63,41 @@ class ContainerLauncherCopyRetryTest {
 
         assertEquals(2, calls.get(),
                 "each attempt rebuilds the pipe and streamer thread, so the dir copy may retry");
+    }
+
+    @Test
+    void partialTarProducerFailureIsStrictOnlyForCodeVolumePopulation(@TempDir Path dir) throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class);
+        CopyArchiveToContainerCmd copyCommand = mock(CopyArchiveToContainerCmd.class);
+        InputStream[] capturedInput = {null};
+        when(dockerClient.copyArchiveToContainerCmd("container-123")).thenReturn(copyCommand);
+        when(copyCommand.withRemotePath("/var/task")).thenReturn(copyCommand);
+        when(copyCommand.withTarInputStream(any()))
+                .thenAnswer(invocation -> {
+                    capturedInput[0] = invocation.getArgument(0);
+                    return copyCommand;
+                });
+        doAnswer(invocation -> {
+            capturedInput[0].transferTo(OutputStream.nullOutputStream());
+            return null;
+        }).when(copyCommand).exec();
+
+        assertDoesNotThrow(() -> ContainerLauncher.copyDirToContainer(
+                dockerClient, "container-123", dir, "/var/task", "orders",
+                (sourceDir, out) -> {
+                    out.write(new byte[]{1, 2, 3});
+                    throw new IOException("ordinary copy producer closed");
+                }));
+
+        RuntimeException failure = assertThrows(RuntimeException.class,
+                () -> ContainerLauncher.copyDirToContainerStrict(
+                        dockerClient, "container-123", dir, "/var/task", "orders",
+                        (sourceDir, out) -> {
+                            out.write(new byte[]{1, 2, 3});
+                            throw new IOException("producer failed after partial archive");
+                        }));
+
+        assertTrue(failure.getMessage().contains("Failed to copy directory"), failure.getMessage());
+        assertTrue(failure.getCause().getMessage().contains("Failed to stream tar"), failure.toString());
     }
 }

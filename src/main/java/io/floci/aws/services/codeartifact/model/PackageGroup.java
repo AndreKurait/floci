@@ -27,7 +27,7 @@ public class PackageGroup {
     private String description;
     private long createdTime;
     private Map<String, PackageGroupRestriction> restrictions = new LinkedHashMap<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public PackageGroup() {
     }

@@ -832,6 +832,17 @@ class DmsServiceTest {
                 .collect(Collectors.toMap(ResourceTag::key, ResourceTag::value)));
     }
 
+    /** IAM reads a replication config's tags where ListTagsForResource does, so a condition on one applies to it. */
+    @Test
+    void aReplicationConfigsTagsAreTheOnesIamReads() {
+        String config = createReplicationConfig("rc-iam-tags");
+        ObjectNode add = mapper.createObjectNode().put("ResourceArn", config);
+        tagList(add.putArray("Tags"), "team", "data");
+        service.addTagsToResource(add, REGION);
+
+        assertEquals(Map.of("team", "data"), service.storedTags(config));
+    }
+
     private String createReplicationConfig(String identifier) {
         String source = endpoint(identifier + "-src", "source");
         String target = endpoint(identifier + "-tgt", "target");

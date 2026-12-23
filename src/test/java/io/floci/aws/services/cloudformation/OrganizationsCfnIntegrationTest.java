@@ -180,7 +180,8 @@ class OrganizationsCfnIntegrationTest {
     }
 
     private static void awaitStackStatus(String expected) {
-        await().atMost(Duration.ofSeconds(30)).pollInterval(200, TimeUnit.MILLISECONDS).until(() ->
+        await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO).pollInterval(200, TimeUnit.MILLISECONDS)
+                .until(() ->
                 expected.equals(describeStacks().xmlPath().getString(
                         "DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus")));
     }
@@ -362,6 +363,9 @@ class OrganizationsCfnIntegrationTest {
     @Order(9)
     void deleteStackTearsTheOrganizationDown() {
         CfnStackWaits.deleteStack(STACK_NAME, authorization("cloudformation"), Duration.ofSeconds(30));
+        await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO).pollInterval(200, TimeUnit.MILLISECONDS)
+                .until(() ->
+                organizations("DescribeOrganization", "{}").statusCode() == 400);
 
         organizations("DescribeOrganization", "{}")
                 .then().statusCode(400)

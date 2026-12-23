@@ -7,6 +7,7 @@ import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.DynamoDbRequestShapes;
 import io.floci.aws.services.dynamodb.DynamoDbResponses;
 import io.floci.aws.services.dynamodb.DynamoDbStreamsJsonHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsJsonHandler;
 import io.floci.aws.services.marketplace.MarketplaceJsonHandler;
 import io.floci.aws.services.networkfirewall.NetworkFirewallJsonHandler;
@@ -159,6 +160,10 @@ public class AwsJsonController {
 
         String serviceKey = targetMatch.descriptor().externalKey();
         String action = targetMatch.action();
+        if ("monitoring".equals(serviceKey) && targetMatch.jsonOnly()
+                && !QueryServiceModels.legacyCloudWatchOperations().contains(action)) {
+            return JsonErrorResponseUtils.createUnknownOperationErrorResponse(target);
+        }
         LOG.debugv("{0} JSON action: {1}", serviceKey, action);
 
         JsonNode request;
@@ -234,13 +239,13 @@ public class AwsJsonController {
                     yield dynamoDbStreamsJsonHandler.handle(action, request, region);
                 }
                 if (targetMatch.jsonOnly()) {
-                    yield dynamoDbJsonHandler.handleLegacy(action, request, region);
+                    yield dynamoDbJsonHandler.handleLegacy(action, request, region, authorization);
                 }
                 DynamoDbRequestShapes.check(action, request, body);
-                yield dynamoDbJsonHandler.handle(action, request, region);
+                yield dynamoDbJsonHandler.handle(action, request, region, Caller.signer(authorization));
             }
-            case "sqs" -> sqsJsonHandler.handle(action, request, region);
-            case "sns" -> snsJsonHandler.handle(action, request, region);
+            case "sqs" -> sqsJsonHandler.handle(action, request, region, authorization);
+            case "sns" -> snsJsonHandler.handle(action, request, region, authorization);
             case "states" -> sfnJsonHandler.handle(action, request, region, authorization);
             case "swf" -> swfJsonHandler.handle(action, request, region);
             case "monitoring" -> targetMatch.jsonOnly()

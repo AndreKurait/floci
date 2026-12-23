@@ -11,6 +11,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,17 +21,30 @@ final class SessionConnectProxy implements AutoCloseable {
     private static final Logger LOG = Logger.getLogger(SessionConnectProxy.class);
     private final ServerSocket listener;
     private final URI endpoint;
+    private final InetAddress permittedClient;
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private final Set<Socket> tunnels = ConcurrentHashMap.newKeySet();
     private final AtomicInteger connections = new AtomicInteger();
 
     SessionConnectProxy(URI endpoint) throws IOException {
+        this(endpoint, InetAddress.getByName("127.0.0.1"), null);
+    }
+
+    SessionConnectProxy(URI endpoint, InetAddress bindAddress, InetAddress permittedClient) throws IOException {
+        if (!bindAddress.isLoopbackAddress() && permittedClient == null) {
+            throw new IllegalArgumentException("A private gateway proxy requires an owned client address");
+        }
         this.endpoint = endpoint;
-        listener = new ServerSocket(0, 50, InetAddress.getByName(endpoint.getHost()));
+        this.permittedClient = permittedClient;
+        listener = new ServerSocket(0, 50, bindAddress);
         Thread.ofVirtual().start(() -> {
             while (!listener.isClosed()) {
                 try {
                     Socket client = listener.accept();
+                    if (permittedClient != null && !permittedClient.equals(client.getInetAddress())) {
+                        client.close();
+                        continue;
+                    }
                     sockets.add(client);
                     Thread.ofVirtual().start(() -> forward(client));
                 } catch (IOException e) {
@@ -62,16 +76,20 @@ final class SessionConnectProxy implements AutoCloseable {
             String header = header(client.getInputStream());
             String[] request = header.substring(0, header.indexOf("\r\n")).split(" ", 3);
             boolean connect = "CONNECT".equals(request[0]);
+            boolean websocket = header.lines().anyMatch(line -> line.toLowerCase(Locale.ROOT).startsWith("upgrade:")
+                    && "websocket".equalsIgnoreCase(line.substring("upgrade:".length()).trim()));
             URI destination = URI.create(connect ? "http://" + request[1] : request[1]);
             if (!endpoint.getHost().equals(destination.getHost()) || endpoint.getPort() != destination.getPort()) {
                 throw new IOException("Session test proxy only forwards to its Floci endpoint");
             }
             remote.connect(new InetSocketAddress(destination.getHost(), destination.getPort()), 5000);
             sockets.add(remote);
-            if (connect) {
+            if (connect || websocket) {
                 tunnels.add(client);
                 tunnels.add(remote);
                 connections.incrementAndGet();
+            }
+            if (connect) {
                 client.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n"
                         .getBytes(StandardCharsets.US_ASCII));
                 client.getOutputStream().flush();

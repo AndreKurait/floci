@@ -73,7 +73,7 @@ public class RedshiftServerlessEndpointAccessService implements Resettable {
         EndpointAccess endpoint = new EndpointAccess();
         endpoint.setEndpointName(endpointName);
         endpoint.setEndpointArn(regionResolver.buildArn("redshift-serverless", region,
-                "managedvpcendpoint/" + UUID.randomUUID()));
+                RedshiftServerlessResourceType.MANAGED_VPC_ENDPOINT.prefix() + UUID.randomUUID()));
         endpoint.setWorkgroupName(workgroupName);
         endpoint.setOwnerId(workgroup.getWorkgroupId());
         endpoint.setStatus("ACTIVE");
@@ -139,6 +139,14 @@ public class RedshiftServerlessEndpointAccessService implements Resettable {
     /** The ARN of the caller's endpoint of that name in the Region; empty when there is none. */
     public synchronized Optional<String> findEndpointArn(String endpointName, String region) {
         return findEndpoint(endpointName, region).map(EndpointAccess::getEndpointArn);
+    }
+
+    /** The subnets of each of the account's endpoints that leads to the workgroup, for its proxy's admission. */
+    List<List<String>> subnetsLeadingTo(String accountId, String region, Workgroup workgroup) {
+        return endpoints.scanForAccount(accountId, key -> key.startsWith(storageKey(region, ""))).stream()
+                .filter(endpoint -> workgroup.getWorkgroupName().equals(endpoint.getWorkgroupName())
+                        && Objects.equals(workgroup.getWorkgroupId(), endpoint.getOwnerId()))
+                .map(EndpointAccess::getSubnetIds).toList();
     }
 
     private Optional<EndpointAccess> findEndpoint(String endpointName, String region) {

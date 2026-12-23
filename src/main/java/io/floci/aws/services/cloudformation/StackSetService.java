@@ -27,6 +27,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -71,7 +72,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private static final String INSTANCE_CHANGE_SET = "stackset-instance";
     private static final String UPDATE_CHANGE_SET = "stackset-update";
     private static final String ORGANIZATIONS_ACCESS_KEY = "organizations-access";
-    private static final String STACK_SET_RESOURCE = "stackset/";
+    private static final String STACK_SET_RESOURCE = CloudFormationResourceType.STACK_SET.prefix();
     private static final int STACK_SET_LIMIT = 1000;
     private static final Pattern STACK_SET_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9-]{0,127}");
     private static final Pattern OPERATION_ID = Pattern.compile("[A-Za-z0-9][-A-Za-z0-9]{0,127}");
@@ -97,9 +98,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             return worker;
         });
     }
+    private final Clock clock;
 
     StackSetService(CloudFormationService cfnService, StorageFactory storageFactory) {
-        this(cfnService, storageFactory, null, new RegionResolver("us-east-1", "000000000000")); // partition-literal: test-shaped constructor default
+        this(cfnService, storageFactory, null, new RegionResolver("us-east-1", "000000000000"), // partition-literal: test-shaped constructor default
+                Clock.systemUTC());
     }
 
     /**
@@ -107,9 +110,16 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
      * targets are the request's Region's view ({@link RegionScopedStorage}); a record stored before, without a
      * Region, is the default Region's. Trusted access with Organizations is the organization's, so its store is not.
      */
-    @Inject
     public StackSetService(CloudFormationService cfnService, StorageFactory storageFactory,
                            OrganizationsService organizationsService, RegionResolver regionResolver) {
+        this(cfnService, storageFactory, organizationsService, regionResolver, Clock.systemUTC());
+    }
+
+    @Inject
+    public StackSetService(CloudFormationService cfnService, StorageFactory storageFactory,
+                           OrganizationsService organizationsService, RegionResolver regionResolver,
+                           Clock clock) {
+        this.clock = clock;
         this.cfnService = cfnService;
         this.stackSets = new RegionScopedStorage<>(storageFactory, regionResolver, "cloudformation",
                 "cloudformation-stacksets.json", new TypeReference<Map<String, StackSet>>() {});
@@ -398,6 +408,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             operations.delete(name + ":" + operation.getOperationId());
         }
         stackSets.delete(name);
+        for (String operationKey : new ArrayList<>(operations.keys())) {
+            if (operationKey.startsWith(name + ":")) {
+                operations.delete(operationKey);
+            }
+        }
         LOG.infov("Deleted StackSet: {0}", name);
     }
 
@@ -450,6 +465,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                                List<String> organizationalUnits, String requestedOperationId) {
         StackSet ss = getStackSetOrThrow(name);
         validateRegions(regions);
+        requireKnownRegions(regions);
         List<String> directAccounts = accounts == null ? List.of() : accounts;
         List<String> targetOus = organizationalUnits == null ? List.of() : organizationalUnits;
         if (!directAccounts.isEmpty() && !targetOus.isEmpty()) {
@@ -666,7 +682,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         String key = instanceKey(stackSet.getStackSetName(), instance.getAccount(), instance.getRegion());
         try {
             if (!retainStacks
-                    && !await(cfnService.deleteStack(instance.getStackName(), instance.getRegion(), instance.getAccount()))) {
+                    && !await(cfnService.deleteStack(instance.getStackName(), instance.getRegion(),
+                            instance.getAccount(), isServiceManaged(stackSet)))) {
                 instance.setStatus("INOPERABLE");
                 instance.setDetailedStatus("FAILED");
                 instance.setStatusReason("Stack instance deletion failed");
@@ -701,6 +718,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             throw new AwsException("ValidationError",
                     "StackInstanceAccount and StackInstanceRegion are required", 400);
         }
+        requireKnownRegions(List.of(region));
         return instances.get(instanceKey(name, account, region))
                 .orElseThrow(() -> new AwsException("StackInstanceNotFoundException",
                         "Stack instance for [" + account + "/" + region + "] not found in stack set " + name, 404));
@@ -715,6 +733,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                   List<String> organizationalUnits, boolean retainStacks) {
         StackSet stackSet = getStackSetOrThrow(name);
         validateRegions(regions);
+        requireKnownRegions(regions);
         List<String> directAccounts = accounts == null ? List.of() : accounts;
         List<String> targetOus = organizationalUnits == null ? List.of() : organizationalUnits;
         if (!directAccounts.isEmpty() && !targetOus.isEmpty()) {
@@ -905,6 +924,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                     "Another operation is currently in progress for StackSet " + stackSetName + ".", 409);
         }
         StackSetOperation operation = new StackSetOperation(operationId, stackSetName, action);
+        operation.setCreationTimestamp(clock.instant());
         operation.setStatus("RUNNING");
         operation.setEndTimestamp(null);
         operations.put(stackSetName + ":" + operationId, operation);
@@ -916,7 +936,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 .orElseThrow(() -> new AwsException("OperationNotFoundException",
                         "Operation " + operationId + " not found for stack set " + stackSetName, 404));
         operation.setStatus(status);
-        operation.setEndTimestamp(Instant.now());
+        operation.setEndTimestamp(clock.instant());
         operations.put(stackSetName + ":" + operationId, operation);
     }
 
@@ -939,13 +959,26 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
     }
 
-    private static void validateRegions(List<String> regions) {
+    private void validateRegions(List<String> regions) {
         if (regions == null || regions.isEmpty()) {
             throw new AwsException("ValidationError", "Regions must contain at least one value.", 400);
         }
         if (regions.stream().anyMatch(region -> region == null || !REGION_PATTERN.matcher(region).matches())) {
             throw new AwsException("ValidationError", "Regions contains an invalid region name.", 400);
         }
+    }
+
+    /**
+     * CreateStackInstances, DeleteStackInstances (and UpdateStackInstances, which Floci does not serve) and
+     * DescribeStackInstance name a Region no partition publishes: the first such Region is named and the whole call is
+     * refused, measured on AWS (us-east-1, 2026-12-17). ListStackInstances takes the Region as a filter and is not
+     * validated.
+     */
+    private void requireKnownRegions(List<String> regions) {
+        regions.stream().filter(region -> regionResolver != null && regionResolver.refusesRegion(region)).findFirst()
+                .ifPresent(region -> {
+                    throw new AwsException("ValidationError", "Region " + region + " is not supported", 400);
+                });
     }
 
     private static Set<String> deploymentTargetsFor(StackInstance instance) {
@@ -974,11 +1007,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private StackInstance deployInstance(StackSet ss, String account, String region,
                                          String changeSetName, String changeSetType) {
         String stackName = resolveInstanceStackName(ss.getStackSetName(), account, region);
-        // Preflight the change set in the target account so AWS::AccountId-based conditions are
-        // evaluated against the same account the instance executes in (createChangeSet otherwise runs
-        // in the administrator request scope).
+        // The change set is made in the target account, as the instance, so AWS::AccountId-based conditions
+        // and the parameters it reads are those of the account the instance executes in.
         ChangeSet changeSet = cfnService.createChangeSet(stackName, changeSetName, changeSetType,
-                ss.getTemplateBody(), null, ss.getParameters(), ss.getCapabilities(), ss.getTags(), region, account);
+                ss.getTemplateBody(), null, ss.getParameters(), ss.getCapabilities(), ss.getTags(), region, account,
+                isServiceManaged(ss));
         // An instance whose stack already has what the stack set describes is left as it is, as on
         // AWS: executing its change set, which has nothing to change, would update the stack anyway.
         // That change set is the engine's own and is not left behind.
@@ -987,7 +1020,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         if (nothingToChange) {
             RequestScopes.runAs(account, region, () -> cfnService.deleteChangeSet(stackName, changeSetName, region));
         } else {
-            await(cfnService.executeChangeSet(stackName, changeSetName, region, account));
+            await(cfnService.executeChangeSet(stackName, changeSetName, region, account, isServiceManaged(ss)));
         }
 
         StackInstance inst = new StackInstance();
@@ -1016,12 +1049,16 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         return inst;
     }
 
+    private static boolean isServiceManaged(StackSet stackSet) {
+        return "SERVICE_MANAGED".equals(stackSet.getPermissionModel());
+    }
+
     private String resolveStackId(String stackName, String region, String account) {
         List<Stack> stacks = cfnService.describeStacks(stackName, region, account);
         if (!stacks.isEmpty() && stacks.get(0).getStackId() != null) {
             return stacks.get(0).getStackId();
         }
-        return AwsArnUtils.Arn.of("cloudformation", region, account, "stack/" + stackName).toString();
+        return AwsArnUtils.Arn.of("cloudformation", region, account, CloudFormationResourceType.STACK.prefix() + stackName).toString();
     }
 
     private StackSetOperation recordOperation(String stackSetName, String action, String status) {
@@ -1030,10 +1067,12 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         return op;
     }
 
-    private static StackSetOperation newOperation(String stackSetName, String action, String status) {
+    private StackSetOperation newOperation(String stackSetName, String action, String status) {
         StackSetOperation op = new StackSetOperation(UUID.randomUUID().toString(), stackSetName, action);
+        Instant now = clock.instant();
+        op.setCreationTimestamp(now);
         op.setStatus(status);
-        op.setEndTimestamp(Instant.now());
+        op.setEndTimestamp(now);
         return op;
     }
 

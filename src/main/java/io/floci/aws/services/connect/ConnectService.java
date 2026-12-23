@@ -3,12 +3,14 @@ package io.floci.aws.services.connect;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.connect.model.ConnectInstance;
 import io.floci.aws.services.connect.model.ConnectStorageConfig;
 import io.floci.aws.services.iam.IamService;
@@ -84,6 +86,13 @@ public class ConnectService implements TagHandler {
             "KINESIS_FIREHOSE", "KinesisFirehoseConfig");
 
     private final StorageBackend<String, ConnectInstance> instances;
+    /**
+     * The monitor of every write of a stored instance's tags or attributes, and of its delete. A leaf: nothing else is
+     * locked while it is held, only the store, so it cannot take part in a deadlock. Held for a tag write's whole
+     * read, change and store, a failed store's restore can never overwrite another caller's committed change, and an
+     * instance a delete has removed is not put back.
+     */
+    private final Object instanceWrites = new Object();
     private final StorageBackend<String, ConnectStorageConfig> storageConfigs;
     private final RegionResolver regionResolver;
     private final IamService iamService;
@@ -134,7 +143,7 @@ public class ConnectService implements TagHandler {
         String instanceId = UUID.randomUUID().toString();
         ConnectInstance instance = new ConnectInstance();
         instance.setId(instanceId);
-        instance.setArn(regionResolver.buildArn("connect", region, "instance/" + instanceId));
+        instance.setArn(regionResolver.buildArn("connect", region, ConnectResourceType.INSTANCE.prefix() + instanceId));
         instance.setIdentityManagementType(identityManagementType);
         instance.setInstanceAlias(instanceAlias);
         instance.setDirectoryId(directoryId);
@@ -144,7 +153,7 @@ public class ConnectService implements TagHandler {
         // IAM's 64 characters.
         String roleSuffix = instanceId.replace("-", "");
         instance.setServiceRole(regionResolver.buildGlobalArn("iam",
-                "role/aws-service-role/" + ServicePrincipals.of("connect") + "/"
+                IamResourceType.SERVICE_LINKED_ROLE.prefix() + ServicePrincipals.of("connect") + "/"
                         + ServiceLinkedRoles.roleName(ServicePrincipals.of("connect")).orElseThrow()
                         + "_" + roleSuffix));
         instance.setInboundCallsEnabled(inboundCallsEnabled);
@@ -181,7 +190,7 @@ public class ConnectService implements TagHandler {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String prefix = "instance/";
+        String prefix = ConnectResourceType.INSTANCE.prefix();
         if (!parsed.resource().startsWith(prefix) || parsed.resource().indexOf('/', prefix.length()) >= 0) {
             return Map.of();
         }
@@ -206,7 +215,9 @@ public class ConnectService implements TagHandler {
             storageConfigs.delete(storageKey(region, instance.getId(), config.getResourceType(),
                     config.getAssociationId()));
         }
-        instances.delete(key(region, instance.getId()));
+        synchronized (instanceWrites) {
+            instances.delete(key(region, instance.getId()));
+        }
         // "Connect Customer cleans up the resources and deletes the service-linked role for you." A role
         // the account deleted already, or one an older instance only named, is left as it is.
         AwsArnShapes.roleName(AwsArnUtils.parse(instance.getServiceRole()))
@@ -234,15 +245,17 @@ public class ConnectService implements TagHandler {
                     "Value must be 'true' or 'false' for attribute " + attributeType, 400);
         }
         String canonical = value.toLowerCase(Locale.ROOT);
-        ConnectInstance instance = describeInstance(instanceId, region);
-        instance.getAttributes().put(attributeType, canonical);
-        if ("INBOUND_CALLS".equals(attributeType)) {
-            instance.setInboundCallsEnabled(Boolean.parseBoolean(canonical));
-        } else if ("OUTBOUND_CALLS".equals(attributeType)) {
-            instance.setOutboundCallsEnabled(Boolean.parseBoolean(canonical));
+        synchronized (instanceWrites) {
+            ConnectInstance instance = describeInstance(instanceId, region);
+            instance.getAttributes().put(attributeType, canonical);
+            if ("INBOUND_CALLS".equals(attributeType)) {
+                instance.setInboundCallsEnabled(Boolean.parseBoolean(canonical));
+            } else if ("OUTBOUND_CALLS".equals(attributeType)) {
+                instance.setOutboundCallsEnabled(Boolean.parseBoolean(canonical));
+            }
+            instances.put(key(region, instance.getId()), instance);
+            return instance;
         }
-        instances.put(key(region, instance.getId()), instance);
-        return instance;
     }
 
     public String describeInstanceAttribute(String instanceId, String attributeType, String region) {
@@ -336,21 +349,22 @@ public class ConnectService implements TagHandler {
 
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
-        ConnectInstance instance = findByArn(arn, region);
-        if (instance.getTags() == null) {
-            instance.setTags(new LinkedHashMap<>());
+        synchronized (instanceWrites) {
+            ConnectInstance instance = findByArn(arn, region);
+            Map<String, String> previous = instance.getTags();
+            instance.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(instances, key(region, instance.getId()), instance, previous, instance::setTags);
         }
-        instance.getTags().putAll(tags);
-        instances.put(key(region, instance.getId()), instance);
     }
 
     @Override
     public void untagResource(String region, String arn, List<String> tagKeys) {
-        ConnectInstance instance = findByArn(arn, region);
-        if (instance.getTags() != null && tagKeys != null) {
-            tagKeys.forEach(instance.getTags()::remove);
+        synchronized (instanceWrites) {
+            ConnectInstance instance = findByArn(arn, region);
+            Map<String, String> previous = instance.getTags();
+            instance.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(instances, key(region, instance.getId()), instance, previous, instance::setTags);
         }
-        instances.put(key(region, instance.getId()), instance);
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
@@ -384,7 +398,7 @@ public class ConnectService implements TagHandler {
         } catch (IllegalArgumentException e) {
             throw new AwsException("InvalidParameterException", "Invalid instance ARN: " + instanceId, 400);
         }
-        String prefix = "instance/";
+        String prefix = ConnectResourceType.INSTANCE.prefix();
         String resource = parsed.resource();
         if (!"connect".equals(parsed.service()) || !resource.startsWith(prefix) || resource.length() == prefix.length()
                 || resource.indexOf('/', prefix.length()) >= 0) {

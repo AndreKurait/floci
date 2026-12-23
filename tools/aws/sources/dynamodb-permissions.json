@@ -2,11 +2,12 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
-      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html"
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_permissions.py",
-    "retrieved": "2026-11-22",
-    "note": "The PartiQL page's list of required permissions and the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, copied as they stand."
+    "retrieved": "2026-12-23",
+    "note": "The PartiQL page's list of required permissions and the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, and the actions and resources of the conditions page's policy for queries on an index, copied as they stand."
   },
   "partiql": {
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
@@ -61,6 +62,16 @@
           "dynamodb:ConditionCheckItem"
         ]
       }
+    ]
+  },
+  "index": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html",
+    "lead": "The following permissions policy allows queries on a secondary index",
+    "actions": [
+      "dynamodb:Query"
+    ],
+    "resources": [
+      "arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopScoreDateTimeIndex"
     ]
   }
 }

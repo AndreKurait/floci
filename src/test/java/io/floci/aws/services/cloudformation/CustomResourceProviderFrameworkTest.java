@@ -6,7 +6,6 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.TestTime;
@@ -28,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -53,14 +53,14 @@ class CustomResourceProviderFrameworkTest {
         ProviderFrameworkDetector detector = new ProviderFrameworkDetector(lambdaService);
         store = new CustomResourceResponseStore(detector, time::nanoTime, TimelineResponse::new);
         ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
-        when(endpoint.baseUrl()).thenReturn("http://floci:4566");
+        when(endpoint.baseUrlWithTls(true)).thenReturn("https://floci:4566");
 
         provisioner = CfnProvisionerFixture.builder()
                 .lambda(lambdaService)
                 .objectMapper(mapper)
                 .customResourceResponseStore(store)
                 .reachableEndpoint(endpoint)
-                .config(mock(EmulatorConfig.class))
+                .config(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS))
                 .build();
     }
 
@@ -99,7 +99,7 @@ class CustomResourceProviderFrameworkTest {
     }
 
     private void stubDeferredPut(String status, String physicalId, Map<String, String> data, Duration delay) {
-        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
                 .thenAnswer(inv -> {
                     String token = tokenOf(inv.getArgument(2));
                     ObjectNode response = mapper.createObjectNode();
@@ -116,13 +116,13 @@ class CustomResourceProviderFrameworkTest {
                     }
                     time.scheduler().schedule(() -> store.complete(token, response),
                             delay.toNanos(), TimeUnit.NANOSECONDS);
-                    return new InvokeResult(200, null, "null".getBytes(), null, "req-1");
+                    return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
                 });
     }
 
     private void stubNoPut() {
-        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
-                .thenReturn(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
+                .thenReturn(CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1")));
     }
 
     private StackResource provisionExample() {
@@ -154,14 +154,14 @@ class CustomResourceProviderFrameworkTest {
     void onEventOnlyProviderStillSucceedsViaSynchronousPut() {
         stubOnEventOnly();
         // Synchronous PUT during the invoke, exactly as an onEvent-only framework.onEvent does.
-        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
                 .thenAnswer(inv -> {
                     String token = tokenOf(inv.getArgument(2));
                     ObjectNode response = mapper.createObjectNode();
                     response.put("Status", "SUCCESS");
                     response.put("PhysicalResourceId", "moved");
                     store.complete(token, response);
-                    return new InvokeResult(200, null, "null".getBytes(), null, "req-1");
+                    return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
                 });
 
         StackResource r = provisionExample();

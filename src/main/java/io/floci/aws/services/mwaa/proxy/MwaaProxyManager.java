@@ -1,6 +1,8 @@
 package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.quarkus.tls.CertificateUpdatedEvent;
@@ -16,6 +18,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Registry of all active {@link MwaaWebProxy} instances. One proxy per MWAA environment,
@@ -29,29 +32,44 @@ import java.util.concurrent.ConcurrentHashMap;
 public class MwaaProxyManager {
 
     private static final Logger LOG = Logger.getLogger(MwaaProxyManager.class);
+    private static final HostListenerAddresses.Listener LISTENER = HostListenerAddresses.Listener.of("MWAA web proxy");
 
     private final Vertx vertx;
     private final EmulatorConfig config;
     private final TlsConfigurationRegistry tlsRegistry;
+    private final HostListenerAddresses listenerAddresses;
     private final ConcurrentHashMap<String, MwaaWebProxy> proxies = new ConcurrentHashMap<>();
     private ReloadingKeyManager keyManager;
 
-    @Inject
+    /** A manager outside CDI, as in tests, whose proxies listen on loopback. */
     public MwaaProxyManager(Vertx vertx, EmulatorConfig config, TlsConfigurationRegistry tlsRegistry) {
+        this(vertx, config, tlsRegistry, HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
+    }
+
+    @Inject
+    public MwaaProxyManager(Vertx vertx, EmulatorConfig config, TlsConfigurationRegistry tlsRegistry,
+                            HostListenerAddresses listenerAddresses) {
         this.vertx = vertx;
         this.config = config;
         this.tlsRegistry = tlsRegistry;
+        this.listenerAddresses = listenerAddresses;
     }
 
     public void startProxy(String environmentName, int proxyPort, String backendHost, int backendPort,
                            MwaaWebProxy.TokenValidator cliTokenValidator, MwaaWebProxy.CliExecutor cliExecutor,
-                           MwaaWebProxy.TokenValidator webTokenValidator, MwaaWebProxy.AirflowAccount airflowAccount) {
+                           MwaaWebProxy.TokenValidator webTokenValidator, MwaaWebProxy.AirflowAccount airflowAccount,
+                           Supplier<VpcResource> vpc) {
         MwaaWebProxy proxy = new MwaaWebProxy(environmentName, vertx, backendHost, backendPort,
                 cliTokenValidator, cliExecutor, webTokenValidator, airflowAccount);
         try {
-            proxy.start(proxyPort, serverKeyCertOptions());
+            proxy.start(proxyPort, serverKeyCertOptions(), listenerAddresses.resolve(LISTENER),
+                    listenerAddresses.forVpc(vpc));
             proxies.put(environmentName, proxy);
         } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                // Wrapped, the interrupt would be lost to the caller: keep the thread's flag set.
+                Thread.currentThread().interrupt();
+            }
             throw new RuntimeException("Failed to start MWAA web proxy for environment " + environmentName
                     + " on port " + proxyPort, e);
         }

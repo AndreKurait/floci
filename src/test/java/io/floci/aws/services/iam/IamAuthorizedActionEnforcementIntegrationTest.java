@@ -414,6 +414,29 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
+    void aGuardrailOfAnotherAccountIsCheckedOnTheArnTheRequestNames() {
+        // Never on the caller's own guardrail of the same ID: a grant on that one does not reach another account's.
+        String own = "arn:aws:bedrock:us-east-1:%s:guardrail/gr1".formatted(ACCOUNT_ID);
+        String foreign = "arn:aws:bedrock:us-east-1:111122223333:guardrail/gr1";
+        String ownOnly = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
+                   "Resource":"*"},
+                  {"Effect":"Allow","Action":["bedrock:ApplyGuardrail","bedrock:GetGuardrail"],"Resource":"%s"}
+                ]}""".formatted(own));
+
+        converse(ownOnly, "converse", guardrailConfig(own, "1")).statusCode(200);
+        for (ValidatableResponse refused : List.of(
+                converse(ownOnly, "converse", guardrailConfig(foreign, "1")),
+                converse(ownOnly, "converse-stream", guardrailConfig(foreign, "DRAFT")),
+                invokeModel(ownOnly, foreign, "1"))) {
+            refused.statusCode(403)
+                    .body(containsString("bedrock:ApplyGuardrail"))
+                    .body(containsString(foreign));
+        }
+    }
+
+    @Test
     void aServiceTierIsCheckedAsInvokeModelsHeaderAndConversesServiceTierTypeName() {
         // InvokeModel sends its tier as its X-Amzn-Bedrock-Service-Tier header and Converse as its serviceTier's one
         // type, both authorized as bedrock:InvokeModel, whose bedrock:ServiceTier key takes it.
@@ -664,7 +687,10 @@ class IamAuthorizedActionEnforcementIntegrationTest {
         .then();
     }
 
-    /** A user allowed both inference actions only when the request's guardrail matches {@code value}. */
+    /**
+     * A user allowed both inference actions only when the request's guardrail matches {@code value}, and allowed to
+     * apply any guardrail.
+     */
     private String guardedBy(String operator, String value) {
         return userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[

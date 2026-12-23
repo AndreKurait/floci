@@ -56,6 +56,7 @@ public class DbInstance {
     private String preferredMaintenanceWindow;
     private boolean copyTagsToSnapshot;
     private int promotionTier = 1;
+    private String networkType = "IPV4";
     private boolean deletionProtection;
     private boolean publiclyAccessible;
     /** MonitoringInterval documents 0 as its default. */
@@ -79,7 +80,7 @@ public class DbInstance {
     private String masterUserSecretArn;
     private String masterUserSecretStatus;
     private String masterUserSecretKmsKeyId;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private List<DbRoleAssociation> associatedRoles = new ArrayList<>();
     private Instant createdAt;
     private int proxyPort;
@@ -416,5 +417,7 @@ public class DbInstance {
     }
     public int getPromotionTier() { return promotionTier; }
     public void setPromotionTier(int value) { promotionTier = value; }
+    public String getNetworkType() { return networkType; }
+    public void setNetworkType(String value) { networkType = value; }
 
 }

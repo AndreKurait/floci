@@ -59,6 +59,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "DocumentDB runtime",
                 "DynamoDB Streams pollers",
                 "DynamoDB backend",
+                "EC2 VPC networks",
                 "EC2 metadata server",
                 "ECS runtime",
                 "ECS task-role credentials server",
@@ -70,6 +71,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "Kinesis Analytics runtime",
                 "Kinesis pollers",
                 "Lambda durable executions",
+                "Logs export recovery",
                 "MSK broker relays",
                 "MSK runtime",
                 "MWAA runtime",
@@ -107,6 +109,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "Flink",
                 "Floci UI",
                 "Kinesis poller",
+                "Logs export worker",
                 "MemoryDB container",
                 "MemoryDB proxy",
                 "Neptune container",
@@ -117,7 +120,8 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RDS proxy",
                 "RabbitMQ",
                 "Redshift zero-ETL consumer",
-                "S3 server access logs")),
+                "S3 server access logs",
+                "Step Functions execution logs")),
                 names(shutdownHooks, ShutdownHook::shutdownHookName));
     }
 

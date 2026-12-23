@@ -9,6 +9,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.net.Cidr4;
@@ -675,6 +676,7 @@ public abstract class VpcRouters {
             removed = router != null && removeContainer(router.containerId());
         }
         if (removed) {
+            replace.remove(resourceId);
             releaseAddresses(resourceId);
         } else {
             // A router Docker didn't remove may still be on a VPC network: it keeps its addresses, and the next
@@ -686,7 +688,7 @@ public abstract class VpcRouters {
     /** Removes a router container; whether it is gone, which it is too when Docker knows none by that id. */
     private boolean removeContainer(String containerId) {
         try {
-            dockerClient.removeContainerCmd(containerId).withForce(true).exec();
+            ContainerLifecycleManager.removeWithVolumes(dockerClient, containerId);
             LOG.infov("Removed {0} router {1}", noun, containerId);
             return true;
         } catch (NotFoundException expected) {

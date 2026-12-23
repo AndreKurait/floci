@@ -3,14 +3,19 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
+import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService.NamespaceUpdateSnapshot;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessSharedSnapshots;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService;
 import io.floci.aws.services.redshiftserverless.WorkgroupSettings;
 import io.floci.aws.services.redshiftserverless.model.ConfigParameter;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.PricePerformanceTarget;
+import io.floci.aws.services.redshiftserverless.model.SnapshotCopyConfiguration;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -25,6 +30,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -57,14 +63,40 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     private static final String NAMESPACE = "AWS::RedshiftServerless::Namespace";
     private static final String WORKGROUP = "AWS::RedshiftServerless::Workgroup";
     private static final int NAME_MAX_LENGTH = 64;
-    private static final List<String> UNSUPPORTED_WORKGROUP_PROPERTIES =
-            List.of("SnapshotArn", "SnapshotName", "SnapshotOwnerAccount", "RecoveryPointId");
+    private static final List<String> UNSUPPORTED_WORKGROUP_PROPERTIES = List.of("RecoveryPointId");
+
+    /** The final snapshot a namespace takes when it is deleted, kept for the delete, which only has the resource. */
+    private static final String FINAL_SNAPSHOT_ATTR = "__FlociRedshiftServerlessFinalSnapshot";
+
+    /** The snapshot the workgroup's namespace was last restored from, which an update compares the template's with. */
+    private static final String RESTORED_FROM_ATTR = "__FlociRedshiftServerlessRestoredFrom";
 
     private final RedshiftServerlessService service;
+    private final CfnOperationCaller operationCaller;
+    private final RedshiftServerlessSnapshotCopyService snapshotCopies;
+    private final RedshiftResourcePolicies resourcePolicies;
+    private final RedshiftServerlessSharedSnapshots sharedSnapshots;
 
     @Inject
-    public RedshiftServerlessCfnProvisioner(RedshiftServerlessService service) {
+    public RedshiftServerlessCfnProvisioner(RedshiftServerlessService service, CfnOperationCaller operationCaller,
+                                            RedshiftServerlessSnapshotCopyService snapshotCopies,
+                                            RedshiftResourcePolicies resourcePolicies,
+                                            RedshiftServerlessSharedSnapshots sharedSnapshots) {
         this.service = service;
+        this.operationCaller = operationCaller;
+        this.snapshotCopies = snapshotCopies;
+        this.resourcePolicies = resourcePolicies;
+        this.sharedSnapshots = sharedSnapshots;
+    }
+
+    /** One snapshot copy configuration as a template or the service states it. */
+    private record CopyTarget(String destinationRegion, String destinationKmsKeyId, Integer retention) {}
+
+    /** The snapshot a template restores a workgroup's namespace from, and the account that owns it when not the caller's. */
+    private record RestoreSource(String snapshotName, String ownerAccount) {
+        String identity() {
+            return (ownerAccount == null ? "" : ownerAccount) + "/" + snapshotName;
+        }
     }
 
     @Override
@@ -86,10 +118,39 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     }
 
     @Override
+    public void delete(StackResource resource, String region) {
+        if (NAMESPACE.equals(resource.getResourceType())) {
+            JsonNode finalSnapshot = finalSnapshotOf(resource);
+            String name = finalSnapshot.path("name").isString() ? finalSnapshot.path("name").stringValue(null) : null;
+            Integer retention = finalSnapshot.path("retention").isNumber()
+                    ? Integer.valueOf(finalSnapshot.path("retention").asInt()) : null;
+            CfnDeletes.safeDelete("Redshift Serverless namespace", resource.getPhysicalId(),
+                    () -> service.deleteNamespace(resource.getPhysicalId(), region, operationCaller.caller(region),
+                            name, retention), "ResourceNotFoundException");
+            return;
+        }
+        delete(resource.getResourceType(), resource.getPhysicalId(), region);
+    }
+
+    private static JsonNode finalSnapshotOf(StackResource resource) {
+        String raw = resource.getAttributes() == null ? null : resource.getAttributes().get(FINAL_SNAPSHOT_ATTR);
+        if (raw == null) {
+            return MAPPER.createObjectNode();
+        }
+        try {
+            return MAPPER.readTree(raw);
+        } catch (JacksonException e) {
+            LOG.warnv(e, "The final snapshot of namespace {0} is unreadable and is skipped", resource.getPhysicalId());
+            return MAPPER.createObjectNode();
+        }
+    }
+
+    @Override
     public void delete(String resourceType, String physicalId, String region) {
         switch (resourceType) {
             case NAMESPACE -> CfnDeletes.safeDelete("Redshift Serverless namespace", physicalId,
-                    () -> service.deleteNamespace(physicalId, region), "ResourceNotFoundException");
+                    () -> service.deleteNamespace(physicalId, region, operationCaller.caller(region)),
+                    "ResourceNotFoundException");
             case WORKGROUP -> CfnDeletes.safeDelete("Redshift Serverless workgroup", physicalId,
                     () -> service.deleteWorkgroup(physicalId, region), "ResourceNotFoundException");
             default -> throw new IllegalStateException(
@@ -133,8 +194,12 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         if (raw != null) {
             try {
                 JsonNode snapshot = MAPPER.readTree(raw);
-                service.restoreNamespaceUpdate(MAPPER.treeToValue(snapshot.path("state"), NamespaceUpdateSnapshot.class),
-                        JsonNodes.asText(snapshot.path("region")));
+                String region = JsonNodes.asText(snapshot.path("region"));
+                NamespaceUpdateSnapshot state = MAPPER.treeToValue(snapshot.path("state"), NamespaceUpdateSnapshot.class);
+                service.restoreNamespaceUpdate(state, region);
+                if (snapshot.has("snapshotCopies")) {
+                    restoreCopies(state.namespace().getNamespaceName(), snapshot.path("snapshotCopies"), region);
+                }
                 resource.getAttributes().clear();
                 snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
                         resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
@@ -162,6 +227,10 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         List<String> iamRoles = ctx.resolveStringList(props, "IamRoles");
         List<String> logExports = ctx.resolveStringList(props, "LogExports");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        List<CopyTarget> copyTargets = copyTargets(props, ctx);
+        String finalSnapshotName = ctx.resolveOptional(props, "FinalSnapshotName");
+        Integer finalSnapshotRetention = integer(props, "FinalSnapshotRetentionPeriod", ctx);
+        String resourcePolicy = namespaceResourcePolicy(props, ctx);
 
         Namespace namespace;
         if (inPlace) {
@@ -179,18 +248,38 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
             snapshot.set("attributes", MAPPER.valueToTree(r.getAttributes()));
             snapshot.set("state", MAPPER.valueToTree(service.snapshotNamespaceUpdate(name, ctx.region())));
+            snapshot.set("snapshotCopies", copiesAsJson(currentCopies(name, ctx.region())));
             r.getAttributes().put(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
             namespace = service.reconcileNamespace(name, adminUsername, adminUserPassword, kmsKeyId,
                     defaultIamRoleArn, iamRoles, logExports, Boolean.TRUE.equals(manageAdminPassword),
-                    adminPasswordSecretKmsKeyId, ctx.region());
+                    adminPasswordSecretKmsKeyId, ctx.region(), operationCaller.caller(ctx.region()));
             reconcileTags(namespace.getNamespaceArn(), tags, ctx);
+            reconcileCopies(name, copyTargets, ctx.region());
+            putResourcePolicy(namespace, resourcePolicy);
         } else {
             namespace = service.createNamespace(name, adminUsername, adminUserPassword,
                     ctx.resolveOptional(props, "DbName"), kmsKeyId, defaultIamRoleArn, iamRoles, logExports,
-                    tags, manageAdminPassword, adminPasswordSecretKmsKeyId, ctx.region());
+                    tags, manageAdminPassword, adminPasswordSecretKmsKeyId, ctx.region(),
+                    operationCaller.caller(ctx.region()));
+            try {
+                reconcileCopies(name, copyTargets, ctx.region());
+                putResourcePolicy(namespace, resourcePolicy);
+            } catch (RuntimeException failure) {
+                removeFreshNamespace(name, ctx.region(), failure);
+                throw failure;
+            }
         }
 
         r.setPhysicalId(name);
+        if (finalSnapshotName != null && !finalSnapshotName.isBlank()) {
+            ObjectNode finalSnapshot = MAPPER.createObjectNode().put("name", finalSnapshotName);
+            if (finalSnapshotRetention != null) {
+                finalSnapshot.put("retention", finalSnapshotRetention);
+            }
+            r.getAttributes().put(FINAL_SNAPSHOT_ATTR, finalSnapshot.toString());
+        } else {
+            r.getAttributes().remove(FINAL_SNAPSHOT_ATTR);
+        }
         r.getAttributes().put("Namespace.NamespaceName", namespace.getNamespaceName());
         r.getAttributes().put("Namespace.NamespaceId", namespace.getNamespaceId());
         r.getAttributes().put("Namespace.NamespaceArn", namespace.getNamespaceArn());
@@ -213,11 +302,138 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         return change;
     }
 
+    /**
+     * The template's snapshot copy configuration, or null when it declares none. AWS allows one per
+     * namespace and gives the list no other meaning, so a second entry is refused here rather than
+     * left to fail on create.
+     */
+    private List<CopyTarget> copyTargets(JsonNode props, ProvisionContext ctx) {
+        JsonNode declared = props == null ? null : ctx.engine().resolveNode(props.get("SnapshotCopyConfigurations"));
+        if (declared == null || !declared.isArray()) {
+            return null;
+        }
+        if (declared.size() > 1) {
+            throw new AwsException("ValidationException",
+                    "SnapshotCopyConfigurations takes at most one item, got " + declared.size(), 400);
+        }
+        List<CopyTarget> targets = new ArrayList<>();
+        for (JsonNode entry : declared) {
+            String destinationRegion = ctx.engine().resolve(entry.path("DestinationRegion"));
+            if (destinationRegion == null || destinationRegion.isBlank()) {
+                throw new AwsException("ValidationException",
+                        "SnapshotCopyConfigurations requires a DestinationRegion", 400);
+            }
+            String kmsKeyId = ctx.engine().resolve(entry.path("DestinationKmsKeyId"));
+            String retention = ctx.engine().resolve(entry.path("SnapshotRetentionPeriod"));
+            targets.add(new CopyTarget(destinationRegion.trim(), kmsKeyId == null || kmsKeyId.isBlank() ? null : kmsKeyId,
+                    retention == null || retention.isBlank() ? null : integerOf("SnapshotRetentionPeriod", retention)));
+        }
+        return targets;
+    }
+
+    private static Integer integerOf(String name, String value) {
+        try {
+            return Integer.valueOf(value.trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationException", name + " must be an integer, got: " + value, 400);
+        }
+    }
+
+    private static ArrayNode copiesAsJson(List<SnapshotCopyConfiguration> copies) {
+        ArrayNode saved = MAPPER.createArrayNode();
+        for (SnapshotCopyConfiguration copy : copies) {
+            ObjectNode entry = saved.addObject().put("destinationRegion", copy.getDestinationRegion());
+            if (copy.getDestinationKmsKeyId() != null) {
+                entry.put("destinationKmsKeyId", copy.getDestinationKmsKeyId());
+            }
+            if (copy.getSnapshotRetentionPeriod() != null) {
+                entry.put("snapshotRetentionPeriod", copy.getSnapshotRetentionPeriod());
+            }
+        }
+        return saved;
+    }
+
+    private List<SnapshotCopyConfiguration> currentCopies(String namespaceName, String region) {
+        return snapshotCopies.listSnapshotCopyConfigurations(namespaceName, region, null, null).items();
+    }
+
+    /**
+     * Drives the namespace's one snapshot copy configuration to the template's. A destination or key
+     * change is a delete and a create, since AWS lets an update change only the retention. Null means
+     * the template does not mention the property, which leaves what is stored.
+     */
+    private void reconcileCopies(String namespaceName, List<CopyTarget> desired, String region) {
+        if (desired == null) {
+            return;
+        }
+        List<SnapshotCopyConfiguration> current = currentCopies(namespaceName, region);
+        CopyTarget target = desired.isEmpty() ? null : desired.get(0);
+        if (target != null && !current.isEmpty()) {
+            SnapshotCopyConfiguration existing = current.get(0);
+            boolean sameDestination = target.destinationRegion().equals(existing.getDestinationRegion())
+                    && Objects.equals(target.destinationKmsKeyId(), existing.getDestinationKmsKeyId());
+            if (sameDestination && Objects.equals(target.retention(), existing.getSnapshotRetentionPeriod())) {
+                return;
+            }
+            if (sameDestination && target.retention() != null) {
+                snapshotCopies.updateSnapshotCopyConfiguration(existing.getSnapshotCopyConfigurationId(),
+                        target.retention(), region);
+                return;
+            }
+        }
+        for (SnapshotCopyConfiguration existing : current) {
+            snapshotCopies.deleteSnapshotCopyConfiguration(existing.getSnapshotCopyConfigurationId(), region);
+        }
+        if (target != null) {
+            snapshotCopies.createSnapshotCopyConfiguration(namespaceName, target.destinationRegion(),
+                    target.destinationKmsKeyId(), target.retention(), region);
+        }
+    }
+
+    /** Puts the saved snapshot copy configurations back after a failed update. */
+    private void restoreCopies(String namespaceName, JsonNode saved, String region) {
+        for (SnapshotCopyConfiguration existing : currentCopies(namespaceName, region)) {
+            snapshotCopies.deleteSnapshotCopyConfiguration(existing.getSnapshotCopyConfigurationId(), region);
+        }
+        for (JsonNode entry : saved) {
+            Integer retention = entry.path("snapshotRetentionPeriod").isNumber()
+                    ? Integer.valueOf(entry.path("snapshotRetentionPeriod").asInt()) : null;
+            String kmsKeyId = JsonNodes.asText(entry.path("destinationKmsKeyId"), null);
+            snapshotCopies.createSnapshotCopyConfiguration(namespaceName,
+                    JsonNodes.asText(entry.path("destinationRegion")), kmsKeyId, retention, region);
+        }
+    }
+
+    private static String namespaceResourcePolicy(JsonNode props, ProvisionContext ctx) {
+        JsonNode policy = props == null ? null : props.get("NamespaceResourcePolicy");
+        if (policy == null || policy.isNull()) {
+            return null;
+        }
+        String document = ctx.engine().resolveJsonAttribute(policy);
+        return document == null || document.isBlank() ? null : document;
+    }
+
+    private void putResourcePolicy(Namespace namespace, String document) {
+        if (document != null) {
+            resourcePolicies.put(namespace.getNamespaceArn(), document);
+        }
+    }
+
+    /** A namespace this create made is removed again when a setting that follows it fails. */
+    private void removeFreshNamespace(String name, String region, RuntimeException failure) {
+        try {
+            service.deleteNamespace(name, region, operationCaller.caller(region));
+        } catch (RuntimeException cleanupFailure) {
+            LOG.warnv(cleanupFailure, "Could not remove namespace {0} after its settings failed", name);
+            failure.addSuppressed(cleanupFailure);
+        }
+    }
+
     private NamedChange provisionWorkgroup(StackResource r, JsonNode props, ProvisionContext ctx, boolean priorIsStub) {
         for (String unsupported : UNSUPPORTED_WORKGROUP_PROPERTIES) {
             if (ctx.resolveOptional(props, unsupported) != null) {
                 LOG.warnv("{0} is not supported on AWS::RedshiftServerless::Workgroup {1}; restoring from a "
-                        + "snapshot is not emulated and the property is ignored", unsupported, r.getLogicalId());
+                        + "recovery point is not emulated and the property is ignored", unsupported, r.getLogicalId());
             }
         }
         NamedChange change = ctx.changes(WORKGROUP, props, ctx.resolveOptional(props, "WorkgroupName"),
@@ -227,6 +443,12 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         String namespaceName = ctx.resolveOptional(props, "NamespaceName");
         WorkgroupSettings settings = settings(props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        RestoreSource restoreSource = restoreSource(props, ctx);
+        boolean restores = restoreSource != null
+                && (!inPlace || !restoreSource.identity().equals(r.getAttributes().get(RESTORED_FROM_ATTR)));
+        if (restores) {
+            requireSharedWithCaller(restoreSource, ctx.region());
+        }
 
         Workgroup workgroup;
         if (inPlace) {
@@ -235,8 +457,16 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         } else {
             workgroup = service.createWorkgroup(name, namespaceName, settings, tags, ctx.region());
         }
+        if (restores) {
+            restoreNamespace(name, workgroup.getNamespaceName(), restoreSource, ctx.region(), !inPlace);
+        }
 
         r.setPhysicalId(name);
+        if (restoreSource != null) {
+            r.getAttributes().put(RESTORED_FROM_ATTR, restoreSource.identity());
+        } else {
+            r.getAttributes().remove(RESTORED_FROM_ATTR);
+        }
         r.getAttributes().put("Workgroup.WorkgroupName", workgroup.getWorkgroupName());
         r.getAttributes().put("Workgroup.WorkgroupId", workgroup.getWorkgroupId());
         r.getAttributes().put("Workgroup.WorkgroupArn", workgroup.getWorkgroupArn());
@@ -258,6 +488,77 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             r.getAttributes().remove("Workgroup.MaxCapacity");
         }
         return change;
+    }
+
+    /**
+     * The snapshot the template restores from: {@code SnapshotName}, or the name {@code SnapshotArn} carries.
+     * A property pair AWS refuses is refused before anything is created.
+     */
+    private RestoreSource restoreSource(JsonNode props, ProvisionContext ctx) {
+        String snapshotName = ctx.resolveOptional(props, "SnapshotName");
+        String snapshotArn = ctx.resolveOptional(props, "SnapshotArn");
+        String ownerAccount = ctx.resolveOptional(props, "SnapshotOwnerAccount");
+        boolean named = snapshotName != null && !snapshotName.isBlank();
+        boolean arned = snapshotArn != null && !snapshotArn.isBlank();
+        if (named && arned) {
+            throw new AwsException("ValidationException", "SnapshotName and SnapshotArn cannot both be specified.", 400);
+        }
+        if (!named && !arned) {
+            return null;
+        }
+        String owner = ownerAccount == null || ownerAccount.isBlank() ? null : ownerAccount;
+        if (named) {
+            return new RestoreSource(snapshotName, owner);
+        }
+        String nameInArn = service.isOtherAccount(owner)
+                ? service.snapshotNameFromArn(snapshotArn, ctx.region(), owner, "SnapshotArn")
+                : service.snapshotNameFromArn(snapshotArn, ctx.region(), "SnapshotArn");
+        return new RestoreSource(nameInArn, owner);
+    }
+
+    /** Another account's snapshot is restored only when its policy shares it with the caller, as for reading it. */
+    private void requireSharedWithCaller(RestoreSource source, String region) {
+        if (!service.isOtherAccount(source.ownerAccount())) {
+            return;
+        }
+        boolean shared = service.findSnapshotOfAccount(source.ownerAccount(), source.snapshotName(), region)
+                .map(snapshot -> !sharedSnapshots.readable(source.ownerAccount(), List.of(snapshot), region).isEmpty())
+                .orElse(false);
+        if (!shared) {
+            throw new AwsException("ResourceNotFoundException",
+                    "The snapshot " + source.snapshotName() + " was not found.", 400);
+        }
+    }
+
+    /**
+     * Restores the workgroup's namespace from the snapshot. A workgroup this create made is removed again when the
+     * restore is refused. The restore replaces the database contents, so a rolled-back update does not undo it.
+     */
+    private void restoreNamespace(String workgroupName, String namespaceName, RestoreSource source, String region,
+                                  boolean fresh) {
+        try {
+            if (service.isOtherAccount(source.ownerAccount())) {
+                service.restoreFromSharedSnapshot(namespaceName, workgroupName, source.snapshotName(),
+                        source.ownerAccount(), null, null, region, operationCaller.caller(region));
+            } else {
+                service.restoreFromSnapshot(namespaceName, workgroupName, source.snapshotName(),
+                        source.ownerAccount(), null, null, region, operationCaller.caller(region));
+            }
+        } catch (RuntimeException e) {
+            if (fresh) {
+                removeFreshWorkgroup(workgroupName, region, e);
+            }
+            throw e;
+        }
+    }
+
+    private void removeFreshWorkgroup(String name, String region, RuntimeException failure) {
+        try {
+            service.deleteWorkgroup(name, region);
+        } catch (RuntimeException cleanupFailure) {
+            LOG.warnv(cleanupFailure, "Could not remove workgroup {0} after its restore failed", name);
+            failure.addSuppressed(cleanupFailure);
+        }
     }
 
     private static String configParametersJson(List<ConfigParameter> parameters) {
@@ -334,11 +635,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         if (value == null || value.isBlank()) {
             return null;
         }
-        try {
-            return Integer.valueOf(value.trim());
-        } catch (NumberFormatException e) {
-            throw new AwsException("ValidationException", name + " must be an integer, got: " + value, 400);
-        }
+        return integerOf(name, value);
     }
 
     private static Boolean bool(JsonNode props, String name, ProvisionContext ctx) {

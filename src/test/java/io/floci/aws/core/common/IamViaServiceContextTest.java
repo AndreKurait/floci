@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
@@ -116,6 +117,27 @@ class IamViaServiceContextTest {
         IamConditionContextResolver.putDirectCallValues(forwarded);
         IamGlobalConditionKeys.forwardedCallValues().forEach(
                 (key, value) -> assertEquals(List.of(value), forwarded.get(key)));
+    }
+
+    @Test
+    void aCallAServiceMakesForTheCallerNamesTheServiceInTheCalledViaKeys() {
+        Map<String, List<String>> context = IamEnforcementFilter.withForwardedCall(
+                Map.of("aws:CalledVia", List.of("sns.amazonaws.com")), ServicePrincipals.of("athena"));
+
+        assertTrue(IamConditionContextResolver.forwardedCall(context));
+        List<String> athena = List.of("athena.amazonaws.com");
+        assertEquals(athena, context.get(IamGlobalConditionKeys.key(ValueSource.CALLED_VIA)));
+        assertEquals(athena, context.get(IamGlobalConditionKeys.key(ValueSource.CALLED_VIA_FIRST)));
+        assertEquals(athena, context.get(IamGlobalConditionKeys.key(ValueSource.CALLED_VIA_LAST)));
+        assertEquals(athena, context.get("aws:CalledVia"));
+        assertEquals(athena, context.get("aws:CalledViaFirst"));
+        assertEquals(athena, context.get("aws:CalledViaLast"));
+
+        Map<String, List<String>> plain = new HashMap<>();
+        IamConditionContextResolver.putForwardedCallValues(plain);
+        assertFalse(plain.containsKey("aws:CalledVia"));
+        assertFalse(plain.containsKey("aws:CalledViaFirst"));
+        assertFalse(plain.containsKey("aws:CalledViaLast"));
     }
 
     @Test

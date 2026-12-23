@@ -9,15 +9,18 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
+import static io.floci.aws.testing.StepFunctionsExecutions.startExecution;
+import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * A {@code states:startExecution.sync} Task whose child does not succeed fails with
@@ -125,19 +128,6 @@ class StepFunctionsNestedSyncFailureIntegrationTest {
         return resp.jsonPath().getString("stateMachineArn");
     }
 
-    private static String startExecution(String smArn, String input) {
-        Response resp = given()
-                .header("X-Amz-Target", "AWSStepFunctions.StartExecution")
-                .contentType(SFN_CONTENT_TYPE)
-                .body("""
-                        {"stateMachineArn": "%s", "input": %s}
-                        """.formatted(smArn, quote(input)))
-                .when()
-                .post("/");
-        resp.then().statusCode(200);
-        return resp.jsonPath().getString("executionArn");
-    }
-
     private static Response describeExecution(String execArn) {
         return given()
                 .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
@@ -149,25 +139,7 @@ class StepFunctionsNestedSyncFailureIntegrationTest {
                 .post("/");
     }
 
-    private static Response waitForTerminalExecution(String execArn) throws InterruptedException {
-        for (int poll = 0; poll < 200; poll++) {
-            Response resp = describeExecution(execArn);
-            if (!"RUNNING".equals(resp.jsonPath().getString("status"))) {
-                return resp;
-            }
-            Thread.sleep(100);
-        }
-        fail("Execution " + execArn + " was still RUNNING after 20 seconds");
-        return null;
-    }
-
-    private static String quote(String raw) {
-        return "\"" + raw
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                + "\"";
+    private static Response waitForTerminalExecution(String execArn) {
+        return waitForTerminalState(execArn, Duration.ofSeconds(20));
     }
 }

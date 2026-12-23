@@ -126,7 +126,13 @@ public class ApplyGuardrailService {
 
     private Guardrail guardrail(String region, String identifier, String version) {
         if (AwsArnUtils.looksLikeArn(identifier)) {
-            AwsArnUtils.parseOrThrow(identifier, () -> new AwsException(VALIDATION, MISSING, 400));
+            AwsArnUtils.Arn arn = AwsArnUtils.parseOrThrow(identifier,
+                    () -> new AwsException(VALIDATION, MISSING, 400));
+            // A guardrail of another account or Region is none the caller's request applies, and is not read: the
+            // ARN the request names is the one its bedrock:ApplyGuardrail is checked on.
+            if (!bedrockService.namesCallersGuardrail(arn, region)) {
+                throw new AwsException(VALIDATION, MISSING, 400);
+            }
         }
         if ("ENFORCED".equals(version)) {
             throw new AwsException(VALIDATION, MISSING, 400);

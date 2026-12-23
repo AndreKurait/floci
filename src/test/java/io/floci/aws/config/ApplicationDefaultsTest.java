@@ -364,4 +364,18 @@ class ApplicationDefaultsTest {
         assertEquals("false", EmulatorConfig.DockerConfig.class.getMethod("allowSshHost")
                 .getAnnotation(WithDefault.class).value(), "the @WithDefault must match application.yml");
     }
+
+    @Test
+    void productionConfigPinsTheFlociDuckImageToAReleaseThisClientSpeaks() throws IOException, NoSuchMethodException {
+        // The client names statement types and sends the optional token for floci-duck 1.2.0.
+        // Keep the effective YAML and interface default on that exact protocol-compatible release.
+        String image = productionConfig().path("floci").path("services")
+                .path("duck").path("default-image").asText();
+
+        assertTrue(image.matches("floci/floci-duck:1\\.2\\.0@sha256:[0-9a-f]{64}"),
+                "application.yml should name a floci-duck release this client speaks, by digest, not a moving tag");
+        assertEquals(image, EmulatorConfig.DuckConfig.class
+                .getMethod("defaultImage")
+                .getAnnotation(WithDefault.class).value(), "the @WithDefault must match application.yml");
+    }
 }

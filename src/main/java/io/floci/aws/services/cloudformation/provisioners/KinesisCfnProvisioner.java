@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisStream;
@@ -8,6 +10,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +25,9 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
 
     private static final int STREAM_NAME_MAX_LENGTH = 128;
     private static final int DEFAULT_SHARD_COUNT = 1;
+    private static final int DEFAULT_RETENTION_HOURS = 24;
+    private static final int DEFAULT_MAX_RECORD_SIZE_KIB = 1024;
+    private static final String ALL_METRICS = "ALL";
     private static final String DEFAULT_STREAM_MODE = "PROVISIONED";
     private static final String NO_ENCRYPTION = "NONE";
     private static final String KMS_ENCRYPTION = "KMS";
@@ -79,6 +85,8 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
                 // leave default
             }
         }
+        Integer maxRecordSize = ctx.resolveOptionalInt(props, "MaxRecordSizeInKiB");
+        List<String> metrics = shardLevelMetrics(ctx.engine(), props);
         Map<String, String> tags = new LinkedHashMap<>();
         JsonNode tagsNode = props != null ? ctx.engine().resolveNode(props.get("Tags")) : null;
         if (tagsNode != null && tagsNode.isArray()) {
@@ -100,8 +108,7 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         }
 
         // provision() re-runs on every UpdateStack, so a same-named stream already on file must be
-        // reconciled instead of re-created (createStream throws ResourceInUseException). ShardCount
-        // changes aren't reconciled here: KinesisService has no UpdateShardCount support to call into.
+        // reconciled instead of re-created (createStream throws ResourceInUseException).
         KinesisStream prior = existingStream(priorPhysicalId, ctx.region());
         KinesisStream stream = ctx.reusesPriorEntity(name) ? prior : null;
         if (stream != null) {
@@ -114,6 +121,9 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             Map<String, String> remainingTags = new LinkedHashMap<>(existingTags);
             tagsToRemove.forEach(remainingTags::remove);
             KinesisService.validateTagCapacity(remainingTags, tags);
+            if (retention == null && ctx.previouslyDeclared("RetentionPeriodHours")) {
+                retention = DEFAULT_RETENTION_HOURS;
+            }
             if (retention != null) {
                 if (retention > stream.getRetentionPeriodHours()) {
                     kinesisService.increaseStreamRetentionPeriod(name, retention, ctx.region());
@@ -136,19 +146,65 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
                     || !Objects.equals(encryptionKeyId, stream.getKeyId())) {
                 kinesisService.startStreamEncryption(name, encryptionType, encryptionKeyId, ctx.region());
             }
+            if (maxRecordSize == null && ctx.previouslyDeclared("MaxRecordSizeInKiB")) {
+                maxRecordSize = DEFAULT_MAX_RECORD_SIZE_KIB;
+            }
+            // UpdateMaxRecordSize takes a provisioned stream only, so it runs on the side of a mode change that is.
+            boolean resize = maxRecordSize != null && maxRecordSize != stream.getMaxRecordSizeInKiB();
+            if (resize && DEFAULT_STREAM_MODE.equals(stream.getStreamMode())) {
+                kinesisService.updateMaxRecordSize(name, maxRecordSize, ctx.region());
+                resize = false;
+            }
             if (!desiredMode.equals(stream.getStreamMode())) {
                 kinesisService.updateStreamMode(name, desiredMode, ctx.region());
             }
+            if (resize) {
+                kinesisService.updateMaxRecordSize(name, maxRecordSize, ctx.region());
+            }
+            reconcileShardLevelMetrics(name, stream, metrics, ctx);
+            // UpdateShardCount's own limits hold: at most twice and at least half the shards the stream has.
+            if (shards != null && DEFAULT_STREAM_MODE.equals(desiredMode)
+                    && shardCount != stream.getShards().stream().filter(shard -> !shard.isClosed()).count()) {
+                kinesisService.updateShardCount(name, shardCount, "UNIFORM_SCALING", ctx.region());
+            }
             stream = kinesisService.describeStream(name, ctx.region());
         } else {
-            stream = kinesisService.createStream(name, shardCount, streamMode, null, tags, retention,
+            stream = kinesisService.createStream(name, shardCount, streamMode, maxRecordSize, tags, retention,
                     encryptionType, encryptionKeyId, ctx.region());
+            if (!metrics.isEmpty()) {
+                r.setPhysicalId(name);
+                CfnRollback.guarded(r, ctx, true, () -> kinesisService.deleteStream(name, ctx.region()), () -> { },
+                        () -> kinesisService.enableEnhancedMonitoring(name, metrics, ctx.region()));
+            }
         }
 
         // Ref returns the stream name; Fn::GetAtt Arn returns the stream ARN.
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", stream.getStreamArn());
         ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && !ctx.reusesPriorEntity(name));
+    }
+
+    private static List<String> shardLevelMetrics(CloudFormationTemplateEngine engine, JsonNode props) {
+        JsonNode resolved = props == null ? null : engine.resolveNode(props.get("DesiredShardLevelMetrics"));
+        List<String> metrics = new ArrayList<>();
+        if (resolved != null) {
+            resolved.forEach(metric -> metrics.add(JsonNodes.asText(metric)));
+        }
+        return metrics;
+    }
+
+    /** Turns off the metrics the previous template declared and this one drops; one enabled outside the stack stays. */
+    private void reconcileShardLevelMetrics(String name, KinesisStream stream, List<String> desired,
+                                            ProvisionContext ctx) {
+        List<String> dropped = new ArrayList<>(shardLevelMetrics(ctx.priorEngine(), ctx.priorProperties()));
+        dropped.removeAll(desired);
+        if (!dropped.isEmpty() && !desired.contains(ALL_METRICS)) {
+            kinesisService.disableEnhancedMonitoring(name, dropped, ctx.region());
+        }
+        if (!desired.isEmpty() && (dropped.contains(ALL_METRICS)
+                || !stream.getEnhancedMonitoringMetrics().containsAll(desired))) {
+            kinesisService.enableEnhancedMonitoring(name, desired, ctx.region());
+        }
     }
 
     /** aws-kinesis-stream.json: both members are required and KMS is the only EncryptionType. */

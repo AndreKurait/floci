@@ -68,7 +68,7 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         }).when(adjuster).setCapacity(anyString(), anyInt(), anyString());
         service = new ApplicationAutoScalingService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), actions, new RegionResolver(REGION, ACCOUNT),
-                mock(CloudWatchMetricsService.class), adjuster, mock(IamService.class));
+                mock(CloudWatchMetricsService.class), adjuster, mock(LambdaCapacityAdjuster.class), null, mock(IamService.class));
         register(null);
     }
 
@@ -94,6 +94,23 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         assertEquals(min, target.getMinCapacity());
         assertEquals(max, target.getMaxCapacity());
         assertEquals(desired, capacity.get());
+    }
+
+    // Pins fork commit 05aab720 against the model's ScheduledActionName pattern
+    // (?!((^[ ]+.*)|(.*([\u0000-\u001f]|[\u007f-\u009f]|[:/|])+.*)|(.*[ ]+$))).+ (PutScheduledAction API reference).
+    @ParameterizedTest
+    @ValueSource(strings = {" leading", "trailing ", "  both  ", " ", "colon:name", "slash/name", "pipe|name", "tab\tname"})
+    void scheduledActionNamesOutsideTheModelPatternAreRefused(String name) {
+        AwsException refused = assertThrows(AwsException.class, () -> put(name, NOW.plusSeconds(1), 2, 8));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("scheduledActionName"), refused.getMessage());
+        assertTrue(describe().isEmpty());
+    }
+
+    @Test
+    void innerSpacesInAScheduledActionNameAreAccepted() {
+        put("inner space name", NOW.plusSeconds(1), 2, 8);
+        assertEquals("inner space name", action("inner space name").getScheduledActionName());
     }
 
     @Test
@@ -289,7 +306,7 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         InMemoryStorage<String, ScheduledAction> failing = spy(actions);
         service = new ApplicationAutoScalingService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), failing, new RegionResolver(REGION, ACCOUNT),
-                mock(CloudWatchMetricsService.class), adjuster, mock(IamService.class));
+                mock(CloudWatchMetricsService.class), adjuster, mock(LambdaCapacityAdjuster.class), null, mock(IamService.class));
         register(null);
         put("claim", NOW, 7, 10);
         doThrow(new IllegalStateException("claim write failed")).when(failing).putAllAtomically(anyMap());
@@ -434,8 +451,7 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         InMemoryStorage<String, ScalingActivity> activityStore = spy(new InMemoryStorage<>());
         InMemoryStorage<String, ScheduledAction> actionStore = spy(actions);
         service = new ApplicationAutoScalingService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                activityStore, actionStore, new RegionResolver(REGION, ACCOUNT), mock(CloudWatchMetricsService.class),
-                adjuster, mock(IamService.class));
+                activityStore, actionStore, new RegionResolver(REGION, ACCOUNT), mock(CloudWatchMetricsService.class), adjuster, mock(LambdaCapacityAdjuster.class), null, mock(IamService.class));
         register(null);
         put("activity", NOW, 7, 9);
         doThrow(new IllegalStateException("activity write failed")).when(activityStore).putAllAtomically(anyMap());
@@ -487,7 +503,7 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         CloudWatchMetricsService cloudWatch = mock(CloudWatchMetricsService.class);
         StorageFactory first = StorageFactories.open(directory, mode, ACCOUNT);
         try {
-            service = new ApplicationAutoScalingService(first, resolver, cloudWatch, adjuster, mock(IamService.class));
+            service = new ApplicationAutoScalingService(first, resolver, cloudWatch, adjuster, mock(LambdaCapacityAdjuster.class), null, mock(IamService.class));
             register(null);
             put("completed", NOW, 2, 8);
             service.runScheduledActions(NOW);
@@ -507,8 +523,7 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         }
         StorageFactory restored = StorageFactories.open(directory, mode, ACCOUNT);
         try {
-            service = new ApplicationAutoScalingService(restored, resolver, cloudWatch, adjuster,
-                    mock(IamService.class));
+            service = new ApplicationAutoScalingService(restored, resolver, cloudWatch, adjuster, mock(LambdaCapacityAdjuster.class), null, mock(IamService.class));
             restored.loadAll();
             service.recoverScheduledActions(NOW.plusSeconds(2));
             assertEquals(State.SKIPPED, action("overdue").getState());

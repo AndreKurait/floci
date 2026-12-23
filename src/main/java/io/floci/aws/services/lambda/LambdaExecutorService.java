@@ -1,19 +1,23 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
+import io.floci.aws.services.lambda.launcher.InvocationLogTail;
 import io.floci.aws.services.lambda.launcher.LambdaInitException;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
+import io.floci.aws.services.lambda.model.InvocationTimer;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.PendingInvocation;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
+import io.floci.aws.services.xray.XraySegmentRecorder;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -30,6 +34,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,6 +42,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -66,8 +72,12 @@ public class LambdaExecutorService implements Resettable {
      * Retries run on virtual threads rather than the pool: once the pool's queue is full its
      * caller-runs fallback would run a whole attempt on the JDK's shared delay thread, which also
      * fires the invocation timeouts that attempt may be waiting on.
+     *
+     * <p>A delayed retry is started by that delay thread, so each runs with this application's class loader rather
+     * than the delay thread's, as {@link ApplicationLoaderThreads} explains.
      */
-    private static final Executor RETRY_THREADS = task -> Thread.ofVirtual().name("lambda-async-retry").start(task);
+    static final Executor RETRY_THREADS = ApplicationLoaderThreads.virtual(LambdaExecutorService.class,
+            "lambda-async-retry");
     private static final DelayedTaskScheduler DELAYED_RETRY_THREADS = (task, delayMs) ->
             CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS, RETRY_THREADS).execute(task);
 
@@ -87,12 +97,13 @@ public class LambdaExecutorService implements Resettable {
     /** Moved on by a reset so that retries still waiting from before it are dropped. */
     private final AtomicLong generation = new AtomicLong();
     private final Map<String, Long> deletions = new ConcurrentHashMap<>();
-    private final ExecutorService asyncExecutor = new ThreadPoolExecutor(
-            Math.max(4, Runtime.getRuntime().availableProcessors() * 2),
-            Math.max(8, Runtime.getRuntime().availableProcessors() * 4),
-            60L, TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(500),
-            new ThreadPoolExecutor.CallerRunsPolicy());
+    private final ExecutorService asyncExecutor;
+    /** The time invocations are measured on and the waits they make; the system's outside tests. */
+    private final InvocationTimer timer;
+    /** Records the X-Ray segments of an Active function; null in the constructors tests use. */
+    private final XraySegmentRecorder xray;
+    /** Counts the invocations for the AWS/Lambda function metrics; null in the constructors tests use. */
+    private final LambdaInvocationActivity activity;
 
     @Inject
     public LambdaExecutorService(WarmPool warmPool,
@@ -101,11 +112,13 @@ public class LambdaExecutorService implements Resettable {
                                  AsyncInvokeDestinationRouter destinationRouter,
                                  Instance<LambdaService> lambdaServiceInstance,
                                  Clock clock,
-                                 EmulatorConfig config) {
+                                 EmulatorConfig config,
+                                 XraySegmentRecorder xray,
+                                 LambdaInvocationActivity activity) {
         this(warmPool, objectMapper, concurrencyLimiter, destinationRouter, lambdaServiceInstance, null, clock,
                 Duration.ofSeconds(config.services().lambda().asyncRetryDelaySeconds()),
                 "docker".equalsIgnoreCase(config.services().lambda().executor().trim()),
-                config.services().lambda().initTimeoutSeconds(), THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS);
+                config.services().lambda().initTimeoutSeconds(), THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS, newAsyncExecutor(), InvocationTimer.SYSTEM, xray, activity);
     }
 
     LambdaExecutorService(WarmPool warmPool,
@@ -114,7 +127,7 @@ public class LambdaExecutorService implements Resettable {
                           AsyncInvokeDestinationRouter destinationRouter,
                           LambdaService directLambdaService) {
         this(warmPool, objectMapper, concurrencyLimiter, destinationRouter, null, directLambdaService,
-                Clock.systemUTC(), Duration.ZERO, true, 0, THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS);
+                Clock.systemUTC(), Duration.ZERO, true, 0, THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS, newAsyncExecutor(), InvocationTimer.SYSTEM, null, null);
     }
 
     LambdaExecutorService(WarmPool warmPool,
@@ -125,7 +138,7 @@ public class LambdaExecutorService implements Resettable {
                           Clock clock,
                           Duration asyncRetryDelay) {
         this(warmPool, objectMapper, concurrencyLimiter, destinationRouter, null, directLambdaService, clock,
-                asyncRetryDelay, true, 0, THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS);
+                asyncRetryDelay, true, 0, THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS, newAsyncExecutor(), InvocationTimer.SYSTEM, null, null);
     }
 
     /** Package-private constructor for testing throttled waits. */
@@ -139,7 +152,37 @@ public class LambdaExecutorService implements Resettable {
                           Duration throttledRetryMaxWait,
                           DelayedTaskScheduler retryScheduler) {
         this(warmPool, objectMapper, concurrencyLimiter, destinationRouter, null, directLambdaService, clock,
-                asyncRetryDelay, true, 0, throttledRetryMaxWait, retryScheduler);
+                asyncRetryDelay, true, 0, throttledRetryMaxWait, retryScheduler, newAsyncExecutor(), InvocationTimer.SYSTEM, null, null);
+    }
+
+    /** Package-private constructor for tests that control invocation waits and retry time. */
+    LambdaExecutorService(WarmPool warmPool,
+                          ObjectMapper objectMapper,
+                          LambdaConcurrencyLimiter concurrencyLimiter,
+                          AsyncInvokeDestinationRouter destinationRouter,
+                          LambdaService directLambdaService,
+                          Clock clock,
+                          Duration asyncRetryDelay,
+                          ExecutorService asyncExecutor,
+                          InvocationTimer timer) {
+        this(warmPool, objectMapper, concurrencyLimiter, destinationRouter, directLambdaService, clock,
+                asyncRetryDelay, asyncExecutor, timer, null);
+    }
+
+    /** Package-private constructor for tests of the AWS/Lambda function metrics the invocations count for. */
+    LambdaExecutorService(WarmPool warmPool,
+                          ObjectMapper objectMapper,
+                          LambdaConcurrencyLimiter concurrencyLimiter,
+                          AsyncInvokeDestinationRouter destinationRouter,
+                          LambdaService directLambdaService,
+                          Clock clock,
+                          Duration asyncRetryDelay,
+                          ExecutorService asyncExecutor,
+                          InvocationTimer timer,
+                          LambdaInvocationActivity activity) {
+        this(warmPool, objectMapper, concurrencyLimiter, destinationRouter, null, directLambdaService, clock,
+                asyncRetryDelay, true, 0, THROTTLED_RETRY_MAX_WAIT,
+                (task, delayMs) -> timer.runAfter(delayMs, RETRY_THREADS, task), asyncExecutor, timer, null, activity);
     }
 
     private LambdaExecutorService(WarmPool warmPool,
@@ -153,7 +196,13 @@ public class LambdaExecutorService implements Resettable {
                                   boolean dockerExecutor,
                                   int initTimeoutSeconds,
                                   Duration throttledRetryMaxWait,
-                                  DelayedTaskScheduler retryScheduler) {
+                                  DelayedTaskScheduler retryScheduler,
+                                  ExecutorService asyncExecutor,
+                                  InvocationTimer timer,
+                                  XraySegmentRecorder xray,
+                                  LambdaInvocationActivity activity) {
+        this.xray = xray;
+        this.activity = activity;
         this.warmPool = warmPool;
         this.objectMapper = objectMapper;
         this.concurrencyLimiter = concurrencyLimiter;
@@ -166,6 +215,22 @@ public class LambdaExecutorService implements Resettable {
         this.retryScheduler = retryScheduler;
         this.dockerExecutor = dockerExecutor;
         this.initTimeoutSeconds = initTimeoutSeconds;
+        this.asyncExecutor = asyncExecutor;
+        this.timer = timer;
+    }
+
+    private static ExecutorService newAsyncExecutor() {
+        return new ThreadPoolExecutor(
+                Math.max(4, Runtime.getRuntime().availableProcessors() * 2),
+                Math.max(8, Runtime.getRuntime().availableProcessors() * 4),
+                60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(500),
+                (task, executor) -> {
+                    if (executor.isShutdown()) {
+                        throw new RejectedExecutionException("Lambda executor is stopping");
+                    }
+                    task.run();
+                });
     }
 
     /** Package-private constructor for testing without CDI, leaving destinations unrouted. */
@@ -173,7 +238,17 @@ public class LambdaExecutorService implements Resettable {
                           ObjectMapper objectMapper,
                           LambdaConcurrencyLimiter concurrencyLimiter) {
         this(warmPool, objectMapper, concurrencyLimiter, null, (Instance<LambdaService>) null, null,
-                Clock.systemUTC(), Duration.ZERO, true, 0, THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS);
+                Clock.systemUTC(), Duration.ZERO, true, 0, THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS, newAsyncExecutor(), InvocationTimer.SYSTEM, null, null);
+    }
+
+    /** Package-private constructor for tests of the X-Ray segments an Active function records. */
+    LambdaExecutorService(WarmPool warmPool,
+                          ObjectMapper objectMapper,
+                          LambdaConcurrencyLimiter concurrencyLimiter,
+                          XraySegmentRecorder xray) {
+        this(warmPool, objectMapper, concurrencyLimiter, null, (Instance<LambdaService>) null, null,
+                Clock.systemUTC(), Duration.ZERO, true, 0, THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS,
+                newAsyncExecutor(), InvocationTimer.SYSTEM, xray, null);
     }
 
     LambdaExecutorService(WarmPool warmPool,
@@ -182,7 +257,7 @@ public class LambdaExecutorService implements Resettable {
                           AsyncInvokeDestinationRouter destinationRouter) {
         this(warmPool, objectMapper, concurrencyLimiter, destinationRouter,
                 (Instance<LambdaService>) null, null, Clock.systemUTC(), Duration.ZERO, true, 0,
-                THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS);
+                THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS, newAsyncExecutor(), InvocationTimer.SYSTEM, null, null);
     }
 
     LambdaExecutorService(WarmPool warmPool,
@@ -191,7 +266,7 @@ public class LambdaExecutorService implements Resettable {
                           int initTimeoutSeconds) {
         this(warmPool, objectMapper, concurrencyLimiter, null, (Instance<LambdaService>) null, null,
                 Clock.systemUTC(), Duration.ZERO, true, initTimeoutSeconds,
-                THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS);
+                THROTTLED_RETRY_MAX_WAIT, DELAYED_RETRY_THREADS, newAsyncExecutor(), InvocationTimer.SYSTEM, null, null);
     }
 
     public InvokeResult invoke(LambdaFunction fn, byte[] payload, InvocationType type) {
@@ -285,28 +360,7 @@ public class LambdaExecutorService implements Resettable {
         LambdaService lambdaService = resolveLambdaService();
 
         if (type == InvocationType.Event) {
-            FunctionEventInvokeConfig eventInvokeConfig = null;
-            if (lambdaService != null) {
-                try {
-                    eventInvokeConfig = lambdaService.findEventInvokeConfig(fn, invokedQualifier).orElse(null);
-                } catch (Exception e) {
-                    LOG.warnv("Could not read event invoke configuration for {0}: {1}",
-                            fn.getFunctionArn(), e.getMessage());
-                }
-            }
-
-            int maxRetries = eventInvokeConfig != null && eventInvokeConfig.getMaximumRetryAttempts() != null
-                    ? eventInvokeConfig.getMaximumRetryAttempts() : 2;
-            int maxEventAgeSeconds = eventInvokeConfig != null
-                    && eventInvokeConfig.getMaximumEventAgeInSeconds() != null
-                    ? eventInvokeConfig.getMaximumEventAgeInSeconds() : 21600;
-
-            AsyncEvent event = new AsyncEvent(fn, payload, requestId, chainDepth, invokedQualifier,
-                    maxRetries, clock.millis() + maxEventAgeSeconds * 1000L, generation.get(),
-                    deletions.getOrDefault(functionKey(fn), 0L));
-            // The deletion count is read above, before this store check, and DeleteFunction moves the count
-            // again after it removes the function from the store. So either this check sees the function
-            // gone, or the count moves after the event's snapshot and stale() drops the event.
+            AsyncEvent event = event(lambdaService, fn, payload, requestId, chainDepth, invokedQualifier);
             if (lambdaService != null && !lambdaService.isLive(fn)) {
                 return new InvokeResult(202, null, new byte[0], null, requestId);
             }
@@ -322,12 +376,54 @@ public class LambdaExecutorService implements Resettable {
             return new InvokeResult(202, null, new byte[0], null, requestId);
         }
 
-        LambdaConcurrencyLimiter.Permit permit = concurrencyLimiter.acquire(latest(lambdaService, fn));
+        Capacity capacity = acquire(latest(lambdaService, fn), fn, invokedQualifier);
         try {
-            return executeSync(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail);
+            return executeSync(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail,
+                    capacity.provisioned());
         } finally {
-            permit.close();
+            capacity.permit().close();
         }
+    }
+
+    /**
+     * Invokes {@code fn} as {@link InvocationType#Event} does, for a caller that waits for how the event ends. The future
+     * gets the result of the last attempt, once no retry follows. The attempts run on threads of their own, so a function
+     * that runs for minutes keeps no other event from the pool.
+     */
+    CompletableFuture<InvokeResult> invokeEvent(LambdaFunction fn, byte[] payload, String invokedQualifier) {
+        LambdaService lambdaService = resolveLambdaService();
+        AsyncEvent event = event(lambdaService, fn, payload, UUID.randomUUID().toString(), 0, invokedQualifier);
+        if (lambdaService != null && !lambdaService.isLive(fn)) {
+            event.ended().complete(deleted(event));
+        } else {
+            retryScheduler.schedule(() -> attempt(event, 1, null, THROTTLED_RETRY_FIRST_WAIT_MS), 0);
+        }
+        return event.ended();
+    }
+
+    /**
+     * An asynchronous event with the function's retry settings. Its deletion count is read here, before the caller asks the
+     * store whether the function is live, and DeleteFunction moves the count again after it removes the function from the
+     * store. So either that check sees the function gone, or the count moves after this and stale() drops the event.
+     */
+    private AsyncEvent event(LambdaService lambdaService, LambdaFunction fn, byte[] payload, String requestId,
+                             int chainDepth, String invokedQualifier) {
+        FunctionEventInvokeConfig eventInvokeConfig = null;
+        if (lambdaService != null) {
+            try {
+                eventInvokeConfig = lambdaService.findEventInvokeConfig(fn, invokedQualifier).orElse(null);
+            } catch (Exception e) {
+                LOG.warnv("Could not read event invoke configuration for {0}: {1}",
+                        fn.getFunctionArn(), e.getMessage());
+            }
+        }
+        int maxRetries = eventInvokeConfig != null && eventInvokeConfig.getMaximumRetryAttempts() != null
+                ? eventInvokeConfig.getMaximumRetryAttempts() : 2;
+        int maxEventAgeSeconds = eventInvokeConfig != null && eventInvokeConfig.getMaximumEventAgeInSeconds() != null
+                ? eventInvokeConfig.getMaximumEventAgeInSeconds() : 21600;
+        return new AsyncEvent(fn, payload, requestId, chainDepth, invokedQualifier, maxRetries,
+                clock.millis() + maxEventAgeSeconds * 1000L, generation.get(),
+                deletions.getOrDefault(functionKey(fn), 0L), new CompletableFuture<>());
     }
 
     private LambdaService resolveLambdaService() {
@@ -357,6 +453,26 @@ public class LambdaExecutorService implements Resettable {
      * Reserved concurrency is function-wide, so the permit is taken against the function's {@code $LATEST}
      * record, which holds the reservation, rather than a version's snapshot, which has none.
      */
+    private record Capacity(LambdaConcurrencyLimiter.Permit permit, ContainerHandle provisioned) {}
+
+    private Capacity acquire(LambdaFunction function, LambdaFunction fn, String qualifier) {
+        ContainerHandle handle = qualifier == null ? null : warmPool.acquireProvisioned(fn, qualifier);
+        try {
+            LambdaConcurrencyLimiter.Permit permit = handle == null
+                    ? concurrencyLimiter.acquire(function) : concurrencyLimiter.acquireProvisioned(function);
+            return new Capacity(permit, handle);
+        } catch (RuntimeException failure) {
+            if (handle != null) {
+                warmPool.release(handle);
+            }
+            if (activity != null && failure instanceof AwsException throttle
+                    && "TooManyRequestsException".equals(throttle.getErrorCode())) {
+                activity.throttled(fn, qualifier);
+            }
+            throw failure;
+        }
+    }
+
     private static LambdaFunction latest(LambdaService lambdaService, LambdaFunction fn) {
         return lambdaService != null ? lambdaService.findLatest(fn).orElse(fn) : fn;
     }
@@ -381,9 +497,9 @@ public class LambdaExecutorService implements Resettable {
             routePreviousOrUnknownError(event, previous, attempt, e);
             return;
         }
-        LambdaConcurrencyLimiter.Permit permit;
+        Capacity capacity;
         try {
-            permit = concurrencyLimiter.acquire(function);
+            capacity = acquire(function, event.fn(), event.invokedQualifier());
         } catch (AwsException throttled) {
             if (Objects.equals(function.getReservedConcurrentExecutions(), 0)) {
                 // This Floci-only placeholder covers an event a zero reservation turns away; AWS documents no payload.
@@ -396,10 +512,17 @@ public class LambdaExecutorService implements Resettable {
             // permit sooner locally, and the event still expires on time.
             schedule(event, throttledWaitMs, attempt, previous, Math.min(throttledWaitMs * 2, throttledRetryMaxWaitMs));
             return;
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not acquire capacity for {0}: {1}", event.fn().getFunctionName(), e.getMessage());
+            route(event, previous != null ? previous : new InvokeResult(500, "Unhandled",
+                    buildErrorPayload("Error executing Lambda: " + e.getMessage(), "Lambda.UnknownError"),
+                    null, event.requestId()), attempt);
+            return;
         }
         InvokeResult result;
-        try (permit) {
-            result = executeSync(event.fn(), event.payload(), event.requestId(), null, event.invokedQualifier(), null, null, false);
+        try (LambdaConcurrencyLimiter.Permit ignored = capacity.permit()) {
+            result = executeSync(event.fn(), event.payload(), event.requestId(), null, event.invokedQualifier(),
+                    null, null, false, capacity.provisioned());
         } catch (DockerCapacityExceededException throttled) {
             // Lambda's Docker budget is full: backed off like a throttled event, which it is to the caller.
             schedule(event, throttledWaitMs, attempt, previous, Math.min(throttledWaitMs * 2, throttledRetryMaxWaitMs));
@@ -440,14 +563,23 @@ public class LambdaExecutorService implements Resettable {
     }
 
     private void route(AsyncEvent event, InvokeResult result, int attempts) {
-        if (destinationRouter == null || stale(event)) {
+        if (stale(event)) {
+            event.ended().complete(result != null ? result : deleted(event));
             return;
         }
         // This Floci-only placeholder covers expiry before any attempt; AWS documents no payload.
         InvokeResult outcome = result != null ? result : new InvokeResult(200, "Unhandled",
                 buildErrorPayload("Event age exceeded", "EventAgeExceeded"), null, event.requestId());
-        destinationRouter.route(event.fn(), event.payload(), outcome, attempts, event.chainDepth(),
-                event.invokedQualifier());
+        event.ended().complete(outcome);
+        if (destinationRouter != null) {
+            destinationRouter.route(event.fn(), event.payload(), outcome, attempts, event.chainDepth(),
+                    event.invokedQualifier());
+        }
+    }
+
+    private InvokeResult deleted(AsyncEvent event) {
+        return new InvokeResult(404, "Unhandled", buildErrorPayload("Function not found: "
+                + event.fn().getFunctionArn(), "ResourceNotFoundException"), null, event.requestId());
     }
 
     /**
@@ -485,15 +617,83 @@ public class LambdaExecutorService implements Resettable {
         return null;
     }
 
+    private static String invokedFunctionArn(LambdaFunction fn, String qualifier) {
+        if (qualifier == null) {
+            return fn.getFunctionArn();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(fn.getFunctionArn());
+        return LambdaArnUtils.functionArn(fn.getFunctionName() + ":" + qualifier,
+                arn.partition(), arn.region(), arn.accountId());
+    }
+
+    /**
+     * Runs one invocation. When its environment fails before the runtime takes the invocation, that gets one more. At a
+     * first start this is a failed Init phase, which Lambda repeats at the invocation, whether the runtime exited or it or
+     * an extension reported an error: the runtimes' own client gives up when connecting to the Runtime API takes more than
+     * a second, which a busy Docker host can exceed. Later it is a runtime that died after the invocation before, which is
+     * not this caller's error.
+     */
     private InvokeResult executeSync(LambdaFunction fn, byte[] payload, String requestId,
                                      String clientContext, String invokedQualifier,
-                                     ResponseStreamListener listener, String traceId, boolean logTail) {
+                                     ResponseStreamListener listener, String traceId, boolean logTail,
+                                     ContainerHandle provisioned) {
+        LambdaInvocationActivity.Started started = activity == null ? null : activity.started(fn, invokedQualifier);
+        try {
+            Optional<XraySegmentRecorder.LambdaInvocation> traced = beginTrace(fn, traceId);
+            String runtimeTraceId = traced.map(XraySegmentRecorder.LambdaInvocation::header).orElse(traceId);
+            Run run = runOnce(fn, payload, requestId, clientContext, invokedQualifier, listener, runtimeTraceId,
+                    logTail, provisioned);
+            if (run.notTaken() && provisioned == null) {
+                LOG.warnv("The environment of function {0} failed before it took the invocation; starting one more",
+                        fn.getFunctionName());
+                run = runOnce(fn, payload, requestId, clientContext, invokedQualifier, listener, runtimeTraceId,
+                        logTail, null);
+            }
+            InvokeResult result = run.result();
+            if (started != null) {
+                activity.completed(started, result.getFunctionError() != null, run.durationMs());
+            }
+            traced.ifPresent(invocation -> xray.recordLambda(invocation, fn.getFunctionName(),
+                    invokedFunctionArn(fn, invokedQualifier), result.getRequestId(),
+                    result.getFunctionError() != null));
+            return result;
+        } catch (DockerCapacityExceededException throttled) {
+            // Out of Floci's Docker budget is AWS's throttle: the invocation never ran.
+            if (activity != null) {
+                activity.throttled(fn, invokedQualifier);
+            }
+            throw throttled;
+        } finally {
+            if (started != null) {
+                activity.released(started);
+            }
+        }
+    }
+
+    /** The trace of an invocation of a function whose tracing mode is Active; empty for any other function. */
+    private Optional<XraySegmentRecorder.LambdaInvocation> beginTrace(LambdaFunction fn, String receivedTraceId) {
+        if (xray == null || !"Active".equals(fn.getTracingMode())) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(fn.getFunctionArn());
+        return xray.beginLambda(arn.accountId(), arn.region(), receivedTraceId);
+    }
+
+    /**
+     * One environment's answer; {@code notTaken} when it failed before its runtime took the invocation, and
+     * {@code durationMs} how long the runtime had it, or -1 when it never took it.
+     */
+    private record Run(InvokeResult result, boolean notTaken, long durationMs) {
+        private Run(InvokeResult result) {
+            this(result, false, -1);
+        }
+    }
+
+    private Run runOnce(LambdaFunction fn, byte[] payload, String requestId, String clientContext, String invokedQualifier,
+                        ResponseStreamListener listener, String traceId, boolean logTail, ContainerHandle provisioned) {
         ContainerHandle handle;
         try {
-            handle = warmPool.acquireProvisioned(fn, invokedQualifier);
-            if (handle == null) {
-                handle = warmPool.acquire(fn);
-            }
+            handle = provisioned != null ? provisioned : warmPool.acquire(fn);
         } catch (Exception e) {
             DockerCapacityExceededException overBudget = DockerCapacityExceededException.findIn(e);
             if (overBudget != null) {
@@ -501,39 +701,42 @@ public class LambdaExecutorService implements Resettable {
                 throw overBudget;
             }
             LOG.warnv("Failed to acquire container for function {0}: {1}", fn.getFunctionName(), e.getMessage());
-            return new InvokeResult(200, "Unhandled",
+            return new Run(new InvokeResult(200, "Unhandled",
                     buildErrorPayload(initFailureMessage(e, dockerExecutor), initFailureType(e)),
-                    null, requestId);
+                    null, requestId));
         }
-        long deadlineMs = System.currentTimeMillis() + (long) fn.getTimeout() * 1000;
+        long deadlineMs = timer.currentTimeMillis() + (long) fn.getTimeout() * 1000;
         PendingInvocation invocation = new PendingInvocation(
-                requestId, payload, deadlineMs, fn.getFunctionArn(),
-                new CompletableFuture<>());
+                requestId, payload, deadlineMs, invokedFunctionArn(fn, invokedQualifier),
+                new CompletableFuture<>(), timer);
         invocation.setClientContext(clientContext);
         invocation.setTraceId(traceId);
         invocation.setResponseStreamListener(listener);
         RuntimeApiServer runtimeApiServer = handle.getRuntimeApiServer();
         boolean initializing = !runtimeApiServer.hasRuntimePolled();
         long dispatchWaitMs = dispatchWaitMs(fn.getTimeout(), initializing,
-                runtimeApiServer.getContainerStartedAtMs(), System.currentTimeMillis());
+                runtimeApiServer.getContainerStartedAtMs(), timer.currentTimeMillis());
         Supplier<String> logs = null;
         try {
             logs = beginLogTail(handle, logTail);
             runtimeApiServer.enqueue(invocation);
 
-            CompletableFuture.anyOf(
-                            invocation.getDispatchedFuture(), invocation.getResultFuture())
-                    .get(dispatchWaitMs, TimeUnit.MILLISECONDS);
-            InvokeResult result = invocation.getResultFuture().get();
+            timer.await(CompletableFuture.anyOf(
+                    invocation.getDispatchedFuture(), invocation.getResultFuture()), dispatchWaitMs);
+            InvokeResult result = timer.await(invocation.getResultFuture());
 
             includeLogTail(result, handle, logs);
             warmPool.release(handle);
-            return result;
+            long durationMs = invocation.getDispatchedFuture().isDone()
+                    ? Math.max(0, timer.currentTimeMillis() - invocation.getDispatchedAtMs()) : -1;
+            return new Run(result, runtimeApiServer.isFaulted() && !invocation.getDispatchedFuture().isDone(),
+                    durationMs);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             warmPool.destroyHandle(handle);
-            return new InvokeResult(200, "Unhandled", buildErrorPayload("Invocation interrupted", "Interrupted"), null, requestId);
+            return new Run(new InvokeResult(200, "Unhandled",
+                    buildErrorPayload("Invocation interrupted", "Interrupted"), null, requestId));
         } catch (Exception e) {
             Throwable cause = e instanceof ExecutionException && e.getCause() != null ? e.getCause() : e;
             if (cause instanceof TimeoutException) {
@@ -549,12 +752,13 @@ public class LambdaExecutorService implements Resettable {
                 result.setTimedOut(true);
                 includeLogTail(result, handle, logs);
                 warmPool.destroyHandle(handle);
-                return result;
+                // Lambda bills a timed out run for the whole of its Timeout.
+                return new Run(result, false, invocation.getDispatchedFuture().isDone() ? fn.getTimeout() * 1000L : -1);
             }
             LOG.warnv("Invocation error for function {0}: {1}", fn.getFunctionName(), cause.getMessage());
             warmPool.destroyHandle(handle);
-            return new InvokeResult(200, "Unhandled",
-                    buildErrorPayload(cause.getMessage(), "InvocationError"), null, requestId);
+            return new Run(new InvokeResult(200, "Unhandled",
+                    buildErrorPayload(cause.getMessage(), "InvocationError"), null, requestId));
         }
     }
 
@@ -570,7 +774,8 @@ public class LambdaExecutorService implements Resettable {
     private void includeLogTail(InvokeResult result, ContainerHandle handle, Supplier<String> logs) {
         if (logs != null) {
             try {
-                result.setLogResult(logs.get());
+                // The response can arrive before the last output is stored, so the tail is read until it settles.
+                result.setLogResult(InvocationLogTail.settled(logs, millis -> TimeUnit.MILLISECONDS.sleep(millis)));
             } catch (IllegalStateException | UncheckedIOException e) {
                 LOG.warnv(e, "Could not read invocation logs for function {0}", handle.getFunctionName());
             }
@@ -638,9 +843,10 @@ public class LambdaExecutorService implements Resettable {
         generation.incrementAndGet();
     }
 
+    /** {@code ended} gets the result of the last attempt, once no retry follows. */
     private record AsyncEvent(LambdaFunction fn, byte[] payload, String requestId, int chainDepth,
                               String invokedQualifier, int maxRetries, long expiresAtMs, long generation,
-                              long deletions) {}
+                              long deletions, CompletableFuture<InvokeResult> ended) {}
 
     private byte[] buildErrorPayload(String message, String errorType) {
         try {

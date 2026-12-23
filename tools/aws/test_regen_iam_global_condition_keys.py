@@ -32,6 +32,9 @@ def source() -> dict:
             "aws:SourceArn": {"section": "Properties of the role session",
                               "sourceArn": "Use this key to compare the Amazon Resource Name (ARN) of the resource "
                                            "making a service-to-service request with ..."},
+            "aws:CalledVia": {"section": "Properties of the request",
+                              "calledVia": "When the request is made using forward access sessions (FAS), this key "
+                                           "is set with the value of the service principal."},
             "aws:CurrentTime": {"section": "Properties of the request", "always": "This key is always included ...",
                                 "requestTime": "Use this key to compare the date and time of the request with ..."},
             "aws:ResourceAccount": {"section": "Properties of the resource",
@@ -94,7 +97,8 @@ def source() -> dict:
                                      "requestTime": "..."},
                          "endpoint": {"endpointId": "...", "endpointVpc": "...", "endpointVpcArn": "..."},
                          "principal": {"principalArn": "...", "principalTag": "..."},
-                         "serviceCall": {"sourceArn": "..."}, "session": {}, "resource": {"resourceAccount": "..."}},
+                         "serviceCall": {"sourceArn": "...", "calledVia": "..."}, "session": {},
+                         "resource": {"resourceAccount": "..."}},
         "endpointPolicy": {"page": "access.html", "beside": "An endpoint policy does not override ...",
                            "defaultSentence": "The default endpoint policy grants full access to the endpoint.",
                            "defaultPolicy": {"Statement": [{"Effect": "Allow", "Principal": "*", "Action": "*",
@@ -130,6 +134,7 @@ def test_a_key_takes_its_value_from_the_principal_the_service_call_the_request_o
     keys = r.build(source(), "generator")["keys"]
     assert keys["aws:PrincipalArn"] == {"section": "Properties of the principal", "valueFrom": "principalArn"}
     assert keys["aws:SourceArn"]["valueFrom"] == "sourceArn"
+    assert keys["aws:CalledVia"] == {"section": "Properties of the request", "valueFrom": "calledVia"}
     assert keys["aws:CurrentTime"] == {"section": "Properties of the request", "always": True,
                                        "valueFrom": "requestTime"}
     assert keys["aws:ResourceAccount"]["valueFrom"] == "resourceAccount"

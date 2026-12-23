@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -63,6 +64,7 @@ public class KellnrSidecarManager implements ContainerTeardown {
     private final PerKeyContainerPool pool;
     private final SidecarRepositoryLease lease;
     private final RunLabelledContainers runContainers;
+    private final BackendNetworks backendNetworks;
     // One random admin password per repository's own container, regenerated every time
     // startContainer() runs for that key (including an internal pool restart of an unhealthy
     // container under the same key): KellnrSidecarClient reads this fresh on every admin login
@@ -71,11 +73,13 @@ public class KellnrSidecarManager implements ContainerTeardown {
 
     @Inject
     public KellnrSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                EmulatorConfig config, @Named("codeartifact") RunLabelledContainers runContainers) {
+                                EmulatorConfig config, @Named("codeartifact") RunLabelledContainers runContainers,
+                                BackendNetworks backendNetworks) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.runContainers = runContainers;
+        this.backendNetworks = backendNetworks;
         this.pool = new PerKeyContainerPool(lifecycleManager, HEALTH_PATH);
         this.lease = new SidecarRepositoryLease("Kellnr", pool);
     }
@@ -169,22 +173,28 @@ public class KellnrSidecarManager implements ContainerTeardown {
         // default, matching every other sidecar's own "keep it simple, ephemeral" choice.
         // KELLNR_SETUP__ADMIN_PWD overrides Kellnr's own shipped admin/admin default (confirmed
         // live), see this class's own javadoc for why that default is never left in place.
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("codeartifact", cargoRepositoryId, null, null))
                 .withLabels(runContainers.labels())
                 .withEnv("KELLNR_ORIGIN__HOSTNAME", "localhost")
                 .withEnv("KELLNR_SETUP__ADMIN_PWD", adminPassword)
-                .withLoopbackPortBinding(KELLNR_PORT, 0)
-                .withDockerNetwork(config.docker().network())
+                .withLabels(BackendNetworks.memberLabels("codeartifact"))
+                .withNetworkMode(backendNetworks.network("codeartifact", config.services().codeartifact().dockerNetwork()))
                 .withEmbeddedDns()
                 .withLogRotation()
                 // The image's entrypoint is `sh -c "update-ca-certificates && ./kellnr"`, and
                 // Kellnr installs no SIGTERM handler. As PID 1 it ignores the stop request, so
                 // every reset, repository delete and shutdown would wait out the whole stop
                 // timeout for each repository's container.
-                .withInit()
-                .build();
+                .withInit();
+        // Floci running natively reaches it on the host's loopback; in a container, on CodeArtifact's backend network.
+        if (backendNetworks.exposesOnlyToItsNetwork()) {
+            specBuilder.withExposedPort(KELLNR_PORT);
+        } else {
+            specBuilder.withLoopbackPortBinding(KELLNR_PORT, 0);
+        }
+        ContainerSpec spec = specBuilder.build();
         String containerId = lifecycleManager.create(spec);
         try {
             ContainerInfo info = lifecycleManager.startCreated(containerId, spec);

@@ -47,7 +47,7 @@ public final class AwsArnUtils {
          * the request scope, or the same call would mint different ARNs depending on the thread.
          */
         public static Arn global(String partition, String service, String accountId, String resource) {
-            return new Arn(partition, service, "", accountId, resource);
+            return new Arn(partition, service, "", accountId, resource); // partition-literal[global-arn-region]: the global ARN factory
         }
 
         /**
@@ -189,6 +189,25 @@ public final class AwsArnUtils {
     }
 
     /**
+     * The text after the last {@code /} of {@code value}, or {@code value} itself when it has none: the name of a
+     * {@code role/path/name}, {@code user/name} or {@code instance/id} resource, taken from an ARN or from a bare name a
+     * parameter allows in its place. A cut at a separator names no partition, so every partition's ARN gives the same
+     * answer. Where the value is known to be an ARN, {@link Arn#resourceId} reads it.
+     */
+    public static String afterLastSlash(String value) {
+        return value.substring(value.lastIndexOf('/') + 1); // partition-literal[arn-slice]: the one last-segment cut
+    }
+
+    /**
+     * The text after the last {@code :} of {@code value}, or {@code value} itself when it has none: the version or alias
+     * of a {@code function:name:version} ARN, or the bucket of {@code arn:aws:s3:::bucket}. Like
+     * {@link #afterLastSlash}, the cut names no partition.
+     */
+    public static String afterLastColon(String value) {
+        return value.substring(value.lastIndexOf(':') + 1); // partition-literal[arn-slice]: the one last-segment cut
+    }
+
+    /**
      * Regex fragment matching any AWS partition id: {@code aws}, {@code aws-cn},
      * {@code aws-us-gov}, and the classified {@code aws-iso*} and {@code aws-eusc} partitions.
      *
@@ -213,7 +232,7 @@ public final class AwsArnUtils {
         if (value == null || value.isBlank()) {
             return false;
         }
-        String[] parts = value.split(":", 6);
+        String[] parts = value.split(":", 6); // partition-literal[arn-split]: the one ARN parser
         return parts.length == 6 && "arn".equals(parts[0]);
     }
 
@@ -234,7 +253,7 @@ public final class AwsArnUtils {
      * DynamoDB {@code TableName} that clients are allowed to give either way.
      */
     public static boolean isArnFor(String value, String service) {
-        return isArn(value) && value.split(":", 6)[2].equals(service);
+        return isArn(value) && value.split(":", 6)[2].equals(service); // partition-literal[arn-split]: the one ARN parser
     }
 
     /**
@@ -256,7 +275,7 @@ public final class AwsArnUtils {
         if (!isArnFor(value, service)) {
             return Optional.empty();
         }
-        return Optional.of(value.split(":", 6)[5]);
+        return Optional.of(value.split(":", 6)[5]); // partition-literal[arn-split]: the one ARN parser
     }
 
     /**

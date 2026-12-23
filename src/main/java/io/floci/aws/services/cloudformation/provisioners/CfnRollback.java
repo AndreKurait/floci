@@ -81,6 +81,9 @@ public final class CfnRollback {
      * retained across a failed move back.
      */
     public static final String LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerSubnetsUpdateSnapshot";
+    public static final String LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerAttributesUpdateSnapshot";
+    public static final String TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupAttributesUpdateSnapshot";
+    public static final String LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociListenerAttributesUpdateSnapshot";
 
     /**
      * Holds what an update that kept an ELBv2 target group changed in its registrations: the targets
@@ -366,6 +369,14 @@ public final class CfnRollback {
     public static final String FLOW_LOG_UPDATE_SNAPSHOT_ATTR = "__FlociEc2FlowLogUpdateSnapshot";
 
     /**
+     * Holds what an update did to an EC2 network ACL, so a failed stack update can undo it: the tag
+     * keys it touched on the reused ACL with the values they had, or the ACL it created because the
+     * stack's own was gone. Written by {@code Ec2NetworkAclCfnProvisioner} before its tag write or
+     * right after that creation, and spent by its {@code rollbackUpdate}.
+     */
+    public static final String NETWORK_ACL_UPDATE_SNAPSHOT_ATTR = "__FlociEc2NetworkAclUpdateSnapshot";
+
+    /**
      * Holds the function ARN, status, caching flag, token settings and tags an IoT authorizer
      * carried before an in-place update changed them, so a failed stack update can put them back.
      * Written by {@code IotAuthorizerCfnProvisioner} before its update call and spent by its
@@ -441,6 +452,24 @@ public final class CfnRollback {
     public static final String API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2AuthorizerUpdate";
 
     /**
+     * The API Gateway V2 API as it was before an in-place update: its settings, what quick create made for it, and,
+     * once the update replaced them, the routes, integrations and authorizers of its {@code Body}.
+     */
+    public static final String API_GATEWAY_V2_API_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2ApiUpdate";
+
+    /** The API Gateway V2 route as it was before an in-place update. */
+    public static final String API_GATEWAY_V2_ROUTE_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2RouteUpdate";
+
+    /**
+     * The API Gateway V2 deployment as it was before an in-place update, and the deployment that the stage it was
+     * associated with had until then.
+     */
+    public static final String API_GATEWAY_V2_DEPLOYMENT_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2DeploymentUpdate";
+
+    /** The API Gateway V2 stage, its tags included, as it was before an in-place update. */
+    public static final String API_GATEWAY_V2_STAGE_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2StageUpdate";
+
+    /**
      * Holds the connection type and id an API Gateway V2 integration carried before an update, and
      * whether that update also changed another field, so a failed stack update can put the
      * connection back. Written by {@code ApiGatewayV2CfnProvisioner} before its update call and
@@ -471,6 +500,9 @@ public final class CfnRollback {
      * failed restoration attempts and spent only after rollback or commit succeeds.
      */
     public static final String METRIC_FILTER_UPDATE_SNAPSHOT_ATTR = "__FlociMetricFilterUpdateSnapshot";
+
+    /** Prior authority tags and owner-scoped address, retained until rollback or stack commit succeeds. */
+    public static final String ACM_PCA_TAGS_SNAPSHOT_ATTR = "__FlociAcmPcaTagsSnapshot";
 
     /**
      * Holds the pipe a rename displaced: the name it still lives under, the region that addresses
@@ -514,6 +546,12 @@ public final class CfnRollback {
      * so a failed stack update can restore them.
      */
     public static final String SQS_UPDATE_SNAPSHOT_ATTR = "__FlociSqsUpdateSnapshot";
+
+    /** Prior CodeDeploy configuration and tags, retained until an in-place update commits or restores. */
+    public static final String CODEDEPLOY_UPDATE_SNAPSHOT_ATTR = "__FlociCodeDeployUpdateSnapshot";
+
+    /** Application identities for live and displaced CodeDeploy group names awaiting cleanup. */
+    public static final String CODEDEPLOY_GROUP_APPLICATIONS_ATTR = "__FlociCodeDeployGroupApplications";
 
     /**
      * Holds the policy each queue carried and the queue list a queue policy had before an in-place
@@ -587,6 +625,9 @@ public final class CfnRollback {
      * failed stack update can put them back.
      */
     public static final String EFS_ACCESS_POINT_UPDATE_SNAPSHOT_ATTR = "__FlociEfsAccessPointUpdateSnapshot";
+
+    /** The complete standalone API Gateway V2 authorizer before an in-place update. */
+    public static final String API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR = "__FlociApiAuthorizerUpdateSnapshot";
 
     private CfnRollback() {
     }

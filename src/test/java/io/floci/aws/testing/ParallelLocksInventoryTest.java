@@ -25,7 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * src/test/java class that does (a helper such as {@link LocalHttpsServer}). It starts a child process when its source
  * names a process API, or names a src/test/java or src/main/java class that does; a class this misses fails here
  * instead of flaking in a shard. A plain class that builds the {@code EmulatorConfig}
- * mapping with a {@code SmallRyeConfigBuilder} declares {@link ParallelLocks#CONFIG_MAPPING} the same way.
+ * mapping with a {@code SmallRyeConfigBuilder} declares {@link ParallelLocks#CONFIG_MAPPING} the same way, and one
+ * that sets a static of {@link ParallelLocks#EC2_CONTAINER_MANAGER_STATICS} declares that lock.
  */
 class ParallelLocksInventoryTest {
 
@@ -63,6 +64,11 @@ class ParallelLocksInventoryTest {
                     + "|new FlociInvocationBuilder\\s*\\(");
     private static final Pattern DOCKER_ACTIVE_STREAMS_LOCK = Pattern.compile(
             "@ResourceLock\\(\\s*(?:value\\s*=\\s*)?ParallelLocks\\.DOCKER_ACTIVE_STREAMS\\b");
+    private static final Pattern WRITES_EC2_CONTAINER_MANAGER_STATICS = Pattern.compile(
+            "Ec2ContainerManager\\.containerBridgeIp(?:Attempts|PollMillis)\\s*=(?!=)"
+                    + "|UserDataPipeline\\.userDataDecompressionTestHook\\s*=(?!=)");
+    private static final Pattern EC2_CONTAINER_MANAGER_STATICS_LOCK = Pattern.compile(
+            "@ResourceLock\\(\\s*(?:value\\s*=\\s*)?ParallelLocks\\.EC2_CONTAINER_MANAGER_STATICS\\b");
 
     @Test
     void everyPlainFlociDockerStreamConsumerDeclaresItsLock() {
@@ -115,6 +121,14 @@ class ParallelLocksInventoryTest {
         });
         assertTrue(wildcard.isEmpty(), "Plain test classes on the shared ports lock with a listener on the wildcard "
                 + "address: " + wildcard + ". Bind it to InetAddress.getLoopbackAddress().");
+    }
+
+    @Test
+    void everyPlainClassThatChangesTheEc2ContainerManagerStaticsDeclaresItsLock() {
+        Set<String> missing = missingLocks(WRITES_EC2_CONTAINER_MANAGER_STATICS, EC2_CONTAINER_MANAGER_STATICS_LOCK);
+        assertTrue(missing.isEmpty(), "Plain test classes that set the Ec2ContainerManager bridge IP poll or the "
+                + "UserDataPipeline decompression hook without "
+                + "@ResourceLock(ParallelLocks.EC2_CONTAINER_MANAGER_STATICS): " + missing);
     }
 
     @Test

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.ecs.container.EcsInstanceVolumes;
 import io.floci.aws.services.ecs.container.EcsRequestShapes;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.Attribute;
@@ -17,6 +18,7 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.ContainerOverride;
+import io.floci.aws.services.ecs.model.ContainerRestartPolicy;
 import io.floci.aws.services.ecs.model.CreateClusterRequest;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.CreateTaskSetRequest;
@@ -69,7 +71,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 
 @ApplicationScoped
 public class EcsJsonHandler {
@@ -78,19 +80,25 @@ public class EcsJsonHandler {
     private final EcsResponseWriter writer;
     private final ObjectMapper objectMapper;
     private final HostVolumePolicy hostVolumePolicy;
+    private final RegisteredInstanceIdentity instanceIdentity;
 
     @Inject
     public EcsJsonHandler(EcsService service, EcsResponseWriter writer, ObjectMapper objectMapper,
-                          HostVolumePolicy hostVolumePolicy) {
+                          HostVolumePolicy hostVolumePolicy, RegisteredInstanceIdentity instanceIdentity) {
         this.service = service;
         this.writer = writer;
         this.objectMapper = objectMapper;
         this.hostVolumePolicy = hostVolumePolicy;
+        this.instanceIdentity = instanceIdentity;
     }
 
-    /** Builds its own response writer, for callers that assemble the handler without CDI. */
+    /**
+     * Builds its own response writer, for callers that assemble the handler without CDI. A RegisterContainerInstance
+     * call cannot name an EC2 instance or an instance profile there.
+     */
     public EcsJsonHandler(EcsService service, ObjectMapper objectMapper, HostVolumePolicy hostVolumePolicy) {
-        this(service, new EcsResponseWriter(service, objectMapper), objectMapper, hostVolumePolicy);
+        this(service, new EcsResponseWriter(service, objectMapper), objectMapper, hostVolumePolicy,
+                RegisteredInstanceIdentity.acceptingNone());
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -294,7 +302,8 @@ public class EcsJsonHandler {
             "executionRoleArn", "requiresCompatibilities", "volumes", "runtimePlatform",
             "ephemeralStorage", "pidMode", "ipcMode", "tags");
 
-    private Response handleRegisterTaskDefinition(JsonNode req, String region) {
+    /** Parses a RegisterTaskDefinition request. Reused by CloudFormation's {@code AWS::ECS::TaskDefinition}. */
+    public RegisterTaskDefinitionRequest parseTaskDefinition(JsonNode req) {
         RegisterTaskDefinitionRequest request = new RegisterTaskDefinitionRequest();
         request.setFamily(JsonNodes.asText(req.path("family")));
         request.setContainerDefinitions(parseContainerDefinitions(req.path("containerDefinitions")));
@@ -305,7 +314,8 @@ public class EcsJsonHandler {
         request.setExecutionRoleArn(req.hasNonNull("executionRoleArn")
                 ? JsonNodes.asText(req.path("executionRoleArn")) : null);
         request.setRequiresCompatibilities(parseCompatibilities(req.path("requiresCompatibilities")));
-        request.setVolumes(parseVolumes(req.path("volumes")));
+        request.setVolumes(parseVolumes(req.path("volumes"),
+                () -> !request.isFargate() && service.canRunTasksOnInstances()));
         validateMountSources(request.getContainerDefinitions(), request.getVolumes());
         request.setRuntimePlatform(parseRuntimePlatform(req.path("runtimePlatform")));
         request.setEphemeralStorage(parseEphemeralStorage(req.path("ephemeralStorage")));
@@ -313,8 +323,11 @@ public class EcsJsonHandler {
         request.setIpcMode(parseChoice(req, "ipcMode", IPC_MODES));
         request.setTags(parseTagMap(req.path("tags")));
         request.setUnparsed(EcsJsonPassthrough.capture(req, objectMapper, TASK_DEFINITION_CONSUMED));
+        return request;
+    }
 
-        TaskDefinition td = service.registerTaskDefinition(request, region);
+    private Response handleRegisterTaskDefinition(JsonNode req, String region) {
+        TaskDefinition td = service.registerTaskDefinition(parseTaskDefinition(req), region);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("taskDefinition", writer.taskDefinitionNode(td));
@@ -904,7 +917,11 @@ public class EcsJsonHandler {
                 ? JsonNodes.asText(req.path("containerInstanceArn")) : null);
         request.setInstanceIdentityDocument(req.hasNonNull("instanceIdentityDocument")
                 ? JsonNodes.asText(req.path("instanceIdentityDocument")) : null);
+        instanceIdentity.check(request.getInstanceIdentityDocument(),
+                req.hasNonNull("instanceIdentityDocumentSignature")
+                        ? JsonNodes.asText(req.path("instanceIdentityDocumentSignature")) : null, region);
         request.setAttributes(parseAttributes(req.path("attributes")));
+        instanceIdentity.checkProfile(request.getAttributes());
         if (req.has("totalResources")) {
             request.setTotalResources(parseRawObjectList(req.path("totalResources")));
         }
@@ -1229,7 +1246,7 @@ public class EcsJsonHandler {
     private static final Set<String> CONTAINER_DEFINITION_CONSUMED = Set.of(
             "name", "image", "essential", "cpu", "memory", "memoryReservation", "portMappings",
             "environment", "environmentFiles", "secrets", "mountPoints", "volumesFrom", "dependsOn",
-            "logConfiguration", "firelensConfiguration", "healthCheck", "command", "entryPoint",
+            "logConfiguration", "firelensConfiguration", "healthCheck", "restartPolicy", "command", "entryPoint",
             "startTimeout", "stopTimeout", "user", "workingDirectory", "hostname",
             "readonlyRootFilesystem", "privileged", "disableNetworking", "interactive",
             "pseudoTerminal", "links", "dnsServers", "dnsSearchDomains", "dockerSecurityOptions",
@@ -1260,7 +1277,7 @@ public class EcsJsonHandler {
             if (item.has("secrets")) {
                 def.setSecrets(parseSecrets(item.path("secrets")));
             }
-            def.setMountPoints(parseMountPoints(item.path("mountPoints"), EcsJsonHandler::deserializedBoolean));
+            def.setMountPoints(parseMountPoints(item.path("mountPoints")));
             def.setVolumesFrom(parseVolumesFrom(item.path("volumesFrom")));
             if (item.has("dependsOn")) {
                 def.setDependsOn(parseDependsOn(item.path("dependsOn"), def.getName()));
@@ -1271,6 +1288,7 @@ public class EcsJsonHandler {
             if (item.has("healthCheck")) {
                 def.setHealthCheck(parseHealthCheck(item.path("healthCheck")));
             }
+            def.setRestartPolicy(parseRestartPolicy(item.path("restartPolicy"), result.size() + 1));
 
             if (item.has("command") && item.path("command").isArray()) {
                 def.setCommand(jsonArrayToList(item.path("command")));
@@ -1531,7 +1549,27 @@ public class EcsJsonHandler {
         return new HealthCheck(command, interval, timeout, retries, startPeriod);
     }
 
-    public List<Volume> parseVolumes(JsonNode node) {
+    private ContainerRestartPolicy parseRestartPolicy(JsonNode node, int containerIndex) {
+        if (!node.isObject()) {
+            return null;
+        }
+        if (!node.hasNonNull("enabled")) {
+            throw SmithyValidationErrors.exception("ClientException",
+                    SmithyValidationErrors.notNull("containerDefinitions." + containerIndex
+                            + ".member.restartPolicy.enabled"));
+        }
+        List<Integer> ignoredExitCodes = null;
+        if (node.path("ignoredExitCodes").isArray()) {
+            ignoredExitCodes = new ArrayList<>();
+            for (JsonNode code : node.path("ignoredExitCodes")) {
+                ignoredExitCodes.add(JsonNodes.asInt(code, 0));
+            }
+        }
+        return new ContainerRestartPolicy(deserializedBoolean(node.path("enabled"), false), ignoredExitCodes,
+                node.hasNonNull("restartAttemptPeriod") ? JsonNodes.asInt(node.path("restartAttemptPeriod"), 0) : null);
+    }
+
+    private List<Volume> parseVolumes(JsonNode node, BooleanSupplier onInstances) {
         List<Volume> result = new ArrayList<>();
         if (!node.isArray()) {
             return result;
@@ -1540,7 +1578,12 @@ public class EcsJsonHandler {
             validateVolume(item);
             String hostSourcePath = JsonNodes.asText(item.path("host").path("sourcePath"), null);
             if (hostSourcePath != null && !hostSourcePath.isBlank()) {
-                hostVolumePolicy.validate(hostSourcePath);
+                if (onInstances.getAsBoolean() && EcsInstanceVolumes.holds(hostSourcePath)) {
+                    // Where its tasks run decides whose directory this is. A launch on the Docker host asks the policy.
+                    hostVolumePolicy.validateOnInstance(hostSourcePath);
+                } else {
+                    hostVolumePolicy.validate(hostSourcePath);
+                }
             }
             EfsVolumeConfiguration efs = parseEfsVolumeConfiguration(item.path("efsVolumeConfiguration"));
             // "host" stays out of the consumed set so that a volume declaring an empty one reads
@@ -1588,7 +1631,7 @@ public class EcsJsonHandler {
         }
     }
 
-    public static void validateMountSources(List<ContainerDefinition> containers, List<Volume> volumes) {
+    private static void validateMountSources(List<ContainerDefinition> containers, List<Volume> volumes) {
         if (containers == null) {
             return;
         }
@@ -1642,12 +1685,7 @@ public class EcsJsonHandler {
                 JsonNodes.asText(auth.path("iam"), null));
     }
 
-    public List<MountPoint> parseMountPoints(JsonNode node) {
-        return parseMountPoints(node, JsonNodes::asBoolean);
-    }
-
-    /** The mount points, each {@code readOnly} read by {@code readOnly}, false where it holds no boolean. */
-    private static List<MountPoint> parseMountPoints(JsonNode node, BiFunction<JsonNode, Boolean, Boolean> readOnly) {
+    private static List<MountPoint> parseMountPoints(JsonNode node) {
         List<MountPoint> result = new ArrayList<>();
         if (!node.isArray()) {
             return result;
@@ -1656,7 +1694,7 @@ public class EcsJsonHandler {
             result.add(new MountPoint(
                     JsonNodes.asText(item.path("sourceVolume")),
                     JsonNodes.asText(item.path("containerPath")),
-                    item.hasNonNull("readOnly") ? readOnly.apply(item.get("readOnly"), false) : null));
+                    item.hasNonNull("readOnly") ? deserializedBoolean(item.get("readOnly"), false) : null));
         }
         return result;
     }

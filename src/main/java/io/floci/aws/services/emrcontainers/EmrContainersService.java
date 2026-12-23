@@ -13,6 +13,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.EksService;
@@ -67,6 +68,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * EMR on EKS ({@code emr-containers}): virtual clusters, job runs, job templates, managed endpoints
@@ -82,15 +84,15 @@ import java.util.regex.Pattern;
  * starts with {@code _} are Floci's own and never leave the service.
  */
 @ApplicationScoped
-public class EmrContainersService implements Resettable, StoredResourceArns {
+public class EmrContainersService implements Resettable, StoredResourceArns, ContainerVpcSource {
 
     static final String SERVICE = "emr-containers";
     private static final Logger LOG = Logger.getLogger(EmrContainersService.class);
-    static final String VIRTUAL_CLUSTERS = "/virtualclusters/";
-    static final String JOB_RUNS = "/jobruns/";
-    static final String ENDPOINTS = "/endpoints/";
-    static final String JOB_TEMPLATES = "/jobtemplates/";
-    static final String SECURITY_CONFIGURATIONS = "/securityconfigurations/";
+    static final String VIRTUAL_CLUSTERS = EmrContainersResourceType.VIRTUAL_CLUSTER.prefix();
+    static final String JOB_RUNS = EmrContainersResourceType.JOB_RUN.prefix();
+    static final String ENDPOINTS = EmrContainersResourceType.ENDPOINT.prefix();
+    static final String JOB_TEMPLATES = EmrContainersResourceType.JOB_TEMPLATE.prefix();
+    static final String SECURITY_CONFIGURATIONS = EmrContainersResourceType.SECURITY_CONFIGURATION.prefix();
 
     static final int VIRTUAL_CLUSTER_ID_LENGTH = 25;
     static final int JOB_RUN_ID_LENGTH = 19;
@@ -165,9 +167,10 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private static final String ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
     private static final Pattern TEMPLATE_PARAMETER = Pattern.compile("\\$\\{([.\\-_#A-Za-z0-9]+)}");
     private static final Pattern NUMBER = Pattern.compile("-?\\d+(\\.\\d+)?");
-    private static final Pattern VIRTUAL_CLUSTER_ARN = Pattern.compile("/virtualclusters/([0-9a-z]+)");
+    private static final Pattern VIRTUAL_CLUSTER_ARN = Pattern.compile(EmrContainersResourceType.VIRTUAL_CLUSTER.prefix() + "([0-9a-z]+)");
     private static final Pattern NESTED_ARN =
-            Pattern.compile("/virtualclusters/([0-9a-z]+)/(jobruns|endpoints)/([0-9a-z]+)");
+            Pattern.compile(EmrContainersResourceType.VIRTUAL_CLUSTER.prefix() + "([0-9a-z]+)/(" + EmrContainersResourceType.JOB_RUN.segment()
+                    + "|" + EmrContainersResourceType.ENDPOINT.segment() + ")/([0-9a-z]+)");
 
     private final AccountAwareStorageBackend<ObjectNode> virtualClusters;
     private final AccountAwareStorageBackend<ObjectNode> jobRuns;
@@ -1121,7 +1124,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private AccountAwareStorageBackend<ObjectNode> storeOf(String resource) {
         Matcher nested = NESTED_ARN.matcher(resource);
         if (nested.matches()) {
-            return "jobruns".equals(nested.group(2)) ? jobRuns : endpoints;
+            return EmrContainersResourceType.JOB_RUN.prefix().equals("/" + nested.group(2) + "/") ? jobRuns : endpoints;
         }
         if (VIRTUAL_CLUSTER_ARN.matcher(resource).matches()) {
             return virtualClusters;
@@ -1216,6 +1219,24 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     // ── Lookups ──────────────────────────────────────────────────────────────────
 
+    /**
+     * The VPC of the EKS cluster behind the virtual cluster of a job run or managed endpoint, whose kernels' runs have
+     * ids that start with the endpoint's.
+     */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, SERVICE).flatMap(named -> Stream.of(jobRuns, endpoints)
+                .flatMap(store -> AccountAwareStorageBackend.readAllInAccount(store, named.accountId(), key -> true)
+                        .stream())
+                .filter(work -> named.resourceId().equals(work.path("id").stringValue(null))
+                        || named.resourceId().startsWith(work.path("id").stringValue(null) + "-"))
+                .map(work -> work.path("arn").stringValue("")).findFirst()
+                .flatMap(arn -> AccountAwareStorageBackend.readInAccount(virtualClusters, named.accountId(),
+                        arn.replaceFirst(JOB_RUNS + ".*|" + ENDPOINTS + ".*", "")))
+                .flatMap(cluster -> eksService.vpcOfCluster(named.accountId(), named.region(),
+                        cluster.path("containerProvider").path("id").stringValue(""))));
+    }
+
     private Optional<ObjectNode> virtualCluster(String id) {
         return virtualClusters.get(arn(VIRTUAL_CLUSTERS + id));
     }
@@ -1259,7 +1280,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
             return new Taggable(virtualClusters, cluster, !TERMINATED.equals(cluster.path("state").stringValue(null)));
         }
         Matcher nested = NESTED_ARN.matcher(resource);
-        if (nested.matches() && "jobruns".equals(nested.group(2))) {
+        if (nested.matches() && EmrContainersResourceType.JOB_RUN.prefix().equals("/" + nested.group(2) + "/")) {
             settledRuns(nested.group(1));
             ObjectNode run = jobRuns.get(resourceArn).orElseThrow(() -> resourceMissing(resourceArn));
             return new Taggable(jobRuns, run, !FINISHED_JOB_RUN_STATES.contains(run.path("state").stringValue(null)));

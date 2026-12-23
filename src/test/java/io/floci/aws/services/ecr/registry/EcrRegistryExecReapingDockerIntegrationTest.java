@@ -3,6 +3,7 @@ package io.floci.aws.services.ecr.registry;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -28,6 +29,10 @@ class EcrRegistryExecReapingDockerIntegrationTest {
 
     @Inject
     DockerClient dockerClient;
+
+    /** The real one: the registry runs on ECR's backend network, as in production. */
+    @Inject
+    BackendNetworks backendNetworks;
 
     @Inject
     ContainerBuilder containerBuilder;
@@ -58,14 +63,15 @@ class EcrRegistryExecReapingDockerIntegrationTest {
         int port = new PortAllocator(dockerClient).allocate(15900, 16099);
         EmulatorConfig config = EcrRegistryTestConfig.memoryRegistry("ecrreap", port, port);
         EcrRegistryManager manager = new EcrRegistryManager(containerBuilder, lifecycleManager, logStreamer,
-                containerDetector, networkResolver, new HostBlindPortAllocator(), config, regionResolver);
+                containerDetector, networkResolver, new HostBlindPortAllocator(), config, regionResolver,
+                backendNetworks);
+        String name = ContainerStorageHelper.dockerName(config, "ecr-registry");
         try {
             manager.ensureStarted();
             for (int i = 0; i < 5; i++) {
                 manager.heldManifestDigests("000000000000/us-east-1/missing-" + i);
             }
-            String registry = lifecycleManager.findByName(ContainerStorageHelper.dockerName(config, "ecr-registry"))
-                    .orElseThrow().getId();
+            String registry = lifecycleManager.findByName(name).orElseThrow().getId();
 
             // busybox timeout leaves its watchdog running for up to a second after the command; the
             // watchdog is what exits as a zombie, so count once none is left running.
@@ -80,5 +86,6 @@ class EcrRegistryExecReapingDockerIntegrationTest {
         } finally {
             manager.shutdown();
         }
+        assertTrue(lifecycleManager.findByName(name).isEmpty(), "the test leaves no registry behind");
     }
 }

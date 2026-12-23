@@ -6,16 +6,21 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.SparkConnectTargets;
+import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.emrserverless.model.AutoStartConfiguration;
 import io.floci.aws.services.emrserverless.model.CreateApplicationRequest;
 import io.floci.aws.services.emrserverless.model.InteractiveConfiguration;
+import io.floci.aws.services.emrserverless.model.NetworkConfiguration;
 import io.floci.aws.services.emrserverless.model.Session;
+import io.floci.aws.services.emrserverless.model.SessionRecord;
 import io.floci.aws.services.emrserverless.model.SessionSummary;
 import io.floci.aws.services.emrserverless.model.StartSessionRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,13 +37,16 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static io.floci.aws.core.common.docker.ContainerStorageHelper.resourceIdentityLabels;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -51,6 +59,7 @@ class EmrServerlessSessionServiceTest {
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private EmrServerlessService applications;
     private EmrServerlessSessionService sessions;
+    private AccountAwareStorageBackend<SessionRecord> sessionStore;
     private MutableClock clock;
     private IamService iamService;
     private RegionResolver regionResolver;
@@ -66,8 +75,28 @@ class EmrServerlessSessionServiceTest {
         when(iamService.resolveCallerArn(any())).thenReturn(Optional.empty());
         EmrServerlessJobRunService jobRuns = new EmrServerlessJobRunService(AccountAwareStorageBackend.inMemory(
                 ACCOUNT_ID), applications, iamService, regionResolver, null, objectMapper, 0, clock);
-        sessions = new EmrServerlessSessionService(AccountAwareStorageBackend.inMemory(ACCOUNT_ID), applications,
+        sessionStore = spy(AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
+        sessions = new EmrServerlessSessionService(sessionStore, applications,
                 jobRuns, iamService, regionResolver, null, objectMapper, clock, "http://localhost:4566/");
+    }
+
+    /** The tags of a session are an authorization input: a store that refuses the write leaves the tags. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfASession() {
+        String applicationId = application("emr-7.13.0", "SPARK", true);
+        StartSessionRequest started = request();
+        started.setTags(Map.of("owner", "platform", "env", "prod"));
+        Session session = sessions.startSession(applicationId, started);
+        EmrServerlessService.ResourceArn resource = applications.resourceArn(session.getArn());
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        assertEquals(tags, sessions.listTags(resource));
+        doThrow(new IllegalStateException("the store refused the write")).when(sessionStore).put(any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> sessions.tagResource(resource, Map.of("env", "dev", "extra", "x")));
+        assertEquals(tags, sessions.listTags(resource));
+        assertThrows(IllegalStateException.class, () -> sessions.untagResource(resource, List.of("owner", "env")));
+        assertEquals(tags, sessions.listTags(resource));
     }
 
     @Test
@@ -370,6 +399,28 @@ class EmrServerlessSessionServiceTest {
     }
 
     // An application of type on releaseLabel; sessionEnabled is left out where it is null.
+    // Catches: a session of an application with subnets taken for one in no VPC.
+    @Test
+    void aSessionsContainersAreInTheVpcOfTheSubnetsItsApplicationHadAsItStarted() {
+        sessions.subnetVpcs = new NamedVpcs();
+        CreateApplicationRequest create = applicationRequest("emr-7.13.0", "SPARK", true);
+        String inNone = sessions.startSession(applications.createApplication(create).getApplicationId(), request())
+                .getSessionId();
+        CreateApplicationRequest inVpc = applicationRequest("emr-7.13.0", "SPARK", true);
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setSubnetIds(List.of("subnet-1"));
+        inVpc.setNetworkConfiguration(network);
+        String placed = sessions.startSession(applications.createApplication(inVpc).getApplicationId(), request())
+                .getSessionId();
+
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "of subnet-1"))),
+                sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", placed, ACCOUNT_ID, REGION)));
+        assertEquals(Optional.of(Told.NO_VPC),
+                sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", inNone, ACCOUNT_ID, REGION)));
+        assertEquals(Optional.empty(),
+                sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", "gone", ACCOUNT_ID, REGION)));
+    }
+
     private String application(String releaseLabel, String type, Boolean sessionEnabled) {
         return applications.createApplication(applicationRequest(releaseLabel, type, sessionEnabled))
                 .getApplicationId();

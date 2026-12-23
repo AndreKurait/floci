@@ -3,6 +3,7 @@ package io.floci.aws.services.s3;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -10,6 +11,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
+import io.floci.aws.services.firehose.FirehoseDeliveryAccess;
 import io.floci.aws.services.firehose.FirehoseLambdaTransformer;
 import io.floci.aws.services.firehose.FirehoseParquetConverter;
 import io.floci.aws.services.firehose.FirehoseService;
@@ -116,7 +118,8 @@ class S3GlobalLegacyListingTest {
         AccountResolver accounts = mock(AccountResolver.class);
         when(accounts.extractS3AccessKeyId(anyString())).thenAnswer(invocation -> request.getAccountId());
         controller = new S3Controller(s3, null, region, null, vertx, null, trail, accounts,
-                request, null, null, null, null, config, new S3VirtualHostFilter(), Clock.systemUTC());
+                request, null, mock(IamEnforcementFilter.class), null, null, config, new S3VirtualHostFilter(),
+                Clock.systemUTC());
         headers = mock(HttpHeaders.class);
         uri = mock(UriInfo.class);
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
@@ -229,7 +232,8 @@ class S3GlobalLegacyListingTest {
         when(config.services().firehose().appendRecordNewline()).thenReturn(true);
         FirehoseService firehose = new FirehoseService(factory, s3, new KinesisService(factory, region),
                 region, Clock.systemUTC(), config, mock(FirehoseParquetConverter.class),
-                mock(FirehoseLambdaTransformer.class));
+                mock(FirehoseLambdaTransformer.class),
+                mock(FirehoseDeliveryAccess.class));
         for (String account : List.of(OWNER, CALLER)) {
             request.setAccountId(account);
             firehose.createDeliveryStream("us-east-1", account, "shared", null, List.of(), null, null);

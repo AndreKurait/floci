@@ -28,6 +28,9 @@ final class EcrRegistryTestConfig {
         when(config.services().ecr().registryBasePort()).thenReturn(basePort);
         when(config.services().ecr().registryMaxPort()).thenReturn(maxPort);
         when(config.services().ecr().dockerNetwork()).thenReturn(Optional.empty());
+        // A test's shutdown removes the registry it started, so the run leaves no container on ECR's backend network,
+        // which Floci's own teardown then removes.
+        when(config.services().ecr().keepRunningOnShutdown()).thenReturn(false);
         return config;
     }
 }

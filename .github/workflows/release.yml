@@ -145,8 +145,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
-          restore-keys: maven-${{ runner.os }}-
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-all-${{ runner.os }}-
 
       # The Maven distribution ./mvnw runs, saved by ci.yml on main, so this job does not fetch it from
       # Maven Central with the wrapper's one unretried wget.
@@ -220,8 +220,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
-          restore-keys: maven-${{ runner.os }}-
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-all-${{ runner.os }}-
 
       # The Maven distribution ./mvnw runs, saved by ci.yml on main, so this job does not fetch it from
       # Maven Central with the wrapper's one unretried wget.
@@ -283,8 +283,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
-          restore-keys: maven-${{ runner.os }}-
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-all-${{ runner.os }}-
 
       # The Maven distribution ./mvnw runs, saved by ci.yml on main, so this job does not fetch it from
       # Maven Central with the wrapper's one unretried wget.

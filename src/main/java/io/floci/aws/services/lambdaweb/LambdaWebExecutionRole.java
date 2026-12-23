@@ -33,9 +33,14 @@ public class LambdaWebExecutionRole {
         }
     }
 
-    /** An environment assumes the role with the function as aws:SourceArn and its account as aws:SourceAccount. */
+    /**
+     * An environment assumes the role with the function as aws:SourceArn and its account as aws:SourceAccount: a role of
+     * the function's own account, as a revision request may name no other ("Cross-account pass role is not allowed.").
+     */
     boolean assumableFor(String region, String functionArn, String roleArn) {
-        return assumable(region, roleArn, functionArn, AwsArnUtils.parse(functionArn).accountId());
+        String account = AwsArnUtils.parse(functionArn).accountId();
+        return account.equals(AwsArnUtils.parse(roleArn).accountId())
+                && assumable(region, roleArn, functionArn, account);
     }
 
     private boolean assumable(String region, String roleArn, String sourceArn, String sourceAccount) {

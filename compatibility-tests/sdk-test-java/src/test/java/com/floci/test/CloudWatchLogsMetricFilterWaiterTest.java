@@ -63,6 +63,54 @@ class CloudWatchLogsMetricFilterWaiterTest {
         assertThat(reads.get()).isEqualTo(1);
     }
 
+    @Test
+    void waitsThroughAnInitiallyAbsentSeriesUntilItIsPublished() throws Exception {
+        JsonNode expected = new ObjectMapper().readTree("{\"Sum\":13,\"SampleCount\":3}");
+        AtomicInteger reads = new AtomicInteger();
+        List<Datapoint> points = CloudWatchLogsMetricFilterTest.awaitSeries(
+                () -> reads.incrementAndGet() == 1 ? List.of() : series(13, 3), expected, Duration.ofSeconds(1));
+        assertThat(reads.get()).isEqualTo(2);
+        assertThat(points).hasSize(1);
+        assertThat(points.get(0).sum()).isEqualTo(13);
+        assertThat(points.get(0).sampleCount()).isEqualTo(3);
+    }
+
+    @Test
+    void theExactAggregateIsReturnedAfterOneRead() throws Exception {
+        JsonNode expected = new ObjectMapper().readTree("{\"Sum\":13,\"SampleCount\":3}");
+        AtomicInteger reads = new AtomicInteger();
+        List<Datapoint> points = CloudWatchLogsMetricFilterTest.awaitSeries(() -> {
+            reads.incrementAndGet();
+            return series(13, 3);
+        }, expected, Duration.ZERO);
+        assertThat(points).hasSize(1);
+        assertThat(reads.get()).isEqualTo(1);
+    }
+
+    /**
+     * A wrong sum, an excess of samples and several series are never the expected aggregate, so the waiter does not
+     * return them as complete: it runs to its deadline and reports the last read, where the exact assertions
+     * that follow a match would otherwise have been left to name them.
+     */
+    @Test
+    void aWrongSumAnExcessOfSamplesAndSeveralSeriesAreNeverTakenForTheExpectedAggregate() throws Exception {
+        JsonNode expected = new ObjectMapper().readTree("{\"Sum\":13,\"SampleCount\":3}");
+        List<Datapoint> wrongSum = series(99, 3);
+        List<Datapoint> excess = series(20, 4);
+        List<Datapoint> several = List.of(wrongSum.get(0), excess.get(0));
+        for (List<Datapoint> read : List.of(wrongSum, excess, several)) {
+            AtomicInteger reads = new AtomicInteger();
+            assertThatThrownBy(() -> CloudWatchLogsMetricFilterTest.awaitSeries(() -> {
+                reads.incrementAndGet();
+                return read;
+            }, expected, Duration.ZERO))
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("timed out waiting for all recorded statistics")
+                    .hasMessageContaining("last read:");
+            assertThat(reads.get()).isEqualTo(1);
+        }
+    }
+
     private static List<Datapoint> series(double sum, double count) {
         return List.of(Datapoint.builder().sum(sum).sampleCount(count).build());
     }

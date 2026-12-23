@@ -10,6 +10,9 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -43,7 +46,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
 
     private static final List<String> CLEARABLE_OPTIONS = List.of(
             "MaximumBatchingWindowInSeconds", "MaximumRetryAttempts", "MaximumRecordAgeInSeconds",
-            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig");
+            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig");
 
     private final LambdaService lambdaService = mock(LambdaService.class);
     private final LambdaEventSourceMappingCfnProvisioner provisioner =
@@ -98,6 +101,8 @@ class LambdaEventSourceMappingCfnProvisionerTest {
             String propName = inv.getArgument(1);
             return (props != null && props.has(propName)) ? engine.resolve(props.get(propName)) : null;
         });
+        when(context.resolveTags(any(), anyString())).thenAnswer(inv ->
+                ProvisionContext.resolveTags(inv.getArgument(0), inv.getArgument(1), engine));
         when(context.resolveStringList(any(), anyString())).thenAnswer(inv -> {
             JsonNode props = inv.getArgument(0);
             String propName = inv.getArgument(1);
@@ -272,6 +277,218 @@ class LambdaEventSourceMappingCfnProvisionerTest {
     }
 
     @Test
+    void parallelizationFactorIsPassedOn() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:kinesis:us-east-1:000000000000:stream/orders");
+        props.put("ParallelizationFactor", "4");
+
+        assertEquals(4, provisionAndCaptureCreateRequest(props).get("ParallelizationFactor"));
+    }
+
+    @Test
+    void tumblingWindowIsPassedOn() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:kinesis:us-east-1:000000000000:stream/orders");
+        props.put("TumblingWindowInSeconds", "120");
+
+        assertEquals(120, provisionAndCaptureCreateRequest(props).get("TumblingWindowInSeconds"));
+    }
+
+    @Test
+    void provisionedPollersArePassedOnAsNumbers() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+        props.putObject("ProvisionedPollerConfig").put("MinimumPollers", "5").put("MaximumPollers", 100);
+
+        assertEquals(Map.of("MinimumPollers", 5, "MaximumPollers", 100),
+                provisionAndCaptureCreateRequest(props).get("ProvisionedPollerConfig"));
+    }
+
+    @Test
+    void theLoggingConfigIsPassedOn() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.putObject("LoggingConfig").put("SystemLogLevel", "WARN");
+
+        assertEquals(Map.of("SystemLogLevel", "WARN"), provisionAndCaptureCreateRequest(props).get("LoggingConfig"));
+    }
+
+    /** An empty structure is how UpdateEventSourceMapping is asked to remove one. */
+    @ParameterizedTest
+    @CsvSource({
+        "ProvisionedPollerConfig, true",
+        "ProvisionedPollerConfig, false",
+        "LoggingConfig, true",
+        "LoggingConfig, false",
+    })
+    void aStructureTheUpdateDropsIsEmptied(String property, boolean declaredBefore) {
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared(property)).thenReturn(declaredBefore);
+
+        provisioner.provision(r, props, context);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
+        assertEquals(declaredBefore ? Map.of() : null, captor.getValue().get(property));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "ParallelizationFactor, 1, true",
+        "ParallelizationFactor, 1, false",
+        "TumblingWindowInSeconds, 0, true",
+        "TumblingWindowInSeconds, 0, false",
+    })
+    void aPropertyTheUpdateDropsGoesBackToItsDefault(String property, int defaultValue, boolean declaredBefore) {
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared(property)).thenReturn(declaredBefore);
+
+        provisioner.provision(r, props, context);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
+        assertEquals(declaredBefore ? defaultValue : null, captor.getValue().get(property));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "arn:aws:sqs:us-east-1:000000000000:orders, true, 10",
+        "arn:aws:kinesis:us-east-1:000000000000:stream/orders, true, 100",
+        "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2024-01-01T00:00:00.000, true, 100",
+        "arn:aws:sqs:us-east-1:000000000000:orders, false,",
+        "arn:aws:kinesis:us-east-1:000000000000:stream/orders, false,"
+    })
+    void aBatchSizeTheUpdateDropsGoesBackToTheDefaultOfItsSource(
+            String eventSourceArn, boolean declaredBefore, Integer expected) {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", eventSourceArn);
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("BatchSize")).thenReturn(declaredBefore);
+
+        assertEquals(expected, provisionAndCaptureUpdateRequest(props, context).get("BatchSize"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anEnabledFlagTheUpdateDropsGoesBackToTrue(boolean declaredBefore) {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("Enabled")).thenReturn(declaredBefore);
+
+        assertEquals(declaredBefore ? true : null, provisionAndCaptureUpdateRequest(props, context).get("Enabled"));
+    }
+
+    @Test
+    void aBatchSizeAndEnabledFlagTheUpdateStillDeclaresAreSentAsGiven() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+        props.put("BatchSize", "5");
+        props.put("Enabled", "false");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("BatchSize")).thenReturn(true);
+        when(context.previouslyDeclared("Enabled")).thenReturn(true);
+
+        Map<String, Object> request = provisionAndCaptureUpdateRequest(props, context);
+
+        assertEquals(5, request.get("BatchSize"));
+        assertEquals(Boolean.FALSE, request.get("Enabled"));
+    }
+
+    @Test
+    void aCreateSendsNoBatchSizeOrEnabledFlagTheTemplateLeavesOut() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+
+        Map<String, Object> request = provisionAndCaptureCreateRequest(props);
+
+        assertFalse(request.containsKey("BatchSize"));
+        assertFalse(request.containsKey("Enabled"));
+    }
+
+    @Test
+    void aCreateSendsTheTagsTheTemplateDeclares() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+        withTags(props, "team", "data", "stage", "dev");
+
+        assertEquals(Map.of("team", "data", "stage", "dev"), provisionAndCaptureCreateRequest(props).get("Tags"));
+    }
+
+    @Test
+    void aCreateWithoutTagsSendsNoTagsMember() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+
+        assertFalse(provisionAndCaptureCreateRequest(props).containsKey("Tags"));
+    }
+
+    @Test
+    void anUpdateUntagsAKeyTheTemplateDroppedAndRetagsTheRest() {
+        String esmArn = "arn:aws:lambda:us-east-1:000000000000:event-source-mapping:existing-esm-uuid";
+        when(lambdaService.listTags(esmArn)).thenReturn(new HashMap<>(Map.of("old", "1", "team", "data")));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        withTags(props, "team", "ops");
+
+        Map<String, Object> request = provisionAndCaptureUpdateRequest(props, ctx(true, "existing-esm-uuid"));
+
+        verify(lambdaService).untagResource(esmArn, List.of("old"));
+        verify(lambdaService).tagResource(esmArn, Map.of("team", "ops"));
+        assertFalse(request.containsKey("Tags"));
+    }
+
+    @Test
+    void anUpdateWithoutTagsLeavesTheMappingUntagged() {
+        String esmArn = "arn:aws:lambda:us-east-1:000000000000:event-source-mapping:existing-esm-uuid";
+        when(lambdaService.listTags(esmArn)).thenReturn(new HashMap<>(Map.of("team", "data")));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+
+        provisionAndCaptureUpdateRequest(props, ctx(true, "existing-esm-uuid"));
+
+        verify(lambdaService).untagResource(esmArn, List.of("team"));
+        verify(lambdaService, never()).tagResource(anyString(), any());
+    }
+
+    private static void withTags(ObjectNode props, String... keysAndValues) {
+        ArrayNode tags = props.putArray("Tags");
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            tags.addObject().put("Key", keysAndValues[i]).put("Value", keysAndValues[i + 1]);
+        }
+    }
+
+    private Map<String, Object> provisionAndCaptureUpdateRequest(ObjectNode props, ProvisionContext context) {
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+
+        provisioner.provision(r, props, context);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
+        return captor.getValue();
+    }
+
+    @Test
     void deleteDeletesEventSourceMapping() {
         provisioner.delete("AWS::Lambda::EventSourceMapping", "uuid-to-delete", "us-east-1");
         verify(lambdaService).deleteEventSourceMapping("uuid-to-delete");
@@ -355,6 +572,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         props.putObject("DestinationConfig").putObject("OnFailure")
                 .put("Destination", "arn:aws:sqs:us-east-1:000000000000:my-dlq");
         props.putObject("ScalingConfig").put("MaximumConcurrency", 5);
+        props.putObject("MetricsConfig").putArray("Metrics").add("EventCount");
 
         Map<String, Object> req = provisionAndCaptureCreateRequest(props);
 
@@ -366,6 +584,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         assertEquals(Map.of("OnFailure", Map.of("Destination", "arn:aws:sqs:us-east-1:000000000000:my-dlq")),
                 req.get("DestinationConfig"));
         assertEquals(Map.of("MaximumConcurrency", 5), req.get("ScalingConfig"));
+        assertEquals(Map.of("Metrics", List.of("EventCount")), req.get("MetricsConfig"));
     }
 
     @Test

@@ -5,10 +5,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudwatch.logs.model.Delivery;
 import io.floci.aws.services.cloudwatch.logs.model.DeliveryDestination;
 import io.floci.aws.services.cloudwatch.logs.model.DeliverySource;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -33,9 +36,9 @@ import java.util.function.UnaryOperator;
 public class CloudWatchLogsDeliveryService {
 
     /** What a delivery, source or destination ARN's resource starts with, in AWS's form. */
-    static final String SOURCE_RESOURCE = "delivery-source:";
-    static final String DESTINATION_RESOURCE = "delivery-destination:";
-    static final String DELIVERY_RESOURCE = "delivery:";
+    static final String SOURCE_RESOURCE = CloudWatchLogsResourceType.DELIVERY_SOURCE.prefix();
+    static final String DESTINATION_RESOURCE = CloudWatchLogsResourceType.DELIVERY_DESTINATION.prefix();
+    static final String DELIVERY_RESOURCE = CloudWatchLogsResourceType.DELIVERY.prefix();
 
     private static final String ID_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     private static final int ID_LENGTH = 16;
@@ -275,10 +278,43 @@ public class CloudWatchLogsDeliveryService {
         };
     }
 
+    /**
+     * The tags of the delivery source, delivery destination or delivery whose ARN is {@code arn}, read in the account
+     * and Region the ARN names, whichever account asks, as a copy taken under the monitor its tag changes hold; empty
+     * for another ARN, one of another partition than its Region's, or a resource Logs does not hold.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        if (arn == null || !AwsArnUtils.isArn(arn)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String region = parsed.region();
+        if (!"logs".equals(parsed.service()) || region.isBlank()
+                || !regionResolver.partitionForRegion(region).equals(parsed.partition())) {
+            return Map.of();
+        }
+        String resource = parsed.resource();
+        String account = parsed.accountId();
+        String name = resource.substring(resource.indexOf(':') + 1);
+        Optional<Map<String, String>> tags;
+        if (resource.startsWith(SOURCE_RESOURCE)) {
+            tags = AccountAwareStorageBackend.readInAccount(sources, account, key(region, name))
+                    .map(DeliverySource::getTags);
+        } else if (resource.startsWith(DESTINATION_RESOURCE)) {
+            tags = AccountAwareStorageBackend.readInAccount(destinations, account, key(region, name))
+                    .map(DeliveryDestination::getTags);
+        } else if (resource.startsWith(DELIVERY_RESOURCE)) {
+            tags = AccountAwareStorageBackend.readInAccount(deliveries, account, key(region, name))
+                    .map(Delivery::getTags);
+        } else {
+            tags = Optional.empty();
+        }
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
     public synchronized void tag(String arn, Map<String, String> tags, String region) {
         retag(arn, region, current -> {
-            Map<String, String> merged = new LinkedHashMap<>(current);
-            merged.putAll(tags);
+            Map<String, String> merged = TagCommits.with(current, tags);
             if (merged.size() > MAX_TAGS) {
                 throw validation("A resource can have at most " + MAX_TAGS + " tags.");
             }
@@ -287,11 +323,7 @@ public class CloudWatchLogsDeliveryService {
     }
 
     public synchronized void untag(String arn, List<String> keys, String region) {
-        retag(arn, region, current -> {
-            Map<String, String> remaining = new LinkedHashMap<>(current);
-            keys.forEach(remaining::remove);
-            return remaining;
-        });
+        retag(arn, region, current -> TagCommits.without(current, keys));
     }
 
     private void retag(String arn, String region, UnaryOperator<Map<String, String>> change) {
@@ -299,18 +331,21 @@ public class CloudWatchLogsDeliveryService {
         switch (kindOf(arn, region)) {
             case SOURCE -> {
                 DeliverySource source = getDeliverySource(name, region);
-                source.setTags(change.apply(source.getTags()));
-                sources.put(key(region, name), source);
+                Map<String, String> previous = source.getTags();
+                source.setTags(change.apply(previous));
+                TagCommits.put(sources, key(region, name), source, previous, source::setTags);
             }
             case DESTINATION -> {
                 DeliveryDestination destination = getDeliveryDestination(name, region);
-                destination.setTags(change.apply(destination.getTags()));
-                destinations.put(key(region, name), destination);
+                Map<String, String> previous = destination.getTags();
+                destination.setTags(change.apply(previous));
+                TagCommits.put(destinations, key(region, name), destination, previous, destination::setTags);
             }
             case DELIVERY -> {
                 Delivery delivery = getDelivery(name, region);
-                delivery.setTags(change.apply(delivery.getTags()));
-                deliveries.put(key(region, name), delivery);
+                Map<String, String> previous = delivery.getTags();
+                delivery.setTags(change.apply(previous));
+                TagCommits.put(deliveries, key(region, name), delivery, previous, delivery::setTags);
             }
         }
     }
@@ -366,7 +401,7 @@ public class CloudWatchLogsDeliveryService {
     private static boolean isEventBus(DeliverySource source) {
         return "events".equals(source.getService()) && EVENT_BUS_LOG_TYPES.contains(source.getLogType())
                 && source.getResourceArns().stream()
-                        .anyMatch(arn -> AwsArnUtils.parse(arn).resource().startsWith("event-bus/"));
+                        .anyMatch(arn -> AwsArnUtils.parse(arn).resource().startsWith(EventBridgeResourceType.EVENT_BUS.prefix()));
     }
 
     private boolean inUse(DeliverySource source, String region) {

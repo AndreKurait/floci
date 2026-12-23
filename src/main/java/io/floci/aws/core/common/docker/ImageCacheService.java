@@ -8,21 +8,26 @@ import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AuthConfig;
+import com.github.dockerjava.api.model.Image;
 import com.github.dockerjava.api.model.PullResponseItem;
 import io.floci.aws.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -45,6 +50,12 @@ public class ImageCacheService implements ImageProvider {
             DOCKER_HUB_HOSTS.stream().map(host -> host + "/"), Stream.of("library/")).toList();
     private static final Pattern IMAGE_ID = Pattern.compile("sha256:[0-9a-f]{64}");
     private static final String DIGEST_STATUS = "Digest: ";
+    private static final String PULL_TIMED_OUT = "Timed out pulling image ";
+    /** What Docker says when it gets no connection to a registry, as on a host without the internet. */
+    private static final Pattern NO_CONNECTION = Pattern.compile("dial tcp|no such host|network is unreachable|i/o timeout"
+            + "|request canceled while waiting for connection|Client\\.Timeout exceeded while awaiting headers");
+    /** How long a registry without a connection is not asked again for an image that a local one can stand in for. */
+    private static final long UNREACHABLE_NANOS = TimeUnit.MINUTES.toNanos(5);
 
     private final DockerClient dockerClient;
     private final List<EmulatorConfig.DockerConfig.RegistryCredential> registryCredentials;
@@ -53,7 +64,11 @@ public class ImageCacheService implements ImageProvider {
     private final Map<ImageKey, String> resolvedImages = new ConcurrentHashMap<>();
     private final Set<ImageKey> pulledImages = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
+    private final Map<String, Unreachable> unreachable = new ConcurrentHashMap<>();
     private volatile String daemonPlatform;
+
+    /** The last pull from a registry that got no connection. */
+    private record Unreachable(long since, String reason) {}
 
     @Inject
     public ImageCacheService(DockerClient dockerClient, EmulatorConfig config) {
@@ -79,6 +94,16 @@ public class ImageCacheService implements ImageProvider {
 
     @Override
     public String ensureImageExists(String imageUri, String platform) {
+        return ensureImageExists(imageUri, platform, null);
+    }
+
+    /** Credentials supplied for this pull only; workload authorization belongs to the caller. */
+    @Override
+    public String ensureImageExists(String imageUri, String platform, AuthConfig credentials) {
+        validateRegistryCredentials(imageUri, credentials);
+        if (credentials != null) {
+            return resolveForLaunch(imageUri, ImagePullPolicy.ALWAYS, platform, credentials).imageId();
+        }
         if (isImageId(imageUri)) {
             return existingImageId(imageUri);
         }
@@ -103,10 +128,18 @@ public class ImageCacheService implements ImageProvider {
                 return resolvedImage;
             }
             resolvedImage = resolvedImageReference(imageUri,
-                    pull(imageKey, explicitPlatform ? requestedPlatform : null).image());
+                    pullOrUseTag(imageKey, explicitPlatform ? requestedPlatform : null).image());
             resolvedImages.put(imageKey, resolvedImage);
             return resolvedImage;
         }
+    }
+
+    /** Resolves credentials after lock admission and again before every registry pull attempt. */
+    @Override
+    public String ensureImageExistsWithCredentials(String imageUri, String platform,
+                                                   Supplier<AuthConfig> credentials) {
+        return credentials == null ? ensureImageExists(imageUri, platform)
+                : resolveForLaunchWithCredentials(imageUri, ImagePullPolicy.ALWAYS, platform, credentials).imageId();
     }
 
     /**
@@ -124,6 +157,22 @@ public class ImageCacheService implements ImageProvider {
      */
     @Override
     public LaunchImage resolveForLaunch(String imageUri, ImagePullPolicy policy, String platform) {
+        return resolveForLaunch(imageUri, policy, platform, null);
+    }
+
+    /** Credentials supplied for this launch only; workload authorization belongs to the caller. */
+    @Override
+    public LaunchImage resolveForLaunch(String imageUri, ImagePullPolicy policy, String platform,
+                                        AuthConfig credentials) {
+        validateRegistryCredentials(imageUri, credentials);
+        return resolveForLaunchWithCredentials(imageUri, policy, platform,
+                credentials == null ? null : () -> credentials);
+    }
+
+    /** The caller owns the supplied credential source and revokes its leases when this launch finishes. */
+    @Override
+    public LaunchImage resolveForLaunchWithCredentials(String imageUri, ImagePullPolicy policy, String platform,
+                                                       Supplier<AuthConfig> credentials) {
         if (isImageId(imageUri)) {
             return new LaunchImage(existingImageId(imageUri), null);
         }
@@ -132,13 +181,15 @@ public class ImageCacheService implements ImageProvider {
         String pullPlatform = explicitPlatform ? imageKey.platform() : null;
         Object lock = locks.computeIfAbsent(imageUri, k -> new Object());
         synchronized (lock) {
-            LocalImage image = switch (policy) {
-                case DEFAULT -> pullOrUseCached(imageKey, pullPlatform);
-                case ALWAYS -> pull(imageKey, pullPlatform);
+            // An internal credential must reach the registry before local layers can be reused.
+            ImagePullPolicy selectedPolicy = credentials != null ? ImagePullPolicy.ALWAYS : policy;
+            LocalImage image = switch (selectedPolicy) {
+                case DEFAULT -> pullOrUseCached(imageKey, pullPlatform, credentials);
+                case ALWAYS -> pull(imageKey, pullPlatform, credentials);
                 case ONCE -> pulledImages.contains(imageKey)
-                        ? cachedOrPull(imageKey, pullPlatform)
-                        : pull(imageKey, pullPlatform);
-                case PREFER_CACHED -> cachedOrPull(imageKey, pullPlatform);
+                        ? cachedOrPull(imageKey, pullPlatform, credentials)
+                        : pull(imageKey, pullPlatform, credentials);
+                case PREFER_CACHED -> cachedOrPull(imageKey, pullPlatform, credentials);
             };
             String imageId = resolvedImageReference(imageUri, image.image());
             resolvedImages.put(imageKey, imageId);
@@ -162,9 +213,82 @@ public class ImageCacheService implements ImageProvider {
         return resolvedImageReference(imageId, image);
     }
 
-    private LocalImage pullOrUseCached(ImageKey imageKey, String platform) {
+    /**
+     * Pulls an image one of Floci's own containers runs. Where no registry can be reached, an image named by a tag and
+     * its digest is the local one of that tag: {@code docker load} keeps an image's tags and drops its digests, so it
+     * may well be the same, which nothing local can show.
+     *
+     * <p>Docker can need a long time to find out that it gets no connection. With such a local image at hand it is asked
+     * for one only once, and not again for the registry's other images in the next minutes.
+     */
+    private LocalImage pullOrUseTag(ImageKey imageKey, String platform) {
+        String tagged = tagOfDigestReference(imageKey.imageUri());
+        InspectImageResponse local = tagged == null ? null : cachedImage(new ImageKey(tagged, imageKey.platform()));
+        if (local == null) {
+            try {
+                return pull(imageKey, platform, null, failure -> !digestTaken(failure));
+            } catch (RuntimeException failure) {
+                if (tagged == null || !digestTaken(failure)) {
+                    throw failure;
+                }
+                return pullByTag(imageKey, tagged, platform);
+            }
+        }
+        String registry = extractRegistryHost(imageKey.imageUri());
+        Unreachable last = unreachable.get(registry);
+        String reason = last != null && System.nanoTime() - last.since() < UNREACHABLE_NANOS ? last.reason() : null;
+        if (reason == null) {
+            try {
+                return pull(imageKey, platform, null, failure -> !withoutConnection(failure) && !digestTaken(failure));
+            } catch (RuntimeException failure) {
+                if (digestTaken(failure)) {
+                    return pullByTag(imageKey, tagged, platform);
+                }
+                if (!registryUnreachable(failure) || Thread.currentThread().isInterrupted()) {
+                    throw failure;
+                }
+                reason = failure.getMessage();
+                if (withoutConnection(failure)) {
+                    unreachable.put(registry, new Unreachable(System.nanoTime(), reason));
+                }
+            }
+        }
+        LOG.warnv("Could not pull image {0} ({1}). Using the local image {2} ({3}), which may be another version.",
+                imageKey.imageUri(), reason, tagged, local.getId());
+        return new LocalImage(local, null);
+    }
+
+    /**
+     * Docker's classic image store keeps one image for a digest, so it refuses the second platform of an image index that
+     * is pinned by its digest. The tag beside the digest gives that image, too, and the registry says which index it names.
+     */
+    private LocalImage pullByTag(ImageKey imageKey, String tagged, String platform) {
+        LocalImage pulled = pull(new ImageKey(tagged, imageKey.platform()), platform, null);
+        if (!imageKey.imageUri().endsWith("@" + pulled.pulledDigest())) {
+            LOG.warnv("Docker has image {0} for another platform and keeps only one image for a digest. Using {1} ({2}) for {3}, "
+                    + "which is another version.", imageKey.imageUri(), tagged, pulled.pulledDigest(), imageKey.platform());
+        }
+        return pulled;
+    }
+
+    private static boolean digestTaken(RuntimeException failure) {
+        return failure.getMessage() != null && failure.getMessage().contains("cannot overwrite digest");
+    }
+
+    private static boolean withoutConnection(RuntimeException failure) {
+        return failure.getMessage() != null && NO_CONNECTION.matcher(failure.getMessage()).find();
+    }
+
+    /** {@code name:tag} of a {@code name:tag@digest} reference, null for any other. */
+    private static String tagOfDigestReference(String imageUri) {
+        int at = imageUri.indexOf('@');
+        String name = at < 0 ? "" : imageUri.substring(0, at);
+        return name.lastIndexOf(':') > name.lastIndexOf('/') ? name : null;
+    }
+
+    private LocalImage pullOrUseCached(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials) {
         try {
-            return pull(imageKey, platform);
+            return pull(imageKey, platform, credentials);
         } catch (RuntimeException e) {
             InspectImageResponse cached = Thread.currentThread().isInterrupted() ? null : cachedImage(imageKey);
             if (cached == null) {
@@ -176,9 +300,9 @@ public class ImageCacheService implements ImageProvider {
         }
     }
 
-    private LocalImage cachedOrPull(ImageKey imageKey, String platform) {
+    private LocalImage cachedOrPull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials) {
         InspectImageResponse cached = cachedImage(imageKey);
-        return cached != null ? new LocalImage(cached, null) : pull(imageKey, platform);
+        return cached != null ? new LocalImage(cached, null) : pull(imageKey, platform, credentials);
     }
 
     private InspectImageResponse cachedImage(ImageKey imageKey) {
@@ -191,14 +315,21 @@ public class ImageCacheService implements ImageProvider {
      *
      * @param platform the platform to ask the registry for, or null for the daemon's own
      */
-    private LocalImage pull(ImageKey imageKey, String platform) {
+    private LocalImage pull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials) {
+        return pull(imageKey, platform, credentials, failure -> true);
+    }
+
+    private LocalImage pull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials,
+                            Predicate<RuntimeException> repeats) {
         String imageUri = imageKey.imageUri();
         LOG.infov("Pulling image: {0}", imageUri);
         AtomicReference<ManifestDigestCallback> lastAttempt = new AtomicReference<>();
         try {
-            runWithRetry(imageUri, MAX_PULL_ATTEMPTS, INITIAL_BACKOFF_MS, () -> {
+            runWithRetry(imageUri, MAX_PULL_ATTEMPTS, INITIAL_BACKOFF_MS, repeats, () -> {
+                AuthConfig attemptCredentials = credentials == null ? null
+                        : Objects.requireNonNull(credentials.get(), "Pull credential source returned null");
                 PullImageCmd pullImage = dockerClient.pullImageCmd(imageUri);
-                AuthConfig explicitAuth = resolveAuth(imageUri);
+                AuthConfig explicitAuth = resolveAuth(imageUri, attemptCredentials);
                 if (explicitAuth != null) {
                     pullImage.withAuthConfig(explicitAuth);
                 }
@@ -209,7 +340,7 @@ public class ImageCacheService implements ImageProvider {
                 lastAttempt.set(callback);
                 if (!pullImage.<PullImageResultCallback>exec(callback)
                         .awaitCompletion(pullTimeoutSeconds, TimeUnit.SECONDS)) {
-                    throw new DockerClientException("Timed out pulling image " + imageUri + " after "
+                    throw new DockerClientException(PULL_TIMED_OUT + imageUri + " after "
                             + pullTimeoutSeconds + " seconds");
                 }
             });
@@ -294,13 +425,19 @@ public class ImageCacheService implements ImageProvider {
      */
     static void runWithRetry(String imageUri, int maxAttempts, long initialBackoffMs,
                              PullAttempt attempt) throws InterruptedException {
+        runWithRetry(imageUri, maxAttempts, initialBackoffMs, failure -> true, attempt);
+    }
+
+    /** As above, but only while {@code repeats} accepts the failure. */
+    private static void runWithRetry(String imageUri, int maxAttempts, long initialBackoffMs,
+                                     Predicate<RuntimeException> repeats, PullAttempt attempt) throws InterruptedException {
         long backoffMs = initialBackoffMs;
         for (int i = 1; i <= maxAttempts; i++) {
             try {
                 attempt.run();
                 return;
             } catch (RuntimeException e) {
-                if (!isTransientPullFailure(e) || i == maxAttempts) {
+                if (!isTransientPullFailure(e) || i == maxAttempts || !repeats.test(e)) {
                     throw e;
                 }
                 LOG.warnv(e, "Transient image pull failure for {0} (attempt {1}/{2}). "
@@ -309,6 +446,12 @@ public class ImageCacheService implements ImageProvider {
                 backoffMs *= 2;
             }
         }
+    }
+
+    /** Whether no registry answered, rather than one that refused the pull or does not have the image. */
+    private static boolean registryUnreachable(RuntimeException failure) {
+        return isTransientPullFailure(failure) || failure instanceof DockerClientException && failure.getMessage() != null
+                && failure.getMessage().startsWith(PULL_TIMED_OUT);
     }
 
     private static boolean isTransientPullFailure(RuntimeException e) {
@@ -331,8 +474,37 @@ public class ImageCacheService implements ImageProvider {
         try {
             return dockerClient.inspectImageCmd(imageUri).exec();
         } catch (NotFoundException _) {
+            return imageWithDigest(imageUri);
+        }
+    }
+
+    /**
+     * The local image whose digest the reference names, whichever repository it was pulled from, such as a mirror. The
+     * daemon finds a digest only together with the repository it came from, but the digest alone names the content, so
+     * this is the image a pull would give. Null for a private registry, where each repository has permissions and
+     * content of its own: an image missing from one there is not hidden by the same image in another.
+     */
+    private InspectImageResponse imageWithDigest(String imageUri) {
+        int at = imageUri.indexOf('@');
+        if (at < 0 || privateRegistry(extractRegistryHost(imageUri))) {
             return null;
         }
+        String digest = imageUri.substring(at);
+        for (Image image : dockerClient.listImagesCmd().exec()) {
+            String[] names = image.getRepoDigests();
+            Optional<String> name = names == null ? Optional.empty()
+                    : Arrays.stream(names).filter(candidate -> candidate.endsWith(digest)).findFirst();
+            if (name.isPresent()) {
+                LOG.debugv("Image {0} is present locally as {1}", imageUri, name.get());
+                return inspectLocalImage(image.getId());
+            }
+        }
+        return null;
+    }
+
+    /** ECR's, and one with a port or on this host, as the one behind Floci's ECR is. */
+    private static boolean privateRegistry(String host) {
+        return host.contains(":") || host.equals("localhost") || host.contains(".dkr.ecr.");
     }
 
     private String validResolvedImage(ImageKey imageKey) {
@@ -408,7 +580,17 @@ public class ImageCacheService implements ImageProvider {
      * ({@code floci.docker.docker-config-path}) and then to an anonymous pull; an empty AuthConfig
      * would override that lookup.
      */
-    private AuthConfig resolveAuth(String imageUri) {
+    private static void validateRegistryCredentials(String imageUri, AuthConfig credentials) {
+        if (credentials != null && !extractRegistryHost(imageUri).equals(credentials.getRegistryAddress())) {
+            throw new DockerClientException("Registry credentials do not match image registry");
+        }
+    }
+
+    private AuthConfig resolveAuth(String imageUri, AuthConfig credentials) {
+        validateRegistryCredentials(imageUri, credentials);
+        if (credentials != null) {
+            return credentials;
+        }
         String host = extractRegistryHost(imageUri);
         for (EmulatorConfig.DockerConfig.RegistryCredential cred : registryCredentials) {
             if (normalizeRegistryHost(cred.server()).equals(host)) {

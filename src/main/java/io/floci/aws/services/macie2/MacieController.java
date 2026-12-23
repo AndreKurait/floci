@@ -1,6 +1,7 @@
 package io.floci.aws.services.macie2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
@@ -67,7 +68,7 @@ public class MacieController {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("status", "ENABLED");
         response.put("serviceRole", regionResolver.buildGlobalArn("iam",
-                "role/aws-service-role/" + ServicePrincipals.of("macie") + "/"
+                IamResourceType.SERVICE_LINKED_ROLE.prefix() + ServicePrincipals.of("macie") + "/"
                         + ServiceLinkedRoles.roleName(ServicePrincipals.of("macie")).orElseThrow()));
         return Response.ok(response).build();
     }

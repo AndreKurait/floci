@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -38,9 +39,12 @@ public class Container {
     private Instant createdAt;
     private Instant startedAt;
     private Instant finishedAt;
+    /** How often its restart policy started it again, null without an enabled one. Only the task metadata endpoint reports it. */
+    private Integer restartCount;
 
     // transient — not persisted
     private transient String dockerId;
+    private transient String attachedVpcAddress;
 
     public String getContainerArn() { return containerArn; }
     public void setContainerArn(String containerArn) { this.containerArn = containerArn; }
@@ -103,6 +107,13 @@ public class Container {
 
     public Instant getFinishedAt() { return finishedAt; }
     public void setFinishedAt(Instant finishedAt) { this.finishedAt = finishedAt; }
+
+    public Integer getRestartCount() { return restartCount; }
+    public void setRestartCount(Integer restartCount) { this.restartCount = restartCount; }
+
+    @JsonIgnore
+    public String getAttachedVpcAddress() { return attachedVpcAddress; }
+    public void setAttachedVpcAddress(String address) { this.attachedVpcAddress = address; }
 
     public String getDockerId() { return dockerId; }
     public void setDockerId(String dockerId) { this.dockerId = dockerId; }

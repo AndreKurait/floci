@@ -2,6 +2,7 @@ package io.floci.aws.services.rdsdata;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
@@ -47,12 +48,12 @@ class RdsDataResourceResolver {
             String type = arn.resource().substring(0, separator);
             String id = arn.resource().substring(separator + 1);
             region = arn.region();
-            if ("cluster".equals(type)) {
+            if (RdsResourceType.DB_CLUSTER.stem().equals(type)) {
                 DbCluster found = rdsService.getDbCluster(id, region);
                 if (resourceArn.equals(found.getDbClusterArn())) {
                     cluster = found;
                 }
-            } else if ("db".equals(type)) {
+            } else if (RdsResourceType.DB_INSTANCE.stem().equals(type)) {
                 DbInstance found = rdsService.getDbInstance(id, region);
                 if (resourceArn.equals(found.getDbInstanceArn())) {
                     instance = found;

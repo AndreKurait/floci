@@ -28,6 +28,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -77,19 +78,11 @@ public class RedshiftAuditLogPublisher {
         this(logs, s3, authorizer, regionResolver, Clock.systemUTC());
     }
 
-    public RedshiftAuditLogPublisher(CloudWatchLogsService logs) {
-        this(logs, null, null, null, Clock.systemUTC());
-    }
-
-    public RedshiftAuditLogPublisher(CloudWatchLogsService logs, Clock clock) {
-        this(logs, null, null, null, clock);
-    }
-
     RedshiftAuditLogPublisher(CloudWatchLogsService logs, S3Service s3,
                               ServiceCallAuthorizer authorizer, RegionResolver regionResolver, Clock clock) {
         this.logs = logs;
         this.s3 = s3;
-        this.authorizer = authorizer;
+        this.authorizer = Objects.requireNonNull(authorizer);
         this.regionResolver = regionResolver;
         this.clock = clock;
     }
@@ -353,7 +346,8 @@ public class RedshiftAuditLogPublisher {
             String clusterArn = AwsArnUtils.Arn.of("redshift", region, accountId, target.arnResource()).toString();
             Map<String, List<String>> requestKeys = IamConditionContextResolver.regionCalledContext(region);
 
-            if (authorizer != null && authorizer.authorize("redshift", "s3:PutObject", objectArn, clusterArn, accountId, requestKeys) != Decision.ALLOW) {
+            if (authorizer.authorize("redshift", "s3:PutObject", objectArn, clusterArn, accountId,
+            requestKeys) != Decision.ALLOW) {
                 String errorMsg = "Access Denied: The bucket policy does not allow Amazon Redshift to put objects.";
                 LOG.warnv("Access Denied delivering Redshift audit log to s3://{0}/{1}", bucket, key);
                 safeRecordOutcome(accountId, target.identifier(), target.loggingGeneration(), now, false, errorMsg);

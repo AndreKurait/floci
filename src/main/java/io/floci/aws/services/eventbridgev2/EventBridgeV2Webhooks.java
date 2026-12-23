@@ -6,7 +6,6 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2EventSources.LocatedSource;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
-import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -55,17 +54,17 @@ public class EventBridgeV2Webhooks {
 
     private final EventBridgeV2Service service;
     private final EventBridgeV2EventSources sources;
-    private final SecretsManagerService secrets;
+    private final WebhookSecretAccess secrets;
     private final Clock clock;
 
     @Inject
     public EventBridgeV2Webhooks(EventBridgeV2Service service, EventBridgeV2EventSources sources,
-                                 SecretsManagerService secrets) {
+                                 WebhookSecretAccess secrets) {
         this(service, sources, secrets, Clock.systemUTC());
     }
 
     EventBridgeV2Webhooks(EventBridgeV2Service service, EventBridgeV2EventSources sources,
-                          SecretsManagerService secrets, Clock clock) {
+                          WebhookSecretAccess secrets, Clock clock) {
         this.service = service;
         this.sources = sources;
         this.secrets = secrets;
@@ -95,7 +94,7 @@ public class EventBridgeV2Webhooks {
         String accountId = located.get().accountId();
         String region = AwsArnUtils.parse(source.getArn()).region();
         JsonNode webhook = source.getConfiguration().path(WebhookEventsConfigurations.WEBHOOK);
-        if (source.isRevoked() || !credentialAccepted(accountId, region, source, webhook, request)) {
+        if (source.isRevoked() || !credentialAccepted(source, webhook, request)) {
             return FORBIDDEN;
         }
         Optional<JsonNode> data = WebhookEvents.parseBody(request.body());
@@ -126,9 +125,8 @@ public class EventBridgeV2Webhooks {
     }
 
     /** The current credential, and the one the last rotation replaced until that rotation is 15 minutes old. */
-    private boolean credentialAccepted(String accountId, String region, EventSourceV2 source, JsonNode webhook,
-                                       Request request) {
-        Optional<SecretVersion> current = secretVersion(accountId, region, source, null);
+    private boolean credentialAccepted(EventSourceV2 source, JsonNode webhook, Request request) {
+        Optional<SecretVersion> current = secretVersion(source, null);
         if (current.isEmpty()) {
             return false;
         }
@@ -139,7 +137,7 @@ public class EventBridgeV2Webhooks {
         if (rotated == null || !clock.instant().isBefore(rotated.plus(PREVIOUS_CREDENTIAL_GRACE))) {
             return false;
         }
-        return secretVersion(accountId, region, source, "AWSPREVIOUS")
+        return secretVersion(source, "AWSPREVIOUS")
                 .filter(previous -> matches(webhook, previous, request)).isPresent();
     }
 
@@ -149,11 +147,9 @@ public class EventBridgeV2Webhooks {
                         clock.instant());
     }
 
-    private Optional<SecretVersion> secretVersion(String accountId, String region, EventSourceV2 source,
-                                                  String stage) {
+    private Optional<SecretVersion> secretVersion(EventSourceV2 source, String stage) {
         try {
-            return Optional.ofNullable(RequestScopes.callAs(accountId, region,
-                    () -> secrets.getSecretValue(source.getSecretArn(), null, stage, region)));
+            return Optional.ofNullable(secrets.read(source, stage));
         } catch (AwsException e) {
             if (stage == null) {
                 LOG.warnv("The secret of event source {0} could not be read: {1}", source.getArn(), e.getMessage());

@@ -14,12 +14,14 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudwatch.logs.filter.FilterPattern;
 import io.floci.aws.services.cloudwatch.logs.filter.FilterPatternException;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import io.floci.aws.services.cloudwatch.logs.model.LogStream;
+import io.floci.aws.services.cloudwatch.logs.model.LogTransformer;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
@@ -31,22 +33,29 @@ import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.cloudwatch.logs.MetricFilterRules.invalid;
 
@@ -80,6 +89,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     private final StorageBackend<String, SubscriptionFilter> subscriptionFilterStore;
     private final StorageBackend<String, MetricFilter> metricFilterStore;
     private final StorageBackend<String, ResourcePolicy> resourcePolicyStore;
+    private final StorageBackend<String, LogTransformer> transformerStore;
     private final Set<String> issuedRevisionIds = ConcurrentHashMap.newKeySet();
     private final RegionResolver regionResolver;
     /**
@@ -141,7 +151,9 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                 config.services().cloudwatchlogs().queryCompletionDelayMs(),
                 System::currentTimeMillis,
                 logEventsIngested,
-                logGroupDeleted
+                logGroupDeleted,
+                storageFactory.create("cloudwatchlogs", "cwlogs-transformers.json",
+                        new TypeReference<>() {})
         );
     }
 
@@ -209,12 +221,32 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                            LongSupplier clock,
                            Event<LogEventsIngested> logEventsIngested,
                            Event<LogGroupDeleted> logGroupDeleted) {
+        this(groupStore, streamStore, eventStore, subscriptionFilterStore, metricFilterStore, resourcePolicyStore,
+                maxEventsPerQuery, maxStoredEvents, regionResolver, queryCompletionDelayMs, clock,
+                logEventsIngested, logGroupDeleted, new InMemoryStorage<>());
+    }
+
+    CloudWatchLogsService(StorageBackend<String, LogGroup> groupStore,
+                           StorageBackend<String, LogStream> streamStore,
+                           StorageBackend<String, LogEvent> eventStore,
+                           StorageBackend<String, SubscriptionFilter> subscriptionFilterStore,
+                           StorageBackend<String, MetricFilter> metricFilterStore,
+                           StorageBackend<String, ResourcePolicy> resourcePolicyStore,
+                           int maxEventsPerQuery,
+                           int maxStoredEvents,
+                           RegionResolver regionResolver,
+                           long queryCompletionDelayMs,
+                           LongSupplier clock,
+                           Event<LogEventsIngested> logEventsIngested,
+                           Event<LogGroupDeleted> logGroupDeleted,
+                           StorageBackend<String, LogTransformer> transformerStore) {
         this.groupStore = groupStore;
         this.streamStore = streamStore;
         this.eventStore = eventStore;
         this.subscriptionFilterStore = subscriptionFilterStore;
         this.metricFilterStore = metricFilterStore;
         this.resourcePolicyStore = resourcePolicyStore;
+        this.transformerStore = transformerStore;
         this.maxEventsPerQuery = maxEventsPerQuery;
         this.maxStoredEvents = maxStoredEvents;
         this.regionResolver = regionResolver;
@@ -316,7 +348,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             LogGroup group = new LogGroup();
             group.setLogGroupName(name);
             group.setLogGroupClass(logGroupClass == null ? "STANDARD" : logGroupClass);
-            group.setCreatedTime(System.currentTimeMillis());
+            group.setCreatedTime(clock.getAsLong());
             group.setRetentionInDays(retentionInDays);
             group.setDeletionProtectionEnabled(deletionProtectionEnabled);
             if (kmsKeyId != null && !kmsKeyId.isBlank()) {
@@ -364,6 +396,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                                             && k.equals(subscriptionFilterKey(region, name, filter.getFilterName())))
                                     .orElse(false))
                     .toList().forEach(subscriptionFilterStore::delete);
+            transformerStore.delete(key);
             groupStore.delete(key);
             // After the group is gone, so a concurrent scoped put either lands first and is removed
             // here, or sees no group and is refused.
@@ -379,6 +412,51 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
 
     public boolean logGroupExists(String name, String region) {
         return groupStore.get(groupKey(region, name)).isPresent();
+    }
+
+    public void putTransformer(String identifier, JsonNode configuration, String region) {
+        LogTransformer definition = ParseJsonTransformer.definition(configuration);
+        synchronized (metricFilterStore) {
+            String name = transformerGroupName(identifier, region);
+            LogGroup group = requireNamedLogGroup(region, name);
+            if (!"STANDARD".equals(group.getLogGroupClass())) {
+                throw invalid("Log transformers require a STANDARD log group.");
+            }
+            String key = groupKey(region, name);
+            LogTransformer before = transformerStore.get(key).orElse(null);
+            long now = clock.getAsLong();
+            transformerStore.put(key, new LogTransformer(definition.source(), definition.destination(),
+                    before == null ? now : before.creationTime(), now));
+        }
+    }
+
+    public LogTransformer getTransformer(String identifier, String region) {
+        synchronized (metricFilterStore) {
+            String name = transformerGroupName(identifier, region);
+            requireNamedLogGroup(region, name);
+            return transformerStore.get(groupKey(region, name)).orElse(null);
+        }
+    }
+
+    public void deleteTransformer(String identifier, String region) {
+        synchronized (metricFilterStore) {
+            String name = transformerGroupName(identifier, region);
+            requireNamedLogGroup(region, name);
+            transformerStore.delete(groupKey(region, name));
+        }
+    }
+
+    String transformerGroupArn(String identifier, String region) {
+        return buildArn(transformerGroupName(identifier, region), region);
+    }
+
+    public LogTransformerTarget resolveTransformerTarget(String identifier, String region) {
+        return LogTransformerTarget.resolve(identifier, region, regionResolver.getAccountId(),
+                regionResolver.partitionForRegion(region));
+    }
+
+    private String transformerGroupName(String identifier, String region) {
+        return resolveTransformerTarget(identifier, region).name();
     }
 
     public List<LogGroup> describeLogGroups(String prefix, String region) {
@@ -482,10 +560,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     public void putLogGroupDeletionProtection(String groupName, boolean enabled, String region) {
-        String key = groupKey(region, groupName);
-        LogGroup group = requireLogGroup(region, groupName);
-        group.setDeletionProtectionEnabled(enabled);
-        groupStore.put(key, group);
+        synchronized (metricFilterStore) {
+            String key = groupKey(region, groupName);
+            LogGroup group = requireLogGroup(region, groupName);
+            group.setDeletionProtectionEnabled(enabled);
+            groupStore.put(key, group);
+        }
     }
 
     private static void validateRetentionInDays(int days) {
@@ -497,17 +577,21 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
 
     public void putRetentionPolicy(String groupName, int days, String region) {
         validateRetentionInDays(days);
-        String key = groupKey(region, groupName);
-        LogGroup group = requireNamedLogGroup(region, groupName);
-        group.setRetentionInDays(days);
-        groupStore.put(key, group);
+        synchronized (metricFilterStore) {
+            String key = groupKey(region, groupName);
+            LogGroup group = requireNamedLogGroup(region, groupName);
+            group.setRetentionInDays(days);
+            groupStore.put(key, group);
+        }
     }
 
     public void deleteRetentionPolicy(String groupName, String region) {
-        String key = groupKey(region, groupName);
-        LogGroup group = requireNamedLogGroup(region, groupName);
-        group.setRetentionInDays(null);
-        groupStore.put(key, group);
+        synchronized (metricFilterStore) {
+            String key = groupKey(region, groupName);
+            LogGroup group = requireNamedLogGroup(region, groupName);
+            group.setRetentionInDays(null);
+            groupStore.put(key, group);
+        }
     }
 
     /** The account and partition this service mints its ARNs in. */
@@ -527,10 +611,9 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         synchronized (metricFilterStore) {
             String key = groupKey(region, groupName);
             LogGroup group = requireNamedLogGroup(region, groupName);
-            Map<String, String> merged = new HashMap<>(group.getTags() != null ? group.getTags() : Map.of());
-            merged.putAll(tags);
-            group.setTags(merged);
-            groupStore.put(key, group);
+            Map<String, String> previous = group.getTags();
+            group.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(groupStore, key, group, previous, group::setTags);
         }
     }
 
@@ -542,36 +625,40 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         synchronized (metricFilterStore) {
             String key = groupKey(region, groupName);
             LogGroup group = requireNamedLogGroup(region, groupName);
-            Map<String, String> remaining = new HashMap<>(group.getTags() != null ? group.getTags() : Map.of());
-            tagKeys.forEach(remaining::remove);
-            group.setTags(remaining);
-            groupStore.put(key, group);
+            Map<String, String> previous = group.getTags();
+            group.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(groupStore, key, group, previous, group::setTags);
         }
     }
 
     /**
      * Associates a KMS CMK with a log group so its stored events are encrypted with it.
      *
-     * <p>The association is a property of the group, not of each event, and it is surfaced by
-     * {@code DescribeLogGroups}: callers converge by reading {@code kmsKeyId} back and only
-     * re-associating when it differs from the key they want.
+     * <p>The association is a property of the group, and it is surfaced by {@code DescribeLogGroups}: callers
+     * converge by reading {@code kmsKeyId} back and only re-associating when it differs from the key they want. It
+     * decides what later events are encrypted with; each keeps the key it was stored under
+     * ({@link LogEvent#getKmsKeyId}).
      */
     public void associateKmsKey(String groupName, String kmsKeyId, String region) {
         if (kmsKeyId == null || kmsKeyId.isBlank()) {
             throw new AwsException("InvalidParameterException", "kmsKeyId required.", 400);
         }
-        String key = groupKey(region, groupName);
-        LogGroup group = requireLogGroup(region, groupName);
-        group.setKmsKeyId(kmsKeyId);
-        groupStore.put(key, group);
+        synchronized (metricFilterStore) {
+            String key = groupKey(region, groupName);
+            LogGroup group = requireLogGroup(region, groupName);
+            group.setKmsKeyId(kmsKeyId);
+            groupStore.put(key, group);
+        }
         LOG.infov("Associated KMS key {0} with log group {1}", kmsKeyId, groupName);
     }
 
     public void disassociateKmsKey(String groupName, String region) {
-        String key = groupKey(region, groupName);
-        LogGroup group = requireLogGroup(region, groupName);
-        group.setKmsKeyId(null);
-        groupStore.put(key, group);
+        synchronized (metricFilterStore) {
+            String key = groupKey(region, groupName);
+            LogGroup group = requireLogGroup(region, groupName);
+            group.setKmsKeyId(null);
+            groupStore.put(key, group);
+        }
         LOG.infov("Disassociated KMS key from log group {0}", groupName);
     }
 
@@ -611,7 +698,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         LogStream stream = new LogStream();
         stream.setLogGroupName(groupName);
         stream.setLogStreamName(streamName);
-        stream.setCreatedTime(System.currentTimeMillis());
+        stream.setCreatedTime(clock.getAsLong());
         stream.setUploadSequenceToken(UUID.randomUUID().toString());
         putForAccount(streamStore, accountId, streamKey, stream);
         LOG.infov("Created log stream: {0}/{1}", groupName, streamName);
@@ -764,9 +851,93 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         return new AwsException("InvalidParameterException", "The specified nextToken is invalid.", 400);
     }
 
+
+    /** Reads IAM tags without migrating a default-account legacy group or creating export state. */
+    public Map<String, String> readLogExportTags(String account, String region, String name) {
+        synchronized (metricFilterStore) {
+            Optional<LogGroup> found = getForAccount(groupStore, account, groupKey(region, name));
+            if (found.isEmpty() && groupStore instanceof AccountAwareStorageBackend<?> raw) {
+                @SuppressWarnings("unchecked")
+                AccountAwareStorageBackend<LogGroup> aware = (AccountAwareStorageBackend<LogGroup>) raw;
+                found = aware.getLegacyForAccount(account, groupKey(region, name));
+            }
+            return found.filter(group -> name.equals(group.getLogGroupName()))
+                    .map(group -> group.getTags() == null ? Map.<String, String>of()
+                            : new LinkedHashMap<>(group.getTags())).orElseGet(Map::of);
+        }
+    }
+
+    /** Captures every matching native event under the existing source writer monitors, with no query cap. */
+    List<LogExportPlan.Event> captureExport(String account, String region, String name,
+                                           String streamPrefix, long from, long to) {
+        synchronized (metricFilterStore) {
+            synchronized (eventIndex(indexAccount(account))) {
+                if (resetting) {
+                    throw new AwsException("ServiceUnavailableException", "Logs is resetting.", 500);
+                }
+                LogGroup group = requireLogGroupForAccount(account, region, name);
+                if (!"STANDARD".equals(group.getLogGroupClass()) || group.getKmsKeyId() != null) {
+                    throw CloudWatchLogsExportService.invalid("Local exports require an unencrypted STANDARD log group.");
+                }
+                if (to < group.getCreatedTime()) {
+                    throw CloudWatchLogsExportService.invalid("The end time precedes log group creation.");
+                }
+                String prefix = streamKeyPrefix(region, name);
+                Set<String> streams = new HashSet<>();
+                for (String key : keysForAccount(streamStore, account)) {
+                    if (key.startsWith(prefix)) {
+                        LogStream stream = getForAccount(streamStore, account, key).orElseThrow(() ->
+                                CloudWatchLogsExportService.invalid("The source stream inventory is incomplete."));
+                        String streamName = stream.getLogStreamName();
+                        if (streamName == null || !name.equals(stream.getLogGroupName())
+                                || !key.equals(streamKey(region, name, streamName))) {
+                            throw CloudWatchLogsExportService.invalid("The source stream inventory is invalid.");
+                        }
+                        streams.add(streamName);
+                    }
+                }
+                List<LogExportPlan.Event> events = new ArrayList<>();
+                for (String key : keysForAccount(eventStore, account)) {
+                    if (key.startsWith(prefix)) {
+                        LogEvent event = getForAccount(eventStore, account, key).orElseThrow(() ->
+                                CloudWatchLogsExportService.invalid("The source event inventory is incomplete."));
+                        String stream = streamNameFromEventKey(key, prefix);
+                        if (event.getEventId() == null || event.getMessage() == null || !streams.contains(stream)
+                                || !key.equals(eventKey(region, name, stream, event.getTimestamp(), event.getEventId()))) {
+                            throw CloudWatchLogsExportService.invalid("The source event inventory is invalid.");
+                        }
+                        if ((streamPrefix == null || stream.startsWith(streamPrefix))
+                                && event.getTimestamp() >= from && event.getTimestamp() <= to) {
+                            if (event.getKmsKeyId() != null) {
+                                throw CloudWatchLogsExportService.invalid(
+                                        "Local exports cannot read log events encrypted with a KMS key.");
+                            }
+                            events.add(new LogExportPlan.Event(stream, event.getTimestamp(), event.getMessage()));
+                        }
+                    }
+                }
+                events.sort(Comparator.comparing(LogExportPlan.Event::stream)
+                        .thenComparingLong(LogExportPlan.Event::timestamp).thenComparing(LogExportPlan.Event::message));
+                return List.copyOf(events);
+            }
+        }
+    }
+
     private LogGroup requireLogGroup(String region, String name) {
         return groupStore.get(groupKey(region, name))
                 .orElseThrow(CloudWatchLogsService::logGroupNotFound);
+    }
+
+    /** The KMS key the log group encrypts what it stores with; null for CloudWatch Logs' own encryption. */
+    public String logGroupKey(String name, String region) {
+        return requireNamedLogGroup(region, name).getKmsKeyId();
+    }
+
+    /** The log group's own key, whatever it holds, and each key one of {@code events} is encrypted with. */
+    private static Set<String> keysOf(LogGroup group, Stream<LogEvent> events) {
+        return Stream.concat(Stream.ofNullable(group.getKmsKeyId()),
+                        events.map(LogEvent::getKmsKeyId).filter(Objects::nonNull))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     private LogGroup requireNamedLogGroup(String region, String name) {
@@ -794,15 +965,71 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         return putLogEventsForAccount(null, groupName, streamName, events, region);
     }
 
+    /**
+     * Stores events for a caller checked for the log group's key {@code checkedKey}, null for none, and encrypts them
+     * with that key even where another is associated by now: "After you associate or disassociate a key from a log
+     * group, it can take up to five minutes for the operation to take effect."
+     */
+    String putLogEvents(String groupName, String streamName, List<Map<String, Object>> events, String checkedKey,
+                        String region) {
+        return putLogEvents(null, groupName, streamName, events, group -> checkedKey, region);
+    }
+
     public String putLogEventsForAccount(
             String accountId, String groupName, String streamName,
             List<Map<String, Object>> events, String region) {
-        requireLogGroupForAccount(accountId, region, groupName);
+        return putLogEvents(accountId, groupName, streamName, events, LogGroup::getKmsKeyId, region);
+    }
+
+    private String putLogEvents(String accountId, String groupName, String streamName,
+                                List<Map<String, Object>> events, Function<LogGroup, String> encryptedWith,
+                                String region) {
+        IngestedBatch batch;
+        List<SubscriptionFilter> filters;
+        synchronized (metricFilterStore) {
+            batch = putLogEventsBatch(accountId, groupName, streamName, events, encryptedWith, region);
+            filters = logEventsIngested == null || batch.events().isEmpty() ? List.of()
+                    : subscriptionSnapshot(accountId, region, groupName);
+        }
+        if (logEventsIngested != null && !batch.events().isEmpty()) {
+            logEventsIngested.fire(new LogEventsIngested(accountId, region, groupName, streamName, batch.events(), filters));
+        }
+        return batch.nextToken();
+    }
+
+    private record IngestedBatch(String nextToken, List<LogEvent> events) {}
+
+    private List<SubscriptionFilter> subscriptionSnapshot(String accountId, String region, String groupName) {
+        try {
+            String prefix = subscriptionFilterKeyPrefix(region, groupName);
+            List<SubscriptionFilter> filters;
+            if (accountId != null && subscriptionFilterStore instanceof AccountAwareStorageBackend<?> rawAware) {
+                @SuppressWarnings("unchecked")
+                AccountAwareStorageBackend<SubscriptionFilter> aware =
+                        (AccountAwareStorageBackend<SubscriptionFilter>) rawAware;
+                filters = aware.scanForAccount(accountId, key -> key.startsWith(prefix));
+            } else {
+                filters = subscriptionFilterStore.scan(key -> key.startsWith(prefix));
+            }
+            return filters.stream().map(SubscriptionFilter::new).toList();
+        } catch (RuntimeException e) {
+            LOG.errorv(e, "Cannot snapshot subscription filters; delivery skipped: account={0}, region={1}, group={2}",
+                    accountId, region, groupName);
+            return List.of();
+        }
+    }
+
+    /** Uses the same metadata-then-event-index lock order as group deletion. */
+    private IngestedBatch putLogEventsBatch(
+            String accountId, String groupName, String streamName,
+            List<Map<String, Object>> events, Function<LogGroup, String> encryptedWith, String region) {
+        String kmsKeyId = encryptedWith.apply(requireLogGroupForAccount(accountId, region, groupName));
+        LogTransformer transformer = getForAccount(transformerStore, accountId, groupKey(region, groupName)).orElse(null);
         String streamKey = streamKey(region, groupName, streamName);
         getForAccount(streamStore, accountId, streamKey)
                 .orElseThrow(CloudWatchLogsService::logStreamNotFound);
 
-        long now = System.currentTimeMillis();
+        long now = clock.getAsLong();
         long totalBytes = 0;
         Long minTs = null;
         Long maxTs = null;
@@ -817,8 +1044,14 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             logEvent.setEventId(UUID.randomUUID().toString());
             logEvent.setTimestamp(ts);
             logEvent.setMessage(msg);
+            if (transformer != null) {
+                ParseJsonTransformer.Outcome transformed = ParseJsonTransformer.transform(msg, transformer);
+                logEvent.setTransformedMessage(transformed.message());
+                logEvent.setTransformationError(transformed.error());
+            }
             logEvent.setIngestionTime(now);
             logEvent.setSequence(ingestionSequence.incrementAndGet());
+            logEvent.setKmsKeyId(kmsKeyId);
 
             String eventKey = eventKey(region, groupName, streamName, ts, logEvent.getEventId());
             logEvents.put(eventKey, logEvent);
@@ -855,7 +1088,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                     stream.setFirstEventTimestamp(minTs);
                 }
             }
-            if (maxTs != null) {
+            if (maxTs != null
+                    && (stream.getLastEventTimestamp() == null || maxTs > stream.getLastEventTimestamp())) {
                 stream.setLastEventTimestamp(maxTs);
             }
             stream.setLastIngestionTime(now);
@@ -864,10 +1098,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             putForAccount(streamStore, accountId, streamKey, stream);
         }
 
-        if (logEventsIngested != null && !stored.isEmpty()) {
-            logEventsIngested.fire(new LogEventsIngested(accountId, region, groupName, streamName, List.copyOf(stored)));
-        }
-        return nextToken;
+        return new IngestedBatch(nextToken, List.copyOf(stored));
     }
 
     /**
@@ -989,12 +1220,31 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         store.delete(key);
     }
 
+    /**
+     * Refuses a caller events it may not have decrypted: {@code keys} are the log group's own KMS key and those the
+     * events read are encrypted with, none for CloudWatch Logs' own encryption.
+     */
+    @FunctionalInterface
+    interface KeyCheck {
+        void require(String groupName, Set<String> keys);
+    }
+
+    /** For a read made for no caller. */
+    private static final KeyCheck UNCHECKED = (groupName, keys) -> { };
+
     public record LogEventsResult(List<LogEvent> events, String nextForwardToken, String nextBackwardToken) {}
 
     public LogEventsResult getLogEvents(String groupName, String streamName,
                                         Long startTime, Long endTime,
                                         int limit, boolean startFromHead, String nextToken, String region) {
-        requireLogGroup(region, groupName);
+        return getLogEvents(groupName, streamName, startTime, endTime, limit, startFromHead, nextToken, region,
+                UNCHECKED);
+    }
+
+    /** As above for a caller, whom {@code reading} refuses the events it may not have decrypted. */
+    LogEventsResult getLogEvents(String groupName, String streamName, Long startTime, Long endTime, int limit,
+                                 boolean startFromHead, String nextToken, String region, KeyCheck reading) {
+        LogGroup group = requireLogGroup(region, groupName);
         streamStore.get(streamKey(region, groupName, streamName))
                 .orElseThrow(CloudWatchLogsService::logStreamNotFound);
 
@@ -1038,6 +1288,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         }
 
         List<LogEvent> page = filtered.subList(pageStart, pageEnd);
+        reading.require(groupName, keysOf(group, page.stream()));
         return new LogEventsResult(page, "f/" + pageEnd, "b/" + pageStart);
     }
 
@@ -1074,7 +1325,15 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                                                     String streamNamePrefix, Long startTime, Long endTime,
                                                     String filterPattern, int limit,
                                                     String nextToken, String region) {
-        requireNamedLogGroup(region, groupName);
+        return filterLogEvents(groupName, streamNames, streamNamePrefix, startTime, endTime, filterPattern, limit,
+                nextToken, region, UNCHECKED);
+    }
+
+    /** As above for a caller, whom {@code reading} refuses the events it may not have decrypted to filter them. */
+    FilteredLogEventsResult filterLogEvents(String groupName, List<String> streamNames, String streamNamePrefix,
+                                            Long startTime, Long endTime, String filterPattern, int limit,
+                                            String nextToken, String region, KeyCheck reading) {
+        LogGroup group = requireNamedLogGroup(region, groupName);
 
         int maxEvents = Math.min(limit > 0 ? limit : Integer.MAX_VALUE,
                 maxEventsPerQuery);
@@ -1108,9 +1367,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
 
         // Filter before sorting so a narrow time window or pattern only pays the comparison
         // cost for the events it keeps, instead of sorting every stored event up front.
-        List<FilteredEvent> matches = all.stream()
+        List<FilteredEvent> searched = all.stream()
                 .filter(f -> (startTime == null || f.event().getTimestamp() >= startTime)
                         && (endTime == null || f.event().getTimestamp() <= endTime))
+                .toList();
+        reading.require(groupName, keysOf(group, searched.stream().map(FilteredEvent::event)));
+        List<FilteredEvent> matches = searched.stream()
                 .filter(f -> pattern == null || pattern.match(f.event().getMessage()).matched())
                 .sorted(Comparator.comparing(FilteredEvent::event, EVENT_ORDER))
                 .toList();
@@ -1255,6 +1517,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
      */
     public String startQuery(List<String> logGroupNames, long startTimeSeconds, long endTimeSeconds,
                              String queryString, Integer limit, String region) {
+        return startQuery(logGroupNames, startTimeSeconds, endTimeSeconds, queryString, limit, region, UNCHECKED);
+    }
+
+    /** As above for a caller, whom {@code reading} refuses the log groups whose events it may not have decrypted. */
+    String startQuery(List<String> logGroupNames, long startTimeSeconds, long endTimeSeconds, String queryString,
+                      Integer limit, String region, KeyCheck reading) {
         String tooLong = SmithyValidationErrors.Violations.WITHOUT_VALUES.lengthOutOfRange(
                 "queryString", queryString, 0, 10_000);
         if (tooLong != null) {
@@ -1280,13 +1548,13 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         for (String groupName : distinctGroups) {
             // Real AWS StartQuery returns ResourceNotFoundException for a log group that does not exist,
             // rather than a successful empty query; mirror that instead of silently scanning nothing.
-            requireLogGroup(region, groupName);
+            LogGroup group = requireLogGroup(region, groupName);
             String prefix = region + "::" + groupName + "::";
-            for (LogEvent e : eventStore.scan(k -> k.startsWith(prefix))) {
-                if (e.getTimestamp() >= startMs && e.getTimestamp() <= endMs) {
-                    gathered.add(e);
-                }
-            }
+            List<LogEvent> held = eventStore.scan(k -> k.startsWith(prefix)).stream()
+                    .filter(e -> e.getTimestamp() >= startMs && e.getTimestamp() <= endMs)
+                    .toList();
+            reading.require(groupName, keysOf(group, held.stream()));
+            gathered.addAll(held);
         }
 
         LogsInsightsQuery parsedQuery = LogsInsightsQuery.parse(queryString);
@@ -1354,6 +1622,11 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
      * families' check-and-write operations and group creation/deletion. Direct constructors must
      * supply this same store rather than silently creating a second quota pool.
      */
+    /** The time this service runs on, in epoch milliseconds; the metric filters stamp theirs with it. */
+    long currentTimeMillis() {
+        return clock.getAsLong();
+    }
+
     StorageBackend<String, MetricFilter> metricFilterStore() {
         return metricFilterStore;
     }
@@ -1406,6 +1679,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
 
     public void putSubscriptionFilter(String logGroupName, String filterName, String filterPattern,
                                        String destinationArn, String distribution, String region) {
+        putSubscriptionFilter(logGroupName, filterName, filterPattern, destinationArn, distribution, null, region);
+    }
+
+    public void putSubscriptionFilter(String logGroupName, String filterName, String filterPattern,
+                                       String destinationArn, String distribution, Boolean applyOnTransformedLogs,
+                                       String region) {
         synchronized (metricFilterStore) {
             requireLogGroup(region, logGroupName);
             String normalizedPattern = filterPattern != null ? filterPattern : "";
@@ -1418,9 +1697,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             filter.setFilterPattern(normalizedPattern);
             filter.setDestinationArn(destinationArn);
             filter.setDistribution(distribution != null ? distribution : "ByLogStream");
-            filter.setCreationTime(System.currentTimeMillis());
-
+            filter.setApplyOnTransformedLogs(applyOnTransformedLogs);
             String filterKey = subscriptionFilterKey(region, logGroupName, filterName);
+            SubscriptionFilter previous = subscriptionFilterStore.get(filterKey).orElse(null);
+            filter.setCreationTime(previous == null ? clock.getAsLong() : previous.getCreationTime());
             subscriptionFilterStore.put(filterKey, filter);
             LOG.infov("Created subscription filter: {0} on log group: {1}", filterName, logGroupName);
         }
@@ -1447,7 +1727,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             try {
                 offset = Integer.parseInt(nextToken);
             } catch (NumberFormatException e) {
-                offset = 0;
+                throw invalidNextToken();
+            }
+            if (offset < 0 || offset > all.size()) {
+                throw invalidNextToken();
             }
         }
 
@@ -1471,6 +1754,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     // ──────────────────────────── Resource Policies ────────────────────────────
+
+    public ResourcePolicy putResourcePolicy(String policyName, String policyDocument, String region) {
+        return putResourcePolicy(policyName, policyDocument, null, null, region);
+    }
 
     public ResourcePolicy putResourcePolicy(String policyName, String policyDocument, String resourceArn,
                                             String expectedRevisionId, String region) {
@@ -1501,7 +1788,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             policy.setPolicyName(scoped ? (existing != null ? existing.getPolicyName()
                     : "ResourcePolicy-" + UUID.randomUUID()) : policyName);
             policy.setPolicyDocument(policyDocument);
-            policy.setLastUpdatedTime(System.currentTimeMillis());
+            policy.setLastUpdatedTime(clock.getAsLong());
             if (scoped) {
                 policy.setResourceArn(resourceArn);
                 policy.setRevisionId(UUID.randomUUID().toString());
@@ -1510,6 +1797,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             resourcePolicyStore.put(key, policy);
             return policy;
         }
+    }
+
+    public List<ResourcePolicy> describeResourcePolicies(String region) {
+        return describeResourcePolicies(false, null, region);
     }
 
     public List<ResourcePolicy> describeResourcePolicies(boolean resourceScope, String resourceArn, String region) {
@@ -1611,7 +1902,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     public String buildArn(String groupName, String region) {
-        return regionResolver.buildArn("logs", region, "log-group:" + groupName);
+        return regionResolver.buildArn("logs", region, CloudWatchLogsResourceType.LOG_GROUP.prefix() + groupName);
     }
 
     private static String groupKeyPrefix(String region) {
@@ -1717,10 +2008,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             String region = key.substring(0, separator);
             resources.add(new ExplorerResource(
                     AwsArnUtils.Arn.of("logs", region, regionResolver.getAccountId(),
-                            "log-group:" + group.getLogGroupName() + ":*").toString(),
+                            CloudWatchLogsResourceType.LOG_GROUP.prefix() + group.getLogGroupName() + ":*").toString(),
                     "logs:log-group", "logs",
                     region, regionResolver.getAccountId(),
-                    group.getCreatedTime() > 0 ? Instant.ofEpochMilli(group.getCreatedTime()) : Instant.now(),
+                    group.getCreatedTime() > 0 ? Instant.ofEpochMilli(group.getCreatedTime()) : Instant.ofEpochMilli(clock.getAsLong()),
                     group.getTags() != null ? group.getTags() : Map.of()));
         }
         return resources;

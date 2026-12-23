@@ -39,7 +39,7 @@ public class AgentRuntime {
     private JsonNode authorizerConfiguration;
     private JsonNode protocolConfiguration;
     private Map<String, String> environmentVariables = new HashMap<>();
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private List<AgentRuntimeVersion> versions = new ArrayList<>();
     private List<AgentRuntimeEndpoint> endpoints = new ArrayList<>();
 

@@ -3,6 +3,8 @@ package io.floci.aws.services.stepfunctions;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -359,6 +361,36 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 role(STATES_TRUST, deniedForRoleArn(target, target.passedRole() + "-other"))), "{}"));
         assertAnsweredByTheService(allowed, target);
         target.reached().check();
+    }
+
+    /** A stack a task creates without a service role acts with the task's role on its resources. */
+    @ParameterizedTest
+    @CsvSource({"false,ROLLBACK_COMPLETE,404", "true,CREATE_COMPLETE,200"})
+    void aStackATaskCreatesMakesItsResourcesAsTheTasksRole(boolean allowed, String status, int found) throws Exception {
+        Target made = target("aws-sdk:cloudformation:createStack");
+        String name = made.arguments().get("StackName").toString();
+        String roleName = "made-" + UUID.randomUUID();
+        Map<String, Object> arguments = new LinkedHashMap<>(made.arguments());
+        arguments.put("Capabilities", List.of("CAPABILITY_NAMED_IAM"));
+        arguments.put("TemplateBody", "{\"Resources\":{\"Role\":{\"Type\":\"AWS::IAM::Role\",\"Properties\":{\"RoleName\":\""
+                + roleName + "\",\"AssumeRolePolicyDocument\":" + LAMBDA_TRUST + "}}}}");
+        Target target = new Target(made.integration(), made.machineName(), arguments, made.action(),
+                made.resourceArn(), made.error(), made.serviceError(), made.reached(), made.notReached(),
+                made.passedRole(), made.companions());
+        Map<String, Object> create = Map.of("Effect", "Allow", "Action", List.of(made.action()), "Resource", List.of("*"));
+        Map<String, Object> role = Map.of("Effect", "Allow", "Action", List.of("iam:CreateRole"),
+                "Resource", List.of("arn:aws:iam::" + ACCOUNT + ":role/" + roleName));
+
+        assertAnsweredByTheService(terminal(start(machine("sfn-control-" + UUID.randomUUID(), jsonPathTask(target, null),
+                role(STATES_TRUST, policy(allowed ? List.of(create, role) : List.of(create)))), "{}")), target);
+
+        assertEquals(status, CfnStackWaits.awaitTerminal(name, auth(ACCOUNT, "cloudformation")).status());
+        EnforcementFixtures.query(baseUri.getPort(), auth(ACCOUNT, "iam"), "GetRole", "RoleName", roleName)
+                .statusCode(found);
+        if (!allowed) {
+            String reason = CfnStackWaits.failedResourceReason(name, auth(ACCOUNT, "cloudformation"));
+            assertTrue(reason.contains("iam:CreateRole") && reason.contains("assumed-role/"), reason);
+        }
     }
 
     /**

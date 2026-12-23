@@ -15,7 +15,8 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 
 /**
- * {@code ResourcePolicy} on {@code AWS::DynamoDB::Table}: the policy a stack declares is what
+ * {@code ResourcePolicy} on {@code AWS::DynamoDB::Table}, and on the replica of an
+ * {@code AWS::DynamoDB::GlobalTable} in the stack's Region: the policy a stack declares is what
  * GetResourcePolicy returns after create and after an update, a removed block detaches it, and a
  * failed update puts the previous policy back.
  */
@@ -224,12 +225,164 @@ class CloudFormationDynamoDbResourcePolicyIntegrationTest {
         }
     }
 
+    private static final String GLOBAL_TEMPLATE = """
+            {
+              "Resources": {
+                "Orders": {
+                  "Type": "AWS::DynamoDB::GlobalTable",
+                  "Properties": {
+                    "TableName": "%s",
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                    "BillingMode": "PAY_PER_REQUEST",
+                    "StreamSpecification": {"StreamViewType": "NEW_AND_OLD_IMAGES"},
+                    "Replicas": [{"Region": "us-east-1"%s}, {"Region": "us-west-2"}]
+                  }
+                }
+              }
+            }
+            """;
+
+    /** A global table's own Region's replica is this table: its policy is attached as a plain table's is. */
+    @Test
+    void aGlobalTableAttachesThePolicyOfItsOwnRegionsReplica() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ddb-global-policy-" + suffix;
+        String table = "global-policy-table-" + suffix;
+
+        try {
+            deploy("CreateStack", stack, GLOBAL_TEMPLATE.formatted(table, POLICY.formatted("Replica", table)),
+                    "CREATE_COMPLETE");
+            getResourcePolicy(table)
+                .statusCode(200)
+                .body("Policy", containsString("\"Sid\":\"Replica\""));
+
+            deploy("UpdateStack", stack, GLOBAL_TEMPLATE.formatted(table, ""), "UPDATE_COMPLETE");
+            getResourcePolicy(table)
+                .statusCode(400)
+                .body("__type", equalTo("PolicyNotFoundException"));
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    /** The stack-Region replica as an entry Fn::Select chooses, which the stack hands over as written. */
+    private static final String SELECTED_REPLICA_TEMPLATE = """
+            {
+              "Resources": {
+                "Orders": {
+                  "Type": "AWS::DynamoDB::GlobalTable",
+                  "Properties": {
+                    "TableName": "%s",
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                    "BillingMode": "PAY_PER_REQUEST",
+                    "StreamSpecification": {"StreamViewType": "NEW_AND_OLD_IMAGES"},
+                    "Replicas": [
+                      {"Fn::Select": ["1", [{"Region": "eu-west-1"}, {"Region": "us-east-1"%s}]]},
+                      {"Region": "us-west-2"}
+                    ]
+                  }
+                }
+              }
+            }
+            """;
+
+    @Test
+    void aGlobalTableAttachesThePolicyOfAReplicaEntryFnSelectChooses() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ddb-selected-policy-" + suffix;
+        String table = "selected-policy-table-" + suffix;
+
+        try {
+            deploy("CreateStack", stack,
+                    SELECTED_REPLICA_TEMPLATE.formatted(table, POLICY.formatted("Selected", table)), "CREATE_COMPLETE");
+            getResourcePolicy(table)
+                .statusCode(200)
+                .body("Policy", containsString("\"Sid\":\"Selected\""));
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    private static final String STREAMED = """
+            ,
+                    "StreamSpecification": {"StreamViewType": "NEW_AND_OLD_IMAGES"%s}""";
+
+    private static final String STREAM_POLICY = """
+            ,
+                    "ResourcePolicy": {"PolicyDocument": {
+                      "Version": "2012-10-17",
+                      "Statement": [{
+                        "Sid": "%s",
+                        "Effect": "Allow",
+                        "Principal": {"AWS": {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"}},
+                        "Action": "dynamodb:GetRecords",
+                        "Resource": "*"
+                      }]
+                    }}""";
+
+    /** A StreamSpecification's ResourcePolicy is the stream's: attached to it, and detached when an update removes it. */
+    @Test
+    void aStreamPolicyIsAttachedToTheTablesStreamAndDetachedWhenAnUpdateRemovesIt() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ddb-stream-policy-" + suffix;
+        String table = "stream-policy-table-" + suffix;
+
+        try {
+            deploy("CreateStack", stack, TEMPLATE.formatted(table, STREAMED.formatted(STREAM_POLICY.formatted("Stream")),
+                    ""), "CREATE_COMPLETE");
+            String streamArn = streamArn(table);
+            getResourcePolicyOf(streamArn)
+                .statusCode(200)
+                .body("Policy", containsString("\"Sid\":\"Stream\""));
+            getResourcePolicy(table)
+                .statusCode(400)
+                .body("__type", equalTo("PolicyNotFoundException"));
+
+            deploy("UpdateStack", stack, TEMPLATE.formatted(table, STREAMED.formatted(""), ""), "UPDATE_COMPLETE");
+            getResourcePolicyOf(streamArn)
+                .statusCode(400)
+                .body("__type", equalTo("PolicyNotFoundException"));
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    /** A global table's own replica's ReplicaStreamSpecification policy is the table's stream's. */
+    @Test
+    void aGlobalTableAttachesItsOwnReplicasStreamPolicyToItsStream() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ddb-global-stream-policy-" + suffix;
+        String table = "global-stream-policy-table-" + suffix;
+
+        try {
+            deploy("CreateStack", stack, GLOBAL_TEMPLATE.formatted(table, ",\"ReplicaStreamSpecification\": {"
+                    + STREAM_POLICY.formatted("ReplicaStream").substring(1) + "}"), "CREATE_COMPLETE");
+            getResourcePolicyOf(streamArn(table))
+                .statusCode(200)
+                .body("Policy", containsString("\"Sid\":\"ReplicaStream\""));
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
     private void deploy(String action, String stack, String template, String expectedStatus) {
         CfnRequests.deploy(action, stack, template, CFN_AUTH, expectedStatus);
     }
 
     private ValidatableResponse getResourcePolicy(String table) {
-        return dynamoDb("GetResourcePolicy", "{\"ResourceArn\": \"" + tableArn(table) + "\"}");
+        return getResourcePolicyOf(tableArn(table));
+    }
+
+    private ValidatableResponse getResourcePolicyOf(String arn) {
+        return dynamoDb("GetResourcePolicy", "{\"ResourceArn\": \"" + arn + "\"}");
+    }
+
+    private String streamArn(String table) {
+        return dynamoDb("DescribeTable", "{\"TableName\": \"" + table + "\"}")
+            .statusCode(200)
+            .extract().path("Table.LatestStreamArn");
     }
 
     private void putResourcePolicy(String table, String sid) {

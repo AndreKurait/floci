@@ -67,6 +67,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
     "com.github.dockerjava.api.model.Frame",
     "com.github.dockerjava.api.model.HealthCheck",
     "com.github.dockerjava.api.model.HostConfig",
+    "com.github.dockerjava.api.model.Image",
     "com.github.dockerjava.api.model.ImageOptions",
     "com.github.dockerjava.api.model.Info",
     "com.github.dockerjava.api.model.InfoRegistryConfig",

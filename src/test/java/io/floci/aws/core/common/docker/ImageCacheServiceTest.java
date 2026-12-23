@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InfoCmd;
 import com.github.dockerjava.api.command.InspectImageCmd;
 import com.github.dockerjava.api.command.InspectImageResponse;
+import com.github.dockerjava.api.command.ListImagesCmd;
 import com.github.dockerjava.api.command.PullImageCmd;
 import com.github.dockerjava.api.command.PullImageResultCallback;
 import com.github.dockerjava.api.exception.DockerClientException;
@@ -12,12 +13,15 @@ import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.UnauthorizedException;
 import com.github.dockerjava.api.model.AuthConfig;
+import com.github.dockerjava.api.model.Image;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.PullResponseItem;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -25,11 +29,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import java.util.logging.LogRecord;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -37,6 +47,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -49,6 +61,132 @@ class ImageCacheServiceTest {
     private static final String REGISTRY_REPO = "registry.example:5000/app";
     private static final String REGISTRY_IMAGE = REGISTRY_REPO + ":latest";
     private static final String LOCAL_IMAGE = "app-local:latest";
+    private static final String PINNED_DIGEST = "sha256:" + "a3".repeat(32);
+    private static final String PINNED_IMAGE = "registry:2@" + PINNED_DIGEST;
+
+    @Test
+    void suppliedCredentialReachesRegistryEvenWhenImageWasAlreadyResolved() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store(REGISTRY_IMAGE, image("sha256:cached"));
+        daemon.registry.put(REGISTRY_IMAGE, image("sha256:authorized"));
+        ImageCacheService service = newService(daemon.client);
+        assertEquals("sha256:cached", service.ensureImageExists(REGISTRY_IMAGE));
+        AuthConfig credential = new AuthConfig().withRegistryAddress("registry.example:5000")
+                .withUsername("AWS").withPassword("per-pull");
+
+        assertEquals("sha256:authorized", service.ensureImageExists(REGISTRY_IMAGE, null, credential));
+        assertEquals(1, daemon.pulls.get());
+        assertEquals(1, daemon.pullCredentials.size());
+        AuthConfig forwarded = daemon.pullCredentials.getFirst();
+        assertEquals(credential.getUsername(), forwarded.getUsername());
+        assertEquals(credential.getPassword(), forwarded.getPassword());
+        assertEquals(credential.getRegistryAddress(), forwarded.getRegistryAddress());
+    }
+
+    @Test
+    void suppliedCredentialCannotFallBackToLocalImageAfterRegistryDenial() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store(REGISTRY_IMAGE, image("sha256:cached"));
+        ImageCacheService service = newService(daemon.client);
+        AuthConfig credential = new AuthConfig().withRegistryAddress("registry.example:5000")
+                .withUsername("AWS").withPassword("per-pull");
+        when(daemon.client.pullImageCmd(REGISTRY_IMAGE)).thenThrow(new UnauthorizedException("denied"));
+
+        for (ImagePullPolicy behavior : ImagePullPolicy.values()) {
+            assertThrows(UnauthorizedException.class,
+                    () -> service.resolveForLaunch(REGISTRY_IMAGE, behavior, null, credential));
+        }
+        assertThrows(UnauthorizedException.class,
+                () -> service.ensureImageExists(REGISTRY_IMAGE, null, credential));
+    }
+
+    @Test
+    void credentialsAreRequestedOnlyAfterTheImageLockIsAcquired() throws Exception {
+        DockerClient docker = mock(DockerClient.class);
+        PullImageCmd pull = mock(PullImageCmd.class, RETURNS_SELF);
+        PullImageResultCallback callback = mock(PullImageResultCallback.class);
+        InspectImageCmd inspect = mock(InspectImageCmd.class);
+        when(docker.pullImageCmd(REGISTRY_IMAGE)).thenReturn(pull);
+        when(pull.exec(any(PullImageResultCallback.class))).thenReturn(callback);
+        when(docker.inspectImageCmd(REGISTRY_IMAGE)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(image("sha256:authorized"));
+        CountDownLatch firstPullStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirstPull = new CountDownLatch(1);
+        AtomicInteger pulls = new AtomicInteger();
+        when(callback.awaitCompletion(anyLong(), any())).thenAnswer(invocation -> {
+            if (pulls.incrementAndGet() == 1) {
+                firstPullStarted.countDown();
+                assertTrue(releaseFirstPull.await(5, TimeUnit.SECONDS));
+            }
+            return true;
+        });
+        AtomicInteger generation = new AtomicInteger();
+        AtomicInteger secondCredentialGeneration = new AtomicInteger(-1);
+        Supplier<AuthConfig> firstCredentials = () -> credentials("first");
+        Supplier<AuthConfig> secondCredentials = () -> {
+            secondCredentialGeneration.set(generation.get());
+            return credentials("second");
+        };
+        ImageCacheService service = newService(docker);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread first = new Thread(() -> {
+            try {
+                service.resolveForLaunchWithCredentials(REGISTRY_IMAGE, ImagePullPolicy.ALWAYS,
+                        "linux/amd64", firstCredentials);
+            } catch (Throwable error) {
+                failure.compareAndSet(null, error);
+            }
+        });
+        Thread second = new Thread(() -> {
+            try {
+                service.resolveForLaunchWithCredentials(REGISTRY_IMAGE, ImagePullPolicy.ALWAYS,
+                        "linux/amd64", secondCredentials);
+            } catch (Throwable error) {
+                failure.compareAndSet(null, error);
+            }
+        });
+        try {
+            first.start();
+            assertTrue(firstPullStarted.await(5, TimeUnit.SECONDS));
+            second.start();
+            await().atMost(5, TimeUnit.SECONDS).until(() -> second.getState() == Thread.State.BLOCKED);
+            assertEquals(-1, secondCredentialGeneration.get());
+            generation.incrementAndGet();
+            releaseFirstPull.countDown();
+            first.join(5000);
+            second.join(5000);
+            assertEquals(1, secondCredentialGeneration.get());
+            assertEquals(2, pulls.get());
+            assertFalse(first.isAlive());
+            assertFalse(second.isAlive());
+            assertNull(failure.get());
+        } finally {
+            releaseFirstPull.countDown();
+            first.interrupt();
+            second.interrupt();
+            first.join(5000);
+            second.join(5000);
+        }
+    }
+
+    @Test
+    void transientRetryRequestsFreshCredentialsForTheNextAttempt() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.registry.put(REGISTRY_IMAGE, image("sha256:authorized"));
+        PullImageCmd successfulPull = daemon.client.pullImageCmd(REGISTRY_IMAGE);
+        doThrow(new InternalServerErrorException("temporary registry failure")).doReturn(successfulPull)
+                .when(daemon.client).pullImageCmd(REGISTRY_IMAGE);
+        AtomicInteger attempts = new AtomicInteger();
+        ImageCacheService service = newService(daemon.client);
+        assertEquals("sha256:authorized", service.ensureImageExistsWithCredentials(REGISTRY_IMAGE, "linux/amd64",
+                () -> credentials("attempt-" + attempts.incrementAndGet())));
+        assertEquals(2, attempts.get());
+        assertEquals("attempt-2", daemon.pullCredentials.getFirst().getPassword());
+    }
+
+    private static AuthConfig credentials(String password) {
+        return new AuthConfig().withRegistryAddress("registry.example:5000").withUsername("AWS").withPassword(password);
+    }
 
     @Test
     void pullsImageWhenInspectionReportsNotFound() throws Exception {
@@ -734,6 +872,9 @@ class ImageCacheServiceTest {
         final Set<String> hangingPulls = new HashSet<>();
         final AtomicInteger pulls = new AtomicInteger();
         final List<String> pullPlatforms = new ArrayList<>();
+        final List<AuthConfig> pullCredentials = new ArrayList<>();
+        boolean offline;
+        boolean limited;
 
         FakeDaemon() {
             when(client.inspectImageCmd(anyString())).thenAnswer(invocation -> {
@@ -748,10 +889,19 @@ class ImageCacheServiceTest {
                 });
                 return inspect;
             });
+            when(client.listImagesCmd()).thenAnswer(invocation -> {
+                List<Image> images = local.values().stream().distinct().map(FakeDaemon::listed).toList();
+                ListImagesCmd list = mock(ListImagesCmd.class);
+                when(list.exec()).thenReturn(images);
+                return list;
+            });
             when(client.pullImageCmd(anyString())).thenAnswer(invocation -> {
                 String reference = invocation.getArgument(0);
                 PullImageCmd pull = mock(PullImageCmd.class);
-                when(pull.withAuthConfig(any())).thenReturn(pull);
+                when(pull.withAuthConfig(any())).thenAnswer(auth -> {
+                    pullCredentials.add(auth.getArgument(0));
+                    return pull;
+                });
                 when(pull.withPlatform(anyString())).thenAnswer(platform -> {
                     pullPlatforms.add(platform.getArgument(0));
                     return pull;
@@ -761,9 +911,21 @@ class ImageCacheServiceTest {
                     if (hangingPulls.contains(reference)) {
                         return mock(PullImageResultCallback.class);
                     }
+                    if (offline) {
+                        throw new InternalServerErrorException("Status 500: {\"message\":\"Get \\\"https://registry-1"
+                                + ".docker.io/v2/\\\": dial tcp 192.0.2.1:443: connect: network is unreachable\"}");
+                    }
+                    if (limited) {
+                        throw new InternalServerErrorException("Status 500: {\"message\":\"toomanyrequests: Rate exceeded\"}");
+                    }
                     InspectImageResponse image = registry.get(reference);
                     if (image == null) {
                         throw new NotFoundException("manifest unknown: " + reference);
+                    }
+                    if (reference.contains("@") && local.containsKey(reference)) {
+                        // The registry has another platform's image for it by now.
+                        throw new DockerClientException("Could not pull image: cannot overwrite digest "
+                                + reference.substring(reference.indexOf('@') + 1));
                     }
                     store(reference, image);
                     String digest = registryDigests.get(reference);
@@ -778,10 +940,182 @@ class ImageCacheServiceTest {
             });
         }
 
+        private static Image listed(InspectImageResponse image) {
+            Image listed = mock(Image.class);
+            when(listed.getId()).thenReturn(image.getId());
+            when(listed.getRepoDigests()).thenReturn(image.getRepoDigests() == null ? null
+                    : image.getRepoDigests().toArray(String[]::new));
+            return listed;
+        }
+
         void store(String tag, InspectImageResponse image) {
             local.put(tag, image);
             local.put(image.getId(), image);
         }
+    }
+
+    @Test
+    void anImageNamedByItsDigestIsTheLocalOneWhateverRepositoryItWasPulledFrom() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("busybox:1", image("sha256:other"));
+        daemon.store("registry:2", image("sha256:mirrored", "public.ecr.aws/docker/library/registry@" + PINNED_DIGEST));
+        ImageCacheService service = newService(daemon.client);
+
+        assertFalse(service.needsPull(PINNED_IMAGE));
+        assertEquals("sha256:mirrored", service.ensureImageExists(PINNED_IMAGE));
+        assertEquals("sha256:mirrored",
+                service.resolveForLaunch(PINNED_IMAGE, ImagePullPolicy.PREFER_CACHED, null).imageId());
+        assertEquals(0, daemon.pulls.get());
+    }
+
+    @Test
+    void anImageMissingFromAnEcrRepositoryIsNotTakenFromAnother() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store(REGISTRY_IMAGE, image("sha256:pushed", REGISTRY_REPO + "@" + PINNED_DIGEST));
+        ImageCacheService service = newService(daemon.client);
+
+        for (String repository : List.of("registry.example:5000/missing", "111122223333.dkr.ecr.us-east-1.amazonaws.com/missing")) {
+            String missing = repository + "@" + PINNED_DIGEST;
+            assertThrows(NotFoundException.class, () -> service.ensureImageExists(missing));
+            assertThrows(NotFoundException.class,
+                    () -> service.resolveForLaunch(missing, ImagePullPolicy.PREFER_CACHED, null));
+        }
+    }
+
+    @Test
+    void anImageWithTheDigestButAnotherPlatformIsPulled() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("registry:2", image("sha256:arm64", "mirror.example/registry@" + PINNED_DIGEST).withArch("arm64"));
+        daemon.registry.put(PINNED_IMAGE, image("sha256:amd64"));
+
+        assertEquals("sha256:amd64", newService(daemon.client).ensureImageExists(PINNED_IMAGE));
+    }
+
+    /** {@code docker load} keeps an image's tag and drops its digest, so this is what an offline host has. */
+    @Test
+    void withoutARegistryAnImageNamedByTagAndDigestIsTheLocalOneOfItsTag() throws Exception {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("registry:2", image("sha256:loaded"));
+        daemon.offline = true;
+        ImageCacheService service = newService(daemon.client);
+
+        List<LogRecord> records = LogCapture.capture(ImageCacheService.class, () -> {
+            assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
+            assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
+        });
+
+        assertEquals(1, daemon.pulls.get(), "one pull tells that there is no connection, and the second start pulls nothing");
+        List<String> warnings = records.stream().map(record -> new MessageFormat(record.getMessage())
+                .format(record.getParameters())).filter(message -> message.contains("another version")).toList();
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains(PINNED_IMAGE) && warnings.getFirst().contains("registry:2 (sha256:loaded)")
+                && warnings.getFirst().contains("network is unreachable"), warnings.getFirst());
+        InternalServerErrorException failure = assertThrows(InternalServerErrorException.class,
+                () -> service.ensureImageExists("registry@" + PINNED_DIGEST), "nothing local is named by a digest alone");
+        assertTrue(failure.getMessage().contains("network is unreachable"), failure.getMessage());
+    }
+
+    // Docker can need a quarter of a minute for each pull that gets no connection.
+    @Test
+    void withoutAConnectionTheRegistrysOtherPinnedImagesAreTakenWithoutAnotherPull() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("registry:2", image("sha256:loaded"));
+        daemon.store("busybox:1", image("sha256:busybox"));
+        daemon.store("public.ecr.aws/lambda/java:17", image("sha256:java"));
+        daemon.offline = true;
+        ImageCacheService service = newService(daemon.client);
+
+        assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
+        assertEquals("sha256:busybox", service.ensureImageExists("busybox:1@" + PINNED_DIGEST));
+        assertEquals(1, daemon.pulls.get());
+        assertEquals("sha256:java", service.ensureImageExists("public.ecr.aws/lambda/java:17@" + PINNED_DIGEST));
+        assertEquals(2, daemon.pulls.get(), "another registry is asked");
+    }
+
+    /** Of an image loaded for two platforms the daemon keeps the digest on one and the tag on the other. */
+    @Test
+    void withoutAConnectionTheTagsImageOfTheRequestedPlatformIsTakenWhereAnotherPlatformsHasTheDigest() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("sha256:amd64", image("sha256:amd64", "registry@" + PINNED_DIGEST));
+        daemon.store("registry:2", image("sha256:arm64").withArch("arm64"));
+        daemon.offline = true;
+        ImageCacheService service = newService(daemon.client);
+
+        assertEquals("sha256:arm64", service.ensureImageExists(PINNED_IMAGE, "linux/arm64"));
+        assertEquals("sha256:amd64", service.ensureImageExists(PINNED_IMAGE, "linux/amd64"));
+        assertEquals(1, daemon.pulls.get());
+    }
+
+    @Test
+    void theSecondPlatformOfAPinnedImageComesByItsTag() throws Exception {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.registry.put(PINNED_IMAGE, image("sha256:amd64", "registry@" + PINNED_DIGEST));
+        daemon.registry.put("registry:2", image("sha256:arm64").withArch("arm64"));
+        daemon.registryDigests.put("registry:2", PINNED_DIGEST);
+        ImageCacheService service = newService(daemon.client);
+        assertEquals("sha256:amd64", service.ensureImageExists(PINNED_IMAGE, "linux/amd64"));
+
+        List<LogRecord> records = LogCapture.capture(ImageCacheService.class,
+                () -> assertEquals("sha256:arm64", service.ensureImageExists(PINNED_IMAGE, "linux/arm64")));
+
+        assertEquals(3, daemon.pulls.get(), "by the digest for each platform, then by the tag");
+        assertEquals(List.of("linux/amd64", "linux/arm64", "linux/arm64"), daemon.pullPlatforms);
+        assertTrue(records.stream().noneMatch(record -> record.getMessage().contains("another version")));
+        assertEquals("sha256:arm64", newService(daemon.client).ensureImageExists(PINNED_IMAGE, "linux/arm64"),
+                "also after a restart, when Docker has both");
+        assertEquals("sha256:amd64", service.ensureImageExists(PINNED_IMAGE, "linux/amd64"));
+    }
+
+    @Test
+    void aTagThatHasMovedOnIsNamedWhenItGivesTheSecondPlatform() throws Exception {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.registry.put(PINNED_IMAGE, image("sha256:amd64", "registry@" + PINNED_DIGEST));
+        daemon.registry.put("registry:2", image("sha256:arm64").withArch("arm64"));
+        daemon.registryDigests.put("registry:2", "sha256:" + "b".repeat(64));
+        ImageCacheService service = newService(daemon.client);
+        service.ensureImageExists(PINNED_IMAGE, "linux/amd64");
+
+        List<LogRecord> records = LogCapture.capture(ImageCacheService.class,
+                () -> assertEquals("sha256:arm64", service.ensureImageExists(PINNED_IMAGE, "linux/arm64")));
+
+        assertEquals(1, records.stream().filter(record -> record.getMessage().contains("another version")).count());
+    }
+
+    @Test
+    void theSecondPlatformOfAnImageWithoutATagIsNotToBeHad() {
+        FakeDaemon daemon = new FakeDaemon();
+        String untagged = "registry@" + PINNED_DIGEST;
+        daemon.registry.put(untagged, image("sha256:amd64", untagged));
+        ImageCacheService service = newService(daemon.client);
+        service.ensureImageExists(untagged, "linux/amd64");
+
+        DockerClientException failure = assertThrows(DockerClientException.class,
+                () -> service.ensureImageExists(untagged, "linux/arm64"));
+
+        assertTrue(failure.getMessage().contains("cannot overwrite digest"), failure.getMessage());
+        assertEquals(2, daemon.pulls.get(), "a repetition would fail the same way");
+    }
+
+    @Test
+    void aRegistryThatLimitsItsPullsIsAskedAgainBeforeTheLocalTagStandsIn() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("registry:2", image("sha256:loaded"));
+        daemon.store("busybox:1", image("sha256:busybox"));
+        daemon.limited = true;
+        ImageCacheService service = newService(daemon.client);
+
+        assertEquals("sha256:loaded", service.ensureImageExists(PINNED_IMAGE));
+        assertEquals(ImageCacheService.MAX_PULL_ATTEMPTS, daemon.pulls.get());
+        assertEquals("sha256:busybox", service.ensureImageExists("busybox:1@" + PINNED_DIGEST));
+        assertEquals(2 * ImageCacheService.MAX_PULL_ATTEMPTS, daemon.pulls.get(), "the registry is there, so it is asked");
+    }
+
+    @Test
+    void anImageTheRegistryDoesNotHaveIsNotReplacedByTheLocalTag() {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.store("registry:2", image("sha256:loaded"));
+
+        assertThrows(NotFoundException.class, () -> newService(daemon.client).ensureImageExists(PINNED_IMAGE));
     }
 
     @Test

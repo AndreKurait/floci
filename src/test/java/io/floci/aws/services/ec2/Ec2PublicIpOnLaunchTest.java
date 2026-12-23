@@ -125,6 +125,7 @@ class Ec2PublicIpOnLaunchTest {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.Ec2ServiceConfig ec2Cfg = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.services()).thenReturn(services);
+        when(services.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(services.ec2()).thenReturn(ec2Cfg);
         when(ec2Cfg.mock()).thenReturn(true);
         when(ec2Cfg.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.NONE);

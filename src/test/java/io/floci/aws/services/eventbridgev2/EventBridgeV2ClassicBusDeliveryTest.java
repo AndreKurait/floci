@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -59,7 +60,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         ManualClock clock = new ManualClock(Instant.parse("2026-12-11T10:00:00.000Z"));
         SqsService sqsService = mock(SqsService.class);
-        delivery = new EventBridgeV2Delivery(sqsService, new SqsJsonHandler(sqsService, MAPPER),
+        delivery = new EventBridgeV2Delivery(sqsService, new SqsJsonHandler(sqsService, allowQueueKeys(), MAPPER),
                 mock(SnsService.class), mock(LambdaService.class), config, clock, new JsonataEvaluator(MAPPER), role, (duration, scope) -> {
                     clock.advance(duration);
                     return false;
@@ -140,7 +141,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
     @Test
     void aRefusedRole_isAccessDeniedAndNothingIsSent() {
         SubscriberV2 subscriber = subscribe();
-        when(role.mayCallWithRequestKeys(any(), eq(PUT_EVENTS), any(), eq(REGION))).thenReturn(false);
+        when(role.mayCall(any(), eq(PUT_EVENTS), any(), eq(REGION))).thenReturn(false);
 
         EventBridgeV2Delivery.Failure failure = delivery.attempt(
                 delivery.split(subscriber, List.of(envelopeEvent("one"))).get(0));
@@ -160,7 +161,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
                 .get(0));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(role, times(3)).mayCallWithRequestKeys(any(), eq(PUT_EVENTS), request.capture(), eq(REGION));
+        verify(role, times(3)).mayCall(any(), eq(PUT_EVENTS), request.capture(), eq(REGION));
         List<JsonNode> entries = request.getAllValues().stream().map(each -> each.path("Entries")).toList();
         for (JsonNode each : entries) {
             assertEquals(1, each.size());
@@ -175,7 +176,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
     @Test
     void oneRefusedEvent_isAccessDeniedForTheWholeBatch() {
         SubscriberV2 subscriber = subscribe();
-        when(role.mayCallWithRequestKeys(any(), eq(PUT_EVENTS),
+        when(role.mayCall(any(), eq(PUT_EVENTS),
                 argThat(request -> request != null && request.at("/Entries/0/Detail").asString("").contains("two")),
                 eq(REGION))).thenReturn(false);
 

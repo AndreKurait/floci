@@ -21,6 +21,8 @@ public final class SageMakerEntities {
         public Map<String, Object> primaryContainer = new LinkedHashMap<>();
         public List<Map<String, Object>> containers = new ArrayList<>();
         public String executionRoleArn;
+        /** The {@code VpcConfig} the request gave; null for none. */
+        public Map<String, Object> vpcConfig;
         public long creationTime;
         public String region;
         public String accountId;
@@ -67,6 +69,8 @@ public final class SageMakerEntities {
     public static class TrainingJobResource {
         public String trainingJobName;
         public String trainingJobArn;
+        /** The execution role the job was created with, the identity its image is pulled with. */
+        public String roleArn;
         public String trainingJobStatus;
         public String secondaryStatus;
         public String failureReason;
@@ -80,6 +84,8 @@ public final class SageMakerEntities {
         public Map<String, Object> outputDataConfig = new LinkedHashMap<>();
         public Map<String, Object> resourceConfig = new LinkedHashMap<>();
         public Map<String, Object> stoppingCondition = new LinkedHashMap<>();
+        /** The {@code VpcConfig} the request gave; null for none. */
+        public Map<String, Object> vpcConfig;
         public Map<String, String> hyperParameters = new LinkedHashMap<>();
         public String modelArtifactsS3ModelArtifacts;
         public String containerId;

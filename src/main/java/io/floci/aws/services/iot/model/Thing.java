@@ -14,7 +14,7 @@ public class Thing {
     private String thingId;
     private String thingTypeName;
     private Map<String, String> attributes = new HashMap<>();
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private long version;
     private Instant creationDate;
     private Instant lastModifiedDate;

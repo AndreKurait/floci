@@ -2,6 +2,7 @@ package io.floci.aws.services.verifiedpermissions;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cognito.CognitoResourceType;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.IdentitySource;
@@ -245,8 +246,8 @@ public class VerifiedPermissionsTokenService {
             return null;
         }
         String arn = JsonNodes.asText(cognito.path("userPoolArn"), "");
-        int slash = arn.indexOf("userpool/");
-        return slash < 0 ? null : arn.substring(slash + "userpool/".length());
+        int slash = arn.indexOf(CognitoResourceType.USER_POOL.prefix());
+        return slash < 0 ? null : arn.substring(slash + CognitoResourceType.USER_POOL.prefix().length());
     }
 
     /**

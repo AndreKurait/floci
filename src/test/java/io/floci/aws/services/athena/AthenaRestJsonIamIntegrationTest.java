@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.SignedRestRequests;
@@ -9,6 +10,9 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.athena.AthenaClient;
+import software.amazon.awssdk.services.athena.model.AthenaException;
 
 import java.net.URI;
 import java.util.List;
@@ -19,6 +23,8 @@ import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * An Athena request sent as REST-JSON is checked against the caller's policies as the action of the
@@ -51,8 +57,55 @@ class AthenaRestJsonIamIntegrationTest {
                 allow("\"athena:GetWorkGroup\"", "arn:aws:athena:*:*:workgroup/" + allowed))) {
             send(user.signer("athena"), "GET", "/workgroups/" + allowed, null).then().statusCode(200)
                     .body("WorkGroup.Name", equalTo(allowed));
+            try (AthenaClient legacy = AwsTestClients.create(AthenaClient.builder(),
+                    user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1)) {
+                assertEquals(allowed, legacy.getWorkGroup(r -> r.workGroup(allowed)).workGroup().name());
+                AthenaException denied = assertThrows(AthenaException.class,
+                        () -> legacy.getWorkGroup(r -> r.workGroup(other)));
+                assertEquals(400, denied.statusCode());
+                assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
+            }
             denied(send(user.signer("athena"), "GET", "/workgroups/" + other, null), "athena:GetWorkGroup");
             denied(send(user.signer("athena"), "DELETE", "/workgroups/" + allowed, null), "athena:DeleteWorkGroup");
+        } finally {
+            deleteWorkGroups(allowed, other);
+        }
+    }
+
+    @Test
+    void preparedStatementRoutesAuthorizeThePathWorkGroupAndPreserveDeniedState() throws Exception {
+        String allowed = createWorkGroup();
+        String other = createWorkGroup();
+        String allowedPath = "/workgroups/" + allowed + "/prepared-statements";
+        String otherPath = "/workgroups/" + other + "/prepared-statements";
+        String actions = "\"athena:CreatePreparedStatement\",\"athena:GetPreparedStatement\","
+                + "\"athena:UpdatePreparedStatement\",\"athena:DeletePreparedStatement\","
+                + "\"athena:BatchGetPreparedStatement\"";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "athena-rest-prepared-", "access",
+                allow("[" + actions + "]", "arn:aws:athena:*:*:workgroup/" + allowed))) {
+            AwsRequestSigner signer = user.signer("athena");
+            String body = "{\"StatementName\":\"saved\",\"QueryStatement\":\"SELECT 1\",\"WorkGroup\":\""
+                    + other + "\"}";
+            denied(send(signer, "POST", otherPath, body.replace(other, allowed)), "athena:CreatePreparedStatement");
+            send(signer, "POST", allowedPath, body).then().statusCode(200);
+            send(admin, "GET", otherPath + "/saved", null).then().statusCode(400)
+                    .body("__type", equalTo("ResourceNotFoundException"));
+            send(signer, "GET", allowedPath + "/saved", null).then().statusCode(200)
+                    .body("PreparedStatement.QueryStatement", equalTo("SELECT 1"));
+            denied(send(signer, "GET", otherPath + "/saved", null), "athena:GetPreparedStatement");
+            denied(send(signer, "PATCH", otherPath + "/saved", "{\"QueryStatement\":\"SELECT 9\"}"),
+                    "athena:UpdatePreparedStatement");
+            send(signer, "PATCH", allowedPath + "/saved",
+                    "{\"QueryStatement\":\"SELECT 2\",\"WorkGroup\":\"" + other + "\"}").then().statusCode(200);
+            send(signer, "POST", "/workgroups/" + allowed + "/batch-get-prepared-statements",
+                    "{\"PreparedStatementNames\":[\"saved\"]}").then().statusCode(200)
+                    .body("PreparedStatements.QueryStatement", equalTo(List.of("SELECT 2")));
+            denied(send(signer, "POST", "/workgroups/" + other + "/batch-get-prepared-statements",
+                    "{\"PreparedStatementNames\":[\"saved\"]}"), "athena:BatchGetPreparedStatement");
+            denied(send(signer, "DELETE", otherPath + "/saved", null), "athena:DeletePreparedStatement");
+            send(admin, "GET", allowedPath + "/saved", null).then().statusCode(200)
+                    .body("PreparedStatement.QueryStatement", equalTo("SELECT 2"));
+            send(signer, "DELETE", allowedPath + "/saved", null).then().statusCode(200);
         } finally {
             deleteWorkGroups(allowed, other);
         }
@@ -65,6 +118,14 @@ class AthenaRestJsonIamIntegrationTest {
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "athena-rest-", "access",
                 allow("\"athena:ListNamedQueries\"", "arn:aws:athena:*:*:workgroup/" + allowed))) {
             send(user.signer("athena"), "GET", "/named-queries?WorkGroup=" + allowed, null).then().statusCode(200);
+            try (AthenaClient legacy = AwsTestClients.create(AthenaClient.builder(),
+                    user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1)) {
+                assertEquals(List.of(), legacy.listNamedQueries(r -> r.workGroup(allowed)).namedQueryIds());
+                AthenaException denied = assertThrows(AthenaException.class,
+                        () -> legacy.listNamedQueries(r -> r.workGroup(other)));
+                assertEquals(400, denied.statusCode());
+                assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
+            }
             denied(send(user.signer("athena"), "GET", "/named-queries?WorkGroup=" + other, null),
                     "athena:ListNamedQueries");
         } finally {

@@ -3,12 +3,17 @@ package io.floci.aws.services.secretsmanager;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeCheck;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -53,15 +58,25 @@ public class SecretsManagerJsonHandler {
     private final SecretsManagerService service;
     private final ObjectMapper objectMapper;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final RoleResourceAccessAuthorizer roleAccess;
+    private final ServiceCallAuthorizer serviceCalls;
+    private final IamConditionContextResolver conditions;
+    private final SecretKeyAuthorizer keys;
     private final SecretsManagerEventPublisher eventPublisher;
 
     @Inject
     public SecretsManagerJsonHandler(SecretsManagerService service, ObjectMapper objectMapper,
                                      IamEnforcementFilter iamEnforcementFilter,
+                                     RoleResourceAccessAuthorizer roleAccess, ServiceCallAuthorizer serviceCalls,
+                                     IamConditionContextResolver conditions, SecretKeyAuthorizer keys,
                                      SecretsManagerEventPublisher eventPublisher) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.roleAccess = roleAccess;
+        this.serviceCalls = serviceCalls;
+        this.conditions = conditions;
+        this.keys = keys;
         this.eventPublisher = eventPublisher;
     }
 
@@ -71,42 +86,33 @@ public class SecretsManagerJsonHandler {
     }
 
     /**
-     * Handles a request that carries no caller credential of its own, such as an API Gateway
-     * service integration. Checks that authorize the caller for a second resource have no caller to
-     * authorize here, so they are skipped, as {@link IamEnforcementFilter} skips unsigned requests.
+     * @param caller who makes the request: its signer, or the role or service an integration makes it as. Checked for
+     *               the secrets, functions and keys an operation reaches beside the secret it names, which whoever
+     *               dispatches the request has authorized
      */
-    public Response handle(String action, JsonNode request, String region) {
-        return handle(action, request, region, null);
-    }
-
-    /**
-     * @param authorization the caller's credential as {@link IamEnforcementFilter#requestAuthorization}
-     *                      reads it, used where an operation authorizes the caller for a second
-     *                      resource
-     */
-    public Response handle(String action, JsonNode request, String region, String authorization) {
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
         Supplier<Response> served = switch (action) {
-            case "CreateSecret" -> () -> handleCreateSecret(request, region);
-            case "GetSecretValue" -> () -> handleGetSecretValue(request, region);
-            case "PutSecretValue" -> () -> handlePutSecretValue(request, region);
-            case "UpdateSecret" -> () -> handleUpdateSecret(request, region);
+            case "CreateSecret" -> () -> handleCreateSecret(request, region, caller);
+            case "GetSecretValue" -> () -> handleGetSecretValue(request, region, caller);
+            case "PutSecretValue" -> () -> handlePutSecretValue(request, region, caller);
+            case "UpdateSecret" -> () -> handleUpdateSecret(request, region, caller);
             case "DescribeSecret" -> () -> handleDescribeSecret(request, region);
             case "ListSecrets" -> () -> handleListSecrets(request, region);
             case "DeleteSecret" -> () -> handleDeleteSecret(request, region);
             case "RestoreSecret" -> () -> handleRestoreSecret(request, region);
-            case "RotateSecret" -> () -> handleRotateSecret(request, region, authorization);
+            case "RotateSecret" -> () -> handleRotateSecret(request, region, caller);
             case "CancelRotateSecret" -> () -> handleCancelRotateSecret(request, region);
             case "TagResource" -> () -> handleTagResource(request, region);
             case "UntagResource" -> () -> handleUntagResource(request, region);
             case "ListSecretVersionIds" -> () -> handleListSecretVersionIds(request, region);
             case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
             case "GetRandomPassword" -> () -> handleGetRandomPassword(request, region);
-            case "BatchGetSecretValue" -> () -> handleBatchGetSecretValue(request, region, authorization);
+            case "BatchGetSecretValue" -> () -> handleBatchGetSecretValue(request, region, caller);
             case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
             case "UpdateSecretVersionStage" -> () -> handleUpdateSecretVersionStage(request, region);
             case "ValidateResourcePolicy" -> () -> handleValidateResourcePolicy(request, region);
-            case "ReplicateSecretToRegions" -> () -> handleReplicateSecretToRegions(request, region);
+            case "ReplicateSecretToRegions" -> () -> handleReplicateSecretToRegions(request, region, caller);
             case "RemoveRegionsFromReplication" -> () -> handleRemoveRegionsFromReplication(request, region);
             case "StopReplicationToReplica" -> () -> handleStopReplicationToReplica(request, region);
             default -> null;
@@ -120,7 +126,8 @@ public class SecretsManagerJsonHandler {
         SHAPES.checkKnown(action, request);
         Response response = served.get();
         if (response.getStatus() == 200 && ("PutSecretValue".equals(action) || "UpdateSecret".equals(action))) {
-            eventPublisher.secretWritten(action, request, (JsonNode) response.getEntity(), region, authorization);
+            eventPublisher.secretWritten(action, request, (JsonNode) response.getEntity(), region,
+                    caller instanceof Caller.Signer signer ? signer.authorization() : null);
         }
         return response;
     }
@@ -132,7 +139,7 @@ public class SecretsManagerJsonHandler {
      * AWS does (aws-emulator-evaluation-suite, {@code
      * check_batch_get_secret_value_returns_partial_results_with_a_per_secret_error_for_a_denied_secret}).
      */
-    private Response handleBatchGetSecretValue(JsonNode request, String region, String authorization) {
+    private Response handleBatchGetSecretValue(JsonNode request, String region, Caller caller) {
         List<IamAuthorizedActions.PerEntry> perEntry = IamAuthorizedActions.perEntry(
                 "secretsmanager:BatchGetSecretValue");
         if (!request.has("SecretIdList") && !request.has("Filters")) {
@@ -161,7 +168,8 @@ public class SecretsManagerJsonHandler {
                         .build();
             }
             SecretsManagerService.BatchGetSecretValueResult result = service.batchGetSecretValue(secretIdList,
-                    region, secret -> authorizeEntry(authorization, perEntry, secret.getArn()));
+                    region, secret -> authorizeEntry(caller, perEntry, secret.getArn(), region),
+                    keys.access(caller, "BatchGetSecretValue"));
             values = result.values();
             errors = result.errors();
         } else {
@@ -212,7 +220,8 @@ public class SecretsManagerJsonHandler {
             List<SecretsManagerService.BatchGetSecretValueError> refused = new ArrayList<>();
             for (SecretsManagerService.BatchSecretValue value : values) {
                 try {
-                    authorizeEntry(authorization, perEntry, value.arn());
+                    authorizeEntry(caller, perEntry, value.arn(), region);
+                    keys.access(caller, "BatchGetSecretValue").decrypt(value.encrypted());
                     readable.add(value);
                 } catch (AwsException e) {
                     refused.add(new SecretsManagerService.BatchGetSecretValueError(value.arn(), e.getErrorCode(),
@@ -260,7 +269,7 @@ public class SecretsManagerJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleCreateSecret(JsonNode request, String region) {
+    private Response handleCreateSecret(JsonNode request, String region, Caller caller) {
         String name = JsonNodes.asText(request.path("Name"));
         SecretsManagerService.validateSecretName(name);
         String secretString = request.has("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
@@ -272,14 +281,15 @@ public class SecretsManagerJsonHandler {
         List<Secret.Tag> tags = parseTags(request);
 
         Secret secret = service.createSecret(name, secretString, secretBinary, description, kmsKeyId,
-                tags, null, clientRequestToken, region);
+                tags, null, clientRequestToken, region, keys.access(caller, "CreateSecret"));
 
         // AddReplicaRegions is the same work ReplicateSecretToRegions does, so the secret is
         // created first and then replicated, exactly as AWS documents the combined call.
         List<SecretsManagerService.ReplicaRegion> replicaRegions = parseReplicaRegions(request);
         if (!replicaRegions.isEmpty()) {
             secret = service.replicateSecretToRegions(secret.getArn(), replicaRegions,
-                    JsonBooleanCoercion.checked(request.path("ForceOverwriteReplicaSecret")), region);
+                    JsonBooleanCoercion.checked(request.path("ForceOverwriteReplicaSecret")), region,
+                    keys.access(caller, "ReplicateSecretToRegions"));
         }
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -294,13 +304,14 @@ public class SecretsManagerJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleGetSecretValue(JsonNode request, String region) {
+    private Response handleGetSecretValue(JsonNode request, String region, Caller caller) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         String versionId = request.has("VersionId") ? JsonNodes.asText(request.path("VersionId")) : null;
         String versionStage = request.has("VersionStage") ? JsonNodes.asText(request.path("VersionStage")) : null;
 
         Secret secret = service.describeSecret(secretId, region);
-        SecretVersion version = service.getSecretValue(secretId, versionId, versionStage, region);
+        SecretVersion version = service.getSecretValue(secretId, versionId, versionStage, region,
+                keys.access(caller, "GetSecretValue"));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -319,7 +330,7 @@ public class SecretsManagerJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handlePutSecretValue(JsonNode request, String region) {
+    private Response handlePutSecretValue(JsonNode request, String region, Caller caller) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         String secretString = request.has("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
         String secretBinary = request.has("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
@@ -338,7 +349,8 @@ public class SecretsManagerJsonHandler {
                 : null;
 
         Secret secret = service.describeSecret(secretId, region);
-        SecretVersion version = service.putSecretValue(secretId, secretString, secretBinary, clientRequestToken, region, versionStages);
+        SecretVersion version = service.putSecretValue(secretId, secretString, secretBinary, clientRequestToken, region,
+                versionStages, keys.access(caller, "PutSecretValue"));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -348,7 +360,7 @@ public class SecretsManagerJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleUpdateSecret(JsonNode request, String region) {
+    private Response handleUpdateSecret(JsonNode request, String region, Caller caller) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
         String kmsKeyId = request.has("KmsKeyId") ? JsonNodes.asText(request.path("KmsKeyId")) : null;
@@ -359,31 +371,13 @@ public class SecretsManagerJsonHandler {
                     "You can't specify both SecretString and SecretBinary in the same request.", 400);
         }
 
-        Secret existing = service.describeSecret(secretId, region);
-        SecretsManagerService.throwIfServiceManaged(existing);
-
-        // UpdateSecret, unlike PutSecretValue and CreateSecret, is NOT idempotent: AWS errors
-        // when the token names a version that already exists, because an existing version can
-        // never be modified. PutSecretValue below would happily treat it as a no-op retry.
+        SecretsManagerService.throwIfServiceManaged(service.describeSecret(secretId, region));
         String clientRequestToken = request.hasNonNull("ClientRequestToken")
                 ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
-        if (clientRequestToken != null && existing.getVersions() != null
-                && existing.getVersions().containsKey(clientRequestToken)) {
-            throw new AwsException("ResourceExistsException",
-                    "The ClientRequestToken " + clientRequestToken
-                            + " already names a version of this secret. You can't modify an existing "
-                            + "version, only create a new one.", 400);
-        }
-
-        Secret secret = service.updateSecret(secretId, description, kmsKeyId, region);
-
-        String versionId = null;
-        if (secretString != null || secretBinary != null) {
-            SecretVersion version = service.putSecretValue(secretId, secretString, secretBinary,
-                    clientRequestToken != null ? clientRequestToken : UUID.randomUUID().toString(),
-                    region, null);
-            versionId = version.getVersionId();
-        }
+        SecretsManagerService.UpdatedSecret updated = service.updateSecret(secretId, description, kmsKeyId,
+                secretString, secretBinary, clientRequestToken, region, keys.access(caller, "UpdateSecret"));
+        Secret secret = updated.secret();
+        String versionId = updated.version() == null ? null : updated.version().getVersionId();
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -707,7 +701,7 @@ public class SecretsManagerJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleRotateSecret(JsonNode request, String region, String authorization) {
+    private Response handleRotateSecret(JsonNode request, String region, Caller caller) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         String clientRequestToken = request.has("ClientRequestToken") ? JsonNodes.asText(request.path("ClientRequestToken")) : UUID.randomUUID().toString();
         
@@ -733,7 +727,7 @@ public class SecretsManagerJsonHandler {
         }
 
         Secret secret = service.rotateSecret(secretId, clientRequestToken, lambdaArn, rotationRules, rotateImmediately,
-                region, functionArn -> authorizeRotationInvoke(authorization, functionArn));
+                region, functionArn -> authorizeRotationInvoke(caller, functionArn, region));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -752,17 +746,59 @@ public class SecretsManagerJsonHandler {
      * reports a denial as S3's {@code AccessDenied}, so it is raised here the way Secrets Manager reports one:
      * {@code AccessDeniedException} (API Reference, "Common Errors").
      */
-    private void authorizeEntry(String authorization, List<IamAuthorizedActions.PerEntry> perEntry, String arn) {
+    private void authorizeEntry(Caller caller, List<IamAuthorizedActions.PerEntry> perEntry, String arn,
+                                String region) {
         for (IamAuthorizedActions.PerEntry each : perEntry) {
-            try {
-                iamEnforcementFilter.authorizeEntryResource(authorization, each.action(), arn);
-            } catch (AwsException e) {
-                if (!"AccessDenied".equals(e.getErrorCode())) {
-                    throw e;
+            authorize(caller, each.action(), arn, region, iamEnforcementFilter::authorizeEntryResource);
+        }
+    }
+
+    /**
+     * Authorizes {@code caller} for {@code action} on {@code arn}: its signer as {@code signed} does, the role an
+     * integration calls as by the same policies, and the service one without a role calls as by the resource's own.
+     */
+    private void authorize(Caller caller, String action, String arn, String region, SignerCheck signed) {
+        switch (caller) {
+            case Caller.Signer signer -> {
+                try {
+                    signed.authorize(signer.authorization(), action, arn);
+                } catch (AwsException e) {
+                    throw "AccessDenied".equals(e.getErrorCode()) ? denied(e.getMessage()) : e;
                 }
-                throw new AwsException("AccessDeniedException", e.getMessage(), 400);
+            }
+            case Caller.Role role -> {
+                if (iamEnforcementFilter.enforces()) {
+                    roleAccess.resourceRefusal(role.roleArn(), action, arn, region).ifPresent(refusal -> {
+                        throw denied(refusal);
+                    });
+                }
+            }
+            case Caller.Session session -> {
+                if (iamEnforcementFilter.enforces()) {
+                    roleAccess.sessionRefusal(session.policies(), session.session(), action, arn, region,
+                            conditions.withResourceContext(Map.of(), action, arn), null).ifPresent(refusal -> {
+                                throw denied(refusal);
+                            });
+                }
+            }
+            case Caller.Service service -> {
+                if (iamEnforcementFilter.enforces() && serviceCalls.authorize(service.principal(), action, arn,
+                        service.sourceArn(), service.sourceAccount(),
+                        conditions.withResourceContext(Map.of(), action, arn)) != Decision.ALLOW) {
+                    throw denied("No resource policy allows " + service.principal() + " to perform " + action + " on "
+                            + arn);
+                }
             }
         }
+    }
+
+    @FunctionalInterface
+    private interface SignerCheck {
+        void authorize(String authorization, String action, String arn);
+    }
+
+    private static AwsException denied(String message) {
+        return new AwsException("AccessDeniedException", message, 400);
     }
 
     /**
@@ -773,7 +809,7 @@ public class SecretsManagerJsonHandler {
      * same caller. The filter reports a denial as S3's {@code AccessDenied}, so it is raised here the way Secrets
      * Manager reports one: {@code AccessDeniedException} with HTTP 400 (API Reference, "Common Errors").
      */
-    private void authorizeRotationInvoke(String authorization, String functionArn) {
+    private void authorizeRotationInvoke(Caller caller, String functionArn, String region) {
         List<String> actions = IamAuthorizedActions.neededOn("secretsmanager", "RotateSecret", "RotationLambdaARN");
         if (actions.isEmpty()) {
             // The rotation invokes the function whatever the table says, so a table giving it no action was generated
@@ -782,14 +818,7 @@ public class SecretsManagerJsonHandler {
                     + "rotation function");
         }
         for (String action : actions) {
-            try {
-                iamEnforcementFilter.authorizeAdditionalResource(authorization, action, functionArn);
-            } catch (AwsException e) {
-                if (!"AccessDenied".equals(e.getErrorCode())) {
-                    throw e;
-                }
-                throw new AwsException("AccessDeniedException", e.getMessage(), 400);
-            }
+            authorize(caller, action, functionArn, region, iamEnforcementFilter::authorizeAdditionalResource);
         }
     }
 
@@ -1040,11 +1069,12 @@ public class SecretsManagerJsonHandler {
         return statuses;
     }
 
-    private Response handleReplicateSecretToRegions(JsonNode request, String region) {
+    private Response handleReplicateSecretToRegions(JsonNode request, String region, Caller caller) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         boolean force = JsonBooleanCoercion.checked(request.path("ForceOverwriteReplicaSecret"));
         Secret primary = service.replicateSecretToRegions(
-                secretId, parseReplicaRegions(request), force, region);
+                secretId, parseReplicaRegions(request), force, region,
+                keys.access(caller, "ReplicateSecretToRegions"));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", primary.getArn());

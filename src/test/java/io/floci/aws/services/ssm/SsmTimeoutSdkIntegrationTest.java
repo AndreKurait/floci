@@ -10,6 +10,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -21,6 +22,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -28,6 +30,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @QuarkusTest
+@TestProfile(SsmDirectCommandProfile.class)
 class SsmTimeoutSdkIntegrationTest extends SsmCommandIntegrationFixture {
     @Inject DockerClient docker;
     @Inject ContainerBuilder builder;
@@ -35,15 +38,17 @@ class SsmTimeoutSdkIntegrationTest extends SsmCommandIntegrationFixture {
     @Inject EmulatorConfig config;
 
     @ParameterizedTest
-    @ValueSource(strings = {"busybox:stable", "public.ecr.aws/lambda/nodejs:20"})
+    @ValueSource(strings = {"busybox:stable", "public.ecr.aws/lambda/nodejs:20", "ubuntu:24.04"})
     void sdkDistinguishesReservedFailuresFromExecutionDeadline(String image) {
         String instanceId = "i-timeout-" + UUID.randomUUID();
         String name = ContainerStorageHelper.resourceName(config, "ssm-timeout", null, UUID.randomUUID().toString());
         String account = "000000000000";
+        AtomicReference<String> created = new AtomicReference<>();
         try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), account, Region.US_EAST_1)) {
             ContainerInfo container = lifecycle.createAndStartEphemeral(builder.newContainer(image)
                     .withName(name).withEntrypoint(List.of("sh", "-c"))
                     .withCmd(List.of("exec sleep 600")).build());
+            created.set(container.containerId());
             Ec2Service ec2 = mock(Ec2Service.class);
             Instance instance = new Instance();
             instance.setDockerContainerId(container.containerId());
@@ -69,9 +74,16 @@ class SsmTimeoutSdkIntegrationTest extends SsmCommandIntegrationFixture {
             assertEquals("before", timed.standardOutputContent());
             assertFalse(timed.standardErrorContent().contains("floci-ssm-timeout-"));
         } finally {
+            // The container goes by the ID its create returned, never by name: a name-addressed removal is
+            // refused where Docker access is scoped to owned containers. A create that failed leaves nothing to
+            // remove, so its own error is the one reported; createAndStartEphemeral removes a failed start's.
             assertAll("command and container cleanup",
                     () -> cleanupCommands(account, Region.US_EAST_1.id(), instanceId),
-                    () -> lifecycle.removeIfExistsStrict(name, true));
+                    () -> {
+                        if (created.get() != null) {
+                            lifecycle.stopAndRemoveStrict(created.get(), null, 5, true);
+                        }
+                    });
         }
     }
 

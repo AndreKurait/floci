@@ -70,7 +70,8 @@ class LambdaUdfInvokerTest {
         when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList()))
                 .thenReturn(Optional.empty());
         roleAccess = mock(RoleResourceAccessAuthorizer.class);
-        when(roleAccess.refusal(anyString(), anyString(), anyString(), any(), any())).thenReturn(Optional.empty());
+        when(roleAccess.failClosedResourceRefusal(anyString(), anyString(), anyString(), any(), any()))
+                .thenReturn(Optional.empty());
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         RegionResolver regions = mock(RegionResolver.class);
@@ -275,6 +276,18 @@ class LambdaUdfInvokerTest {
     }
 
     @Test
+    void aDenyOnTheFunctionsTagsIsRefusedBeforeAnyCall() {
+        when(roleAccess.failClosedResourceRefusal(anyString(), anyString(), anyString(), any(), any()))
+                .thenReturn(Optional.of("Denied by a condition on the function's tags."));
+
+        SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
+                () -> invoker.invoke(twoInts(), SESSION, REGION, "u", 1, rows(new String[] {"1", "2"})));
+
+        assertThat(refused.sqlState(), equalTo("42501"));
+        verify(lambda, never()).invokeArn(anyString(), any(), any());
+    }
+
+    @Test
     void successFalseSurfacesTheErrorMessage() {
         when(lambda.invokeArn(eq(FUNCTION_ARN), any(), any())).thenReturn(
                 ok("{\"success\":false,\"error_msg\":\"my function is not working\"}"));
@@ -443,12 +456,14 @@ class LambdaUdfInvokerTest {
 
         assertThat(invoker.invoke(function, SESSION, REGION, "u", 1, rows(new String[] {"1"})), equalTo(List.of("5")));
         verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), anyString(), isNull(), anyList());
-        verify(roleAccess).refusal(eq(ROLE), eq("lambda:InvokeFunction"), eq(arn), eq("us-east-1"), any());
+        verify(roleAccess).failClosedResourceRefusal(eq(ROLE), eq("lambda:InvokeFunction"), eq(arn),
+                eq("us-east-1"), any());
     }
 
     @Test
     void aRoleTheFunctionsAccessPoliciesRefuseIsRefusedBeforeAnyCall() {
-        when(roleAccess.refusal(eq(ROLE), eq("lambda:InvokeFunction"), eq(FUNCTION_ARN), anyString(), any()))
+        when(roleAccess.failClosedResourceRefusal(eq(ROLE), eq("lambda:InvokeFunction"), eq(FUNCTION_ARN),
+                anyString(), any()))
                 .thenReturn(Optional.of("not authorized to perform: lambda:InvokeFunction"));
 
         SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
@@ -467,7 +482,7 @@ class LambdaUdfInvokerTest {
 
         assertThat(invoker.invoke(twoInts(), SESSION, REGION, "u", 1, rows(new String[] {"1", "2"})),
                 equalTo(List.of("5")));
-        verify(roleAccess, never()).refusal(anyString(), anyString(), anyString(), any(), any());
+        verify(roleAccess, never()).failClosedResourceRefusal(anyString(), anyString(), anyString(), any(), any());
     }
 
     @Test

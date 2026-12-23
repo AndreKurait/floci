@@ -32,7 +32,7 @@ public class BackupVault {
     private long numberOfRecoveryPoints;
 
     @JsonProperty("Tags")
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
 
     // Vault Lock. These four ARE part of the DescribeBackupVault response in AWS, unlike
     // the access policy and the notification configuration, which have their own Get

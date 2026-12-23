@@ -108,6 +108,15 @@ public interface StoredResourceArns {
     Optional<String> find(String type, List<String> names, String region);
 
     /**
+     * A named resource whose owner depends on the operation's own resolution rules, such as a built-in
+     * command document. Empty when ordinary name lookup applies. This does not select the resource types
+     * an operation authorizes, which remain the generated table's responsibility.
+     */
+    default Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+        return Optional.empty();
+    }
+
+    /**
      * The resource resolved by an ARN in its own account and Region, without substituting the caller's
      * coordinates (a layer version), or as the service's handler reads the ARN where it reads it first as the
      * caller's (a secret a full or partial ARN names, in the ARN's Region, before one another account holds under
@@ -116,6 +125,15 @@ public interface StoredResourceArns {
      */
     default Optional<String> resolveStoredArn(String arn) {
         return Optional.empty();
+    }
+
+    /**
+     * Resolves names filling an ARN's variables, including compound identities such as an AppConfig profile
+     * under its application. Single-variable resources retain the existing name lookup.
+     */
+    default Optional<String> findByVariables(String type, Map<String, String> variables, String region) {
+        return variables.size() == 1
+                ? find(type, List.of(variables.values().iterator().next()), region) : Optional.empty();
     }
 
     /**
@@ -262,9 +280,24 @@ public interface StoredResourceArns {
      * resource-tag keys the table gives the ARN's type take as their values ({@code aws:ResourceTag/<key>}); empty
      * when the service holds no such resource or keeps no tags on it. Read on every request checked on such an ARN,
      * so it reads the one resource the ARN names and leaves the resource as it is (a secret's last-accessed date).
+     * {@link IamConditionContextResolver} calls it as the account and in the Region the ARN names, so a reader that
+     * follows the request's scope (account-aware storage, {@link RegionResolver#getAccountId()}) answers for the
+     * resource's own account when the request is another's.
      */
     default Map<String, String> storedTags(String arn) {
         return Map.of();
+    }
+
+    /**
+     * Whether the service holds the resource stored under {@code arn}, in the account and Region the ARN names, tagged
+     * or not; empty when it cannot tell. Only an exact "no" lets the tags the Resource Groups Tagging API's store keeps
+     * ({@link TaggingStoreTags}) stand for the resource's own, so an ARN the service does not read, of a type it keeps
+     * no record of or in a form it does not know, is one it cannot tell of. By default it holds the resource where it
+     * keeps a record of it ({@link #heldRecord}) or tags on it, and cannot tell otherwise: a service that keeps neither
+     * for a resource it holds untagged looks the same as one without the resource.
+     */
+    default Optional<Boolean> holds(String arn) {
+        return heldRecord(arn).isPresent() || !storedTags(arn).isEmpty() ? Optional.of(true) : Optional.empty();
     }
 
     /**
@@ -410,5 +443,16 @@ public interface StoredResourceArns {
      */
     default Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
         return findByMembers(type, names, region);
+    }
+
+    /**
+     * As {@link #findByMembers(String, List, List, String)}, as the request-resources reader asks: in
+     * {@code accountId}, the caller's account the request is checked in, and told whether the resource is one the
+     * request makes ({@code made}, a create naming its new resource), which a service whose names are not unique
+     * where it finds them may then leave open.
+     */
+    default Optional<String> findByMembers(String type, List<String> members, List<String> names, String region,
+                                           String accountId, boolean made) {
+        return findByMembers(type, members, names, region);
     }
 }

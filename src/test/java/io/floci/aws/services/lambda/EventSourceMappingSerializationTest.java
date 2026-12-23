@@ -1,6 +1,8 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer.EnvironmentKeyAccess;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +15,9 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EventSourceMappingSerializationTest {
@@ -23,7 +28,8 @@ class EventSourceMappingSerializationTest {
     @BeforeEach
     void setUp() {
         objectMapper = JacksonConfig.jsonMapper();
-        controller = new LambdaController(null, null, objectMapper, null, null);
+        controller = new LambdaController(null, null, objectMapper, null, mock(IamEnforcementFilter.class),
+                uncheckedKeys());
     }
 
     @Test
@@ -136,6 +142,30 @@ class EventSourceMappingSerializationTest {
     }
 
     @Test
+    void tumblingWindowsSurviveARestartAndTheirStateStaysOutOfTheResponse() throws Exception {
+        EventSourceMapping esm = new EventSourceMapping();
+        esm.setRegion("us-east-1");
+        esm.setUuid("esm-tumbling-001");
+        esm.setEventSourceArn("arn:aws:kinesis:us-east-1:123456789012:stream/orders");
+        assertFalse(controller.buildEsmResponse(esm).containsKey("TumblingWindowInSeconds"));
+        esm.setTumblingWindowInSeconds(120);
+        esm.getShardWindows().put("shard-1",
+                new EventSourceMapping.ShardWindow(120_000, 240_000, "{\"sum\":1}", true));
+
+        EventSourceMapping read = objectMapper.readValue(objectMapper.writeValueAsString(esm), EventSourceMapping.class);
+
+        assertEquals(120, read.getTumblingWindowInSeconds());
+        EventSourceMapping.ShardWindow window = read.getShardWindows().get("shard-1");
+        assertEquals(120_000, window.getStartMillis());
+        assertEquals(240_000, window.getEndMillis());
+        assertEquals("{\"sum\":1}", window.getState());
+        assertTrue(window.isTerminatedEarly());
+        Map<String, Object> response = controller.buildEsmResponse(read);
+        assertEquals(120, response.get("TumblingWindowInSeconds"));
+        assertFalse(response.toString().contains("sum"));
+    }
+
+    @Test
     void testBuildEsmResponseWithEventSourceArnPresent() {
         EventSourceMapping esm = new EventSourceMapping();
         esm.setRegion("us-east-1");
@@ -152,5 +182,11 @@ class EventSourceMappingSerializationTest {
         assertFalse(response.containsKey("SelfManagedEventSource"));
         assertFalse(response.containsKey("Topics"));
         assertFalse(response.containsKey("SourceAccessConfigurations"));
+    }
+
+    private static LambdaEnvironmentKeyAuthorizer uncheckedKeys() {
+        LambdaEnvironmentKeyAuthorizer keys = mock(LambdaEnvironmentKeyAuthorizer.class);
+        when(keys.access(any())).thenReturn(EnvironmentKeyAccess.UNCHECKED);
+        return keys;
     }
 }

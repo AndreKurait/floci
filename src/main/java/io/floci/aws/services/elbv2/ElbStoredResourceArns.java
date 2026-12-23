@@ -1,7 +1,6 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.elb.ElbClassicService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,17 +20,15 @@ import java.util.Optional;
 public class ElbStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "elasticloadbalancing";
-    private static final String CLASSIC = "loadbalancer/";
+    private static final String CLASSIC = ElbResourceType.LOAD_BALANCER.prefix();
 
     private final ElbV2Service elbV2;
     private final ElbClassicService classic;
-    private final RegionResolver regionResolver;
 
     @Inject
-    public ElbStoredResourceArns(ElbV2Service elbV2, ElbClassicService classic, RegionResolver regionResolver) {
+    public ElbStoredResourceArns(ElbV2Service elbV2, ElbClassicService classic) {
         this.elbV2 = elbV2;
         this.classic = classic;
-        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -46,12 +43,12 @@ public class ElbStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The tags of the resource whose ARN is {@code arn}, in the request's account, where the tag handlers read: an
-     * ARN of another account names none. A Classic Load Balancer's ARN, the only one whose resource is
-     * {@code loadbalancer/} and a name alone, reads the load balancer of that name in the ARN's Region when the ARN is
-     * the one Floci gives it, so one without a Region reads none; any other reads the tags version 2 keeps under that
-     * ARN. A tag without a value reads as
-     * an empty one. Tag calls give the resource a new map, so the read is of one whole set.
+     * The tags of the resource whose ARN is {@code arn}, in the account the ARN names, whichever account the request
+     * is made in, so a Deny on the resource's tags holds for a request of another account too. A Classic Load
+     * Balancer's ARN, the only one whose resource is {@code loadbalancer/} and a name alone, reads the load balancer of
+     * that name in the ARN's Region when the ARN is the one Floci gives it, so one without a Region reads none; any
+     * other reads the tags version 2 keeps under that ARN. A tag without a value reads as an empty one. Tag calls give
+     * the resource a new map, so the read is of one whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -59,8 +56,8 @@ public class ElbStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
-        if (!parsed.accountId().equals(account)) {
+        String account = parsed.accountId();
+        if (account.isBlank()) {
             return Map.of();
         }
         String resource = parsed.resource();

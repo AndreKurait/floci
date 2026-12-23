@@ -7,8 +7,10 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cognito.CognitoResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.IdempotencyRecord;
@@ -20,6 +22,7 @@ import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -44,9 +47,8 @@ import java.util.regex.Pattern;
 public class VerifiedPermissionsService implements Resettable {
     static final Duration ALIAS_SOFT_DELETE_RETENTION = Duration.ofHours(24);
     private static final Pattern STORE_ID = Pattern.compile("[A-Za-z0-9-/_]{1,200}");
-    private static final String STORE_PREFIX = "policy-store/";
-    private static final String ALIAS_PREFIX = "policy-store-alias/";
-    private static final Pattern ALIAS_NAME = Pattern.compile(ALIAS_PREFIX + "[A-Za-z0-9-/_]*");
+    private static final Pattern ALIAS_NAME = Pattern.compile(
+            VerifiedPermissionsResourceType.POLICY_STORE_ALIAS.prefix() + "[A-Za-z0-9-/_]*");
     private static final int MAX_TAGS = 200;
     private static final int MAX_ALIASES_PER_POLICY_STORE = 10;
     private static final int MAX_POLICY_STATEMENT_LENGTH = 10_000;
@@ -61,11 +63,12 @@ public class VerifiedPermissionsService implements Resettable {
     private final KmsService kmsService;
     private final ObjectMapper objectMapper;
     private final CedarSidecarClient cedarClient;
+    private final RequestContext requestContext;
 
     @Inject
     public VerifiedPermissionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                       ObjectMapper objectMapper, KmsService kmsService,
-                                      CedarSidecarClient cedarClient) {
+                                      CedarSidecarClient cedarClient, RequestContext requestContext) {
         this(storageFactory.create("verifiedpermissions", "verifiedpermissions-policy-stores.json",
                         new TypeReference<Map<String, PolicyStore>>() {}),
                 storageFactory.create("verifiedpermissions", "verifiedpermissions-policy-store-aliases.json",
@@ -78,7 +81,7 @@ public class VerifiedPermissionsService implements Resettable {
                         new TypeReference<Map<String, IdempotencyRecord>>() {}),
                 storageFactory.create("verifiedpermissions", "verifiedpermissions-identity-sources.json",
                         new TypeReference<Map<String, IdentitySource>>() {}),
-                regionResolver, objectMapper, kmsService, cedarClient);
+                regionResolver, objectMapper, kmsService, cedarClient, requestContext);
     }
 
     VerifiedPermissionsService(StorageBackend<String, PolicyStore> policyStores,
@@ -88,7 +91,7 @@ public class VerifiedPermissionsService implements Resettable {
                                StorageBackend<String, IdempotencyRecord> idempotency,
                                StorageBackend<String, IdentitySource> identitySources,
                                RegionResolver regionResolver, ObjectMapper objectMapper, KmsService kmsService,
-                               CedarSidecarClient cedarClient) {
+                               CedarSidecarClient cedarClient, RequestContext requestContext) {
         this.policyStores = policyStores;
         this.aliases = aliases;
         this.policies = policies;
@@ -99,6 +102,7 @@ public class VerifiedPermissionsService implements Resettable {
         this.kmsService = kmsService;
         this.objectMapper = objectMapper;
         this.cedarClient = cedarClient;
+        this.requestContext = requestContext;
     }
 
     public synchronized PolicyStore createPolicyStore(JsonNode request, String region) {
@@ -479,7 +483,7 @@ public class VerifiedPermissionsService implements Resettable {
         String aliasName = requiredText(request, "aliasName");
         validateAliasName(aliasName);
         String storeId = requiredText(request, "policyStoreId");
-        if (storeId.startsWith(ALIAS_PREFIX)) {
+        if (storeId.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix())) {
             throw validation("policyStoreId must be a policy store ID when creating an alias.");
         }
         PolicyStore store = getPolicyStore(storeId, region);
@@ -575,11 +579,21 @@ public class VerifiedPermissionsService implements Resettable {
         if (identifier == null || identifier.isBlank() || identifier.length() > 200 || !STORE_ID.matcher(identifier).matches()) {
             throw validation("policyStoreId does not satisfy the required constraints.");
         }
-        if (!identifier.startsWith(ALIAS_PREFIX)) {
+        if (!identifier.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix())) {
             return identifier;
         }
         if (!aliasesAllowed) {
             throw validation("A policy store alias cannot be used for this operation.");
+        }
+        validateAliasName(identifier);
+        VerifiedPermissionsRequestSnapshot snapshot = requestSnapshot(false);
+        VerifiedPermissionsRequestSnapshot.Resolution authorized = snapshot == null ? null
+                : snapshot.find(regionResolver.getAccountId(), region, identifier);
+        if (authorized != null) {
+            if (authorized.storeId() == null) {
+                throw notFound("Policy store not found: " + identifier);
+            }
+            return authorized.storeId();
         }
         PolicyStoreAlias alias = getAlias(identifier, region);
         if (!"Active".equals(alias.state())) {
@@ -589,25 +603,51 @@ public class VerifiedPermissionsService implements Resettable {
     }
 
     /**
-     * The ARN of the policy store a {@code policyStoreId} names in the account and Region, read in place: by its id,
+     * The ARN of the policy store a {@code policyStoreId} names in the account and Region: by its id,
      * or by the active alias of it an alias name names, as {@link #resolveStoreId} reads the identifier; empty when
-     * the account holds no such store or the identifier is none the handler takes.
+     * the account holds no such store or the identifier is none the handler takes. Alias resolutions, including
+     * absent targets, are retained for dispatch in the current request's authorization snapshot.
      */
     Optional<String> storeArnInAccount(String identifier, String accountId, String region) {
         if (identifier == null || !STORE_ID.matcher(identifier).matches()) {
             return Optional.empty();
         }
-        String id = identifier;
-        if (identifier.startsWith(ALIAS_PREFIX)) {
-            Optional<PolicyStoreAlias> alias = AccountAwareStorageBackend.readInAccount(aliases, accountId,
-                    aliasKey(region, identifier)).filter(found -> "Active".equals(found.state()));
-            if (alias.isEmpty()) {
-                return Optional.empty();
+        boolean isAlias = identifier.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix());
+        VerifiedPermissionsRequestSnapshot snapshot = isAlias ? requestSnapshot(true) : null;
+        if (snapshot != null) {
+            VerifiedPermissionsRequestSnapshot.Resolution existing = snapshot.find(accountId, region, identifier);
+            if (existing != null) {
+                return Optional.ofNullable(existing.storeArn());
             }
-            id = alias.get().policyStoreId();
         }
-        return AccountAwareStorageBackend.readInAccount(policyStores, accountId, storeKey(region, id))
-                .map(PolicyStore::arn);
+        String id = identifier;
+        if (isAlias) {
+            id = AccountAwareStorageBackend.readInAccount(aliases, accountId, aliasKey(region, identifier))
+                    .filter(found -> "Active".equals(found.state()))
+                    .map(PolicyStoreAlias::policyStoreId).orElse(null);
+        }
+        PolicyStore store = id == null ? null
+                : AccountAwareStorageBackend.readInAccount(policyStores, accountId, storeKey(region, id)).orElse(null);
+        if (snapshot != null) {
+            snapshot.remember(accountId, region, identifier, store);
+        }
+        return Optional.ofNullable(store).map(PolicyStore::arn);
+    }
+
+    private VerifiedPermissionsRequestSnapshot requestSnapshot(boolean create) {
+        if (requestContext == null) {
+            return null;
+        }
+        try {
+            if (requestContext.getAuthorizedSnapshot() == null && create) {
+                requestContext.setAuthorizedSnapshot(new VerifiedPermissionsRequestSnapshot());
+            }
+            return requestContext.getAuthorizedSnapshot() instanceof VerifiedPermissionsRequestSnapshot snapshot
+                    ? snapshot : null;
+        } catch (ContextNotActiveException ignored) {
+            // Background service calls have no HTTP authorization snapshot to retain.
+            return null;
+        }
     }
 
     /**
@@ -616,7 +656,7 @@ public class VerifiedPermissionsService implements Resettable {
      * an identifier the handler refuses.
      */
     Optional<String> aliasArnNamedBy(String identifier, String region) {
-        return identifier != null && STORE_ID.matcher(identifier).matches() && identifier.startsWith(ALIAS_PREFIX)
+        return identifier != null && STORE_ID.matcher(identifier).matches() && identifier.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix())
                 ? Optional.of(aliasArn(region, identifier))
                 : Optional.empty();
     }
@@ -631,10 +671,10 @@ public class VerifiedPermissionsService implements Resettable {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith(STORE_PREFIX)) {
+        if (!parsed.resource().startsWith(VerifiedPermissionsResourceType.POLICY_STORE.prefix())) {
             return Map.of();
         }
-        String id = parsed.resource().substring(STORE_PREFIX.length());
+        String id = parsed.resource().substring(VerifiedPermissionsResourceType.POLICY_STORE.prefix().length());
         return AccountAwareStorageBackend.readInAccount(policyStores, parsed.accountId(), storeKey(region, id))
                 .filter(store -> arn.equals(store.arn()))
                 .map(PolicyStore::tags)
@@ -664,14 +704,14 @@ public class VerifiedPermissionsService implements Resettable {
             }
             ObjectNode cognito = (ObjectNode) source.deepCopy();
             String arn = requiredText(cognito, "userPoolArn");
-            if (!AwsArnUtils.isArnFor(arn, "cognito-idp") || !AwsArnUtils.parse(arn).resource().startsWith("userpool/")) {
+            if (!AwsArnUtils.isArnFor(arn, "cognito-idp") || !AwsArnUtils.parse(arn).resource().startsWith(CognitoResourceType.USER_POOL.prefix())) {
                 throw validation("userPoolArn must be a Cognito user pool ARN.");
             }
             AwsArnUtils.Arn poolArn = AwsArnUtils.parse(arn);
             if (!region.equals(poolArn.region())) {
                 throw validation("The Cognito user pool must be in the same Region as the policy store.");
             }
-            String poolId = poolArn.resource().substring("userpool/".length());
+            String poolId = poolArn.resource().substring(CognitoResourceType.USER_POOL.prefix().length());
             cognito.put("issuer", "https://" + AwsEndpoints.host("cognito-idp", poolArn.region()) + "/" + poolId);
             validateStringArray(cognito.get("clientIds"), "clientIds", 0, 1000);
             JsonNode group = cognito.get("groupConfiguration");
@@ -909,7 +949,7 @@ public class VerifiedPermissionsService implements Resettable {
                 || !STORE_ID.matcher(identifier).matches()) {
             throw validation("policyId does not satisfy the required constraints.");
         }
-        if (!identifier.startsWith("name/")) {
+        if (!identifier.startsWith(VerifiedPermissionsIdentifierType.NAME.prefix())) {
             return policies.get(policyKey(region, storeId, identifier)).isPresent() ? identifier : null;
         }
         return policies.scan(k -> k.startsWith(region + ":" + storeId + ":")).stream()
@@ -920,7 +960,7 @@ public class VerifiedPermissionsService implements Resettable {
         if (identifier == null || identifier.isBlank()) {
             throw validation("policyTemplateId is required.");
         }
-        if (!identifier.startsWith("name/")) {
+        if (!identifier.startsWith(VerifiedPermissionsIdentifierType.NAME.prefix())) {
             return identifier;
         }
         return policyTemplates.scan(k -> k.startsWith(region + ":" + storeId + ":")).stream()
@@ -936,7 +976,7 @@ public class VerifiedPermissionsService implements Resettable {
         if (value == null || value.isEmpty()) {
             return null;
         }
-        if (value.length() > 150 || !value.startsWith("name/") || !value.matches("[A-Za-z0-9-/_]*")) {
+        if (value.length() > 150 || !value.startsWith(VerifiedPermissionsIdentifierType.NAME.prefix()) || !value.matches("[A-Za-z0-9-/_]*")) {
             throw validation("Policy names must be prefixed with name/ and satisfy the documented constraints.");
         }
         return value;
@@ -1141,7 +1181,7 @@ public class VerifiedPermissionsService implements Resettable {
      */
     private String storeArn(String region, String id) {
         return AwsArnUtils.Arn.global(regionResolver.partitionForRegion(region), "verifiedpermissions",
-                regionResolver.getAccountId(), STORE_PREFIX + id).toString();
+                regionResolver.getAccountId(), VerifiedPermissionsResourceType.POLICY_STORE.prefix() + id).toString();
     }
 
     private String aliasArn(String region, String aliasName) {

@@ -2,12 +2,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.HashMap;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -57,7 +59,7 @@ public final class ProvisionContexts {
                                          ProvisionContext ctx) {
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
                 new CloudFormationResourceRegistry(List.of(owner)),
-                new CfnDynamicReferences(null, null, MAPPER), null);
+                new CfnDynamicReferences(null, MAPPER), null, CfnResourceAccesses.unchecked());
         return dispatcher.provision(previous.getLogicalId(), previous.getResourceType(), props, ctx.engine(),
                 ctx.region(), ctx.accountId(), ctx.stackName(), previous.getPhysicalId(), previous.getAttributes(),
                 ctx.progress(), ctx.priorProperties(), ctx.changes(), ctx.delegatedRoleBoundaryArn(),
@@ -73,6 +75,15 @@ public final class ProvisionContexts {
                 MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, priorProperties);
     }
 
+    /** A resource of {@code type} named {@code logicalId}, with no attributes yet, as a provisioner receives it. */
+    public static StackResource resource(String type, String logicalId) {
+        StackResource r = new StackResource();
+        r.setLogicalId(logicalId);
+        r.setResourceType(type);
+        r.setAttributes(new HashMap<>());
+        return r;
+    }
+
     /** {@code text} parsed as JSON, for template properties written into a test. */
     public static JsonNode json(String text) {
         try {
@@ -80,5 +91,10 @@ public final class ProvisionContexts {
         } catch (JacksonException e) {
             throw new IllegalArgumentException(text, e);
         }
+    }
+
+    /** {@link #json(String)}, under the name the provisioner tests give a resource's template properties. */
+    public static JsonNode props(String json) {
+        return json(json);
     }
 }

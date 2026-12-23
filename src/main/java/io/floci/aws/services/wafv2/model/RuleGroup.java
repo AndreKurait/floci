@@ -25,7 +25,7 @@ public class RuleGroup implements WafV2Resource {
     private String labelNamespace;
     private String lockToken;
     private String region;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
 
     public RuleGroup() {}
 

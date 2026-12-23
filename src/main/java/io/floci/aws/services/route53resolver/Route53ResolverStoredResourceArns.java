@@ -2,7 +2,6 @@ package io.floci.aws.services.route53resolver;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -19,12 +18,10 @@ import java.util.Optional;
 public class Route53ResolverStoredResourceArns implements StoredResourceArns {
 
     private final Route53ResolverService resolver;
-    private final RegionResolver regionResolver;
 
     @Inject
-    public Route53ResolverStoredResourceArns(Route53ResolverService resolver, RegionResolver regionResolver) {
+    public Route53ResolverStoredResourceArns(Route53ResolverService resolver) {
         this.resolver = resolver;
-        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -38,7 +35,7 @@ public class Route53ResolverStoredResourceArns implements StoredResourceArns {
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        if (!"firewall-domain-list".equals(type) || names.size() != 1 || names.getFirst() == null) {
+        if (!Route53ResolverResourceType.FIREWALL_DOMAIN_LIST.stem().equals(type) || names.size() != 1 || names.getFirst() == null) {
             return Optional.empty();
         }
         try {
@@ -52,14 +49,15 @@ public class Route53ResolverStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>The tags of the caller's resolver endpoint, resolver rule or firewall domain list the ARN names, as Route 53
-     * Resolver stores them; none for an ARN of another account, whose resources it keeps none of for the caller.
+     * <p>The tags of the resolver endpoint, resolver rule or firewall domain list the ARN names, as Route 53 Resolver
+     * stores them in the account the ARN names, whichever account the request is made in, so a Deny on the resource's
+     * tags holds for a request of another account too.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "route53resolver")) {
             return Map.of();
         }
-        return StoredResourceArns.withEmptyValues(resolver.storedTags(arn, regionResolver.getAccountId()));
+        return StoredResourceArns.withEmptyValues(resolver.storedTags(arn, AwsArnUtils.parse(arn).accountId()));
     }
 }

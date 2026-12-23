@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.ssm.SsmResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
@@ -77,6 +78,10 @@ public class Parameter {
     @JsonIgnore
     private String sourceResult;
 
+    // Only set on a Secrets Manager reference: the ID of the secret's version the value was read from.
+    @JsonIgnore
+    private String secretVersionId;
+
     public Parameter() {}
 
     public Parameter(String name, String value, String type) {
@@ -115,9 +120,9 @@ public class Parameter {
         // Retained flat-name records written before the ARN fix lack the resource separator.
         if (name != null && !name.startsWith("/") && AwsArnUtils.isArnFor(arn, "ssm")) {
             AwsArnUtils.Arn stored = AwsArnUtils.parse(arn);
-            if (stored.resource().equals("parameter" + name)) {
+            if (stored.resource().equals(SsmResourceType.PARAMETER.stem() + name)) {
                 return new AwsArnUtils.Arn(stored.partition(), stored.service(), stored.region(),
-                        stored.accountId(), "parameter/" + name).toString();
+                        stored.accountId(), SsmResourceType.PARAMETER.prefix() + name).toString();
             }
         }
         return arn;
@@ -150,4 +155,7 @@ public class Parameter {
 
     public String getSourceResult() { return sourceResult; }
     public void setSourceResult(String sourceResult) { this.sourceResult = sourceResult; }
+
+    public String getSecretVersionId() { return secretVersionId; }
+    public void setSecretVersionId(String secretVersionId) { this.secretVersionId = secretVersionId; }
 }

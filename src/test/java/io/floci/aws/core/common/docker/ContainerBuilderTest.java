@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.VersionCmd;
 import com.github.dockerjava.api.model.DeviceRequest;
+import com.github.dockerjava.api.model.HealthCheck;
 import com.github.dockerjava.api.model.Version;
 import com.github.dockerjava.api.model.VersionComponent;
 import com.github.dockerjava.api.model.VersionPlatform;
@@ -10,19 +11,25 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.DockerHostResolver;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.RecordComponent;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static io.floci.aws.testing.DockerDaemonVersionFixtures.stubDaemonVersion;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -33,6 +40,47 @@ import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ContainerBuilderTest {
+
+    @Test
+    void limitsHealthCheckAndTrustedEndpointSurviveTogether() {
+        HealthCheck health = new HealthCheck().withTest(List.of("CMD", "true"));
+        ContainerSpec spec = new TestFixture().builder.newContainer("alpine")
+                .withUlimit("nofile", 1024, 2048)
+                .withHealthCheck(health)
+                .withHttpsFlociEndpoint("https://floci:4566")
+                .build();
+
+        assertEquals(Map.of("nofile", new ContainerSpec.ResourceLimit(1024, 2048)), spec.ulimits());
+        assertSame(health, spec.healthCheck());
+        assertEquals("https://floci:4566", spec.httpsFlociEndpoint());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ulimits", "httpsFlociEndpoint", "endpointIpv4Address"})
+    void priorCanonicalConstructorsRetainTheirSettings(String absent) throws Exception {
+        HealthCheck health = new HealthCheck().withTest(List.of("CMD", "true"));
+        ContainerSpec original = new TestFixture().builder.newContainer("alpine")
+                .withUlimit("nofile", 1024, 2048)
+                .withHealthCheck(health)
+                .withHttpsFlociEndpoint("https://floci:4566")
+                .build();
+        // The constructors from before the endpoint address was added lack it as well.
+        Set<String> omitted = Set.copyOf(List.of(absent, "endpointIpv4Address"));
+        List<RecordComponent> components = Arrays.stream(ContainerSpec.class.getRecordComponents())
+                .filter(component -> !omitted.contains(component.getName())).toList();
+        Class<?>[] types = components.stream().map(RecordComponent::getType).toArray(Class<?>[]::new);
+        Object[] values = new Object[components.size()];
+        for (int index = 0; index < components.size(); index++) {
+            values[index] = components.get(index).getAccessor().invoke(original);
+        }
+        ContainerSpec restored = ContainerSpec.class.getConstructor(types).newInstance(values);
+
+        assertSame(health, restored.healthCheck());
+        assertEquals("ulimits".equals(absent) ? Map.of() : original.ulimits(), restored.ulimits());
+        assertEquals("httpsFlociEndpoint".equals(absent) ? null : original.httpsFlociEndpoint(),
+                restored.httpsFlociEndpoint());
+        assertNull(restored.endpointIpv4Address());
+    }
 
     @Test
     void withoutEnvRemovesEveryEntryOfThatVariableAndNoOther() {
@@ -605,6 +653,51 @@ class ContainerBuilderTest {
         when(fixture.docker.imageRegistryBase()).thenReturn(Optional.of("ghcr.io/floci-io/mirror"));
 
         assertEquals("ghcr.io/floci-io/mirror/" + image, fixture.builder.newContainer(image).build().image());
+    }
+
+    // Catches: a task definition's or an image's label deciding which VPC its container counts as in.
+    @Test
+    void onlyTheServiceThatLaunchesAContainerSaysWhichVpcItIsIn() {
+        TestFixture fixture = new TestFixture();
+        when(fixture.config.port()).thenReturn(4566);
+        VpcNetworkOwner vpc = new VpcNetworkOwner("111111111111", "us-east-1", "vpc-x");
+        Map<String, String> own = Map.of(WorkloadVpcLabel.KEY, "none", "app", "web");
+
+        assertEquals(Map.of("app", "web"), fixture.builder.newContainer("alpine").withLabels(own).build().labels());
+        assertEquals(Map.of("app", "web", WorkloadVpcLabel.KEY, "111111111111/us-east-1/vpc-x@4566"),
+                fixture.builder.newContainer("alpine").inVpc(vpc).withLabels(own).build().labels());
+        assertEquals("untold", vpcLabel(fixture.builder.newContainer("alpine").inVpc(VpcNetworkOwner.UNKNOWN)));
+        assertEquals("none", vpcLabel(fixture.builder.newContainer("alpine").inNoVpc()));
+    }
+
+    @Test
+    void theSubnetsOfItsRequestTellTheVpcAContainerIsIn() {
+        TestFixture fixture = new TestFixture();
+        when(fixture.config.port()).thenReturn(4566);
+        String account = "111111111111";
+        // Without anything to ask, as in a builder built outside CDI, its VPC is untold.
+        assertEquals("untold", vpcLabel(fixture.builder.newContainer("alpine")
+                .inVpcOf(account, "us-east-1", null, List.of("subnet-x"))));
+
+        @SuppressWarnings("unchecked")
+        Instance<SubnetVpcs> vpcs = mock(Instance.class);
+        when(vpcs.isResolvable()).thenReturn(true);
+        when(vpcs.get()).thenReturn((accountId, region, vpcId, subnetIds) -> subnetIds.contains("subnet-x")
+                ? new VpcNetworkOwner(accountId, region, "vpc-x") : VpcNetworkOwner.UNKNOWN);
+        fixture.builder.subnetVpcs = vpcs;
+
+        assertEquals("111111111111/us-east-1/vpc-x@4566", vpcLabel(fixture.builder.newContainer("alpine")
+                .inVpcOf(account, "us-east-1", null, List.of("subnet-x"))));
+        assertEquals("untold", vpcLabel(fixture.builder.newContainer("alpine")
+                .inVpcOf(account, "us-east-1", null, List.of("subnet-gone"))));
+        assertEquals("none", vpcLabel(fixture.builder.newContainer("alpine")
+                .inVpcOf(account, "us-east-1", "", List.of())));
+        assertEquals("none", vpcLabel(fixture.builder.newContainer("alpine")
+                .inVpcOf(account, "us-east-1", null, null)));
+    }
+
+    private static String vpcLabel(ContainerBuilder.Builder builder) {
+        return builder.build().labels().get(WorkloadVpcLabel.KEY);
     }
 
     private static class TestFixture {

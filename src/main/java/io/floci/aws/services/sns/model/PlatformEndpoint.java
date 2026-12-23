@@ -19,10 +19,10 @@ public class PlatformEndpoint {
     private String platformApplicationArn;
 
     @JsonProperty("Token")
-    private String token;
+    private volatile String token;
 
     @JsonProperty("Attributes")
-    private Map<String, String> attributes = new HashMap<>();
+    private volatile Map<String, String> attributes = new HashMap<>();
 
     @JsonProperty("CreatedAt")
     private Instant createdAt;

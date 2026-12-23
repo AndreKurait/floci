@@ -1,4 +1,4 @@
-defaultDockerImage: public.ecr.aws/amazonlinux/amazonlinux:2023
+defaultDockerImage: public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:9e9af0f7601231ecd771b27e649d6a6e857f3b527d269950c648cc5eaf4cfa1f
 
 images:
   - imageId: ami-0abcdef1234567890
@@ -10,7 +10,7 @@ images:
       - /aws/service/ami-amazon-linux-latest/amzn2-ami-kernel-5.10-hvm-x86_64-gp2
       - /aws/service/eks/optimized-ami/{k8s-version}/amazon-linux-2/recommended/image_id
       - /aws/service/eks/optimized-ami/{k8s-version}/amazon-linux-2/recommended/release_version
-    dockerImage: public.ecr.aws/amazonlinux/amazonlinux:2
+    dockerImage: public.ecr.aws/amazonlinux/amazonlinux:2@sha256:954c23e571f6205962fc52170401a86227cfb36f0e0959f285ea29e3b45dd245
     name: amzn2-ami-hvm-2.0.20230404.0-x86_64-gp2
     rootVolumeType: gp2
     description: Amazon Linux 2 AMI
@@ -35,7 +35,7 @@ images:
       - /aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/os
       - /aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/ecs_agent_version
       - /aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/ecs_runtime_version
-    dockerImage: public.ecr.aws/amazonlinux/amazonlinux:2023
+    dockerImage: public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:9e9af0f7601231ecd771b27e649d6a6e857f3b527d269950c648cc5eaf4cfa1f
     name: al2023-ami-2023.0.20230315.0-kernel-6.1-x86_64
     description: Amazon Linux 2023 AMI
     ownerId: "137112412989"
@@ -43,7 +43,9 @@ images:
     architecture: x86_64
     creationDate: "2023-03-15T00:00:00.000Z"
 
-  - imageId: ami-amazonlinux2023-arm64
+  - imageId: ami-0abcdef1234567894
+    aliases:
+      - ami-amazonlinux2023-arm64
     publicParameterNames:
       - /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
       - /aws/service/ami-amazon-linux-latest/al2023-ami-minimal-kernel-default-arm64
@@ -57,7 +59,7 @@ images:
       - /aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/os
       - /aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/ecs_agent_version
       - /aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/ecs_runtime_version
-    dockerImage: public.ecr.aws/amazonlinux/amazonlinux:2023
+    dockerImage: public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:9e9af0f7601231ecd771b27e649d6a6e857f3b527d269950c648cc5eaf4cfa1f
     name: al2023-ami-2023.0.20230315.0-kernel-6.1-arm64
     description: Amazon Linux 2023 AMI
     ownerId: "137112412989"
@@ -71,7 +73,7 @@ images:
     publicParameterNames:
       - /aws/service/canonical/ubuntu/server/20.04/stable/current/amd64/hvm/ebs-gp2/ami-id
       - /aws/service/canonical/ubuntu/server/focal/stable/current/amd64/hvm/ebs-gp2/ami-id
-    dockerImage: public.ecr.aws/docker/library/ubuntu:20.04
+    dockerImage: public.ecr.aws/docker/library/ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214
     name: ubuntu/images/hvm-ssd/ubuntu-focal-20.04-amd64-server-20230324
     description: Canonical, Ubuntu, 20.04 LTS
     ownerId: "099720109477"
@@ -83,7 +85,7 @@ images:
     publicParameterNames:
       - /aws/service/canonical/ubuntu/server/22.04/stable/current/amd64/hvm/ebs-gp2/ami-id
       - /aws/service/canonical/ubuntu/server/jammy/stable/current/amd64/hvm/ebs-gp2/ami-id
-    dockerImage: public.ecr.aws/docker/library/ubuntu:22.04
+    dockerImage: public.ecr.aws/docker/library/ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
     name: ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-20230420
     description: Canonical, Ubuntu, 22.04 LTS
     ownerId: "099720109477"
@@ -97,7 +99,7 @@ images:
     publicParameterNames:
       - /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
       - /aws/service/canonical/ubuntu/server/noble/stable/current/arm64/hvm/ebs-gp3/ami-id
-    dockerImage: public.ecr.aws/docker/library/ubuntu:24.04
+    dockerImage: public.ecr.aws/docker/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
     name: ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-20260515
     rootVolumeType: gp3
     description: Canonical, Ubuntu, 24.04 LTS
@@ -110,7 +112,7 @@ images:
     publicParameterNames:
       - /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
       - /aws/service/canonical/ubuntu/server/noble/stable/current/amd64/hvm/ebs-gp3/ami-id
-    dockerImage: public.ecr.aws/docker/library/ubuntu:24.04
+    dockerImage: public.ecr.aws/docker/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
     name: ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-20260515
     rootVolumeType: gp3
     description: Canonical, Ubuntu, 24.04 LTS
@@ -123,7 +125,7 @@ images:
     publicParameterNames:
       - /aws/service/canonical/ubuntu/server/26.04/stable/current/arm64/hvm/ebs-gp3/ami-id
       - /aws/service/canonical/ubuntu/server/resolute/stable/current/arm64/hvm/ebs-gp3/ami-id
-    dockerImage: public.ecr.aws/docker/library/ubuntu:26.04
+    dockerImage: public.ecr.aws/docker/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     name: ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-arm64-server-20260604
     rootVolumeType: gp3
     description: Canonical, Ubuntu, 26.04 LTS
@@ -136,7 +138,7 @@ images:
     publicParameterNames:
       - /aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id
       - /aws/service/canonical/ubuntu/server/resolute/stable/current/amd64/hvm/ebs-gp3/ami-id
-    dockerImage: public.ecr.aws/docker/library/ubuntu:26.04
+    dockerImage: public.ecr.aws/docker/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     name: ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-amd64-server-20260604
     rootVolumeType: gp3
     description: Canonical, Ubuntu, 26.04 LTS
@@ -163,21 +165,21 @@ images:
     provenance: target/ami-images/ubuntu-24.04-arm64/provenance.yaml
 
   - imageId: ami-debian12
-    dockerImage: public.ecr.aws/docker/library/debian:12
+    dockerImage: public.ecr.aws/docker/library/debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
     name: debian-12-amd64-20230411
     description: Debian 12 AMI
     architecture: x86_64
     creationDate: "2023-04-11T00:00:00.000Z"
 
   - imageId: ami-alpine
-    dockerImage: public.ecr.aws/docker/library/alpine:latest
+    dockerImage: public.ecr.aws/docker/library/alpine:latest@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     name: alpine-linux-latest-x86_64
     description: Alpine Linux AMI
     architecture: x86_64
     creationDate: "2023-04-01T00:00:00.000Z"
 
   - imageId: ami-0abcdef1234567893
-    dockerImage: public.ecr.aws/amazonlinux/amazonlinux:2023
+    dockerImage: public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:9e9af0f7601231ecd771b27e649d6a6e857f3b527d269950c648cc5eaf4cfa1f
     name: Windows_Server-2022-English-Full-Base-2023.04.12
     description: Microsoft Windows Server 2022 Full Locale English AMI
     architecture: x86_64
@@ -187,7 +189,7 @@ images:
   # SUSE and Red Hat family images under their publishers' owner ids. Each runs its family's
   # base container image, or the nearest one where the family publishes none.
   - imageId: ami-opensuse-leap160
-    dockerImage: registry.opensuse.org/opensuse/leap:16.0
+    dockerImage: registry.opensuse.org/opensuse/leap:16.0@sha256:a38150ceebc628d1a8233045cc410159468a1e1356d6509e603a030f5a11c1de
     name: openSUSE-Leap-16-0-v20260101-hvm-ssd-x86_64
     description: openSUSE Leap 16.0
     ownerId: "679593333241"
@@ -196,7 +198,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles15sp4-byos
-    dockerImage: registry.suse.com/bci/bci-base:15.4
+    dockerImage: registry.suse.com/bci/bci-base:15.4@sha256:5f0d026bbf4f1e90b563f69327aea6a3d8744a31c346008bf0556f732ed6236c
     name: suse-sles-15-sp4-byos-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server 15 SP4 (BYOS)
     ownerId: "679593333241"
@@ -205,7 +207,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles15sp5-byos
-    dockerImage: registry.suse.com/bci/bci-base:15.5
+    dockerImage: registry.suse.com/bci/bci-base:15.5@sha256:b1df9c4c96fea213cf91cd12a1ec9f62427d6418b0c5dccb99a5be6b0fd59479
     name: suse-sles-15-sp5-byos-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server 15 SP5 (BYOS)
     ownerId: "679593333241"
@@ -214,7 +216,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles15sp6-byos
-    dockerImage: registry.suse.com/bci/bci-base:15.6
+    dockerImage: registry.suse.com/bci/bci-base:15.6@sha256:c4bd6f1a43a3d80e9345e75a0e115e9a34daee55120ad4ba2f14d71bd29ba1eb
     name: suse-sles-15-sp6-byos-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server 15 SP6 (BYOS)
     ownerId: "679593333241"
@@ -223,7 +225,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles15sp7-byos
-    dockerImage: registry.suse.com/bci/bci-base:15.7
+    dockerImage: registry.suse.com/bci/bci-base:15.7@sha256:ba7a410f9cdc6fba902aa0305ad1ec13e8014760a471d277ebde0bf36675e5b0
     name: suse-sles-15-sp7-byos-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server 15 SP7 (BYOS)
     ownerId: "679593333241"
@@ -232,7 +234,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles12sp5-byos
-    dockerImage: registry.suse.com/bci/bci-base:15.7
+    dockerImage: registry.suse.com/bci/bci-base:15.7@sha256:ba7a410f9cdc6fba902aa0305ad1ec13e8014760a471d277ebde0bf36675e5b0
     name: suse-sles-12-sp5-byos-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server 12 SP5 (BYOS)
     ownerId: "679593333241"
@@ -241,7 +243,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles-sap15sp5
-    dockerImage: registry.suse.com/bci/bci-base:15.5
+    dockerImage: registry.suse.com/bci/bci-base:15.5@sha256:b1df9c4c96fea213cf91cd12a1ec9f62427d6418b0c5dccb99a5be6b0fd59479
     name: suse-sles-sap-15-sp5-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server for SAP 15 SP5
     ownerId: "679593333241"
@@ -250,7 +252,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-smlm-server51-x86-64
-    dockerImage: registry.suse.com/bci/bci-base:15.7
+    dockerImage: registry.suse.com/bci/bci-base:15.7@sha256:ba7a410f9cdc6fba902aa0305ad1ec13e8014760a471d277ebde0bf36675e5b0
     name: suse-multi-linux-manager-server-5-1-v1-ltd-x86_64
     description: SUSE Multi-Linux Manager Server 5.1
     ownerId: "679593333241"
@@ -259,7 +261,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-smlm-server51-arm64
-    dockerImage: registry.suse.com/bci/bci-base:15.7
+    dockerImage: registry.suse.com/bci/bci-base:15.7@sha256:ba7a410f9cdc6fba902aa0305ad1ec13e8014760a471d277ebde0bf36675e5b0
     name: suse-multi-linux-manager-server-5-1-v1-ltd-arm64
     description: SUSE Multi-Linux Manager Server 5.1
     ownerId: "679593333241"
@@ -268,7 +270,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-smlm-proxy51-x86-64
-    dockerImage: registry.suse.com/bci/bci-base:15.7
+    dockerImage: registry.suse.com/bci/bci-base:15.7@sha256:ba7a410f9cdc6fba902aa0305ad1ec13e8014760a471d277ebde0bf36675e5b0
     name: suse-multi-linux-manager-proxy-5-1-byos-v1-x86_64
     description: SUSE Multi-Linux Manager Proxy 5.1 (BYOS)
     ownerId: "679593333241"
@@ -277,7 +279,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-smlm-proxy51-arm64
-    dockerImage: registry.suse.com/bci/bci-base:15.7
+    dockerImage: registry.suse.com/bci/bci-base:15.7@sha256:ba7a410f9cdc6fba902aa0305ad1ec13e8014760a471d277ebde0bf36675e5b0
     name: suse-multi-linux-manager-proxy-5-1-byos-v1-arm64
     description: SUSE Multi-Linux Manager Proxy 5.1 (BYOS)
     ownerId: "679593333241"
@@ -286,7 +288,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles12sp5
-    dockerImage: registry.suse.com/bci/bci-base:15.7
+    dockerImage: registry.suse.com/bci/bci-base:15.7@sha256:ba7a410f9cdc6fba902aa0305ad1ec13e8014760a471d277ebde0bf36675e5b0
     name: suse-sles-12-sp5-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server 12 SP5
     ownerId: "013907871322"
@@ -295,7 +297,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles15sp5
-    dockerImage: registry.suse.com/bci/bci-base:15.5
+    dockerImage: registry.suse.com/bci/bci-base:15.5@sha256:b1df9c4c96fea213cf91cd12a1ec9f62427d6418b0c5dccb99a5be6b0fd59479
     name: suse-sles-15-sp5-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server 15 SP5
     ownerId: "013907871322"
@@ -304,7 +306,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles15sp6
-    dockerImage: registry.suse.com/bci/bci-base:15.6
+    dockerImage: registry.suse.com/bci/bci-base:15.6@sha256:c4bd6f1a43a3d80e9345e75a0e115e9a34daee55120ad4ba2f14d71bd29ba1eb
     name: suse-sles-15-sp6-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server 15 SP6
     ownerId: "013907871322"
@@ -313,7 +315,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles15sp7
-    dockerImage: registry.suse.com/bci/bci-base:15.7
+    dockerImage: registry.suse.com/bci/bci-base:15.7@sha256:ba7a410f9cdc6fba902aa0305ad1ec13e8014760a471d277ebde0bf36675e5b0
     name: suse-sles-15-sp7-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server 15 SP7
     ownerId: "013907871322"
@@ -322,7 +324,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-sles160
-    dockerImage: registry.suse.com/bci/bci-base:16.0
+    dockerImage: registry.suse.com/bci/bci-base:16.0@sha256:8e14fef8561907669c152ce2fb456577ada9b7dda0038cdc23dd9af83468ede0
     name: suse-sles-16-0-v20260101-hvm-ssd-x86_64
     description: SUSE Linux Enterprise Server 16.0
     ownerId: "013907871322"
@@ -331,7 +333,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-rocky9
-    dockerImage: quay.io/rockylinux/rockylinux:9.6
+    dockerImage: quay.io/rockylinux/rockylinux:9.6@sha256:91bbb8eb52ca462611c1f9ce5c4cede4172a31bfe64f336e82f29648694a3cfe
     name: Rocky-9-EC2-Base-9.6-20260101.0.x86_64
     description: Rocky Linux 9
     ownerId: "792107900819"
@@ -339,7 +341,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-rocky10
-    dockerImage: quay.io/rockylinux/rockylinux:10.0
+    dockerImage: quay.io/rockylinux/rockylinux:10.0@sha256:02564b26a5d147fcdbd1058abd9b358008f5608b382dcb288cfc718d627256cb
     name: Rocky-10-EC2-Base-10.0-20260101.0.x86_64
     description: Rocky Linux 10
     ownerId: "792107900819"
@@ -347,7 +349,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-rhel8
-    dockerImage: registry.access.redhat.com/ubi8/ubi:8.10
+    dockerImage: registry.access.redhat.com/ubi8/ubi:8.10@sha256:c616babe838e9020a6868bfdc33d4a2e464ce92999e9f76bb956cfbcd6f36957
     name: RHEL-8.10.0_HVM-20260101-x86_64-0-Hourly2-GP3
     description: Provided by Red Hat, Inc.
     ownerId: "309956199498"
@@ -356,7 +358,7 @@ images:
     creationDate: "2026-01-01T00:00:00.000Z"
 
   - imageId: ami-rhel9
-    dockerImage: registry.access.redhat.com/ubi9/ubi:9.5
+    dockerImage: registry.access.redhat.com/ubi9/ubi:9.5@sha256:d07a5e080b8a9b3624d3c9cfbfada9a6baacd8e6d4065118f0e80c71ad518044
     name: RHEL-9.5.0_HVM-20260101-x86_64-0-Hourly2-GP3
     description: Provided by Red Hat, Inc.
     ownerId: "309956199498"

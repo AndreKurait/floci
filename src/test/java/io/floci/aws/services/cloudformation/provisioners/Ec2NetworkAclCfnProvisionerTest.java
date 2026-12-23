@@ -7,21 +7,28 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.NetworkAclAssociation;
+import io.floci.aws.services.ec2.model.Tag;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -54,14 +61,6 @@ class Ec2NetworkAclCfnProvisionerTest {
             return node.asString();
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
-    }
-
-    private StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
     }
 
     private static NetworkAcl acl(String aclId, String vpcId, boolean isDefault, NetworkAclAssociation... assocs) {
@@ -277,6 +276,172 @@ class Ec2NetworkAclCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
         assertEquals("ValidationError", e.getErrorCode());
         verify(ec2, never()).createNetworkAcl(any(), any());
+    }
+
+    /** A create whose properties resolve as written, which the tag properties need. */
+    private static ProvisionContext createCtx() {
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack");
+    }
+
+    /** An update of the stack resource at {@code priorId} whose previous template declared {@code priorTagKeys}. */
+    private ProvisionContext updateCtx(String priorId, String... priorTagKeys) {
+        ObjectNode priorProps = mapper.createObjectNode().put("VpcId", "vpc-123");
+        for (String key : priorTagKeys) {
+            priorProps.withArray("Tags").addObject().put("Key", key).put("Value", "prior");
+        }
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack",
+                priorId, event -> { }, priorProps, null, null, null);
+    }
+
+    /** Tag has no equals, so a tag list is matched on its one key and value. */
+    private static List<Tag> tags(String key, String value) {
+        return argThat(tags -> tags.size() == 1 && key.equals(tags.get(0).getKey())
+                && value.equals(tags.get(0).getValue()));
+    }
+
+    /** A stack resource pointing at a stored ACL that EC2 reports {@code tags} on. */
+    private StackResource reusedAclWithTags(Map<String, String> tags) {
+        StackResource r = resource("AWS::EC2::NetworkAcl", "Acl");
+        r.setPhysicalId("acl-abc");
+        when(ec2.describeNetworkAcls("us-east-1", List.of("acl-abc"), Map.of()))
+                .thenReturn(List.of(acl("acl-abc", "vpc-123", false)));
+        when(ec2.describeTags("us-east-1", Map.of("resource-id", List.of("acl-abc"))))
+                .thenReturn(new TreeMap<>(tags).entrySet().stream()
+                        .map(tag -> Map.of("key", tag.getKey(), "value", tag.getValue())).toList());
+        return r;
+    }
+
+    private ObjectNode propsWithTeamTag() {
+        ObjectNode props = mapper.createObjectNode().put("VpcId", "vpc-123");
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", "core");
+        return props;
+    }
+
+    @Test
+    void createTagsTheNewNetworkAcl() {
+        when(ec2.createNetworkAcl("us-east-1", "vpc-123")).thenReturn(acl("acl-abc", "vpc-123", false));
+        StackResource r = resource("AWS::EC2::NetworkAcl", "Acl");
+
+        provisioner.provision(r, propsWithTeamTag(), createCtx());
+
+        verify(ec2).createTags(eq("us-east-1"), eq(List.of("acl-abc")), tags("team", "core"));
+        assertEquals("[\"team\"]", r.getAttributes().get(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR));
+    }
+
+    @Test
+    void updateReplacesTheTemplatesKeysAndKeepsATagAddedOutsideTheStack() {
+        StackResource r = reusedAclWithTags(Map.of("old", "gone", "external", "preserve"));
+
+        provisioner.provision(r, propsWithTeamTag(), updateCtx("acl-abc", "old"));
+
+        // Tags are the one property an update changes in place, so the ACL is kept, not replaced.
+        verify(ec2, never()).createNetworkAcl(any(), any());
+        // Only the key the previous template owned goes; AWS keeps one added through EC2.
+        verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("acl-abc")), tags("old", "gone"));
+        verify(ec2).createTags(eq("us-east-1"), eq(List.of("acl-abc")), tags("team", "core"));
+    }
+
+    @Test
+    void droppingTheTemplatesTagsKeepsATagAddedOutsideTheStack() {
+        StackResource r = reusedAclWithTags(Map.of("team", "core", "external", "preserve"));
+
+        provisioner.provision(r, mapper.createObjectNode().put("VpcId", "vpc-123"), updateCtx("acl-abc", "team"));
+
+        verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("acl-abc")), tags("team", "core"));
+        verify(ec2, never()).createTags(anyString(), any(), any());
+    }
+
+    @Test
+    void aReservedTagKeyCreatesNoNetworkAcl() {
+        ObjectNode props = mapper.createObjectNode().put("VpcId", "vpc-123");
+        props.putArray("Tags").addObject().put("Key", "aws:reserved").put("Value", "x");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("AWS::EC2::NetworkAcl", "Acl"),
+                props, createCtx()));
+
+        verify(ec2, never()).createNetworkAcl(any(), any());
+    }
+
+    @Test
+    void aFailedTagWriteDeletesTheNewNetworkAcl() {
+        when(ec2.createNetworkAcl("us-east-1", "vpc-123")).thenReturn(acl("acl-abc", "vpc-123", false));
+        doThrow(new AwsException("InternalError", "tag store down", 500))
+                .when(ec2).createTags(anyString(), any(), any());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("AWS::EC2::NetworkAcl", "Acl"),
+                propsWithTeamTag(), createCtx()));
+
+        // Otherwise the ACL outlives the failed stack, which recorded no id to delete.
+        verify(ec2).deleteNetworkAcl("us-east-1", "acl-abc");
+    }
+
+    @Test
+    void rollbackPutsBackTheTagsAnUpdateChanged() {
+        StackResource r = reusedAclWithTags(Map.of("old", "gone", "external", "preserve"));
+        r.getAttributes().put(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR, "[\"old\"]");
+        provisioner.provision(r, propsWithTeamTag(), updateCtx("acl-abc", "old"));
+        assertTrue(r.getAttributes().containsKey(CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR));
+
+        // A later resource failed the update, so the stack rolls this one back.
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        // The touched keys go back; the external tag was never touched, so it is not rewritten.
+        verify(ec2).createTags(eq("us-east-1"), eq(List.of("acl-abc")), tags("old", "gone"));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR));
+        assertEquals("[\"old\"]", r.getAttributes().get(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR));
+    }
+
+    @Test
+    void anUnchangedReuseLeavesNoTagSnapshot() {
+        StackResource r = reusedAclWithTags(Map.of("team", "core", "external", "preserve"));
+
+        provisioner.provision(r, propsWithTeamTag(), updateCtx("acl-abc", "team"));
+
+        assertFalse(r.getAttributes().containsKey(CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ec2, never()).deleteTags(anyString(), any(), any());
+    }
+
+    @Test
+    void aCommittedUpdateDropsTheTagSnapshot() {
+        StackResource r = reusedAclWithTags(Map.of("old", "gone"));
+        provisioner.provision(r, propsWithTeamTag(), updateCtx("acl-abc", "old"));
+
+        provisioner.completeUpdate(r);
+
+        assertFalse(r.getAttributes().containsKey(CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void rollbackDeletesTheAclAnUpdateRecreatedAndNamesThePriorOneAgain() {
+        StackResource r = resource("AWS::EC2::NetworkAcl", "Acl");
+        r.setPhysicalId("acl-gone");
+        r.getAttributes().put("Id", "acl-gone");
+        r.getAttributes().put(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR, "[\"old\"]");
+        when(ec2.describeNetworkAcls("us-east-1", List.of("acl-gone"), Map.of())).thenReturn(List.of());
+        when(ec2.createNetworkAcl("us-east-1", "vpc-123")).thenReturn(acl("acl-new", "vpc-123", false));
+
+        provisioner.provision(r, propsWithTeamTag(), updateCtx("acl-gone", "old"));
+        assertEquals("acl-new", r.getPhysicalId());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).deleteNetworkAcl("us-east-1", "acl-new");
+        assertEquals("acl-gone", r.getPhysicalId());
+        assertEquals("acl-gone", r.getAttributes().get("Id"));
+        assertEquals("[\"old\"]", r.getAttributes().get(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aTagFreeNetworkAclOwnsNoKeysAndTouchesNoTags() {
+        StackResource r = reusedAclWithTags(Map.of("external", "preserve"));
+
+        provisioner.provision(r, mapper.createObjectNode().put("VpcId", "vpc-123"), updateCtx("acl-abc"));
+
+        verify(ec2, never()).createTags(anyString(), any(), any());
+        verify(ec2, never()).deleteTags(anyString(), any(), any());
+        assertEquals("[]", r.getAttributes().get(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR));
     }
 
     @Test

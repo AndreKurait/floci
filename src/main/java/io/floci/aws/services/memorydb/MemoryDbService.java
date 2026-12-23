@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
@@ -16,6 +17,7 @@ import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
 import io.floci.aws.services.memorydb.model.ClusterStatus;
 import io.floci.aws.services.memorydb.model.Endpoint;
+import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
@@ -41,7 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
- * Core MemoryDB business logic — clusters, ACLs and users.
+ * Core MemoryDB business logic — clusters, ACLs and users, with subnet groups in {@link MemoryDbSubnetGroups}.
  *
  * <p>Authentication follows the real MemoryDB model: a {@link User} is created with a
  * password or IAM auth mode, attached to an {@link Acl}, and a cluster references that
@@ -81,6 +83,10 @@ public class MemoryDbService {
     private final Set<String> provisioningClusterNames = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> ownedProxyPorts = new ConcurrentHashMap<>();
     private final StripedLocks clusterLocks = new StripedLocks(256);
+
+    /** The groups that tell the VPCs of the clusters, for their listeners too; set by CDI. */
+    @Inject
+    MemoryDbSubnetGroups subnetGroups;
 
     @Inject
     public MemoryDbService(MemoryDbContainerManager containerManager,
@@ -130,6 +136,8 @@ public class MemoryDbService {
             }
             requireAclExists(aclName, region);
             boolean authRequired = isAuthRequired(aclName, region);
+            String subnetGroup = spec.getSubnetGroupName() == null || spec.getSubnetGroupName().isBlank()
+                    ? MemoryDbSubnetGroups.DEFAULT : subnetGroups.get(spec.getSubnetGroupName(), region).getName();
 
             Cluster cluster = new Cluster();
             cluster.setName(name);
@@ -142,8 +150,9 @@ public class MemoryDbService {
             cluster.setEngine(spec.getEngine() != null ? spec.getEngine() : DEFAULT_ENGINE);
             cluster.setEngineVersion(spec.getEngineVersion() != null ? spec.getEngineVersion() : DEFAULT_ENGINE_VERSION);
             cluster.setAclName(aclName);
+            cluster.setSubnetGroupName(subnetGroup);
             cluster.setTlsEnabled(spec.isTlsEnabled());
-            cluster.setArn(buildArn(region, "cluster", name));
+            cluster.setArn(buildArn(region, MemoryDbResourceType.CLUSTER, name));
             cluster.setCreatedAt(Instant.now());
             cluster.setTags(spec.getTags());
             if (!config.services().memorydb().mock() && config.storage() != null
@@ -154,7 +163,7 @@ public class MemoryDbService {
             if (config.services().memorydb().mock()) {
                 LOG.infov("Creating MemoryDB cluster {0} in mock mode (no container)", name);
                 cluster.setClusterEndpoint(new Endpoint(resolveEndpointHost(), REDIS_PORT));
-                clusters.putAllAtomicallyForAccount(cluster.getAccountId(), Map.of(resourceKey, cluster));
+                storeInItsSubnetGroup(cluster);
             } else {
                 startBackend(cluster, authRequired);
             }
@@ -555,7 +564,7 @@ public class MemoryDbService {
         user.setPasswords(spec.getPasswords());
         user.setAccessString(spec.getAccessString());
         user.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
-        user.setArn(buildArn(region, "user", name));
+        user.setArn(buildArn(region, MemoryDbResourceType.USER, name));
         user.setCreatedAt(Instant.now());
         user.setTags(spec.getTags());
 
@@ -631,7 +640,7 @@ public class MemoryDbService {
         acl.setStatus(ACTIVE);
         acl.setUserNames(new ArrayList<>(spec.getUserNames()));
         acl.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
-        acl.setArn(buildArn(region, "acl", name));
+        acl.setArn(buildArn(region, MemoryDbResourceType.ACL, name));
         acl.setCreatedAt(Instant.now());
         acl.setTags(spec.getTags());
 
@@ -707,6 +716,26 @@ public class MemoryDbService {
                 .toList();
     }
 
+    // ──────────────────────────── Subnet groups ────────────────────────────
+
+    public SubnetGroup createSubnetGroup(String name, String description, List<String> subnetIds,
+                                         Map<String, String> tags, String region) {
+        return subnetGroups.create(name, description, subnetIds, tags, region);
+    }
+
+    public Collection<SubnetGroup> describeSubnetGroups(String filterName, String region) {
+        return subnetGroups.describe(filterName, region);
+    }
+
+    public SubnetGroup updateSubnetGroup(String name, String description, List<String> subnetIds, String region) {
+        return subnetGroups.update(name, description, subnetIds, region);
+    }
+
+    public SubnetGroup deleteSubnetGroup(String name, String region) {
+        return subnetGroups.delete(name, region, () -> clusters.scan(key -> key.startsWith(region + ":")).stream()
+                .anyMatch(cluster -> MemoryDbSubnetGroups.stored(name).equals(cluster.getSubnetGroupName())));
+    }
+
     // ──────────────────────────── Tags ────────────────────────────
 
     /**
@@ -718,10 +747,14 @@ public class MemoryDbService {
     }
 
     /**
-     * The tags of the caller's cluster, user or ACL the ARN names, by key, as {@link #listTags} reads them; empty for
-     * an ARN of another account or Region, or one naming no resource MemoryDB holds.
+     * The tags of the caller's cluster, user, ACL or subnet group the ARN names, by key, as {@link #listTags} reads
+     * them; empty for an ARN of another account or Region, or one naming no resource MemoryDB holds.
      */
     public synchronized Map<String, String> storedTags(String resourceArn) {
+        if (AwsArnUtils.resourceIfArnFor(resourceArn, "memorydb").orElse("")
+                .startsWith(MemoryDbResourceType.SUBNET_GROUP.prefix())) {
+            return new LinkedHashMap<>(subnetGroups.storedTags(resourceArn, currentRegion()));
+        }
         try {
             return new LinkedHashMap<>(taggedResource(resourceArn).tags());
         } catch (AwsException expected) {
@@ -820,6 +853,11 @@ public class MemoryDbService {
             }
 
             @Override
+            public VpcResource vpc() {
+                return subnetGroups.vpcOf(accountId, region, name, cluster.getSubnetGroupName());
+            }
+
+            @Override
             public boolean enforcesAccessStrings() {
                 return ownAcl;
             }
@@ -893,7 +931,7 @@ public class MemoryDbService {
         user.setAccessString("on ~* &* +@all");
         user.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
         if (region != null) {
-            user.setArn(buildArn(region, "user", DEFAULT_USER));
+            user.setArn(buildArn(region, MemoryDbResourceType.USER, DEFAULT_USER));
         }
         return user;
     }
@@ -905,7 +943,7 @@ public class MemoryDbService {
         acl.setUserNames(new ArrayList<>(List.of(DEFAULT_USER)));
         acl.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
         if (region != null) {
-            acl.setArn(buildArn(region, "acl", DEFAULT_ACL));
+            acl.setArn(buildArn(region, MemoryDbResourceType.ACL, DEFAULT_ACL));
         }
         return acl;
     }
@@ -917,17 +955,25 @@ public class MemoryDbService {
     private TaggedResource taggedResource(String resourceArn) {
         String resource = AwsArnUtils.resourceIfArnFor(resourceArn, "memorydb").orElse("");
         String region = currentRegion();
-        if (resource.startsWith("user/")) {
-            User user = resourceGet(users, resource.substring("user/".length()), region)
+        if (resource.startsWith(MemoryDbResourceType.USER.prefix())) {
+            User user = resourceGet(users, resource.substring(MemoryDbResourceType.USER.prefix().length()), region)
                     .filter(u -> resourceArn.equals(u.getArn()))
                     .orElseThrow(() -> new AwsException("UserNotFoundFault", "User not found.", 400));
             return new TaggedResource(user.getTags(), () -> users.put(key(region, user.getName()), user));
         }
-        if (resource.startsWith("acl/")) {
-            Acl acl = resourceGet(acls, resource.substring("acl/".length()), region)
+        if (resource.startsWith(MemoryDbResourceType.ACL.prefix())) {
+            Acl acl = resourceGet(acls, resource.substring(MemoryDbResourceType.ACL.prefix().length()), region)
                     .filter(a -> resourceArn.equals(a.getArn()))
                     .orElseThrow(() -> new AwsException("ACLNotFoundFault", "ACL not found.", 400));
             return new TaggedResource(acl.getTags(), () -> acls.put(key(region, acl.getName()), acl));
+        }
+        if (resource.startsWith(MemoryDbResourceType.SUBNET_GROUP.prefix())) {
+            SubnetGroup group = subnetGroups.get(
+                    resource.substring(MemoryDbResourceType.SUBNET_GROUP.prefix().length()), region);
+            if (!resourceArn.equals(group.getArn())) {
+                throw new AwsException("SubnetGroupNotFoundFault", "Subnet group not found.", 400);
+            }
+            return new TaggedResource(group.getTags(), () -> subnetGroups.save(group, region));
         }
         Cluster cluster = clusterByArn(resourceArn);
         return new TaggedResource(cluster.getTags(),
@@ -952,6 +998,18 @@ public class MemoryDbService {
                 .orElseThrow(() -> new AwsException("ClusterNotFoundFault", "Cluster not found.", 400));
     }
 
+    /** Stores a new cluster, unless its subnet group was deleted since it was looked up. */
+    private void storeInItsSubnetGroup(Cluster cluster) {
+        Runnable store = () -> clusters.putAllAtomicallyForAccount(cluster.getAccountId(),
+                Map.of(key(cluster.getRegion(), cluster.getName()), cluster));
+        if (MemoryDbSubnetGroups.DEFAULT.equals(cluster.getSubnetGroupName())) {
+            // The default group cannot be deleted.
+            store.run();
+        } else {
+            subnetGroups.join(cluster.getSubnetGroupName(), cluster.getRegion(), store);
+        }
+    }
+
     private void startBackend(Cluster cluster, boolean authRequired) {
         String name = cluster.getName();
         String identity = identityName(cluster.getAccountId(), cluster.getRegion(), name);
@@ -961,8 +1019,7 @@ public class MemoryDbService {
         cluster.setProxyPort(proxyPort);
         cluster.setStatus(ClusterStatus.CREATING);
         try {
-            clusters.putAllAtomicallyForAccount(cluster.getAccountId(),
-                    Map.of(key(cluster.getRegion(), name), cluster));
+            storeInItsSubnetGroup(cluster);
         } catch (RuntimeException e) {
             releaseOwnedProxyPort(ownerKey, proxyPort);
             throw e;
@@ -1182,8 +1239,8 @@ public class MemoryDbService {
         }
     }
 
-    private String buildArn(String region, String resourceType, String name) {
-        return regionResolver.buildArn("memorydb", region, resourceType + "/" + name);
+    private String buildArn(String region, MemoryDbResourceType resourceType, String name) {
+        return regionResolver.buildArn("memorydb", region, resourceType.resource(name));
     }
 
     /**
@@ -1193,14 +1250,14 @@ public class MemoryDbService {
      * cluster's account and {@code region}.
      */
     private List<String> connectResources(Cluster cluster, User user, String region, String accountId) {
-        return List.of(storedOrMintedArn(cluster.getArn(), region, accountId, "cluster", cluster.getName()),
-                storedOrMintedArn(user.getArn(), region, accountId, "user", user.getName()));
+        return List.of(storedOrMintedArn(cluster.getArn(), region, accountId, MemoryDbResourceType.CLUSTER, cluster.getName()),
+                storedOrMintedArn(user.getArn(), region, accountId, MemoryDbResourceType.USER, user.getName()));
     }
 
-    private String storedOrMintedArn(String stored, String region, String accountId, String resourceType,
+    private String storedOrMintedArn(String stored, String region, String accountId, MemoryDbResourceType resourceType,
                                      String name) {
         return stored != null && !stored.isBlank()
-                ? stored : regionResolver.buildArn("memorydb", region, accountId, resourceType + "/" + name);
+                ? stored : regionResolver.buildArn("memorydb", region, accountId, resourceType.resource(name));
     }
 
     private String resolveEndpointHost() {

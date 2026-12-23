@@ -138,7 +138,7 @@ class ElbV2AwsHttpsPortIntegrationTest {
                 "DefaultActions.member.1.FixedResponseConfig.ContentType", "text/plain",
                 "DefaultActions.member.1.FixedResponseConfig.MessageBody", "fixed");
 
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+        await().atMost(Duration.ofSeconds(10)).ignoreExceptionsInstanceOf(IOException.class).untilAsserted(() ->
                 assertThat(get(forwardingDns, forwardingDns, "/"), containsString("target port=" + port)));
         assertThat(get(fixedDns, fixedDns, "/"), containsString("fixed"));
     }

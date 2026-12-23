@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
@@ -503,6 +504,18 @@ class EksAddonServiceTest {
     }
 
     @Test
+    void updatesMadeInTheSameMillisecondAreListedInTheOrderTheyWereMade() {
+        // Catches: a node group's configuration and version updates, made together by a stack, listed in any order.
+        Fixture fixture = fixture();
+        List<String> made = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            made.add(fixture.service.recordNodegroupUpdate(fixture.cluster, "arn:ng", "ConfigUpdate", List.of(), null)
+                    .id());
+        }
+        assertEquals(made, fixture.service.listUpdateIds(fixture.cluster, null, "arn:ng", null, null).items());
+    }
+
+    @Test
     void describeUpdateAndNotFound() {
         Fixture fixture = fixture();
         fixture.cluster.setVersion("1.29");
@@ -515,25 +528,49 @@ class EksAddonServiceTest {
         assertEquals("AddonUpdate", update.type());
 
         // Describe without addonName filter
-        Update fetched = fixture.service.describeUpdate(fixture.cluster, update.id(), null);
+        Update fetched = fixture.service.describeUpdate(fixture.cluster, update.id(), null, null);
         assertEquals(update.id(), fetched.id());
         assertEquals("Successful", fetched.status());
 
         // Describe with matching addonName filter
-        Update fetchedFiltered = fixture.service.describeUpdate(fixture.cluster, update.id(), "vpc-cni");
+        Update fetchedFiltered = fixture.service.describeUpdate(fixture.cluster, update.id(), "vpc-cni", null);
         assertEquals(update.id(), fetchedFiltered.id());
 
         // Describe with mismatched addonName filter
         AwsException exMismatch = assertThrows(AwsException.class, () ->
-                fixture.service.describeUpdate(fixture.cluster, update.id(), "coredns"));
+                fixture.service.describeUpdate(fixture.cluster, update.id(), "coredns", null));
         assertEquals("ResourceNotFoundException", exMismatch.getErrorCode());
         assertEquals(404, exMismatch.getHttpStatus());
 
         // Describe nonexistent updateId
         AwsException exNotFound = assertThrows(AwsException.class, () ->
-                fixture.service.describeUpdate(fixture.cluster, "missing-update-id", null));
+                fixture.service.describeUpdate(fixture.cluster, "missing-update-id", null, null));
         assertEquals("ResourceNotFoundException", exNotFound.getErrorCode());
         assertEquals(404, exNotFound.getHttpStatus());
+    }
+
+    @Test
+    void anAddonNamingAnotherAccountsRoleInOneAssociationMakesNoneUnderEnforcement() {
+        Fixture fixture = fixture();
+        fixture.cluster.setVersion("1.29");
+        String otherAccountsRole = "arn:aws:iam::444455556666:role/addon-role";
+        when(fixture.iam.findRole("444455556666", "addon-role")).thenReturn(Optional.of(
+                new IamRole("AROA-other", "addon-role", "/", otherAccountsRole, "{}")));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        InMemoryStorage<String, EksPodIdentityAssociationService.StoredAssociation> associations =
+                new InMemoryStorage<>();
+        EksAddonService service = new EksAddonService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), fixture.catalog, fixture.iam, new EksPodIdentityAssociationService(
+                        associations, fixture.iam, new RegionResolver("us-east-1", "000000000000"), config));
+        CreateAddonRequest request = new CreateAddonRequest("vpc-cni", null, null, null, null, null, null,
+                List.of(new AddonPodIdentityAssociation(ROLE, "aws-node"),
+                        new AddonPodIdentityAssociation(otherAccountsRole, "other-node")));
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.create(fixture.cluster, request));
+
+        assertEquals("roleArn must identify an IAM role in the cluster's account", refused.getMessage());
+        assertEquals(List.of(), associations.scan(key -> true));
     }
 
     @Test

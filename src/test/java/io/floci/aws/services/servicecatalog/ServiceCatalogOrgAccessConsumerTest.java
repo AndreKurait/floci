@@ -2,12 +2,11 @@ package io.floci.aws.services.servicecatalog;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.ServiceCatalogRequests.call;
 
 /**
  * Wire-level tests for {@code EnableAWSOrganizationsAccess},
@@ -22,23 +21,9 @@ import static io.restassured.RestAssured.given;
 @QuarkusTest
 class ServiceCatalogOrgAccessConsumerTest {
 
-    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final String AUTH_HEADER =
-            "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/servicecatalog/aws4_request";
-
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    private static Response call(String action, String body) {
-        return given()
-                .contentType(CONTENT_TYPE)
-                .header("X-Amz-Target", "AWS242ServiceCatalogService." + action)
-                .header("Authorization", AUTH_HEADER)
-                .body(body)
-            .when()
-                .post("/");
     }
 
     @Test

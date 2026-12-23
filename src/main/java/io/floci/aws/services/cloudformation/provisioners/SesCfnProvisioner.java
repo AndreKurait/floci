@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesIdentityService;
+import io.floci.aws.services.ses.SesResourceType;
 import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.model.ArchivingOptions;
 import io.floci.aws.services.ses.model.ConfigurationSet;
@@ -314,7 +315,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private String configurationSetArn(String name, String region, String accountId) {
-        return AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + name).toString();
+        return AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.CONFIGURATION_SET.resource(name)).toString();
     }
 
     private boolean applies(String property, ConfigurationSetProperties desired, Set<String> dropped) {
@@ -788,7 +789,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private String identityArn(String identityName, String region, String accountId) {
-        return AwsArnUtils.Arn.of("ses", region, accountId, "identity/" + identityName).toString();
+        return AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.IDENTITY.prefix() + identityName).toString();
     }
 
     private void populateDkimAttributes(StackResource resource, Identity identity) {

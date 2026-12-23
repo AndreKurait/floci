@@ -11,6 +11,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -203,7 +204,7 @@ class CloudFormationLambdaMicrovmsIntegrationTest {
         .then()
             .statusCode(200);
 
-        await().untilAsserted(() ->
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).untilAsserted(() ->
                 given()
                         .when()
                         .get("/2025-09-09/microvm-images/" + imageName)
@@ -238,7 +239,7 @@ class CloudFormationLambdaMicrovmsIntegrationTest {
             .body("Configuration.VpcEgressConfiguration.SubnetIds[0]", equalTo("subnet-0cfn000000000002"));
 
         cloudFormation(stackName, "DeleteStack", null);
-        await().untilAsserted(() ->
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).untilAsserted(() ->
                 given()
                         .when()
                         .get("/2026-04-04/network-connectors/" + connectorArn)

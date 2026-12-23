@@ -89,7 +89,7 @@ class EventBridgeV2UniversalDeliveryTest {
             }
             sent.add(call.<ObjectNode>getArgument(1).deepCopy());
             return null;
-        }).when(sqsJson).handle(eq("SendMessage"), any(), eq(REGION));
+        }).when(sqsJson).handleAsRole(eq("SendMessage"), any(), eq(REGION), any());
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             deadLetters.add(call.getArgument(1));
             return null;
@@ -431,7 +431,7 @@ class EventBridgeV2UniversalDeliveryTest {
 
     private void verifySends(int count) {
         try {
-            verify(sqsJson, times(count)).handle(eq("SendMessage"), any(), eq(REGION));
+            verify(sqsJson, times(count)).handleAsRole(eq("SendMessage"), any(), eq(REGION), any());
         } catch (Exception e) {
             throw new AssertionError(e);
         }
@@ -456,7 +456,7 @@ class EventBridgeV2UniversalDeliveryTest {
         assertTrue(record.path("errorMessage").asString().matches(pattern), record.path("errorMessage").asString());
         ObjectNode request = MAPPER.createObjectNode().put("QueueUrl", QUEUE_URL);
         verify(role).access(subscriber, "sqs:SendMessage", request);
-        verify(sqsJson, never()).handle(any(), any(), any());
+        verify(sqsJson, never()).handleAsRole(any(), any(), any(), any());
     }
 
     @Test
@@ -489,7 +489,7 @@ class EventBridgeV2UniversalDeliveryTest {
         put("one");
 
         EventBridgeV2DeliveryFixture.assertAccessDenied(record(), subscriber, TARGET);
-        verify(sqsJson, never()).handle(any(), any(), any());
+        verify(sqsJson, never()).handleAsRole(any(), any(), any(), any());
     }
 
     @Test

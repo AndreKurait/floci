@@ -1,7 +1,6 @@
 package io.floci.aws.services.efs;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.FileSystem;
@@ -20,12 +19,10 @@ import java.util.Optional;
 public class EfsStoredResourceArns implements StoredResourceArns {
 
     private final EfsService efs;
-    private final RegionResolver regionResolver;
 
     @Inject
-    public EfsStoredResourceArns(EfsService efs, RegionResolver regionResolver) {
+    public EfsStoredResourceArns(EfsService efs) {
         this.efs = efs;
-        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -63,9 +60,10 @@ public class EfsStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>The tags of the caller's file system or access point the ARN names ({@code file-system/fs-...},
-     * {@code access-point/fsap-...}), as EFS stores them on it; none for an ARN of another account, which EFS keeps no
-     * resource of for the caller, or one whose stored resource has another ARN.
+     * <p>The tags of the file system or access point the ARN names ({@code file-system/fs-...},
+     * {@code access-point/fsap-...}), as EFS stores them on it in the account the ARN names, whichever account the
+     * request is made in, so a Deny on the resource's tags holds for a request of another account too; none for one
+     * EFS holds none of or whose stored resource has another ARN.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -73,13 +71,14 @@ public class EfsStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId()) || parsed.region().isBlank()) {
+        if (parsed.accountId().isBlank() || parsed.region().isBlank()) {
             return Map.of();
         }
         String[] resource = parsed.resource().split("/", 2);
-        if (resource.length != 2 || !(resource[0].equals("file-system") || resource[0].equals("access-point"))) {
+        if (resource.length != 2 || !(resource[0].equals(EfsResourceType.FILE_SYSTEM.stem())
+                || resource[0].equals(EfsResourceType.ACCESS_POINT.stem()))) {
             return Map.of();
         }
-        return StoredResourceArns.withEmptyValues(efs.storedTags(parsed.region(), resource[1], arn));
+        return StoredResourceArns.withEmptyValues(efs.storedTags(parsed.accountId(), parsed.region(), resource[1], arn));
     }
 }

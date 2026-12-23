@@ -55,7 +55,7 @@ floci:
       # owner-uid: 1001            # CreationInfo.OwnerUid (set together with owner-gid)
       # owner-gid: 1001            # CreationInfo.OwnerGid (set together with owner-uid)
       # root-permissions: "2775"   # CreationInfo.Permissions; 3-4 octal digits (4-digit carries setgid/sticky)
-      init-image: busybox:stable   # image for the one-off chown/chmod of the volume root
+      init-image: busybox:stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662   # image for the one-off chown/chmod of the volume root
       # mount-user: "1001:1001"    # PosixUser: run mounting containers as uid[:gid]
       # mount-group-add: 2000      # supplementary gid added to mounting containers
     wal:
@@ -167,6 +167,7 @@ floci:
       lifecycle-sweep-interval-seconds: 60     # Seconds between lifecycle sweeps
       server-access-logs-enabled: true         # Deliver server access logs for buckets with logging configured
       server-access-logs-flush-interval-seconds: 60  # Seconds between server access log deliveries
+      cloudwatch-metrics-enabled: true         # Publish AWS/S3 request metrics for buckets with a metrics configuration
 
     dynamodb:
       enabled: true
@@ -192,6 +193,7 @@ floci:
       default-timeout-seconds: 3
       runtime-api-base-port: 12000            # Port range for Lambda Runtime API
       runtime-api-max-port: 12499             # One port per running container = concurrency ceiling
+      # runtime-api-bind-host: 127.0.0.1      # unset: loopback + docker0; every address only with a wildcard API
       code-path: ./data/lambda-code           # Where ZIP archives are stored
       zip-max-entries: 100000                  # Maximum ZIP entries extracted per deployment package
       poll-interval-ms: 1000
@@ -200,6 +202,7 @@ floci:
       init-timeout-seconds: 10                # Time a cold runtime has to request its first invocation; the function's Timeout wins when longer
       # warm-pool-max-per-function:           # Idle containers kept per function (default max(4, cpus))
       warm-pool-max-total: 128                # Idle containers kept across all functions; 0 = unbounded
+      # pre-initialized-functions:            # Functions whose environments start when they are deployed: NAME[:QUALIFIER][=COUNT]
       region-concurrency-limit: 1000          # Concurrent executions ceiling per region
       unreserved-concurrency-min: 100         # Minimum unreserved capacity PutFunctionConcurrency must leave
       hot-reload:
@@ -227,6 +230,8 @@ floci:
                                            # exists. Unset mints one, as AWS does for a new account.
                                            # Env: FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID
 
+      # bootstrap-principals-file: /run/secrets/floci-bootstrap.json  # explicit owner-only account administrators
+
     networkfirewall:
       enabled: true
 
@@ -240,7 +245,7 @@ floci:
       enabled: true
       proxy-base-port: 6379
       proxy-max-port: 6399
-      default-image: "valkey/valkey:8"
+      default-image: "valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0"
       shell-less-backend: false               # true = image has no shell or CLI: flags as container arguments, snapshots via SAVE over RESP + Docker archive API
       shell-less-backend-dbfilename: dump.rdb # snapshot file the server loads at startup; a restore places the snapshot under it
       otel-metrics-enabled: false             # true = emit Valkey replication groups' OpenTelemetry metrics to CloudWatch
@@ -256,7 +261,7 @@ floci:
       # default-postgres-image: "registry.example.com/postgres:16-alpine"
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd"
 
     rds-data:
       enabled: true
@@ -277,6 +282,7 @@ floci:
     cloudwatchmetrics:
       enabled: true
       max-stored-datapoints: 100000   # per account, in each namespace Floci publishes itself (AWS/SQS, AWS/Redshift); oldest dropped first, 0 keeps all
+      # stored-insight-rule-schemas:  # schema names other than CloudWatchLogRule that PutInsightRule stores without evaluating them
 
     secretsmanager:
       enabled: true
@@ -297,6 +303,7 @@ floci:
 
     cloudformation:
       enabled: true
+      max-concurrent-resources: 1             # Resources of one stack created at once, each after those it depends on; 1 = one by one
 
     cloudcontrol:
       enabled: true
@@ -306,6 +313,8 @@ floci:
     acm:
       enabled: true
       validation-wait-seconds: 0              # Seconds before PENDING_VALIDATION → ISSUED (0 = at once, -1 = never, as on AWS)
+      expiry-sweep-enabled: false             # Opt in to managed renewal of private certificates and expiry events
+      expiry-sweep-seconds: 3600              # Seconds between expiry sweeps
 
     ses:
       enabled: true
@@ -359,7 +368,7 @@ floci:
 
     ecr:
       enabled: true
-      registry-image: "registry:2"
+      registry-image: "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
       registry-container-name: floci-ecr-registry
       registry-base-port: 5100              # private loopback backing port range
       registry-max-port: 5199

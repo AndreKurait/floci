@@ -6,10 +6,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+/** A stored custom pattern definition; saving a definition does not execute its expression. */
 @RegisterForReflection
-public record CustomEntityType(String name, String regexString, List<String> contextWords) {
+public record CustomEntityType(String name, String regexString, List<String> contextWords,
+                               Map<String, String> tags) {
     public CustomEntityType {
         contextWords = contextWords == null ? null : List.copyOf(contextWords);
+        tags = tags == null ? Map.of() : Map.copyOf(tags);
+    }
+
+    public CustomEntityType(String name, String regexString, List<String> contextWords) {
+        this(name, regexString, contextWords, Map.of());
     }
 
     public Map<String, Object> response() {

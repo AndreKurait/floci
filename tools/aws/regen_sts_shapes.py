@@ -37,6 +37,7 @@ import sys
 from pathlib import Path
 
 import fetch_sts_session_limits
+import http_fetch
 import request_shapes
 from regen_iam_passed_roles import signing_name
 from regen_partitions import resolve_botocore_data
@@ -138,4 +139,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

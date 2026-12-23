@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -85,14 +87,6 @@ class CloudWatchDashboardCfnProvisionerTest {
 
     private static String arn(String name) {
         return "arn:aws:cloudwatch::" + ACCOUNT_ID + ":dashboard/" + name;
-    }
-
-    private static JsonNode props(String json) {
-        try {
-            return MAPPER.readTree(json);
-        } catch (Exception e) {
-            throw new IllegalArgumentException(e);
-        }
     }
 
     private static StackResource resource() {
@@ -345,7 +339,7 @@ class CloudWatchDashboardCfnProvisionerTest {
     @Test
     void aDashboardMigratedFromAStubIsOwedItsDeleteWhenALaterUpdateRenamesIt() {
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
-                new CloudFormationResourceRegistry(List.of(provisioner)), null, null);
+                new CloudFormationResourceRegistry(List.of(provisioner)), null, null, CfnResourceAccesses.unchecked());
         StackResource migrated = dispatcher.provision("Dashboard", TYPE, props("""
                 {"DashboardBody": "{}"}
                 """), engine, REGION, ACCOUNT_ID, STACK, "Dashboard-1a2b3c4d",
@@ -371,7 +365,7 @@ class CloudWatchDashboardCfnProvisionerTest {
     @Test
     void rollingBackAnUnnamedStubMigrationDeletesTheDashboardItCreatedAndRestoresTheStub() {
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
-                new CloudFormationResourceRegistry(List.of(provisioner)), null, null);
+                new CloudFormationResourceRegistry(List.of(provisioner)), null, null, CfnResourceAccesses.unchecked());
         when(dashboards.getDashboard("Dashboard-1a2b3c4d", REGION))
                 .thenThrow(new AwsException("ResourceNotFound", "Dashboard does not exist: Dashboard-1a2b3c4d", 404));
         StackResource migrated = dispatcher.provision("Dashboard", TYPE, props("""

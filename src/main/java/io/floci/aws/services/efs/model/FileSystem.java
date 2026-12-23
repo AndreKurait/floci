@@ -28,7 +28,7 @@ public class FileSystem {
     private String performanceMode;
     private Double provisionedThroughputInMibps;
     private FileSystemSize sizeInBytes;
-    private List<Tag> tags;
+    private volatile List<Tag> tags;
     private String throughputMode;
 
 

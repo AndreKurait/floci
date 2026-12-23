@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -101,5 +102,21 @@ class KinesisServiceAccountTest {
                 "pk", "us-east-1"));
         // The record is now in account 111's partition (migrated).
         assertEquals(1, recordCount(streams.getForAccount("111111111111", "us-east-1::s2").orElseThrow()));
+    }
+
+    @Test
+    void findStreamKeyReadsTheKeyOfAnUnmigratedLegacyStreamOfThatAccountOnly() {
+        InMemoryStorage<String, KinesisStream> raw = new InMemoryStorage<>();
+        AccountAwareStorageBackend<KinesisStream> streams = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        KinesisService svc = serviceOver(streams);
+        KinesisStream legacy = cloneStream(svc.createStream("tmpl", 1, "us-east-1"));
+        legacy.setStreamArn("arn:aws:kinesis:us-east-1:111111111111:stream/s2");
+        legacy.setEncryptionType("KMS");
+        legacy.setKeyId("alias/stream-key");
+        raw.put("us-east-1::s2", legacy);
+
+        assertEquals("alias/stream-key",
+                svc.findStreamKey("arn:aws:kinesis:us-east-1:111111111111:stream/s2").orElseThrow());
+        assertTrue(svc.findStreamKey("arn:aws:kinesis:us-east-1:222222222222:stream/s2").isEmpty());
     }
 }

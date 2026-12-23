@@ -1,17 +1,28 @@
 package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogStreamer;
+import io.floci.aws.core.common.docker.DockerExitEvents;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
+import org.mockito.ArgumentCaptor;
 
 import java.util.Optional;
-import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -21,8 +32,6 @@ import static org.mockito.Mockito.when;
  * {@link ContainerLauncherVolumeNamingTest}.
  */
 class ContainerLauncherNamePrefixTest {
-
-    private static final Pattern DOCKER_NAME = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$");
 
     @Test
     void fallsBackToThisEmulatorsPrefixWhenUnsetOrBlank() {
@@ -45,91 +54,41 @@ class ContainerLauncherNamePrefixTest {
     }
 
     @Test
-    void codeVolumeNameHonorsConfiguredPrefix() {
-        LambdaFunction fn = new LambdaFunction();
-        fn.setFunctionName("my-fn");
-        fn.setCodeSha256("abc123def456");
-
-        String name = ContainerLauncher.codeVolumeName("acme", fn);
-
-        assertTrue(name.startsWith("acme-code-my-fn-"),
-                "should be <prefix>-code-<functionName>-<hash> shaped, was: " + name);
-        assertTrue(DOCKER_NAME.matcher(name).matches(),
-                "must be a docker-volume-safe name, was: " + name);
-        // The one-arg overload stays on the default prefix (used by pre-existing callers/tests).
-        assertEquals(ContainerLauncher.codeVolumeName(fn),
-                ContainerLauncher.codeVolumeName(ContainerLauncher.DEFAULT_NAME_PREFIX, fn));
-    }
-
-    @Test
-    void configCodeVolumeNameIsUnchangedWithoutNamespace() {
-        LambdaFunction fn = fn();
-
-        assertEquals(ContainerLauncher.codeVolumeName(fn),
-                ContainerLauncher.codeVolumeName(config(null, null), fn));
-        assertEquals("floci-aws-code-my-fn-abc123def456",
-                ContainerLauncher.codeVolumeName(config(null, "  "), fn));
-        assertEquals(ContainerLauncher.codeVolumeName("acme", fn),
-                ContainerLauncher.codeVolumeName(config("acme", null), fn));
+    void codeVolumeNamesCarryThePrefixAndTheNamespace() {
         assertEquals("floci-aws-code-", ContainerLauncher.codeVolumeNamePrefix(config(null, null)));
+        assertEquals("floci-aws-code-", ContainerLauncher.codeVolumeNamePrefix(config(null, "  ")));
         assertEquals("acme-code-", ContainerLauncher.codeVolumeNamePrefix(config("acme", null)));
-    }
-
-    @Test
-    void codeVolumeNameIncludesResourceNamespace() {
-        LambdaFunction fn = fn();
-
-        String name = ContainerLauncher.codeVolumeName(config(null, "ci1"), fn);
-
-        assertEquals("floci-aws-ci1-code-my-fn-abc123def456-490320b73797", name);
-        assertTrue(DOCKER_NAME.matcher(name).matches(),
-                "must be a docker-volume-safe name, was: " + name);
         assertEquals("floci-aws-ci1-code-", ContainerLauncher.codeVolumeNamePrefix(config(null, "ci1")));
-    }
-
-    @Test
-    void codeVolumeNameCombinesCustomPrefixAndNamespace() {
-        LambdaFunction fn = fn();
-
-        assertEquals("acme-ci1-code-my-fn-abc123def456-490320b73797",
-                ContainerLauncher.codeVolumeName(config("acme", "ci1"), fn));
         assertEquals("acme-ci1-code-", ContainerLauncher.codeVolumeNamePrefix(config("acme", "ci1")));
     }
 
     @Test
-    void codeVolumeNameDiffersAcrossNamespacesForSameCode() {
-        LambdaFunction fn = fn();
-
-        String a = ContainerLauncher.codeVolumeName(config(null, "ci1"), fn);
-        String b = ContainerLauncher.codeVolumeName(config(null, "ci2"), fn);
-
-        assertNotEquals(a, b, "two namespaced instances must not share a code volume");
-        assertFalse(b.startsWith(ContainerLauncher.codeVolumeNamePrefix(config(null, "ci1"))),
-                "one namespace's marker prefix must not match another namespace's volumes");
+    void theCopyHelpersNameCarriesTheNamespace() {
+        assertEquals("floci-aws-ci1-codevol-orders-", copyHelperNamePrefix(config(null, "ci1")));
+        assertEquals("floci-aws-codevol-orders-", copyHelperNamePrefix(config(null, null)));
     }
 
-    /**
-     * Namespaces and function names may both contain dashes, so the prefix and suffix alone can
-     * spell one name for two namespaces; the namespace hash keeps them apart.
-     */
-    @Test
-    void codeVolumeNameKeepsDashedNamespacesAndFunctionNamesApart() {
-        LambdaFunction fooCodeBar = fn();
-        fooCodeBar.setFunctionName("foo-code-bar");
-        LambdaFunction bar = fn();
-        bar.setFunctionName("bar");
-
-        String a = ContainerLauncher.codeVolumeName(config(null, "ci"), fooCodeBar);
-        String b = ContainerLauncher.codeVolumeName(config(null, "ci-code-foo"), bar);
-
-        assertNotEquals(a, b, "two namespaces must never spell the same code volume name");
-    }
-
-    private static LambdaFunction fn() {
+    /** Runs populateCodeVolume up to the helper's spec, and returns the helper's name without its random id. */
+    private static String copyHelperNamePrefix(EmulatorConfig config) {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Answers.RETURNS_SELF);
+        when(containerBuilder.newContainer("img")).thenReturn(builder);
+        when(builder.build()).thenThrow(new IllegalStateException("stop before Docker"));
+        ContainerLauncher launcher = new ContainerLauncher(containerBuilder, mock(ContainerLifecycleManager.class),
+                null, null, mock(ContainerLogStreamer.class), mock(ImageResolver.class),
+                mock(RuntimeApiServerFactory.class), mock(DockerHostResolver.class), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(EcrRegistryManager.class),
+                mock(LambdaLayerService.class), mock(LaunchedContainerAwsEnv.class),
+                mock(LambdaExecutionRoleCredentials.class), null, null, mock(DockerExitEvents.class));
         LambdaFunction fn = new LambdaFunction();
-        fn.setFunctionName("my-fn");
-        fn.setCodeSha256("abc123def456");
-        return fn;
+        fn.setFunctionName("orders");
+
+        assertThrows(IllegalStateException.class, () -> launcher.populateCodeVolume("vol", fn, "img", "tree"));
+
+        ArgumentCaptor<String> name = ArgumentCaptor.forClass(String.class);
+        verify(builder).withName(name.capture());
+        assertTrue(name.getValue().matches(".*-[0-9a-f]{8}"), name.getValue());
+        return name.getValue().substring(0, name.getValue().length() - 8);
     }
 
     private static EmulatorConfig config(String prefix) {

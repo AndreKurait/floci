@@ -1,6 +1,7 @@
 package io.floci.aws.services.dsql.dataplane;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.dsql.model.DsqlCluster;
@@ -64,8 +65,10 @@ class ExternalDsqlBackendTest {
         ContainerBuilder builder = mock(ContainerBuilder.class);
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         ContainerDetector detector = mock(ContainerDetector.class);
+        BackendNetworks networks = mock(BackendNetworks.class);
         EmulatorConfig config = unreachableExternalServer();
-        DsqlDatabases databases = new DsqlDatabases(new DockerDsqlBackend(builder, lifecycle, detector, config),
+        DsqlDatabases databases = new DsqlDatabases(
+                new DockerDsqlBackend(builder, lifecycle, detector, config, networks),
                 new ExternalDsqlBackend(config, Duration.ZERO), config);
         DsqlCluster cluster = cluster();
 
@@ -75,7 +78,7 @@ class ExternalDsqlBackendTest {
         assertThrows(RuntimeException.class, () -> databases.stop(cluster, true));
         databases.stop(cluster, false);
 
-        verifyNoInteractions(builder, lifecycle, detector);
+        verifyNoInteractions(builder, lifecycle, detector, networks);
     }
 
     @Test

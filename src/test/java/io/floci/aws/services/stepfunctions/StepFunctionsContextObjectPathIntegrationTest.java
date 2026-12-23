@@ -6,11 +6,21 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
+import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -133,6 +143,82 @@ class StepFunctionsContextObjectPathIntegrationTest {
         assertEquals("States.Runtime", failure.jsonPath().getString("error"));
     }
 
+    /**
+     * Each item of a Distributed Map runs as an execution of its own, and that is the one its states read of the
+     * Context Object: its ARN and name are those a ResultWriter gives it. ItemSelector is still the parent's.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "JSONPath|\"Parameters\":{\"execution.$\":\"$$.Execution\",\"parent.$\":\"$.parent\"}"
+                    + "|{\"parent.$\":\"$$.Execution.Id\",\"n.$\":\"$$.Map.Item.Value\"}",
+            "JSONata|\"Output\":{\"execution\":\"{% $states.context.Execution %}\","
+                    + "\"parent\":\"{% $states.input.parent %}\"}"
+                    + "|{\"parent\":\"{% $states.context.Execution.Id %}\",\"n\":\"{% $states.context.Map.Item.Value %}\"}"})
+    void aDistributedMapChildReadsItsOwnExecution(String language, String output, String selector) throws Exception {
+        String definition = """
+                {"QueryLanguage":"%s","StartAt":"M","States":{"M":{"Type":"Map","Label":"M","End":true,"ItemSelector":%s,
+                  "ResultWriter":{"WriterConfig":{"Transformation":"NONE","OutputType":"JSON"}},
+                  "ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},
+                    "StartAt":"P","States":{"P":{"Type":"Pass",%s,"End":true}}}}}}
+                """.formatted(language, selector, output);
+
+        Response parent = execute(definition, "[1,2]");
+        assertEquals("SUCCEEDED", parent.jsonPath().getString("status"), parent.asString());
+
+        JsonNode records = mapper.readTree(parent.jsonPath().getString("output"));
+        assertEquals(2, records.size());
+        // JsonPath reads a decimal number as a float, which is up to a minute off for a time of today.
+        Instant parentStart = Instant.ofEpochMilli(
+                mapper.readTree(parent.asString()).path("startDate").decimalValue().movePointRight(3).longValue());
+        Set<String> children = new HashSet<>();
+        for (int i = 0; i < 2; i++) {
+            JsonNode record = records.get(i);
+            JsonNode read = mapper.readTree(record.path("Output").asString());
+            JsonNode execution = read.path("execution");
+            assertEquals(record.path("ExecutionArn"), execution.path("Id"));
+            assertEquals(record.path("Name"), execution.path("Name"));
+            assertEquals(mapper.readTree(record.path("Input").asString()), execution.path("Input"));
+            assertEquals(i + 1, execution.path("Input").path("n").asInt());
+            assertEquals(ROLE_ARN, execution.path("RoleArn").asString());
+            assertFalse(Instant.parse(execution.path("StartTime").asString()).isBefore(parentStart), execution::toString);
+            assertEquals(parent.jsonPath().getString("executionArn"), read.path("parent").asString());
+            children.add(execution.path("Id").asString());
+        }
+        assertEquals(2, children.size());
+    }
+
+    /** Floci holds the parent alone, so a child's task is answered, and stopped, as the parent's. */
+    @Test
+    void aTaskOfADistributedMapChildIsAnsweredAndStoppedWithItsParent() throws Exception {
+        String activity = call("CreateActivity", "{\"name\":\"context-" + System.nanoTime() + "\"}")
+                .jsonPath().getString("activityArn");
+        String definition = """
+                {"StartAt":"M","States":{"M":{"Type":"Map","End":true,
+                  "ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},
+                    "StartAt":"T","States":{"T":{"Type":"Task","Resource":"%s","TimeoutSeconds":20,
+                      "Parameters":{"execution.$":"$$.Execution.Id"},"End":true}}}}}}
+                """.formatted(activity);
+
+        String answered = start(definition, "[1]");
+        JsonNode task = activityTask(activity);
+        String child = mapper.readTree(task.path("input").asString()).path("execution").asString();
+        assertTrue(child.startsWith(answered.substring(0, answered.lastIndexOf(':')) + "/"), child);
+        call("SendTaskSuccess", mapper.writeValueAsString(Map.of(
+                "taskToken", task.path("taskToken").asString(), "output", "\"done\""))).then().statusCode(200);
+        assertEquals("[\"done\"]", waitForTerminalState(answered).jsonPath().getString("output"));
+
+        String stopped = start(definition, "[1]");
+        String token = activityTask(activity).path("taskToken").asString();
+        call("StopExecution", "{\"executionArn\":\"" + stopped + "\"}").then().statusCode(200);
+        Response late = call("SendTaskSuccess", mapper.writeValueAsString(Map.of("taskToken", token, "output", "1")));
+        assertEquals(400, late.statusCode());
+        assertTrue(late.jsonPath().getString("__type").endsWith("TaskTimedOut"), late.asString());
+    }
+
+    private JsonNode activityTask(String activity) {
+        return mapper.readTree(call("GetActivityTask", "{\"activityArn\":\"" + activity + "\"}").asString());
+    }
+
     private String run(String definition, String input) throws InterruptedException {
         Response describe = execute(definition, input);
         if (!"SUCCEEDED".equals(describe.jsonPath().getString("status"))) {
@@ -142,43 +228,27 @@ class StepFunctionsContextObjectPathIntegrationTest {
     }
 
     /** Runs the definition and returns the DescribeExecution response once the execution has ended. */
-    private Response execute(String definition, String input) throws InterruptedException {
+    private Response execute(String definition, String input) {
+        return waitForTerminalState(start(definition, input));
+    }
+
+    private static String start(String definition, String input) {
         String name = "context-path-" + System.nanoTime();
-        Response create = given()
-                .header("X-Amz-Target", "AWSStepFunctions.CreateStateMachine")
-                .contentType(SFN_CONTENT_TYPE)
-                .body("{\"name\":\"" + name + "\",\"definition\":" + quote(definition)
-                        + ",\"roleArn\":\"" + ROLE_ARN + "\"}")
-                .when().post("/");
+        Response create = call("CreateStateMachine", "{\"name\":\"" + name + "\",\"definition\":" + quote(definition)
+                        + ",\"roleArn\":\"" + ROLE_ARN + "\"}");
         create.then().statusCode(200);
         String smArn = create.jsonPath().getString("stateMachineArn");
 
-        Response start = given()
-                .header("X-Amz-Target", "AWSStepFunctions.StartExecution")
-                .contentType(SFN_CONTENT_TYPE)
-                .body("{\"stateMachineArn\":\"" + smArn + "\",\"input\":" + quote(input) + "}")
-                .when().post("/");
+        Response start = call("StartExecution", "{\"stateMachineArn\":\"" + smArn + "\",\"input\":" + quote(input) + "}");
         start.then().statusCode(200);
-        String execArn = start.jsonPath().getString("executionArn");
-
-        for (int i = 0; i < 100; i++) {
-            Response describe = given()
-                    .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                    .contentType(SFN_CONTENT_TYPE)
-                    .body("{\"executionArn\":\"" + execArn + "\"}")
-                    .when().post("/");
-            String status = describe.jsonPath().getString("status");
-            if ("SUCCEEDED".equals(status) || "FAILED".equals(status)) {
-                return describe;
-            }
-            Thread.sleep(100);
-        }
-        fail("Execution did not complete");
-        return null;
+        return start.jsonPath().getString("executionArn");
     }
 
-    private static String quote(String raw) {
-        return "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"")
-                .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\"";
+    private static Response call(String operation, String body) {
+        return given()
+                .header("X-Amz-Target", "AWSStepFunctions." + operation)
+                .contentType(SFN_CONTENT_TYPE)
+                .body(body)
+                .when().post("/");
     }
 }

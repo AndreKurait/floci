@@ -31,6 +31,7 @@ public class DeploymentGroup {
     private String computePlatform;
     private String outdatedInstancesStrategy;
     private Boolean terminationHookEnabled;
+    private Map<String, Object> deploymentQueue;
 
     public String getApplicationName() { return applicationName; }
     public void setApplicationName(String applicationName) { this.applicationName = applicationName; }
@@ -91,4 +92,7 @@ public class DeploymentGroup {
 
     public Boolean getTerminationHookEnabled() { return terminationHookEnabled; }
     public void setTerminationHookEnabled(Boolean terminationHookEnabled) { this.terminationHookEnabled = terminationHookEnabled; }
+
+    public Map<String, Object> getDeploymentQueue() { return deploymentQueue; }
+    public void setDeploymentQueue(Map<String, Object> deploymentQueue) { this.deploymentQueue = deploymentQueue; }
 }

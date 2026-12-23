@@ -1,0 +1,744 @@
+{
+  "Function": {
+    "type": "AWS::Lambda::Function",
+    "fixed": {"FunctionName": "{S}"},
+    "a": {"Runtime": "python3.12", "Handler": "index.handler", "Role": "@{RoleAArn}", "Code": {"ZipFile": "def handler(event, context): return 1"}, "MemorySize": 128},
+    "b": {"Runtime": "python3.13", "Handler": "index.other", "Role": "@{RoleBArn}", "Description": "changed", "MemorySize": 256, "Code": {"ZipFile": "def other(event, context): return 2"}, "Timeout": 30, "Environment": {"Variables": {"A": "1"}}, "DeadLetterConfig": {"TargetArn": "@{QueueAArn}"}, "KmsKeyArn": "@{KeyAArn}", "LoggingConfig": {"LogFormat": "JSON", "LogGroup": "@{LogA}", "ApplicationLogLevel": "DEBUG"}, "RecursiveLoop": "Allow", "ReservedConcurrentExecutions": 3, "SnapStart": {"ApplyOn": "PublishedVersions"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "TracingConfig": {"Mode": "Active"}, "VpcConfig": {"SubnetIds": ["@{SubnetA}"], "SecurityGroupIds": ["@{SgAId}"]}}
+  },
+  "FunctionArm": {
+    "type": "AWS::Lambda::Function",
+    "fixed": {"Runtime": "python3.12", "Handler": "index.handler", "Role": "@{RoleAArn}"},
+    "a": {"Architectures": ["x86_64"], "Code": {"ZipFile": "def handler(event, context): return 1"}, "Environment": {"Variables": {"A": "1", "B": "2"}}, "VpcConfig": {"SubnetIds": ["@{SubnetA}"], "SecurityGroupIds": ["@{SgAId}"]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Architectures": ["arm64"], "Code": {"ZipFile": "def handler(event, context): return 3"}, "EphemeralStorage": {"Size": 1024}, "Environment": {"Variables": {"A": "3"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "VpcConfig": {"SubnetIds": ["@{SubnetB}"], "SecurityGroupIds": ["@{SgBId}"]}}
+  },
+  "Role": {
+    "type": "AWS::IAM::Role",
+    "a": {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "ManagedPolicyArns": ["@{PolicyA}"], "Policies": [{"PolicyName": "one", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}]},
+    "b": {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}, "Description": "changed", "MaxSessionDuration": 7200, "MaxSigninSessionDuration": 7200, "PermissionsBoundary": "@{PolicyA}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "ManagedPolicyArns": ["@{PolicyB}"], "Policies": [{"PolicyName": "two", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}]}
+  },
+  "Table": {
+    "type": "AWS::DynamoDB::Table",
+    "fixed": {"KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}]},
+    "a": {"BillingMode": "PAY_PER_REQUEST", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"BillingMode": "PROVISIONED", "ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 6}, "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}, {"AttributeName": "other", "AttributeType": "S"}], "DeletionProtectionEnabled": false, "KinesisStreamSpecification": {"StreamArn": "@{StreamAArn}"}, "GlobalSecondaryIndexes": [{"IndexName": "by-other", "KeySchema": [{"AttributeName": "other", "KeyType": "HASH"}], "Projection": {"ProjectionType": "ALL"}, "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 2}}], "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true}, "SSESpecification": {"SSEEnabled": true, "SSEType": "KMS", "KMSMasterKeyId": "@{KeyAArn}"}, "StreamSpecification": {"StreamViewType": "NEW_AND_OLD_IMAGES"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "TimeToLiveSpecification": {"AttributeName": "ttl", "Enabled": true}, "ResourcePolicy": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::222222222222:root"}, "Action": "dynamodb:GetItem", "Resource": "*"}]}}}
+  },
+  "TableProtected": {
+    "type": "AWS::DynamoDB::Table",
+    "fixed": {"KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}]},
+    "a": {"ContributorInsightsSpecification": {"Enabled": false}},
+    "b": {"DeletionProtectionEnabled": true, "ContributorInsightsSpecification": {"Enabled": true}, "OnDemandThroughput": {"MaxReadRequestUnits": 5}, "TableClass": "STANDARD_INFREQUENT_ACCESS"},
+    "oneWay": true
+  },
+  "Policy": {
+    "type": "AWS::IAM::Policy",
+    "fixed": {"PolicyName": "p-{S}"},
+    "extra": {"X": {"Type": "AWS::IAM::Role", "Properties": {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}}}, "Y": {"Type": "AWS::IAM::Role", "Properties": {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}}}, "U": {"Type": "AWS::IAM::User"}},
+    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}, "Roles": [{"Ref": "X"}]},
+    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}, "Roles": [{"Ref": "Y"}], "Users": [{"Ref": "U"}]}
+  },
+  "Bucket": {
+    "type": "AWS::S3::Bucket",
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "PublicAccessBlockConfiguration": {"BlockPublicAcls": true}},
+    "b": {"AbacStatus": "Enabled", "AnalyticsConfigurations": [{"Id": "classes", "StorageClassAnalysis": {}}], "IntelligentTieringConfigurations": [{"Id": "archive", "Status": "Enabled", "Tierings": [{"AccessTier": "ARCHIVE_ACCESS", "Days": 90}]}], "InventoryConfigurations": [{"Id": "weekly", "Enabled": true, "IncludedObjectVersions": "Current", "ScheduleFrequency": "Weekly", "Destination": {"BucketArn": "arn:aws:s3:::reports", "Format": "CSV"}}], "ReplicationConfiguration": {"Role": "@{RoleAArn}", "Rules": [{"Id": "rule", "Status": "Enabled", "Prefix": "", "Destination": {"Bucket": "@{BucketBArn}"}}]}, "BucketEncryption": {"ServerSideEncryptionConfiguration": [{"ServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms", "KMSMasterKeyID": "@{KeyAArn}"}, "BucketKeyEnabled": true}]}, "AccelerateConfiguration": {"AccelerationStatus": "Enabled"}, "CorsConfiguration": {"CorsRules": [{"AllowedMethods": ["GET"], "AllowedOrigins": ["*"]}]}, "LifecycleConfiguration": {"Rules": [{"Id": "r", "Status": "Enabled", "ExpirationInDays": 7}]}, "LoggingConfiguration": {"DestinationBucketName": "@{BucketA}", "LogFilePrefix": "logs/"}, "NotificationConfiguration": {"EventBridgeConfiguration": {"EventBridgeEnabled": true}}, "OwnershipControls": {"Rules": [{"ObjectOwnership": "BucketOwnerPreferred"}]}, "PublicAccessBlockConfiguration": {"BlockPublicPolicy": true, "RestrictPublicBuckets": true}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "VersioningConfiguration": {"Status": "Enabled"}, "WebsiteConfiguration": {"IndexDocument": "index.html"}}
+  },
+  "Parameter": {
+    "type": "AWS::SSM::Parameter",
+    "fixed": {"Name": "/{S}"},
+    "a": {"Type": "String", "Value": "one"},
+    "b": {"Type": "StringList", "Value": "two,three", "Description": "changed", "Tags": {"added": "y"}}
+  },
+  "ParameterTier": {
+    "type": "AWS::SSM::Parameter",
+    "fixed": {"Name": "/{S}", "Type": "String"},
+    "a": {"Value": "one"},
+    "b": {"Value": "two", "AllowedPattern": "t.*", "Tier": "Advanced", "Policies": "[{\"Type\":\"NoChangeNotification\",\"Version\":\"1.0\",\"Attributes\":{\"After\":\"20\",\"Unit\":\"Days\"}}]"},
+    "oneWay": true
+  },
+  "Alias": {
+    "type": "AWS::Lambda::Alias",
+    "fixed": {"Name": "live", "FunctionName": {"Ref": "F"}},
+    "extra": {"F": {"Type": "AWS::Lambda::Function", "Properties": {"Runtime": "python3.12", "Handler": "index.handler", "Role": "@{RoleAArn}", "Code": {"ZipFile": "def handler(event, context): return 1"}}}, "V": {"Type": "AWS::Lambda::Version", "Properties": {"FunctionName": {"Ref": "F"}}}},
+    "a": {"FunctionVersion": {"Fn::GetAtt": ["V", "Version"]}},
+    "b": {"FunctionVersion": "$LATEST", "Description": "changed"}
+  },
+  "LogGroup": {
+    "type": "AWS::Logs::LogGroup",
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"RetentionInDays": 7, "KmsKeyId": "@{KeyAArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "DeletionProtectionEnabled": false, "ResourcePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "delivery.logs.amazonaws.com"}, "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": "*"}]}, "DataProtectionPolicy": {"Name": "p", "Version": "2021-06-01", "Statement": [{"Sid": "a", "DataIdentifier": ["arn:aws:dataprotection::aws:data-identifier/EmailAddress"], "Operation": {"Audit": {"FindingsDestination": {}}}}, {"Sid": "r", "DataIdentifier": ["arn:aws:dataprotection::aws:data-identifier/EmailAddress"], "Operation": {"Deidentify": {"MaskConfig": {}}}}]}}
+  },
+  "TaskDefinition": {
+    "type": "AWS::ECS::TaskDefinition",
+    "fixed": {"ContainerDefinitions": [{"Name": "c", "Image": "busybox", "Memory": 128}]},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "SecurityGroup": {
+    "type": "AWS::EC2::SecurityGroup",
+    "fixed": {"VpcId": "@{Vpc}", "GroupDescription": "audit"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "SecurityGroupIngress": [{"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "CidrIp": "10.0.0.0/8"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "SecurityGroupIngress": [{"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "CidrIp": "10.0.0.0/8", "Description": "changed"}, {"IpProtocol": "tcp", "FromPort": 81, "ToPort": 81, "SourceSecurityGroupId": "@{SgAId}"}], "SecurityGroupEgress": [{"IpProtocol": "udp", "FromPort": 53, "ToPort": 53, "CidrIp": "10.0.0.0/8"}]}
+  },
+  "StateMachine": {
+    "type": "AWS::StepFunctions::StateMachine",
+    "a": {"RoleArn": "@{RoleAArn}", "DefinitionString": "{\"StartAt\":\"P\",\"States\":{\"P\":{\"Type\":\"Pass\",\"Result\":\"a\",\"End\":true}}}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"RoleArn": "@{RoleBArn}", "DefinitionString": "{\"StartAt\":\"P\",\"States\":{\"P\":{\"Type\":\"Pass\",\"Result\":\"${word}\",\"End\":true}}}", "DefinitionSubstitutions": {"word": "b"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "TracingConfiguration": {"Enabled": true}, "LoggingConfiguration": {"Level": "ALL", "IncludeExecutionData": true, "Destinations": [{"CloudWatchLogsLogGroup": {"LogGroupArn": "@{LogAArn}"}}]}, "EncryptionConfiguration": {"Type": "CUSTOMER_MANAGED_KMS_KEY", "KmsKeyId": "@{KeyAArn}", "KmsDataKeyReusePeriodSeconds": 300}}
+  },
+  "Alarm": {
+    "type": "AWS::CloudWatch::Alarm",
+    "fixed": {"MetricName": "m", "Namespace": "n", "ComparisonOperator": "GreaterThanThreshold", "EvaluationPeriods": 1},
+    "a": {"Statistic": "Sum", "Period": 60, "Threshold": 1, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ExtendedStatistic": "p90", "Period": 300, "Threshold": 2, "ActionsEnabled": false, "AlarmActions": ["@{TopicA}"], "AlarmDescription": "changed", "DatapointsToAlarm": 1, "Dimensions": [{"Name": "d", "Value": "v"}], "EvaluateLowSampleCountPercentile": "ignore", "InsufficientDataActions": ["@{TopicB}"], "OKActions": ["@{TopicA}"], "TreatMissingData": "breaching", "Unit": "Count", "WarmUpConfiguration": {"WarmUpPeriodDurationInMinutes": 30, "OnlyStartEvaluatingAfterWarmUpPeriodEnds": true}, "ActionConfiguration": {"AlarmTagsPropagation": {"Enabled": true, "IncludedTagKeys": ["kept"]}}, "EvaluationWindow": {"WallClockWindow": {"Timezone": "UTC"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AlarmMetrics": {
+    "type": "AWS::CloudWatch::Alarm",
+    "fixed": {"EvaluationPeriods": 1, "Threshold": 1},
+    "a": {"MetricName": "m", "Namespace": "n", "Statistic": "Sum", "Period": 60, "ComparisonOperator": "GreaterThanThreshold"},
+    "b": {"ComparisonOperator": "LessThanThreshold", "ThresholdMetricId": "e", "Metrics": [{"Id": "e", "Expression": "m1 * 2", "ReturnData": true}, {"Id": "m1", "ReturnData": false, "MetricStat": {"Stat": "Sum", "Period": 60, "Metric": {"MetricName": "m", "Namespace": "n"}}}]}
+  },
+  "Vpc": {
+    "type": "AWS::EC2::VPC",
+    "fixed": {"CidrBlock": "10.9.0.0/16"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"EnableDnsHostnames": true, "EnableDnsSupport": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "VpcDns": {
+    "type": "AWS::EC2::VPC",
+    "fixed": {"CidrBlock": "10.8.0.0/16"},
+    "a": {"EnableDnsSupport": true},
+    "b": {"EnableDnsSupport": false}
+  },
+  "Key": {
+    "type": "AWS::KMS::Key",
+    "a": {"KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}], "Id": "changed"}, "Description": "changed", "EnableKeyRotation": true, "Enabled": true, "RotationPeriodInDays": 100, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "KeyDisabled": {
+    "type": "AWS::KMS::Key",
+    "a": {"KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]}},
+    "b": {"KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]}, "Enabled": false}
+  },
+  "Queue": {
+    "type": "AWS::SQS::Queue",
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DelaySeconds": 5, "KmsMasterKeyId": "@{KeyA}", "KmsDataKeyReusePeriodSeconds": 600, "MaximumMessageSize": 2048, "MessageRetentionPeriod": 600, "ReceiveMessageWaitTimeSeconds": 3, "VisibilityTimeout": 50, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "RedrivePolicy": {"deadLetterTargetArn": "@{QueueAArn}", "maxReceiveCount": 3}, "RedriveAllowPolicy": {"redrivePermission": "denyAll"}}
+  },
+  "QueueSse": {
+    "type": "AWS::SQS::Queue",
+    "a": {"SqsManagedSseEnabled": true},
+    "b": {"SqsManagedSseEnabled": false}
+  },
+  "QueueFifo": {
+    "type": "AWS::SQS::Queue",
+    "fixed": {"FifoQueue": true},
+    "a": {},
+    "b": {"ContentBasedDeduplication": true, "DeduplicationScope": "messageGroup", "FifoThroughputLimit": "perMessageGroupId"}
+  },
+  "Topic": {
+    "type": "AWS::SNS::Topic",
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DisplayName": "changed", "KmsMasterKeyId": "@{KeyA}", "TracingConfig": "Active", "SignatureVersion": "2", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Subscription": [{"Protocol": "sqs", "Endpoint": "@{QueueAArn}"}], "DeliveryStatusLogging": [{"Protocol": "sqs", "SuccessFeedbackRoleArn": "@{RoleAArn}", "SuccessFeedbackSampleRate": "50"}], "DataProtectionPolicy": {"Name": "p", "Version": "2021-06-01", "Statement": [{"Sid": "d", "DataDirection": "Inbound", "Principal": ["*"], "DataIdentifier": ["arn:aws:dataprotection::aws:data-identifier/EmailAddress"], "Operation": {"Deny": {}}}]}}
+  },
+  "TopicFifo": {
+    "type": "AWS::SNS::Topic",
+    "fixed": {"FifoTopic": true, "TopicName": "{S}.fifo"},
+    "a": {},
+    "b": {"ContentBasedDeduplication": true, "FifoThroughputScope": "MessageGroup", "ArchivePolicy": {"MessageRetentionPeriod": 3}},
+    "oneWay": true
+  },
+  "HostedZone": {
+    "type": "AWS::Route53::HostedZone",
+    "fixed": {"Name": "{S}.example."},
+    "a": {"HostedZoneConfig": {"Comment": "one"}, "HostedZoneTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"HostedZoneConfig": {"Comment": "two"}, "HostedZoneTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "HostedZonePrivate": {
+    "type": "AWS::Route53::HostedZone",
+    "fixed": {"Name": "{S}.example."},
+    "extra": {"V": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.7.0.0/16"}}},
+    "a": {"VPCs": [{"VPCId": "@{Vpc}", "VPCRegion": "us-east-1"}]},
+    "b": {"VPCs": [{"VPCId": {"Ref": "V"}, "VPCRegion": "us-east-1"}]}
+  },
+  "Subnet": {
+    "type": "AWS::EC2::Subnet",
+    "fixed": {"VpcId": {"Ref": "V"}, "CidrBlock": "10.6.1.0/24"},
+    "extra": {"V": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.6.0.0/16"}}},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"MapPublicIpOnLaunch": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "PrivateDnsNameOptionsOnLaunch": {"EnableResourceNameDnsARecord": true, "HostnameType": "resource-name"}}
+  },
+  "ScalableTarget": {
+    "type": "AWS::ApplicationAutoScaling::ScalableTarget",
+    "fixed": {"ResourceId": {"Fn::Sub": "table/${T}"}, "ScalableDimension": "dynamodb:table:ReadCapacityUnits", "ServiceNamespace": "dynamodb"},
+    "extra": {"T": {"Type": "AWS::DynamoDB::Table", "Properties": {"ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}, "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}]}}},
+    "a": {"MinCapacity": 1, "MaxCapacity": 5, "RoleARN": "@{RoleAArn}"},
+    "b": {"MinCapacity": 2, "MaxCapacity": 9, "RoleARN": "@{RoleBArn}", "SuspendedState": {"DynamicScalingInSuspended": true}, "ScheduledActions": [{"ScheduledActionName": "s", "Schedule": "rate(1 hour)", "ScalableTargetAction": {"MinCapacity": 3}}]}
+  },
+  "ScalingPolicy": {
+    "type": "AWS::ApplicationAutoScaling::ScalingPolicy",
+    "fixed": {"PolicyName": "p-{S}", "ScalingTargetId": {"Ref": "G"}},
+    "extra": {"T": {"Type": "AWS::DynamoDB::Table", "Properties": {"ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}, "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}]}}, "G": {"Type": "AWS::ApplicationAutoScaling::ScalableTarget", "Properties": {"MinCapacity": 1, "MaxCapacity": 5, "RoleARN": "@{RoleAArn}", "ResourceId": {"Fn::Sub": "table/${T}"}, "ScalableDimension": "dynamodb:table:ReadCapacityUnits", "ServiceNamespace": "dynamodb"}}},
+    "a": {"PolicyType": "TargetTrackingScaling", "TargetTrackingScalingPolicyConfiguration": {"TargetValue": 70, "PredefinedMetricSpecification": {"PredefinedMetricType": "DynamoDBReadCapacityUtilization"}}},
+    "b": {"PolicyType": "TargetTrackingScaling", "TargetTrackingScalingPolicyConfiguration": {"TargetValue": 50, "ScaleInCooldown": 60, "DisableScaleIn": true, "PredefinedMetricSpecification": {"PredefinedMetricType": "DynamoDBReadCapacityUtilization"}}}
+  },
+  "Certificate": {
+    "type": "AWS::CertificateManager::Certificate",
+    "fixed": {"DomainName": "{S}.example"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "CertificateTransparencyLoggingPreference": "DISABLED"}
+  },
+  "ServiceLinkedRole": {
+    "type": "AWS::IAM::ServiceLinkedRole",
+    "fixed": {"AWSServiceName": "autoscaling.amazonaws.com", "CustomSuffix": "{S}"},
+    "a": {"Description": "one"},
+    "b": {"Description": "two"}
+  },
+  "NatGateway": {
+    "type": "AWS::EC2::NatGateway",
+    "fixed": {"SubnetId": "@{SubnetA}", "ConnectivityType": "private"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "RestApi": {
+    "type": "AWS::ApiGateway::RestApi",
+    "a": {"Name": "one-{S}"},
+    "b": {"Name": "two-{S}", "Description": "changed", "EndpointConfiguration": {"Types": ["REGIONAL"]}, "Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "execute-api:Invoke", "Resource": "*"}]}, "BinaryMediaTypes": ["image/png"], "MinimumCompressionSize": 10, "DisableExecuteApiEndpoint": true, "ApiKeySourceType": "AUTHORIZER", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "Eip": {
+    "type": "AWS::EC2::EIP",
+    "fixed": {"Domain": "vpc"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "LoadBalancer": {
+    "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+    "fixed": {"Scheme": "internal"},
+    "a": {"Subnets": ["@{SubnetA}", "@{SubnetB}"], "SecurityGroups": ["@{SgAId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Subnets": ["@{SubnetB}", "@{SubnetC}"], "SecurityGroups": ["@{SgBId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "LoadBalancerAttributes": [{"Key": "idle_timeout.timeout_seconds", "Value": "77"}]}
+  },
+  "DomainName": {
+    "type": "AWS::ApiGateway::DomainName",
+    "fixed": {"DomainName": "{S}.audit.example", "EndpointConfiguration": {"Types": ["REGIONAL"]}},
+    "a": {"RegionalCertificateArn": "@{CertificateA}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"RegionalCertificateArn": "@{CertificateB}", "SecurityPolicy": "TLS_1_2", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "RecordSet": {
+    "type": "AWS::Route53::RecordSet",
+    "fixed": {"HostedZoneId": "@{Zone}", "Name": "{S}.audit.example.", "Type": "A"},
+    "a": {"TTL": "60", "ResourceRecords": ["192.0.2.1"]},
+    "b": {"TTL": "70", "ResourceRecords": ["192.0.2.2", "192.0.2.3"]}
+  },
+  "RecordSetAlias": {
+    "type": "AWS::Route53::RecordSet",
+    "fixed": {"HostedZoneId": "@{Zone}", "Name": "{S}.audit.example.", "Type": "A"},
+    "a": {"TTL": "60", "ResourceRecords": ["192.0.2.1"]},
+    "b": {"AliasTarget": {"DNSName": "@{BalancerDns}", "HostedZoneId": "@{BalancerZone}", "EvaluateTargetHealth": true}}
+  },
+  "RecordSetWeighted": {
+    "type": "AWS::Route53::RecordSet",
+    "fixed": {"HostedZoneId": "@{Zone}", "Name": "{S}.audit.example.", "Type": "A", "SetIdentifier": "s", "TTL": "60", "ResourceRecords": ["192.0.2.1"]},
+    "a": {"Weight": 1},
+    "b": {"Weight": 9}
+  },
+  "RecordSetGeolocation": {
+    "type": "AWS::Route53::RecordSet",
+    "fixed": {"HostedZoneId": "@{Zone}", "Name": "{S}.audit.example.", "Type": "A", "SetIdentifier": "s", "TTL": "60", "ResourceRecords": ["192.0.2.1"]},
+    "a": {"GeoLocation": {"CountryCode": "US"}},
+    "b": {"GeoLocation": {"ContinentCode": "EU"}}
+  },
+  "RecordSetGroup": {
+    "type": "AWS::Route53::RecordSetGroup",
+    "fixed": {"HostedZoneId": "@{Zone}"},
+    "a": {"RecordSets": [{"Name": "x{S}.audit.example.", "Type": "A", "TTL": "60", "ResourceRecords": ["192.0.2.1"]}]},
+    "b": {"RecordSets": [{"Name": "x{S}.audit.example.", "Type": "A", "TTL": "70", "ResourceRecords": ["192.0.2.2"]}, {"Name": "y{S}.audit.example.", "Type": "A", "TTL": "70", "ResourceRecords": ["192.0.2.2"]}]}
+  },
+  "ApiKey": {
+    "type": "AWS::ApiGateway::ApiKey",
+    "fixed": {"Name": "k-{S}"},
+    "a": {"Enabled": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Enabled": true, "Description": "changed", "CustomerId": "c", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "StageKeys": [{"RestApiId": "@{Api}", "StageName": "one"}]}
+  },
+  "ManagedPolicy": {
+    "type": "AWS::IAM::ManagedPolicy",
+    "extra": {"X": {"Type": "AWS::IAM::Role", "Properties": {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}}}, "Y": {"Type": "AWS::IAM::Role", "Properties": {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}}}, "U": {"Type": "AWS::IAM::User"}},
+    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}, "Roles": [{"Ref": "X"}]},
+    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}, "Roles": [{"Ref": "Y"}], "Users": [{"Ref": "U"}]}
+  },
+  "Service": {
+    "type": "AWS::ECS::Service",
+    "fixed": {"Cluster": "@{Cluster}", "LaunchType": "FARGATE"},
+    "a": {"TaskDefinition": "@{TaskA}", "DesiredCount": 0, "NetworkConfiguration": {"AwsvpcConfiguration": {"Subnets": ["@{SubnetA}"], "SecurityGroups": ["@{SgAId}"]}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"TaskDefinition": "@{TaskB}", "DesiredCount": 1, "NetworkConfiguration": {"AwsvpcConfiguration": {"Subnets": ["@{SubnetB}"], "SecurityGroups": ["@{SgBId}"], "AssignPublicIp": "ENABLED"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "DeploymentConfiguration": {"MaximumPercent": 150, "MinimumHealthyPercent": 50, "DeploymentCircuitBreaker": {"Enable": true, "Rollback": true}}, "EnableExecuteCommand": true, "HealthCheckGracePeriodSeconds": 77, "PlatformVersion": "1.4.0", "PropagateTags": "SERVICE", "LoadBalancers": [{"ContainerName": "c", "ContainerPort": 80, "TargetGroupArn": "@{TargetB}"}], "Monitoring": {"MetricConfigurations": [{"MetricNames": ["CPUUtilization", "MemoryUtilization"], "ResolutionSeconds": 20}]}, "VolumeConfigurations": [{"Name": "data", "ManagedEBSVolume": {"RoleArn": "arn:aws:iam::000000000000:role/ecs-infrastructure", "SizeInGiB": 10, "VolumeType": "gp3", "Encrypted": true}}], "VpcLatticeConfigurations": [{"RoleArn": "arn:aws:iam::000000000000:role/ecs-infrastructure", "TargetGroupArn": "@{TargetB}", "PortName": "http"}], "GatewayConnectors": [{"PortName": "http", "Filters": {"AccessTypes": ["PUBLIC"]}, "HealthCheck": {"HealthCheckPath": "/", "HealthCheckIntervalSeconds": 30}}]}
+  },
+  "EventSource": {
+    "type": "AWS::Lambda::EventSourceMapping",
+    "fixed": {"EventSourceArn": "@{StreamAArn}", "StartingPosition": "LATEST"},
+    "a": {"FunctionName": "@{FunctionA}"},
+    "b": {"FunctionName": "@{FunctionB}", "BatchSize": 5, "BisectBatchOnFunctionError": true, "Enabled": false, "DestinationConfig": {"OnFailure": {"Destination": "@{QueueAArn}"}}, "MaximumBatchingWindowInSeconds": 4, "FilterCriteria": {"Filters": [{"Pattern": "{\"data\":{\"a\":[1]}}"}]}, "FunctionResponseTypes": ["ReportBatchItemFailures"], "MaximumRecordAgeInSeconds": 100, "MaximumRetryAttempts": 2, "ParallelizationFactor": 3, "TumblingWindowInSeconds": 7, "KmsKeyArn": "@{KeyAArn}", "MetricsConfig": {"Metrics": ["EventCount"]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "EventSourceQueue": {
+    "type": "AWS::Lambda::EventSourceMapping",
+    "fixed": {"EventSourceArn": {"Fn::GetAtt": ["Q", "Arn"]}, "FunctionName": "@{FunctionA}"},
+    "extra": {"Q": {"Type": "AWS::SQS::Queue"}},
+    "a": {},
+    "b": {"BatchSize": 5, "ScalingConfig": {"MaximumConcurrency": 7}, "Enabled": false}
+  },
+  "BucketPolicy": {
+    "type": "AWS::S3::BucketPolicy",
+    "fixed": {"Bucket": {"Ref": "X"}},
+    "extra": {"X": {"Type": "AWS::S3::Bucket"}},
+    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Principal": "*", "Action": "s3:GetObject", "Resource": {"Fn::Sub": "${X.Arn}/*"}}]}},
+    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": {"Fn::Sub": "${X.Arn}/*"}}]}}
+  },
+  "Instance": {
+    "type": "AWS::EC2::Instance",
+    "fixed": {"ImageId": "ami-0abcdef1234567890", "SubnetId": "@{SubnetA}"},
+    "a": {"InstanceType": "t3.micro", "SecurityGroupIds": ["@{SgAId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "IamInstanceProfile": "@{ProfileA}"},
+    "b": {"InstanceType": "t3.small", "SecurityGroupIds": ["@{SgBId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "IamInstanceProfile": "@{ProfileB}", "UserData": "Y2hhbmdlZA==", "MetadataOptions": {"HttpTokens": "required"}, "DisableApiTermination": false, "Monitoring": true, "SourceDestCheck": false}
+  },
+  "TargetGroup": {
+    "type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+    "fixed": {"VpcId": "@{Vpc}", "Port": 80, "Protocol": "HTTP", "TargetType": "ip"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "Targets": [{"Id": "10.0.1.50"}]},
+    "b": {"HealthCheckIntervalSeconds": 11, "HealthCheckPath": "/changed", "HealthCheckPort": "81", "HealthCheckProtocol": "HTTPS", "HealthCheckTimeoutSeconds": 9, "HealthyThresholdCount": 4, "UnhealthyThresholdCount": 6, "Matcher": {"HttpCode": "200-299"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "TargetGroupAttributes": [{"Key": "deregistration_delay.timeout_seconds", "Value": "20"}], "Targets": [{"Id": "10.0.1.51", "Port": 82}]}
+  },
+  "Application": {
+    "type": "AWS::AppConfig::Application",
+    "a": {"Name": "one{S}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Name": "two{S}", "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "RouteTable": {
+    "type": "AWS::EC2::RouteTable",
+    "fixed": {"VpcId": "@{Vpc}"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "Route": {
+    "type": "AWS::EC2::Route",
+    "fixed": {"RouteTableId": {"Ref": "T"}, "DestinationCidrBlock": "0.0.0.0/0"},
+    "extra": {"T": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": "@{Vpc}"}}},
+    "a": {"GatewayId": "@{Igw}"},
+    "b": {"NatGatewayId": "@{Nat}"}
+  },
+  "InstanceProfile": {
+    "type": "AWS::IAM::InstanceProfile",
+    "a": {"Roles": ["@{RoleA}"]},
+    "b": {"Roles": ["@{RoleB}"]}
+  },
+  "Environment": {
+    "type": "AWS::AppConfig::Environment",
+    "fixed": {"ApplicationId": "@{Configurations}"},
+    "a": {"Name": "one{S}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Name": "two{S}", "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Monitors": [{"AlarmArn": "@{AlarmArn}", "AlarmRoleArn": "@{RoleAArn}"}]}
+  },
+  "ListenerRule": {
+    "type": "AWS::ElasticLoadBalancingV2::ListenerRule",
+    "fixed": {"ListenerArn": {"Ref": "L"}},
+    "extra": {"L": {"Type": "AWS::ElasticLoadBalancingV2::Listener", "Properties": {"Port": 7001, "Protocol": "HTTP", "LoadBalancerArn": {"Ref": "X"}, "DefaultActions": [{"Type": "forward", "TargetGroupArn": "@{TargetB}"}]}}, "X": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {"Scheme": "internal", "Subnets": ["@{SubnetA}", "@{SubnetB}"]}}},
+    "a": {"Priority": 5, "Conditions": [{"Field": "path-pattern", "Values": ["/a"]}], "Actions": [{"Type": "forward", "TargetGroupArn": "@{TargetB}"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Priority": 6, "Conditions": [{"Field": "host-header", "Values": ["b.example"]}], "Actions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "404"}}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "Listener": {
+    "type": "AWS::ElasticLoadBalancingV2::Listener",
+    "fixed": {"LoadBalancerArn": {"Ref": "X"}},
+    "extra": {"X": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {"Scheme": "internal", "Subnets": ["@{SubnetA}", "@{SubnetB}"]}}},
+    "a": {"Port": 7010, "Protocol": "HTTP", "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "404"}}]},
+    "b": {"Port": 7011, "Protocol": "HTTPS", "Certificates": [{"CertificateArn": "@{CertificateA}"}], "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-2021-06", "ListenerAttributes": [{"Key": "routing.http.response.server.enabled", "Value": "false"}], "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "503", "MessageBody": "changed"}}]}
+  },
+  "Rule": {
+    "type": "AWS::Events::Rule",
+    "a": {"EventPattern": {"source": ["a"]}, "Targets": [{"Id": "one", "Arn": "@{QueueAArn}"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"EventPattern": {"source": ["b"]}, "Description": "changed", "State": "DISABLED", "RoleArn": "@{RoleAArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Targets": [{"Id": "two", "Arn": "@{QueueBArn}", "Input": "{\"a\":1}", "RetryPolicy": {"MaximumRetryAttempts": 3, "MaximumEventAgeInSeconds": 100}, "DeadLetterConfig": {"Arn": "@{QueueAArn}"}}]}
+  },
+  "RuleSchedule": {
+    "type": "AWS::Events::Rule",
+    "a": {"ScheduleExpression": "rate(5 minutes)"},
+    "b": {"ScheduleExpression": "rate(7 minutes)"}
+  },
+  "DeployApplication": {
+    "type": "AWS::CodeDeploy::Application",
+    "fixed": {"ComputePlatform": "Server"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "EndpointService": {
+    "type": "AWS::EC2::VPCEndpointService",
+    "a": {"NetworkLoadBalancerArns": ["@{Network}"], "AcceptanceRequired": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"NetworkLoadBalancerArns": ["@{NetworkB}"], "AcceptanceRequired": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "EndpointServicePermissions": {
+    "type": "AWS::EC2::VPCEndpointServicePermissions",
+    "fixed": {"ServiceId": {"Ref": "X"}},
+    "extra": {"X": {"Type": "AWS::EC2::VPCEndpointService", "Properties": {"NetworkLoadBalancerArns": ["@{Network}"]}}},
+    "a": {"AllowedPrincipals": ["arn:aws:iam::222222222222:root"]},
+    "b": {"AllowedPrincipals": ["arn:aws:iam::333333333333:root"]}
+  },
+  "DeploymentStrategy": {
+    "type": "AWS::AppConfig::DeploymentStrategy",
+    "fixed": {"Name": "s{S}", "ReplicateTo": "NONE"},
+    "a": {"DeploymentDurationInMinutes": 0, "GrowthFactor": 100, "FinalBakeTimeInMinutes": 0, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DeploymentDurationInMinutes": 3, "GrowthFactor": 50, "FinalBakeTimeInMinutes": 2, "GrowthType": "EXPONENTIAL", "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "TopicPolicy": {
+    "type": "AWS::SNS::TopicPolicy",
+    "extra": {"X": {"Type": "AWS::SNS::Topic"}, "Y": {"Type": "AWS::SNS::Topic"}},
+    "a": {"Topics": [{"Ref": "X"}], "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "sns:Publish", "Resource": "*"}]}},
+    "b": {"Topics": [{"Ref": "Y"}], "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "sns:Subscribe", "Resource": "*"}]}}
+  },
+  "Ingress": {
+    "type": "AWS::EC2::SecurityGroupIngress",
+    "extra": {"G": {"Type": "AWS::EC2::SecurityGroup", "Properties": {"VpcId": "@{Vpc}", "GroupDescription": "g"}}},
+    "fixed": {"GroupId": {"Fn::GetAtt": ["G", "GroupId"]}, "IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "CidrIp": "10.0.0.0/8"},
+    "a": {"Description": "one"},
+    "b": {"Description": "two"}
+  },
+  "Egress": {
+    "type": "AWS::EC2::SecurityGroupEgress",
+    "extra": {"G": {"Type": "AWS::EC2::SecurityGroup", "Properties": {"VpcId": "@{Vpc}", "GroupDescription": "g"}}},
+    "fixed": {"GroupId": {"Fn::GetAtt": ["G", "GroupId"]}, "IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "CidrIp": "10.0.0.0/8"},
+    "a": {"Description": "one"},
+    "b": {"Description": "two"}
+  },
+  "SubscriptionFilter": {
+    "type": "AWS::Logs::SubscriptionFilter",
+    "extra": {"G": {"Type": "AWS::Logs::LogGroup"}},
+    "fixed": {"LogGroupName": {"Ref": "G"}},
+    "a": {"DestinationArn": "@{FunctionAArn}", "FilterPattern": "a"},
+    "b": {"DestinationArn": "@{FunctionBArn}", "FilterPattern": "b"}
+  },
+  "MetricFilter": {
+    "type": "AWS::Logs::MetricFilter",
+    "extra": {"G": {"Type": "AWS::Logs::LogGroup"}},
+    "fixed": {"LogGroupName": {"Ref": "G"}},
+    "a": {"FilterPattern": "a", "MetricTransformations": [{"MetricName": "a", "MetricNamespace": "n", "MetricValue": "1"}]},
+    "b": {"FilterPattern": "b", "MetricTransformations": [{"MetricName": "b", "MetricNamespace": "n", "MetricValue": "2", "DefaultValue": 0, "Unit": "Count"}]}
+  },
+  "Cluster": {
+    "type": "AWS::ECS::Cluster",
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ClusterSettings": [{"Name": "containerInsights", "Value": "enabled"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Configuration": {"ExecuteCommandConfiguration": {"Logging": "NONE"}}, "CapacityProviders": ["FARGATE"], "DefaultCapacityProviderStrategy": [{"CapacityProvider": "FARGATE", "Weight": 1}]}
+  },
+  "GlobalTable": {
+    "type": "AWS::DynamoDB::GlobalTable",
+    "fixed": {"KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "StreamSpecification": {"StreamViewType": "NEW_AND_OLD_IMAGES"}},
+    "a": {"BillingMode": "PAY_PER_REQUEST", "Replicas": [{"Region": "us-east-1", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]}]},
+    "b": {"BillingMode": "PAY_PER_REQUEST", "Replicas": [{"Region": "us-east-1", "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}], "TimeToLiveSpecification": {"AttributeName": "ttl", "Enabled": true}, "SSESpecification": {"SSEEnabled": true}}
+  },
+  "InsightRule": {
+    "type": "AWS::CloudWatch::InsightRule",
+    "fixed": {"RuleName": "{S}"},
+    "a": {"RuleState": "ENABLED", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "RuleBody": "{\"Schema\":{\"Name\":\"CloudWatchLogRule\",\"Version\":1},\"LogGroupNames\":[\"a\"],\"LogFormat\":\"JSON\",\"Contribution\":{\"Keys\":[\"$.a\"],\"Filters\":[]},\"AggregateOn\":\"Count\"}"},
+    "b": {"RuleState": "DISABLED", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "RuleBody": "{\"Schema\":{\"Name\":\"CloudWatchLogRule\",\"Version\":1},\"LogGroupNames\":[\"b\"],\"LogFormat\":\"JSON\",\"Contribution\":{\"Keys\":[\"$.b\"],\"Filters\":[]},\"AggregateOn\":\"Count\"}"}
+  },
+  "KeyAlias": {
+    "type": "AWS::KMS::Alias",
+    "fixed": {"AliasName": "alias/{S}"},
+    "a": {"TargetKeyId": "@{KeyA}"},
+    "b": {"TargetKeyId": "@{KeyB}"}
+  },
+  "InternetGateway": {
+    "type": "AWS::EC2::InternetGateway",
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "Endpoint": {
+    "type": "AWS::EC2::VPCEndpoint",
+    "fixed": {"VpcId": "@{Vpc}", "ServiceName": "com.amazonaws.us-east-1.sqs", "VpcEndpointType": "Interface"},
+    "a": {"SubnetIds": ["@{SubnetA}"], "SecurityGroupIds": ["@{SgAId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"SubnetIds": ["@{SubnetB}"], "SecurityGroupIds": ["@{SgBId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "PrivateDnsEnabled": false, "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "sqs:SendMessage", "Resource": "*"}]}}
+  },
+  "EndpointGateway": {
+    "type": "AWS::EC2::VPCEndpoint",
+    "fixed": {"VpcId": "@{Vpc}", "ServiceName": "com.amazonaws.us-east-1.s3", "VpcEndpointType": "Gateway"},
+    "a": {"RouteTableIds": ["@{RouteTableA}"]},
+    "b": {"RouteTableIds": ["@{RouteTableB}"]}
+  },
+  "Group": {
+    "type": "AWS::AutoScaling::AutoScalingGroup",
+    "a": {"MinSize": "0", "MaxSize": "1", "VPCZoneIdentifier": ["@{SubnetA}"], "Tags": [{"Key": "a", "Value": "1", "PropagateAtLaunch": true}], "LaunchTemplate": {"LaunchTemplateId": "@{TemplateA}", "Version": "1"}},
+    "b": {"MinSize": "0", "MaxSize": "3", "DesiredCapacity": "0", "VPCZoneIdentifier": ["@{SubnetB}"], "Tags": [{"Key": "a", "Value": "2", "PropagateAtLaunch": false}, {"Key": "b", "Value": "1", "PropagateAtLaunch": true}], "LaunchTemplate": {"LaunchTemplateId": "@{TemplateB}", "Version": "1"}, "CapacityRebalance": true, "Cooldown": "77", "DefaultInstanceWarmup": 11, "HealthCheckGracePeriod": 12, "HealthCheckType": "ELB", "MaxInstanceLifetime": 86400, "InstanceMaintenancePolicy": {"MinHealthyPercentage": 90, "MaxHealthyPercentage": 120}, "NewInstancesProtectedFromScaleIn": true, "MetricsCollection": [{"Granularity": "1Minute"}], "TargetGroupARNs": ["@{TargetA}"], "TerminationPolicies": ["OldestInstance"]}
+  },
+  "ConfigurationProfile": {
+    "type": "AWS::AppConfig::ConfigurationProfile",
+    "fixed": {"ApplicationId": "@{Configurations}", "LocationUri": "hosted"},
+    "a": {"Name": "one{S}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Name": "two{S}", "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Validators": [{"Type": "JSON_SCHEMA", "Content": "{\"type\":\"object\"}"}]}
+  },
+  "DeploymentGroup": {
+    "type": "AWS::CodeDeploy::DeploymentGroup",
+    "fixed": {"ApplicationName": "@{Deployable}", "DeploymentGroupName": "g{S}"},
+    "a": {"ServiceRoleArn": "@{RoleAArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ServiceRoleArn": "@{RoleBArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "DeploymentConfigName": "CodeDeployDefault.AllAtOnce", "AlarmConfiguration": {"Enabled": true, "Alarms": [{"Name": "@{Alarm}"}]}, "AutoScalingGroups": ["@{Group}"], "AutoRollbackConfiguration": {"Enabled": true, "Events": ["DEPLOYMENT_FAILURE"]}, "DeploymentStyle": {"DeploymentType": "IN_PLACE", "DeploymentOption": "WITHOUT_TRAFFIC_CONTROL"}, "DeploymentQueue": {"Status": "ENABLED"}, "OutdatedInstancesStrategy": "IGNORE", "TerminationHookEnabled": true, "TriggerConfigurations": [{"TriggerName": "t", "TriggerEvents": ["DeploymentFailure"], "TriggerTargetArn": "@{TopicA}"}]}
+  },
+  "Trail": {
+    "type": "AWS::CloudTrail::Trail",
+    "a": {"S3BucketName": "@{BucketA}", "IsLogging": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"S3BucketName": "@{BucketB}", "IsLogging": false, "EnableLogFileValidation": true, "IncludeGlobalServiceEvents": false, "S3KeyPrefix": "changed", "SnsTopicName": "@{TopicA}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "KMSKeyId": "@{KeyAArn}", "CloudWatchLogsLogGroupArn": "@{LogAArn}", "CloudWatchLogsRoleArn": "@{RoleAArn}", "EventSelectors": [{"ReadWriteType": "WriteOnly", "IncludeManagementEvents": true}]}
+  },
+  "Deployment": {
+    "type": "AWS::ApiGateway::Deployment",
+    "fixed": {"RestApiId": "@{Api}"},
+    "a": {"Description": "one"},
+    "b": {"Description": "two"}
+  },
+  "UsagePlan": {
+    "type": "AWS::ApiGateway::UsagePlan",
+    "a": {"UsagePlanName": "one{S}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"UsagePlanName": "two{S}", "Description": "changed", "Quota": {"Limit": 10, "Period": "DAY"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Throttle": {"RateLimit": 5, "BurstLimit": 6}, "ApiStages": [{"ApiId": "@{Api}", "Stage": "one"}]}
+  },
+  "Subscription": {
+    "type": "AWS::SNS::Subscription",
+    "fixed": {"TopicArn": {"Ref": "X"}, "Protocol": "sqs", "Endpoint": "@{QueueAArn}"},
+    "extra": {"X": {"Type": "AWS::SNS::Topic"}},
+    "a": {},
+    "b": {"FilterPolicy": {"a": ["1"]}, "FilterPolicyScope": "MessageBody", "RawMessageDelivery": true, "RedrivePolicy": {"deadLetterTargetArn": "@{QueueBArn}"}, "DeliveryPolicy": {"healthyRetryPolicy": {"numRetries": 3}}}
+  },
+  "PrefixList": {
+    "type": "AWS::EC2::PrefixList",
+    "fixed": {"AddressFamily": "IPv4"},
+    "a": {"PrefixListName": "one{S}", "MaxEntries": 5, "Entries": [{"Cidr": "10.0.0.0/8", "Description": "a"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"PrefixListName": "two{S}", "MaxEntries": 5, "Entries": [{"Cidr": "10.0.0.0/8", "Description": "b"}, {"Cidr": "172.16.0.0/12"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "PrefixListSize": {
+    "type": "AWS::EC2::PrefixList",
+    "fixed": {"AddressFamily": "IPv4", "PrefixListName": "s{S}"},
+    "a": {"MaxEntries": 5},
+    "b": {"MaxEntries": 7}
+  },
+  "BasePathMapping": {
+    "type": "AWS::ApiGateway::BasePathMapping",
+    "fixed": {"DomainName": {"Ref": "D"}, "BasePath": "p"},
+    "extra": {"D": {"Type": "AWS::ApiGateway::DomainName", "Properties": {"DomainName": "m{S}.audit.example", "RegionalCertificateArn": "@{CertificateA}", "EndpointConfiguration": {"Types": ["REGIONAL"]}}}},
+    "a": {"RestApiId": "@{Api}", "Stage": "one"},
+    "b": {"RestApiId": "@{ApiB}", "Stage": "one"}
+  },
+  "BasePathStage": {
+    "type": "AWS::ApiGateway::BasePathMapping",
+    "fixed": {"DomainName": {"Ref": "D"}, "BasePath": "p", "RestApiId": "@{Api}"},
+    "extra": {"D": {"Type": "AWS::ApiGateway::DomainName", "Properties": {"DomainName": "n{S}.audit.example", "RegionalCertificateArn": "@{CertificateA}", "EndpointConfiguration": {"Types": ["REGIONAL"]}}}},
+    "a": {"Stage": "one"},
+    "b": {"Stage": "two"}
+  },
+  "FileSystem": {
+    "type": "AWS::EFS::FileSystem",
+    "a": {"FileSystemTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"FileSystemTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "BackupPolicy": {"Status": "ENABLED"}, "LifecyclePolicies": [{"TransitionToIA": "AFTER_7_DAYS"}], "ThroughputMode": "provisioned", "ProvisionedThroughputInMibps": 5, "FileSystemProtection": {"ReplicationOverwriteProtection": "DISABLED"}, "FileSystemPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "elasticfilesystem:ClientMount"}]}}
+  },
+  "AccessPoint": {
+    "type": "AWS::EFS::AccessPoint",
+    "fixed": {"FileSystemId": {"Ref": "F"}},
+    "extra": {"F": {"Type": "AWS::EFS::FileSystem"}},
+    "a": {"AccessPointTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"AccessPointTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "MountTarget": {
+    "type": "AWS::EFS::MountTarget",
+    "fixed": {"FileSystemId": {"Ref": "F"}, "SubnetId": "@{SubnetA}"},
+    "extra": {"F": {"Type": "AWS::EFS::FileSystem"}},
+    "a": {"SecurityGroups": ["@{SgAId}"]},
+    "b": {"SecurityGroups": ["@{SgBId}"]}
+  },
+  "Database": {
+    "type": "AWS::RDS::DBInstance",
+    "fixed": {"Engine": "postgres", "MasterUsername": "audit", "DBSubnetGroupName": {"Ref": "N"}, "AllocatedStorage": "20", "PreferredMaintenanceWindow": "sun:08:00-sun:09:00"},
+    "extra": {"N": {"Type": "AWS::RDS::DBSubnetGroup", "Properties": {"DBSubnetGroupDescription": "n", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}, "P": {"Type": "AWS::RDS::DBParameterGroup", "Properties": {"Description": "p", "Family": "postgres16"}}},
+    "a": {"DBInstanceClass": "db.t3.micro", "MasterUserPassword": "password1", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DBInstanceClass": "db.t3.small", "MasterUserPassword": "password2", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "DeletionProtection": false, "EnableIAMDatabaseAuthentication": true, "PubliclyAccessible": true, "VPCSecurityGroups": ["@{SgAId}"], "BackupRetentionPeriod": 3, "MultiAZ": true, "PreferredBackupWindow": "01:00-02:00", "CopyTagsToSnapshot": true, "MaxAllocatedStorage": 100, "PromotionTier": 3, "AutoMinorVersionUpgrade": false, "MonitoringInterval": 60, "MonitoringRoleArn": "@{RoleAArn}", "EnableCloudwatchLogsExports": ["postgresql"], "DBParameterGroupName": {"Ref": "P"}}
+  },
+  "DatabaseStorage": {
+    "type": "AWS::RDS::DBInstance",
+    "fixed": {"Engine": "postgres", "MasterUsername": "audit", "DBInstanceClass": "db.t3.micro", "MasterUserPassword": "password1"},
+    "a": {"AllocatedStorage": "20", "EngineVersion": "16.3"},
+    "b": {"AllocatedStorage": "30", "EngineVersion": "16.4"},
+    "oneWay": true
+  },
+  "Stage": {
+    "type": "AWS::ApiGateway::Stage",
+    "fixed": {"RestApiId": "@{Api}", "StageName": "s{S}"},
+    "a": {"DeploymentId": "@{ApiDeployment}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DeploymentId": "@{ApiDeploymentB}", "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "TracingEnabled": true, "Variables": {"a": "b"}, "CacheClusterEnabled": true, "CacheClusterSize": "0.5", "ClientCertificateId": "cert-audit", "CanarySetting": {"PercentTraffic": 10, "DeploymentId": "@{ApiDeployment}", "StageVariableOverrides": {"a": "c"}, "UseStageCache": true}, "AccessLogSetting": {"DestinationArn": "@{LogAArn}", "Format": "$context.requestId"}, "MethodSettings": [{"HttpMethod": "*", "ResourcePath": "/*", "LoggingLevel": "INFO", "MetricsEnabled": true}]}
+  },
+  "Method": {
+    "type": "AWS::ApiGateway::Method",
+    "fixed": {"RestApiId": {"Ref": "X"}, "ResourceId": {"Fn::GetAtt": ["X", "RootResourceId"]}, "HttpMethod": "GET"},
+    "extra": {"X": {"Type": "AWS::ApiGateway::RestApi", "Properties": {"Name": "m{S}"}}, "V": {"Type": "AWS::ApiGateway::RequestValidator", "Properties": {"RestApiId": {"Ref": "X"}, "Name": "v"}}, "M": {"Type": "AWS::ApiGateway::Model", "Properties": {"RestApiId": {"Ref": "X"}, "Name": "m", "ContentType": "application/json", "Schema": {"type": "object"}}}},
+    "a": {"AuthorizationType": "NONE", "Integration": {"Type": "MOCK"}},
+    "b": {"AuthorizationType": "AWS_IAM", "ApiKeyRequired": true, "AuthorizationScopes": ["orders/read"], "OperationName": "changed", "RequestModels": {"application/json": {"Ref": "M"}}, "RequestParameters": {"method.request.header.x": true}, "RequestValidatorId": {"Ref": "V"}, "MethodResponses": [{"StatusCode": "200"}], "Integration": {"Type": "HTTP", "Uri": "http://example.com", "IntegrationHttpMethod": "POST", "TimeoutInMillis": 5000, "IntegrationResponses": [{"StatusCode": "200", "ResponseTemplates": {"application/json": "{}"}}], "RequestTemplates": {"application/json": "{}"}, "PassthroughBehavior": "NEVER"}}
+  },
+  "Authorizer": {
+    "type": "AWS::ApiGateway::Authorizer",
+    "fixed": {"RestApiId": "@{Api}", "Type": "TOKEN"},
+    "a": {"Name": "one{S}", "IdentitySource": "method.request.header.a", "AuthorizerUri": "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/@{FunctionAArn}/invocations"},
+    "b": {"Name": "two{S}", "IdentitySource": "method.request.header.b", "AuthorizerResultTtlInSeconds": 10, "AuthorizerCredentials": "@{RoleAArn}", "IdentityValidationExpression": "a.*", "AuthType": "custom", "AuthorizerUri": "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/@{FunctionBArn}/invocations"}
+  },
+  "Model": {
+    "type": "AWS::ApiGateway::Model",
+    "fixed": {"RestApiId": "@{Api}", "Name": "m{S}", "ContentType": "application/json"},
+    "a": {"Schema": {"type": "object"}},
+    "b": {"Schema": {"type": "string"}, "Description": "changed"}
+  },
+  "Dashboard": {
+    "type": "AWS::CloudWatch::Dashboard",
+    "fixed": {"DashboardName": "{S}"},
+    "a": {"DashboardBody": "{\"widgets\":[]}"},
+    "b": {"DashboardBody": "{\"start\":\"-PT6H\",\"widgets\":[]}"}
+  },
+  "CompositeAlarm": {
+    "type": "AWS::CloudWatch::CompositeAlarm",
+    "fixed": {"AlarmName": "c{S}"},
+    "a": {"AlarmRule": "ALARM(\"@{Alarm}\")", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"AlarmRule": "OK(\"@{Alarm}\")", "ActionsEnabled": false, "AlarmDescription": "changed", "AlarmActions": ["@{TopicA}"], "OKActions": ["@{TopicA}"], "InsufficientDataActions": ["@{TopicB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "FlowLog": {
+    "type": "AWS::EC2::FlowLog",
+    "fixed": {"ResourceId": "@{Vpc}", "ResourceType": "VPC", "TrafficType": "ALL", "LogDestinationType": "s3", "LogDestination": "@{BucketAArn}"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "LaunchTemplate": {
+    "type": "AWS::EC2::LaunchTemplate",
+    "a": {"LaunchTemplateData": {"InstanceType": "t3.micro"}, "TagSpecifications": [{"ResourceType": "launch-template", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]}]},
+    "b": {"LaunchTemplateData": {"InstanceType": "t3.small", "ImageId": "ami-0abcdef1234567890"}, "VersionDescription": "changed", "TagSpecifications": [{"ResourceType": "launch-template", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}]}
+  },
+  "MachineAlias": {
+    "type": "AWS::StepFunctions::StateMachineAlias",
+    "fixed": {"Name": "a{S}"},
+    "a": {"RoutingConfiguration": [{"StateMachineVersionArn": "@{MachineVersionA}", "Weight": 100}]},
+    "b": {"Description": "changed", "RoutingConfiguration": [{"StateMachineVersionArn": "@{MachineVersionA}", "Weight": 100}]}
+  },
+  "QueuePolicy": {
+    "type": "AWS::SQS::QueuePolicy",
+    "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},
+    "a": {"Queues": [{"Ref": "X"}], "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "sqs:SendMessage", "Resource": "*"}]}},
+    "b": {"Queues": [{"Ref": "Y"}], "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "sqs:ReceiveMessage", "Resource": "*"}]}}
+  },
+  "User": {
+    "type": "AWS::IAM::User",
+    "a": {"ManagedPolicyArns": ["@{PolicyA}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "Policies": [{"PolicyName": "one", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}]},
+    "b": {"ManagedPolicyArns": ["@{PolicyB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Path": "/changed/", "PermissionsBoundary": "@{PolicyA}", "LoginProfile": {"Password": "Sup3r$ecret!", "PasswordResetRequired": true}, "Policies": [{"PolicyName": "two", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}]}
+  },
+  "Schedule": {
+    "type": "AWS::Scheduler::Schedule",
+    "fixed": {"Name": "{S}"},
+    "a": {"ScheduleExpression": "rate(1 hour)", "FlexibleTimeWindow": {"Mode": "OFF"}, "Target": {"Arn": "@{QueueAArn}", "RoleArn": "@{RoleAArn}"}},
+    "b": {"ScheduleExpression": "cron(0 9 * * ? *)", "FlexibleTimeWindow": {"Mode": "FLEXIBLE", "MaximumWindowInMinutes": 5}, "Description": "changed", "State": "DISABLED", "ScheduleExpressionTimezone": "Europe/Dublin", "KmsKeyArn": "@{KeyAArn}", "Target": {"Arn": "@{QueueBArn}", "RoleArn": "@{RoleBArn}", "Input": "changed"}}
+  },
+  "ScheduleGroup": {
+    "type": "AWS::Scheduler::ScheduleGroup",
+    "fixed": {"Name": "{S}"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "Pipe": {
+    "type": "AWS::Pipes::Pipe",
+    "fixed": {"Source": "@{QueueAArn}", "DesiredState": "STOPPED"},
+    "a": {"RoleArn": "@{RoleAArn}", "Target": "@{QueueBArn}"},
+    "b": {"RoleArn": "@{RoleBArn}", "Target": "@{FunctionAArn}", "Description": "changed", "Tags": {"added": "y"}, "TargetParameters": {"InputTemplate": "changed"}, "SourceParameters": {"SqsQueueParameters": {"BatchSize": 2}}, "KmsKeyIdentifier": "@{KeyAArn}", "LogConfiguration": {"Level": "INFO", "CloudwatchLogsLogDestination": {"LogGroupArn": "@{LogAArn}"}}}
+  },
+  "Secret": {
+    "type": "AWS::SecretsManager::Secret",
+    "a": {"SecretString": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"SecretString": "two", "Description": "changed", "KmsKeyId": "@{KeyAArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "Repository": {
+    "type": "AWS::ECR::Repository",
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "ImageScanningConfiguration": {"ScanOnPush": true}, "ImageTagMutability": "IMMUTABLE", "LifecyclePolicy": {"LifecyclePolicyText": "{\"rules\":[{\"rulePriority\":1,\"selection\":{\"tagStatus\":\"any\",\"countType\":\"imageCountMoreThan\",\"countNumber\":3},\"action\":{\"type\":\"expire\"}}]}"}, "RepositoryPolicyText": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "ecr:BatchGetImage"}]}}
+  },
+  "Stream": {
+    "type": "AWS::Kinesis::Stream",
+    "a": {"ShardCount": 1, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ShardCount": 2, "RetentionPeriodHours": 48, "MaxRecordSizeInKiB": 2048, "DesiredShardLevelMetrics": ["IncomingBytes"], "StreamEncryption": {"EncryptionType": "KMS", "KeyId": "@{KeyAArn}"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "StreamMode": {
+    "type": "AWS::Kinesis::Stream",
+    "a": {"ShardCount": 4},
+    "b": {"StreamModeDetails": {"StreamMode": "ON_DEMAND"}},
+    "oneWay": true
+  },
+  "Firehose": {
+    "type": "AWS::KinesisFirehose::DeliveryStream",
+    "a": {"ExtendedS3DestinationConfiguration": {"BucketARN": "@{BucketAArn}", "RoleARN": "@{RoleAArn}"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ExtendedS3DestinationConfiguration": {"BucketARN": "@{BucketBArn}", "RoleARN": "@{RoleBArn}", "Prefix": "changed/", "BufferingHints": {"IntervalInSeconds": 61, "SizeInMBs": 7}, "CompressionFormat": "GZIP"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "EventBus": {
+    "type": "AWS::Events::EventBus",
+    "fixed": {"Name": "b{S}"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "EventBusPolicy": {
+    "type": "AWS::Events::EventBusPolicy",
+    "fixed": {"EventBusName": {"Ref": "X"}, "StatementId": "s"},
+    "extra": {"X": {"Type": "AWS::Events::EventBus", "Properties": {"Name": "x{S}"}}},
+    "a": {"Statement": {"Effect": "Allow", "Principal": {"AWS": "222222222222"}, "Action": "events:PutEvents", "Resource": {"Fn::GetAtt": ["X", "Arn"]}}},
+    "b": {"Statement": {"Effect": "Allow", "Principal": {"AWS": "333333333333"}, "Action": "events:PutRule", "Resource": {"Fn::GetAtt": ["X", "Arn"]}}}
+  },
+  "EventInvoke": {
+    "type": "AWS::Lambda::EventInvokeConfig",
+    "fixed": {"FunctionName": {"Ref": "F"}, "Qualifier": "$LATEST"},
+    "extra": {"F": {"Type": "AWS::Lambda::Function", "Properties": {"Runtime": "python3.12", "Handler": "index.handler", "Role": "@{RoleAArn}", "Code": {"ZipFile": "def handler(event, context): return 1"}}}},
+    "a": {"MaximumRetryAttempts": 1},
+    "b": {"MaximumRetryAttempts": 0, "MaximumEventAgeInSeconds": 100, "DestinationConfig": {"OnFailure": {"Destination": "@{QueueAArn}"}, "OnSuccess": {"Destination": "@{QueueBArn}"}}}
+  },
+  "Url": {
+    "type": "AWS::Lambda::Url",
+    "fixed": {"TargetFunctionArn": {"Ref": "F"}},
+    "extra": {"F": {"Type": "AWS::Lambda::Function", "Properties": {"Runtime": "python3.12", "Handler": "index.handler", "Role": "@{RoleAArn}", "Code": {"ZipFile": "def handler(event, context): return 1"}}}},
+    "a": {"AuthType": "NONE"},
+    "b": {"AuthType": "AWS_IAM", "Cors": {"AllowOrigins": ["*"], "MaxAge": 7}, "InvokeMode": "RESPONSE_STREAM"}
+  },
+  "Hook": {
+    "type": "AWS::AutoScaling::LifecycleHook",
+    "fixed": {"AutoScalingGroupName": "@{Group}", "LifecycleHookName": "h{S}"},
+    "a": {"LifecycleTransition": "autoscaling:EC2_INSTANCE_LAUNCHING"},
+    "b": {"LifecycleTransition": "autoscaling:EC2_INSTANCE_TERMINATING", "DefaultResult": "CONTINUE", "HeartbeatTimeout": 77, "NotificationMetadata": "changed", "NotificationTargetARN": "@{QueueAArn}", "RoleARN": "@{RoleAArn}"}
+  },
+  "GroupPolicy": {
+    "type": "AWS::AutoScaling::ScalingPolicy",
+    "fixed": {"AutoScalingGroupName": "@{Group}"},
+    "a": {"AdjustmentType": "ChangeInCapacity", "ScalingAdjustment": 1},
+    "b": {"AdjustmentType": "ExactCapacity", "ScalingAdjustment": 0, "Cooldown": "77"}
+  },
+  "DiscoveryService": {
+    "type": "AWS::ServiceDiscovery::Service",
+    "fixed": {"NamespaceId": {"Ref": "N"}, "Name": "s"},
+    "extra": {"N": {"Type": "AWS::ServiceDiscovery::PrivateDnsNamespace", "Properties": {"Name": "{S}.local", "Vpc": "@{Vpc}"}}},
+    "a": {"DnsConfig": {"DnsRecords": [{"Type": "A", "TTL": 60}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DnsConfig": {"DnsRecords": [{"Type": "A", "TTL": 70}]}, "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "Namespace": {
+    "type": "AWS::ServiceDiscovery::PrivateDnsNamespace",
+    "fixed": {"Name": "{S}.internal", "Vpc": "@{Vpc}"},
+    "a": {"Properties": {"DnsProperties": {"SOA": {"TTL": 30}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Description": "changed", "Properties": {"DnsProperties": {"SOA": {"TTL": 20}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "WebAcl": {
+    "type": "AWS::WAFv2::WebACL",
+    "fixed": {"Name": "w{S}", "Scope": "REGIONAL"},
+    "a": {"DefaultAction": {"Allow": {}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "a"}},
+    "b": {"DefaultAction": {"Block": {}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Description": "changed", "TokenDomains": ["example.com"], "VisibilityConfig": {"SampledRequestsEnabled": false, "CloudWatchMetricsEnabled": false, "MetricName": "b"}, "Rules": [{"Name": "r", "Priority": 1, "Action": {"Count": {}}, "Statement": {"GeoMatchStatement": {"CountryCodes": ["IE"]}}, "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "r"}}]}
+  },
+  "IpSet": {
+    "type": "AWS::WAFv2::IPSet",
+    "fixed": {"Name": "i{S}", "Scope": "REGIONAL", "IPAddressVersion": "IPV4"},
+    "a": {"Addresses": ["10.0.0.0/8"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Addresses": ["172.16.0.0/12"], "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "UserPool": {
+    "type": "AWS::Cognito::UserPool",
+    "a": {"UserPoolName": "one{S}"},
+    "b": {"UserPoolName": "two{S}", "AutoVerifiedAttributes": ["email"], "DeletionProtection": "INACTIVE", "MfaConfiguration": "OPTIONAL", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"], "Policies": {"PasswordPolicy": {"MinimumLength": 12}}, "AdminCreateUserConfig": {"AllowAdminCreateUserOnly": true}, "UserPoolTags": {"added": "y"}, "LambdaConfig": {"PreSignUp": "@{FunctionAArn}"}}
+  },
+  "UserPoolClient": {
+    "type": "AWS::Cognito::UserPoolClient",
+    "fixed": {"UserPoolId": "@{Users}"},
+    "a": {"ClientName": "one"},
+    "b": {"ClientName": "two", "AccessTokenValidity": 2, "CallbackURLs": ["https://example.com"], "ExplicitAuthFlows": ["ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_SRP_AUTH"], "RefreshTokenValidity": 7, "EnableTokenRevocation": false, "AuthSessionValidity": 7, "PreventUserExistenceErrors": "ENABLED", "ReadAttributes": ["email"], "SupportedIdentityProviders": ["COGNITO"], "AllowedOAuthFlows": ["code"], "AllowedOAuthFlowsUserPoolClient": true, "AllowedOAuthScopes": ["openid"]}
+  },
+  "CapacityProviders": {
+    "type": "AWS::ECS::ClusterCapacityProviderAssociations",
+    "fixed": {"Cluster": {"Ref": "X"}},
+    "extra": {"X": {"Type": "AWS::ECS::Cluster"}},
+    "a": {"CapacityProviders": ["FARGATE"], "DefaultCapacityProviderStrategy": [{"CapacityProvider": "FARGATE", "Weight": 1}]},
+    "b": {"CapacityProviders": ["FARGATE", "FARGATE_SPOT"], "DefaultCapacityProviderStrategy": [{"CapacityProvider": "FARGATE_SPOT", "Weight": 2, "Base": 1}]}
+  }
+}

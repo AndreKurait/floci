@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
@@ -7,6 +8,8 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -114,22 +117,32 @@ class ServiceLinkedRoleOnFirstUseIntegrationTest {
                 {"ServiceNamespace": "dynamodb", "ResourceId": "table/first-use",
                  "ScalableDimension": "dynamodb:table:ReadCapacityUnits"%s}
                 """;
-        autoScaling(account, "RegisterScalableTarget", target.formatted(", \"MinCapacity\": 1, \"MaxCapacity\": 5"));
-        try {
-            String reported = autoScaling(account, "DescribeScalableTargets",
-                    "{\"ServiceNamespace\": \"dynamodb\", \"ResourceIds\": [\"table/first-use\"]}")
-                    .path("ScalableTargets[0].RoleARN");
+        try (DynamoDbClient database = AwsTestClients.create(DynamoDbClient.builder(), account, Region.US_EAST_1)) {
+            database.createTable(b -> b.tableName("first-use")
+                    .attributeDefinitions(v -> v.attributeName("id").attributeType("S"))
+                    .keySchema(k -> k.attributeName("id").keyType("HASH"))
+                    .provisionedThroughput(v -> v.readCapacityUnits(1L).writeCapacityUnits(1L)));
+            try {
+                autoScaling(account, "RegisterScalableTarget", target.formatted(", \"MinCapacity\": 1, \"MaxCapacity\": 5"));
+                try {
+                    String reported = autoScaling(account, "DescribeScalableTargets",
+                            "{\"ServiceNamespace\": \"dynamodb\", \"ResourceIds\": [\"table/first-use\"]}")
+                            .path("ScalableTargets[0].RoleARN");
 
-            assertServiceLinkedRole(account, role, "dynamodb.application-autoscaling.amazonaws.com", reported);
+                    assertServiceLinkedRole(account, role, "dynamodb.application-autoscaling.amazonaws.com", reported);
 
-            // An update makes it again once the account has deleted it, as AWS does "if the role
-            // does not exist already".
-            iam(account, "DeleteServiceLinkedRole").formParam("RoleName", role)
-                .when().post("/").then().statusCode(200);
-            autoScaling(account, "RegisterScalableTarget", target.formatted(", \"MaxCapacity\": 6"));
-            assertServiceLinkedRole(account, role, "dynamodb.application-autoscaling.amazonaws.com", reported);
-        } finally {
-            autoScaling(account, "DeregisterScalableTarget", target.formatted(""));
+                    // An update makes it again once the account has deleted it, as AWS does "if the role
+                    // does not exist already".
+                    iam(account, "DeleteServiceLinkedRole").formParam("RoleName", role)
+                        .when().post("/").then().statusCode(200);
+                    autoScaling(account, "RegisterScalableTarget", target.formatted(", \"MaxCapacity\": 6"));
+                    assertServiceLinkedRole(account, role, "dynamodb.application-autoscaling.amazonaws.com", reported);
+                } finally {
+                    autoScaling(account, "DeregisterScalableTarget", target.formatted(""));
+                }
+            } finally {
+                database.deleteTable(b -> b.tableName("first-use"));
+            }
         }
     }
 

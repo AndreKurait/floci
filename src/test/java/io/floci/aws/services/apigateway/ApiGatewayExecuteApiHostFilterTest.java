@@ -162,8 +162,8 @@ class ApiGatewayExecuteApiHostFilterTest {
                 .filter(request.context());
 
         assertNull(request.routedUri());
-        assertEquals(404, request.abortedResponse().getStatus());
-        assertEquals("{\"message\":\"Not Found\"}", request.abortedResponse().getEntity());
+        assertEquals(403, request.abortedResponse().getStatus());
+        assertEquals("{\"message\":\"Forbidden\"}", request.abortedResponse().getEntity());
     }
 
     @Test
@@ -407,7 +407,7 @@ class ApiGatewayExecuteApiHostFilterTest {
                 .filter(request.context());
 
         assertNull(request.routedUri());
-        assertEquals(404, request.abortedResponse().getStatus());
+        assertEquals(403, request.abortedResponse().getStatus());
     }
 
     @Test

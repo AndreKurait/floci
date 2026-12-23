@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.KeyedSetting;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -62,11 +63,11 @@ public class DynamoDbStreamService {
 
     /**
      * How the native engine shapes its streams: the open shards each has, how long a shard stays open before a child
-     * takes its keys (null for good), whether iterators expire and records age out as on AWS, and how many records a
-     * stream keeps.
+     * takes its keys (null for good), whether iterators expire and records age out as on AWS, how many records a
+     * stream keeps, and the labels chosen for the first streams of single tables, by {@code ACCOUNT/REGION/TABLE}.
      */
     record Settings(int shardCount, Duration shardRollover, boolean iteratorExpiry, boolean retention,
-                    int maxRecords) {
+                    int maxRecords, Map<String, String> labels) {
 
         static final Settings DEFAULTS = new Settings(1, null, false, false);
 
@@ -83,13 +84,15 @@ public class DynamoDbStreamService {
         }
 
         Settings(int shardCount, Duration shardRollover, boolean iteratorExpiry, boolean retention) {
-            this(shardCount, shardRollover, iteratorExpiry, retention, MAX_RECORDS);
+            this(shardCount, shardRollover, iteratorExpiry, retention, MAX_RECORDS, Map.of());
         }
 
         static Settings from(EmulatorConfig.DynamoDbServiceConfig config) {
             long rollover = config.streamShardRolloverSeconds();
             return new Settings(config.streamShardCount(), rollover > 0 ? Duration.ofSeconds(rollover) : null,
-                    config.streamIteratorExpiryEnabled(), config.streamRetentionEnabled(), config.streamMaxRecords());
+                    config.streamIteratorExpiryEnabled(), config.streamRetentionEnabled(), config.streamMaxRecords(),
+                    KeyedSetting.parse("floci.services.dynamodb.stream-labels", "ACCOUNT/REGION/TABLE",
+                            config.streamLabels().orElse(List.of())));
         }
     }
 
@@ -205,12 +208,16 @@ public class DynamoDbStreamService {
             }
         }
         String label;
-        if (streamArn == null){
-            label = STREAM_LABEL_FORMAT.format(now);
-            streamArn = tableArn + "/stream/" + label;
+        if (streamArn == null) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(tableArn);
+            // Only the table's first stream: AWS never gives a stream enabled again the label of the one before.
+            String chosen = table.getStreamArn() != null ? null
+                    : settings.labels().get(String.join("/", arn.accountId(), arn.region(), tableName));
+            label = chosen != null ? chosen : STREAM_LABEL_FORMAT.format(now);
+            streamArn = tableArn + DynamoDbResourceType.STREAM.nestedPrefix() + label;
         }
         else {
-            label = streamArn.split("/stream/", 2)[1];
+            label = streamArn.split(DynamoDbResourceType.STREAM.nestedPrefix(), 2)[1];
         }
 
         StreamDescription sd = new StreamDescription();

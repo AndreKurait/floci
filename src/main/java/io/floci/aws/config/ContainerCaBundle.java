@@ -58,6 +58,12 @@ public final class ContainerCaBundle {
     static final List<String> ENV_KEYS = List.of(
             "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "AWS_CA_BUNDLE");
 
+    /**
+     * A container labelled with this also has the bundle written over its image's system CA files, for the clients
+     * that read those and none of {@link #ENV_KEYS}.
+     */
+    public static final String SYSTEM_TRUST_LABEL = "io.floci.trust.system";
+
     public static final String JAVA_TRUST_STORE_FILE_NAME = "floci-ca-bundle.p12";
     public static final String JAVA_TRUST_STORE_PATH = CONTAINER_DIR + "/" + JAVA_TRUST_STORE_FILE_NAME;
 
@@ -101,9 +107,18 @@ public final class ContainerCaBundle {
      *                                  public roots would cut containers off from public HTTPS
      */
     public static Path write(Path tlsDir, Path trustAnchorFile) throws IOException, GeneralSecurityException {
-        List<X509Certificate> anchors = parseCertificates(Files.readString(trustAnchorFile));
-        if (anchors.isEmpty()) {
-            throw new IllegalArgumentException(trustAnchorFile + " holds no certificate");
+        return write(tlsDir, List.of(trustAnchorFile));
+    }
+
+    /** Append every configured anchor file, preserving JVM roots and never copying private keys. */
+    public static Path write(Path tlsDir, List<Path> trustAnchorFiles) throws IOException, GeneralSecurityException {
+        List<X509Certificate> anchors = new ArrayList<>();
+        for (Path trustAnchorFile : trustAnchorFiles) {
+            List<X509Certificate> certificates = parseCertificates(Files.readString(trustAnchorFile));
+            if (certificates.isEmpty()) {
+                throw new IllegalArgumentException(trustAnchorFile + " holds no certificate");
+            }
+            anchors.addAll(certificates);
         }
         List<X509Certificate> roots = systemRoots();
         if (roots.isEmpty()) {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.organizations;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -7,6 +8,7 @@ import jakarta.inject.Inject;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -42,13 +44,16 @@ public class OrganizationsStoredResourceArns implements StoredResourceArns {
         }
         String caller = regionResolver.getAccountId();
         String id = names.getFirst();
-        return switch (type) {
-            case "account" -> organizations.findAccountArn(caller, id);
-            case "organizationalunit" -> organizations.findOrganizationalUnitArn(caller, id);
-            case "root" -> organizations.findRootArn(caller, id);
-            case "policy" -> organizations.findPolicyArn(caller, id);
-            case "handshake" -> organizations.findHandshakeArn(caller, id);
-            default -> Optional.empty();
+        if ("organizationalunit".equals(type)) {
+            return organizations.findOrganizationalUnitArn(caller, id);
+        }
+        return switch (ArnResourcePrefix.forStem(
+                OrganizationsResourceType.values(), Objects.requireNonNull(type))) {
+            case ACCOUNT -> organizations.findAccountArn(caller, id);
+            case ROOT -> organizations.findRootArn(caller, id);
+            case POLICY -> organizations.findPolicyArn(caller, id);
+            case HANDSHAKE -> organizations.findHandshakeArn(caller, id);
+            case null, default -> Optional.empty();
         };
     }
 

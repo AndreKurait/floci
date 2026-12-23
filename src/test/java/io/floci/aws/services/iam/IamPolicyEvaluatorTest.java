@@ -1719,6 +1719,66 @@ class IamPolicyEvaluatorTest {
                 CallerContext.of(List.of(MALFORMED, ALLOW_S3_ONLY)), "s3:GetObject", "*", Map.of()));
     }
 
+    /**
+     * A condition on a key whose value nothing gives can't be decided, so it lets no Allow through and no Deny pass by,
+     * whatever its operator: read as absent, the key would meet neither a Deny's {@code StringEquals} nor an Allow's.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"StringEquals", "StringNotEquals", "StringLike", "StringNotLike", "ArnLike", "ArnNotLike",
+            "StringEqualsIfExists", "StringNotEqualsIfExists", "ForAllValues:StringEquals",
+            "ForAllValues:StringNotEquals", "ForAnyValue:StringEquals", "ForAnyValue:StringNotEquals", "Null"})
+    void aConditionOnAnUnknownKeyHoldsForADenyAndFailsForAnAllow(String operator) {
+        for (String key : List.of("kms:GranteePrincipal", "KMS:granteeprincipal", "kms:EncryptionContext:a:b")) {
+            for (String value : List.of("true", "false")) {
+                String condition = "{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}";
+                assertUndecided("\"Resource\":\"*\",\"Condition\":" + condition);
+            }
+        }
+    }
+
+    @Test
+    void aPolicyVariableNamingAnUnknownKeyIsUndecidedToo() {
+        String grantee = "${kms:GranteePrincipal, 'key/1'}";
+        for (String operator : List.of("StringEquals", "StringNotEquals")) {
+            assertUndecided("\"Resource\":\"*\",\"Condition\":{\"" + operator + "\":{\"aws:username\":\"" + grantee
+                    + "\"}}");
+        }
+        assertUndecided("\"Resource\":\"arn:aws:kms:us-east-1:000000000000:" + grantee + "\"");
+        assertUndecided("\"NotResource\":\"arn:aws:kms:us-east-1:000000000000:" + grantee + "\"");
+    }
+
+    /** A statement's other conditions still decide it, and a key that is not among the unknown ones is absent. */
+    @Test
+    void anUnknownKeyLeavesEveryOtherConditionAsItIs() {
+        String deny = "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"kms:GranteePrincipal\":\"a\","
+                + "\"aws:username\":\"%s\"}}";
+        assertEquals(Decision.DENY, decideUnknown(ALLOW_ALL, kmsStatement("Deny", deny.formatted("alice"))));
+        assertEquals(Decision.ALLOW, decideUnknown(ALLOW_ALL, kmsStatement("Deny", deny.formatted("bob"))));
+        for (String key : List.of("kms:EncryptionContextKeys", "kms:RetiringPrincipal")) {
+            String equals = "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"" + key + "\":\"a\"}}";
+            assertEquals(Decision.ALLOW, decideUnknown(ALLOW_ALL, kmsStatement("Deny", equals)), key);
+            assertEquals(Decision.ALLOW, decideUnknown(kmsStatement("Allow", equals.replace("StringEquals",
+                    "StringNotEquals"))), key);
+        }
+    }
+
+    private void assertUndecided(String rest) {
+        assertEquals(Decision.DENY, decideUnknown(kmsStatement("Allow", rest)), rest);
+        assertEquals(Decision.DENY, decideUnknown(ALLOW_ALL, kmsStatement("Deny", rest)), rest);
+    }
+
+    private static String kmsStatement(String effect, String rest) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect
+                + "\",\"Action\":\"kms:CreateGrant\"," + rest + "}]}";
+    }
+
+    /** The decision on a grant for nobody knows whom, with nobody knows what encryption context. */
+    private Decision decideUnknown(String... policies) {
+        return evaluator.evaluate(CallerContext.of(List.of(policies)), List.of(), "kms:CreateGrant",
+                "arn:aws:kms:us-east-1:000000000000:key/1", Map.of("aws:username", List.of("alice"),
+                        IamPolicyEvaluator.UNKNOWN_KEYS, List.of("kms:GranteePrincipal", "kms:EncryptionContext:*")));
+    }
+
     private static String allowOnlyAction(String action) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                 + "\"Action\":\"" + action + "\",\"Resource\":\"*\"}]}";

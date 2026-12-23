@@ -8,22 +8,29 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudformation.CfnRolePass;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.FilterRule;
 import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.QueueNotification;
+import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.TopicNotification;
+import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -33,23 +40,36 @@ import java.util.regex.Pattern;
  * to the same S3 service method used by a direct {@code PutBucket*} request. Ownership controls
  * are validated here before the service stores their XML. A property the template does not declare is left alone, except that
  * an update removing {@code NotificationConfiguration}, {@code LoggingConfiguration} or
- * {@code OwnershipControls} clears it.
+ * {@code OwnershipControls} clears it, and one removing {@code AccessControl} puts the bucket's ACL back to private.
  *
  * <p>Covered on {@code AWS::S3::Bucket}: {@code BucketName}, {@code BucketNamePrefix} in the
  * {@code account-regional} {@code BucketNamespace}, {@code CorsConfiguration},
  * {@code VersioningConfiguration}, {@code PublicAccessBlockConfiguration},
  * {@code BucketEncryption}, {@code LifecycleConfiguration}, {@code LoggingConfiguration},
- * {@code OwnershipControls}, {@code NotificationConfiguration}, {@code ObjectLockEnabled},
+ * {@code OwnershipControls}, {@code AccessControl}, {@code NotificationConfiguration}, {@code ObjectLockEnabled},
  * {@code ObjectLockConfiguration} and {@code Tags}. {@code NotificationConfiguration} is the
  * exception to the XML translation: its service method takes the parsed model, so the provisioner
  * builds that model instead.
  *
- * <p><b>Silently dropped</b>, each of which has a service method waiting for it:
- * {@code WebsiteConfiguration}, {@code ReplicationConfiguration},
- * {@code AccelerateConfiguration}, {@code AccessControl}, and the four numbered configuration
- * lists ({@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations},
- * {@code InventoryConfigurations}, {@code MetricsConfigurations}). Declaring one of these still
- * reports CREATE_COMPLETE for a bucket that does not carry it.
+ * <p>{@code WebsiteConfiguration} takes an index document, an error document or a redirect of every request;
+ * {@code RoutingRules} are stored as the template gives them, and no request is redirected by them.
+ * {@code AccelerateConfiguration} sets the acceleration status, and a removed one suspends it. Both go back to AWS's default when an update removes them.
+ *
+ * <p>{@code AccessControl} is the canned ACL. {@code BucketOwnerRead} and {@code BucketOwnerFullControl} are for
+ * objects and act as {@code Private}. S3 refuses every value but these three while ACLs are disabled, so any other value
+ * needs an {@code OwnershipControls} that enables them, and is refused without one. The ACL is written after the
+ * ownership controls it depends on. A public value goes through Block Public Access, which refuses the write when it
+ * blocks public ACLs.
+ *
+ * <p>{@code MetricsConfigurations} are stored for GetBucketMetricsConfiguration and
+ * ListBucketMetricsConfigurations to answer, and no metrics are published from them. An update removes the
+ * ones the previous template declared by an id the new one drops.
+ *
+ * <p>{@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations}, {@code InventoryConfigurations} and
+ * {@code ReplicationConfiguration} are stored for S3's own calls to answer; no report is written, no object is archived
+ * and none is replicated. An update handles the lists as it does the metrics, and removes a dropped replication.
+ * The replication's {@code Role} is one the stack has to be allowed to pass to S3 ({@link CfnRolePass}).
+ * {@code AbacStatus} goes back to {@code Disabled} when an update drops it.
  *
  * <p>{@code WebsiteURL} is reported whether or not website hosting is configured. That is not a
  * gap: the registry schema lists it under {@code readOnlyProperties} and AWS returns the URL for
@@ -63,14 +83,19 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private static final String BUCKET = "AWS::S3::Bucket";
     private static final String BUCKET_POLICY = "AWS::S3::BucketPolicy";
     private static final String RETENTION_POINTER = "#/ObjectLockConfiguration/Rule/DefaultRetention";
+    private static final String BUCKET_OWNER_ENFORCED_CONTROLS = new XmlBuilder()
+            .start("OwnershipControls", AwsNamespaces.S3).start("Rule")
+            .elem("ObjectOwnership", "BucketOwnerEnforced").end("Rule").end("OwnershipControls").build();
     private static final int BUCKET_NAME_MAX_LENGTH = 63;
     private static final String ACCOUNT_REGIONAL_NAMESPACE = "account-regional";
     private static final Pattern BUCKET_NAME_PREFIX_CHARS = Pattern.compile("[a-z0-9][a-z0-9.-]*");
 
     private final S3Service s3Service;
+    private final CfnRolePass rolePass;
 
-    public S3CfnProvisioner(S3Service s3Service) {
+    public S3CfnProvisioner(S3Service s3Service, CfnRolePass rolePass) {
         this.s3Service = s3Service;
+        this.rolePass = rolePass;
     }
 
     @Override
@@ -157,7 +182,22 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             // Built before anything is created, so a configuration that fails validation creates nothing.
             NotificationConfiguration notifications = notificationConfiguration(props, ctx);
             String ownershipControlsXml = ownershipControlsXml(props, ctx);
+            String cannedAcl = accessControlCanned(props, ctx, ownershipControlsXml);
             String loggingXml = bucketLoggingXml(bucketName, props, ctx);
+            Map<String, String> metricsConfigurations = bucketMetricsConfigurations(props, ctx);
+            Map<String, String> analytics = configurations(declared(props, "AnalyticsConfigurations"),
+                    "#/AnalyticsConfigurations", S3CfnConfigurationXml::analytics, ctx);
+            Map<String, String> intelligentTiering = configurations(declared(props, "IntelligentTieringConfigurations"),
+                    "#/IntelligentTieringConfigurations", S3CfnConfigurationXml::intelligentTiering, ctx);
+            Map<String, String> inventories = configurations(declared(props, "InventoryConfigurations"),
+                    "#/InventoryConfigurations", S3CfnConfigurationXml::inventory, ctx);
+            JsonNode replicationNode = declared(props, "ReplicationConfiguration");
+            JsonNode replication = replicationNode == null
+                    ? null : ctx.engine().resolveNodeOmittingNoValue(replicationNode);
+            if (replication != null) {
+                rolePass.require(JsonNodes.asText(replication.path("Role"), null), "s3", ctx.region());
+            }
+            String abacStatus = ctx.resolveOptional(props, "AbacStatus");
             boolean objectLockEnabledOnCreate = objectLockEnabled(props, ctx);
             if (ctx.reusesPriorEntity(bucketName)) {
                 r.getAttributes().put(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR,
@@ -185,19 +225,49 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             if (notifications != null) {
                 NotificationConfiguration current = s3Service.getBucketNotificationConfiguration(bucketName);
                 if (!sameConfiguration(notifications, current)) {
+                    S3Service.NotificationRestorePoint replaced = s3Service.notificationRestorePoint(bucketName);
                     s3Service.putBucketNotificationConfiguration(bucketName, notifications);
-                    unwind.replacedNotifications = current;
+                    unwind.replacedNotifications = replaced;
                 }
             }
             applyBucketCorsConfiguration(bucketName, props, ctx);
+            boolean replicates = replication != null && replication.isObject();
+            // S3 refuses to suspend versioning while the bucket has a replication configuration, and to put one while
+            // versioning is not enabled.
+            if (!replicates && ctx.reusesPriorEntity(bucketName)
+                    && ctx.previouslyDeclared("ReplicationConfiguration")) {
+                s3Service.deleteBucketReplication(bucketName);
+            }
             applyBucketVersioningConfiguration(bucketName, props, ctx);
             applyObjectLockConfiguration(bucketName, props, ctx, objectLockEnabledOnCreate);
             applyPublicAccessBlockConfiguration(bucketName, props, ctx);
             applyBucketEncryption(bucketName, props, ctx);
             applyLifecycleConfiguration(bucketName, props, ctx);
             applyBucketTags(bucketName, props, ctx);
+            boolean aclReset = resetBucketAccessControl(bucketName, cannedAcl, ctx);
             applyBucketOwnershipControls(bucketName, ownershipControlsXml, ctx);
+            if (!aclReset) {
+                applyBucketAccessControl(bucketName, cannedAcl, ctx);
+            }
+            applyBucketWebsiteConfiguration(bucketName, props, ctx);
+            applyBucketAccelerateConfiguration(bucketName, props, ctx);
             applyBucketLoggingConfiguration(bucketName, loggingXml, ctx);
+            applyBucketMetricsConfigurations(bucketName, metricsConfigurations, ctx);
+            applyConfigurations(bucketName, "AnalyticsConfigurations", analytics,
+                    s3Service::putBucketAnalyticsConfiguration, s3Service::deleteBucketAnalyticsConfiguration, ctx);
+            applyConfigurations(bucketName, "IntelligentTieringConfigurations", intelligentTiering,
+                    s3Service::putBucketIntelligentTieringConfiguration,
+                    s3Service::deleteBucketIntelligentTieringConfiguration, ctx);
+            applyConfigurations(bucketName, "InventoryConfigurations", inventories,
+                    s3Service::putBucketInventoryConfiguration, s3Service::deleteBucketInventoryConfiguration, ctx);
+            if (replicates) {
+                s3Service.putBucketReplication(bucketName, S3CfnConfigurationXml.replication(replication));
+            }
+            if (isSet(abacStatus)) {
+                s3Service.putBucketAbac(bucketName, abacStatus);
+            } else if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("AbacStatus")) {
+                s3Service.putBucketAbac(bucketName, "Disabled");
+            }
         } catch (RuntimeException failure) {
             unwind(r, bucketName, unwind, ctx, failure);
             throw failure;
@@ -269,6 +339,11 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                                                     ProvisionContext ctx) {
         if (props == null || !props.has("VersioningConfiguration")
                 || props.get("VersioningConfiguration").isNull()) {
+            // A versioned bucket never returns to unversioned: AWS suspends it. Object Lock keeps it enabled.
+            if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("VersioningConfiguration")
+                    && !s3Service.isObjectLockEnabled(bucketName)) {
+                s3Service.putBucketVersioning(bucketName, "Suspended");
+            }
             return;
         }
         String status = ctx.resolveOptional(props.get("VersioningConfiguration"), "Status");
@@ -352,7 +427,14 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
 
     private void applyBucketEncryption(String bucketName, JsonNode props, ProvisionContext ctx) {
         JsonNode encryption = declared(props, "BucketEncryption");
-        if (encryption == null || !encryption.has("ServerSideEncryptionConfiguration")) {
+        if (encryption == null) {
+            // DeleteBucketEncryption resets the default to SSE-S3, the same as a bucket that never configured one.
+            if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("BucketEncryption")) {
+                s3Service.deleteBucketEncryption(bucketName);
+            }
+            return;
+        }
+        if (!encryption.has("ServerSideEncryptionConfiguration")) {
             return;
         }
         XmlBuilder xml = new XmlBuilder().start("ServerSideEncryptionConfiguration", AwsNamespaces.S3);
@@ -373,7 +455,14 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
 
     private void applyLifecycleConfiguration(String bucketName, JsonNode props, ProvisionContext ctx) {
         JsonNode lifecycle = declared(props, "LifecycleConfiguration");
-        if (lifecycle == null || !lifecycle.has("Rules")) {
+        if (lifecycle == null) {
+            // DeleteBucketLifecycle removes every rule, and with them the transition default minimum size.
+            if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("LifecycleConfiguration")) {
+                s3Service.deleteBucketLifecycle(bucketName);
+            }
+            return;
+        }
+        if (!lifecycle.has("Rules")) {
             return;
         }
         s3Service.putBucketLifecycle(bucketName, lifecycleXml(lifecycle.get("Rules"), ctx), null);
@@ -436,6 +525,198 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                 "Model validation failed (" + path + ": #: " + matches + " subschemas matched instead of one)", 400);
     }
 
+    private void applyBucketWebsiteConfiguration(String bucketName, JsonNode props, ProvisionContext ctx) {
+        JsonNode website = props != null ? props.get("WebsiteConfiguration") : null;
+        if (website == null || website.isNull()) {
+            if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("WebsiteConfiguration")) {
+                s3Service.deleteBucketWebsite(bucketName);
+            }
+            return;
+        }
+        JsonNode redirect = website.get("RedirectAllRequestsTo");
+        JsonNode rules = website.get("RoutingRules");
+        boolean routed = rules != null && rules.isArray() && !rules.isEmpty();
+        if (redirect != null && !redirect.isNull()) {
+            if (routed) {
+                throw new AwsException("ValidationError",
+                        "WebsiteConfiguration RedirectAllRequestsTo cannot be combined with RoutingRules.", 400);
+            }
+            s3Service.putBucketWebsite(bucketName, new WebsiteConfiguration(new RedirectAllRequestsTo(
+                    ctx.resolveOptional(redirect, "HostName"), ctx.resolveOptional(redirect, "Protocol"))));
+            return;
+        }
+        // CloudFormation gives both documents by name alone, unlike the S3 API's Suffix and Key.
+        String suffix = ctx.resolveOptional(website, "IndexDocument");
+        if (suffix == null || suffix.isBlank()) {
+            throw new AwsException("ValidationError",
+                    "WebsiteConfiguration needs an IndexDocument unless it redirects every request.", 400);
+        }
+        String errorKey = ctx.resolveOptional(website, "ErrorDocument");
+        WebsiteConfiguration config = new WebsiteConfiguration(suffix, errorKey);
+        // Stored and returned by GetBucketWebsite, as the template gave them; no request is routed by them.
+        config.setRoutingRulesXml(routed ? routingRulesXml(rules, ctx) : null);
+        s3Service.putBucketWebsite(bucketName, config);
+    }
+
+    private static String routingRulesXml(JsonNode rules, ProvisionContext ctx) {
+        XmlBuilder xml = new XmlBuilder().start("RoutingRules");
+        for (JsonNode rule : rules) {
+            xml.start("RoutingRule");
+            JsonNode condition = rule.get("Condition");
+            if (condition != null && !condition.isNull()) {
+                xml.start("Condition");
+                appendIfPresent(xml, "HttpErrorCodeReturnedEquals",
+                        ctx.resolveOptional(condition, "HttpErrorCodeReturnedEquals"));
+                appendIfPresent(xml, "KeyPrefixEquals", ctx.resolveOptional(condition, "KeyPrefixEquals"));
+                xml.end("Condition");
+            }
+            JsonNode redirect = rule.get("RedirectRule");
+            if (redirect != null && !redirect.isNull()) {
+                xml.start("Redirect");
+                appendIfPresent(xml, "HostName", ctx.resolveOptional(redirect, "HostName"));
+                appendIfPresent(xml, "HttpRedirectCode", ctx.resolveOptional(redirect, "HttpRedirectCode"));
+                appendIfPresent(xml, "Protocol", ctx.resolveOptional(redirect, "Protocol"));
+                appendIfPresent(xml, "ReplaceKeyPrefixWith",
+                        ctx.resolveOptional(redirect, "ReplaceKeyPrefixWith"));
+                appendIfPresent(xml, "ReplaceKeyWith", ctx.resolveOptional(redirect, "ReplaceKeyWith"));
+                xml.end("Redirect");
+            }
+            xml.end("RoutingRule");
+        }
+        return xml.end("RoutingRules").build();
+    }
+
+    private static void appendIfPresent(XmlBuilder xml, String name, String value) {
+        if (value != null && !value.isBlank()) {
+            xml.elem(name, value);
+        }
+    }
+
+    private void applyBucketAccelerateConfiguration(String bucketName, JsonNode props, ProvisionContext ctx) {
+        JsonNode accelerate = props != null ? props.get("AccelerateConfiguration") : null;
+        String status = accelerate == null || accelerate.isNull()
+                ? null : ctx.resolveOptional(accelerate, "AccelerationStatus");
+        if (status == null || status.isBlank()) {
+            if (!ctx.reusesPriorEntity(bucketName) || !ctx.previouslyDeclared("AccelerateConfiguration")) {
+                return;
+            }
+            status = "Suspended";
+        }
+        s3Service.putBucketAccelerateConfiguration(bucketName, new XmlBuilder()
+                .start("AccelerateConfiguration", AwsNamespaces.S3).elem("Status", status)
+                .end("AccelerateConfiguration").build());
+    }
+
+    /**
+     * The request metrics configurations the template declares, by id, each as the body a
+     * {@code PutBucketMetricsConfiguration} request takes. {@code Prefix}, {@code AccessPointArn} and
+     * {@code TagFilters} make the filter: a lone predicate stands alone and two or more are an {@code And}.
+     */
+    private Map<String, String> bucketMetricsConfigurations(JsonNode props, ProvisionContext ctx) {
+        Map<String, String> bodies = new LinkedHashMap<>();
+        JsonNode node = declared(props, "MetricsConfigurations");
+        JsonNode list = node == null ? null : ctx.engine().resolveNodeOmittingNoValue(node);
+        if (list == null || list.isMissingNode() || list.isNull()) {
+            return bodies;
+        }
+        String path = "#/MetricsConfigurations";
+        if (!list.isArray()) {
+            throw typeMismatch(path, "JSONArray", list);
+        }
+        for (int index = 0; index < list.size(); index++) {
+            String entryPath = path + "/" + index;
+            JsonNode entry = requireOnly(requireObject(list.get(index), entryPath), entryPath,
+                    "AccessPointArn", "Id", "Prefix", "TagFilters");
+            String id = required(entry, "Id", entryPath);
+            String accessPointArn = declared(entry, "AccessPointArn") == null
+                    ? null : required(entry, "AccessPointArn", entryPath);
+            String prefix = declared(entry, "Prefix") == null ? null : required(entry, "Prefix", entryPath);
+            JsonNode tagFilters = declaredArray(entry, "TagFilters", entryPath);
+            int predicates = (isSet(accessPointArn) ? 1 : 0) + (isSet(prefix) ? 1 : 0)
+                    + (tagFilters == null ? 0 : tagFilters.size());
+            XmlBuilder xml = new XmlBuilder().start("MetricsConfiguration", AwsNamespaces.S3).elem("Id", id);
+            if (predicates > 0) {
+                xml.start("Filter");
+                if (predicates > 1) {
+                    xml.start("And");
+                }
+                if (isSet(prefix)) {
+                    xml.elem("Prefix", prefix);
+                }
+                for (int tagIndex = 0; tagFilters != null && tagIndex < tagFilters.size(); tagIndex++) {
+                    String tagPath = entryPath + "/TagFilters/" + tagIndex;
+                    JsonNode tag = requireOnly(requireObject(tagFilters.get(tagIndex), tagPath), tagPath,
+                            "Key", "Value");
+                    xml.start("Tag").elem("Key", required(tag, "Key", tagPath))
+                            .elem("Value", required(tag, "Value", tagPath)).end("Tag");
+                }
+                if (isSet(accessPointArn)) {
+                    xml.elem("AccessPointArn", accessPointArn);
+                }
+                if (predicates > 1) {
+                    xml.end("And");
+                }
+                xml.end("Filter");
+            }
+            bodies.put(id, xml.end("MetricsConfiguration").build());
+        }
+        return bodies;
+    }
+
+    /**
+     * Stores the declared configurations and, on an update, removes the ones the previous template
+     * declared by an id this one no longer lists. A configuration put on the bucket outside the stack is
+     * left alone.
+     */
+    private void applyBucketMetricsConfigurations(String bucketName, Map<String, String> bodies,
+                                                  ProvisionContext ctx) {
+        if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("MetricsConfigurations")) {
+            JsonNode prior = ctx.priorEngine()
+                    .resolveNodeOmittingNoValue(ctx.priorProperties().get("MetricsConfigurations"));
+            for (int index = 0; prior != null && prior.isArray() && index < prior.size(); index++) {
+                String id = JsonNodes.asText(prior.get(index).path("Id"));
+                if (isSet(id) && !bodies.containsKey(id)) {
+                    CfnDeletes.safeDelete("metrics configuration", id,
+                            () -> s3Service.deleteBucketMetricsConfiguration(bucketName, id), "NoSuchConfiguration");
+                }
+            }
+        }
+        bodies.values().forEach(body -> s3Service.putBucketMetricsConfiguration(bucketName, body));
+    }
+
+    /** The configurations of a list whose items have an Id, by that Id, each as the body S3's put of one takes. */
+    private static Map<String, String> configurations(JsonNode declared, String path, Function<JsonNode, String> body,
+                                                      ProvisionContext ctx) {
+        Map<String, String> bodies = new LinkedHashMap<>();
+        JsonNode list = declared == null ? null : ctx.engine().resolveNodeOmittingNoValue(declared);
+        if (list == null || list.isMissingNode() || list.isNull()) {
+            return bodies;
+        }
+        if (!list.isArray()) {
+            throw typeMismatch(path, "JSONArray", list);
+        }
+        for (int index = 0; index < list.size(); index++) {
+            JsonNode entry = requireObject(list.get(index), path + "/" + index);
+            bodies.put(required(entry, "Id", path + "/" + index), body.apply(entry));
+        }
+        return bodies;
+    }
+
+    /** Stores the declared configurations and removes those only the previous template declared, as for the metrics. */
+    private static void applyConfigurations(String bucketName, String property, Map<String, String> bodies,
+                                            BiConsumer<String, String> put, BiConsumer<String, String> delete,
+                                            ProvisionContext ctx) {
+        if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared(property)) {
+            for (JsonNode prior : ctx.priorEngine().resolveNodeOmittingNoValue(ctx.priorProperties().get(property))) {
+                String id = JsonNodes.asText(prior.path("Id"));
+                if (isSet(id) && !bodies.containsKey(id)) {
+                    CfnDeletes.safeDelete(property, id, () -> delete.accept(bucketName, id), "NoSuchConfiguration");
+                }
+            }
+        }
+        bodies.values().forEach(body -> put.accept(bucketName, body));
+    }
+
     private void applyBucketLoggingConfiguration(String bucketName, String loggingXml, ProvisionContext ctx) {
         if (loggingXml != null) {
             s3Service.putBucketLogging(bucketName, loggingXml);
@@ -485,8 +766,84 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         if (ownershipControlsXml != null) {
             s3Service.putBucketOwnershipControls(bucketName, ownershipControlsXml);
         } else if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("OwnershipControls")) {
-            s3Service.deleteBucketOwnershipControls(bucketName);
+            // The ownership S3 applies to a bucket with no setting: BucketOwnerEnforced, which turns ACLs off.
+            s3Service.putBucketOwnershipControls(bucketName, BUCKET_OWNER_ENFORCED_CONTROLS);
         }
+    }
+
+    /**
+     * The canned ACL the template declares, as the header value S3 takes, or null when it declares none. S3 refuses
+     * every value but {@code private} while ACLs are disabled, so any other value needs an ownership that enables
+     * them, and is refused here before anything is created or changed.
+     */
+    private String accessControlCanned(JsonNode props, ProvisionContext ctx, String ownershipControlsXml) {
+        String declared = ctx.resolveOptional(props, "AccessControl");
+        if (!isSet(declared)) {
+            return null;
+        }
+        String canned = cannedAclHeader(declared);
+        if (canned == null) {
+            throw new AwsException("InvalidArgument", "Invalid AccessControl value: " + declared, 400);
+        }
+        if (!"private".equals(canned) && !aclsEnabledByOwnership(ownershipControlsXml)) {
+            throw new AwsException("AccessControlListNotSupported",
+                    "The bucket does not allow ACLs: AccessControl " + declared
+                            + " needs OwnershipControls with ObjectOwnership ObjectWriter or BucketOwnerPreferred",
+                    400);
+        }
+        return canned;
+    }
+
+    private static String cannedAclHeader(String accessControl) {
+        return switch (accessControl) {
+            case "AuthenticatedRead" -> "authenticated-read";
+            case "AwsExecRead" -> "aws-exec-read";
+            case "LogDeliveryWrite" -> "log-delivery-write";
+            // S3 ignores the two canned ACLs for objects when it creates a bucket, which then has the private ACL.
+            case "Private", "BucketOwnerRead", "BucketOwnerFullControl" -> "private";
+            case "PublicRead" -> "public-read";
+            case "PublicReadWrite" -> "public-read-write";
+            default -> null;
+        };
+    }
+
+    private static boolean aclsEnabledByOwnership(String ownershipControlsXml) {
+        return ownershipControlsXml != null
+                && (XmlParser.containsValue(ownershipControlsXml, "ObjectOwnership", "ObjectWriter")
+                || XmlParser.containsValue(ownershipControlsXml, "ObjectOwnership", "BucketOwnerPreferred"));
+    }
+
+    /**
+     * Runs before the ownership controls change. An update that drops AccessControl, or declares it private, puts the
+     * ACL back to private while ACLs still take effect: once ownership is enforced, S3 refuses ACL writes, so the
+     * stored ACL could not be reset after that. A bucket whose templates never declared AccessControl is left alone.
+     * Answers whether it wrote the ACL.
+     */
+    private boolean resetBucketAccessControl(String bucketName, String cannedAcl, ProvisionContext ctx) {
+        boolean toPrivate = cannedAcl == null ? ctx.previouslyDeclared("AccessControl") : "private".equals(cannedAcl);
+        if (!toPrivate || !ctx.reusesPriorEntity(bucketName) || !s3Service.bucketAclsEnabled(bucketName)) {
+            return false;
+        }
+        putCannedAcl(bucketName, "private");
+        return true;
+    }
+
+    /**
+     * Runs after the ownership controls it needs and the public access block, which refuses a public ACL. A declared
+     * private is written here when only this update enables ACLs, since that brings the stored ACL back into effect.
+     */
+    private void applyBucketAccessControl(String bucketName, String cannedAcl, ProvisionContext ctx) {
+        if (cannedAcl == null) {
+            return;
+        }
+        if (!"private".equals(cannedAcl)
+                || ctx.reusesPriorEntity(bucketName) && s3Service.bucketAclsEnabled(bucketName)) {
+            putCannedAcl(bucketName, cannedAcl);
+        }
+    }
+
+    private void putCannedAcl(String bucketName, String cannedAcl) {
+        s3Service.putBucketAcl(bucketName, "", cannedAcl, null, null, null, null, null);
     }
     private void applyBucketTags(String bucketName, JsonNode props, ProvisionContext ctx) {
         if (declared(props, "Tags") == null) {
@@ -498,7 +855,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     /** What a provision changed that a failure has to undo. */
     private static final class Unwind {
         private boolean created;
-        private NotificationConfiguration replacedNotifications;
+        private S3Service.NotificationRestorePoint replacedNotifications;
         // Settings of a bucket us-east-1's create answered for, so a failed provision restores them.
         private String preOwnedSnapshot;
     }
@@ -514,8 +871,10 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             } else if (r.getAttributes().containsKey(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR)) {
                 rollbackUpdate(r);
             } else if (unwind.replacedNotifications != null) {
-                // Valid when it was put; its destinations are not checked again on the way back.
-                s3Service.putBucketNotificationConfiguration(bucketName, unwind.replacedNotifications, true);
+                // The bucket's own stored configuration goes back as stored: it is not a new request, so it is
+                // checked neither for its destinations nor for overlapping entries, which one saved before that
+                // refusal may have.
+                s3Service.restoreBucketNotificationConfiguration(unwind.replacedNotifications);
             }
         } catch (RuntimeException e) {
             LOG.warnv("Could not undo the failed provision of bucket {0}: {1}", bucketName, e.getMessage());

@@ -109,7 +109,7 @@ public class BackupAuditService {
             Framework framework = new Framework();
             framework.setFrameworkName(name);
             framework.setFrameworkArn(regionResolver.buildArn("backup", region,
-                    "framework:" + name + "-" + UUID.randomUUID()));
+                    BackupResourceType.FRAMEWORK.prefix() + name + "-" + UUID.randomUUID()));
             framework.setFrameworkDescription(description);
             framework.setFrameworkControls(stored);
             framework.setCreationTimeMillis(clock.millis());

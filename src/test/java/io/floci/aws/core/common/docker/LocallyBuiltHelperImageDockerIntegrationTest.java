@@ -8,11 +8,13 @@ import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.DockerHostResolver;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
@@ -29,7 +31,11 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
-/** Builds and reuses a native helper when the configured Docker daemon answers. */
+/**
+ * Opt in only with DOCKER_HOST pointing to a disposable daemon and image cache. The test deliberately
+ * replaces a shared base tag; the caller owns removal of that isolated daemon and its entire cache.
+ */
+@EnabledIfSystemProperty(named = "floci.test.isolated-helper-docker", matches = "true")
 @ResourceLock(value = ParallelLocks.DOCKER_ACTIVE_STREAMS, mode = ResourceAccessMode.READ)
 @ResourceLock(ParallelLocks.CONFIG_MAPPING)
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -90,7 +96,7 @@ class LocallyBuiltHelperImageDockerIntegrationTest {
                             output.toString().trim());
                 } finally {
                     if (containerId != null) {
-                        docker.removeContainerCmd(containerId).withForce(true).exec();
+                        DockerRemoval.removeAndAwaitGone(docker, containerId);
                     }
                     docker.removeImageCmd(helper).withForce(true).exec();
                 }

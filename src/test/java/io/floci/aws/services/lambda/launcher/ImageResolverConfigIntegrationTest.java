@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import static io.floci.aws.testing.IndependentServiceSettingsProfile.LAMBDA_PYTHON_312_IMAGE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A runtime image set under a quoted YAML key, {@code "python3.12"}, is the image the resolver
@@ -33,6 +34,7 @@ class ImageResolverConfigIntegrationTest {
         assertEquals(LAMBDA_PYTHON_312_IMAGE,
                 config.services().lambda().runtimeImages().get("python3.12"));
         assertEquals(LAMBDA_PYTHON_312_IMAGE, resolver.resolve("python3.12"));
-        assertEquals("public.ecr.aws/lambda/python:3.11", resolver.resolve("python3.11"));
+        assertTrue(resolver.resolve("python3.11").matches(
+                "public\\.ecr\\.aws/lambda/python:3\\.11@sha256:[0-9a-f]{64}"));
     }
 }

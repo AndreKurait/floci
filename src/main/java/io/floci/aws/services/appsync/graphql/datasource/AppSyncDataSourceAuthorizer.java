@@ -4,23 +4,23 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.appsync.AppSyncResourceType;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
+import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.rds.RdsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -31,7 +31,7 @@ public class AppSyncDataSourceAuthorizer {
 
     private final IamService iamService;
     private final AssumeRolePolicyEvaluator trustEvaluator;
-    private final IamPolicyEvaluator policyEvaluator;
+    private final RoleResourceAccessAuthorizer access;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final EmulatorConfig config;
@@ -39,13 +39,13 @@ public class AppSyncDataSourceAuthorizer {
     @Inject
     public AppSyncDataSourceAuthorizer(IamService iamService,
                                        AssumeRolePolicyEvaluator trustEvaluator,
-                                       IamPolicyEvaluator policyEvaluator,
+                                       RoleResourceAccessAuthorizer access,
                                        RegionResolver regionResolver,
                                        ObjectMapper objectMapper,
                                        EmulatorConfig config) {
         this.iamService = iamService;
         this.trustEvaluator = trustEvaluator;
-        this.policyEvaluator = policyEvaluator;
+        this.access = access;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.config = config;
@@ -81,17 +81,17 @@ public class AppSyncDataSourceAuthorizer {
                 || !sourceId.accountId().equals(roleId.accountId())) {
             throw denied(dataSource, "service role belongs to a different account or partition");
         }
-        int suffix = sourceId.resource().indexOf("/datasources/");
-        if (!sourceId.resource().startsWith("apis/") || suffix < 0) {
+        int suffix = sourceId.resource().indexOf(AppSyncResourceType.DATA_SOURCE.segment());
+        if (!sourceId.resource().startsWith(AppSyncResourceType.API.segment()) || suffix < 0) {
             throw denied(dataSource, "data source ARN is invalid");
         }
         String sourceArn = dataSource.getDataSourceArn().substring(0,
-                dataSource.getDataSourceArn().indexOf("/datasources/"));
+                dataSource.getDataSourceArn().indexOf(AppSyncResourceType.DATA_SOURCE.segment()));
         String sourceAccount = sourceId.accountId();
         String roleName = roleId.resource().substring(roleId.resource().lastIndexOf('/') + 1);
         Optional<IamRole> role = iamService.findRole(roleId.accountId(), roleName);
         if (role.isEmpty()) {
-            return;
+            throw denied(dataSource, "service role does not exist");
         }
         if (!roleArn.equals(role.get().getArn())) {
             throw denied(dataSource, "service role does not exist");
@@ -106,11 +106,9 @@ public class AppSyncDataSourceAuthorizer {
             // Let the invoker report a malformed/unsupported operation or missing configuration.
             return;
         }
-        CallerContext caller = iamService.resolvePrincipalContext(roleArn);
-        Map<String, List<String>> conditionContext = IamConditionContextResolver.regionCalledContext(region);
         for (Permission permission : permissions) {
-            if (policyEvaluator.simulatePrincipalPolicy(caller, permission.action(),
-                    permission.resource(), conditionContext) != IamPolicyEvaluator.SimulationDecision.ALLOWED) {
+            if (access.failClosedResourceRefusal(roleArn, permission.action(), permission.resource(), region,
+                    Map.of()).isPresent()) {
                 throw denied(dataSource, "service role cannot perform " + permission.action()
                         + " on " + permission.resource());
             }
@@ -141,11 +139,11 @@ public class AppSyncDataSourceAuthorizer {
             default -> throw denied(dataSource, "DynamoDB operation is not supported for role authorization");
         };
         String resource = new AwsArnUtils.Arn(roleId.partition(), "dynamodb", region,
-                roleId.accountId(), "table/" + table).toString();
+                roleId.accountId(), DynamoDbResourceType.TABLE.prefix() + table).toString();
         String index = JsonNodes.asText(normalized.path("index"), null);
         if (index != null && !index.isBlank()
                 && ("dynamodb:Query".equals(action) || "dynamodb:Scan".equals(action))) {
-            resource += "/index/" + index;
+            resource += DynamoDbResourceType.INDEX.nestedPrefix() + index;
         }
         return List.of(new Permission(action, resource));
     }
@@ -155,6 +153,7 @@ public class AppSyncDataSourceAuthorizer {
         return functionArn == null ? List.of() : List.of(new Permission("lambda:InvokeFunction", functionArn));
     }
 
+    /** The secret is decided where the Data API reads it as the role ({@code SecretKeyAuthorizer.getSecretValue}). */
     private List<Permission> relationalPermissions(DataSource dataSource, String region) {
         Map<String, Object> config = dataSource.getRelationalDatabaseConfig();
         Object rawEndpoint = config == null ? null : config.get("rdsHttpEndpointConfig");
@@ -169,11 +168,8 @@ public class AppSyncDataSourceAuthorizer {
         String endpointRegion = text(endpoint, "awsRegion");
         String clusterArn = AwsArnUtils.looksLikeArn(cluster) ? cluster
                 : AwsArnUtils.Arn.of("rds", endpointRegion == null ? region : endpointRegion,
-                        regionResolver.getAccountId(), "cluster:" + cluster).toString();
-        List<Permission> permissions = new ArrayList<>();
-        permissions.add(new Permission("rds-data:ExecuteStatement", clusterArn));
-        permissions.add(new Permission("secretsmanager:GetSecretValue", secret));
-        return permissions;
+                        regionResolver.getAccountId(), RdsResourceType.DB_CLUSTER.prefix() + cluster).toString();
+        return List.of(new Permission("rds-data:ExecuteStatement", clusterArn));
     }
 
     private static String text(Map<?, ?> values, String key) {

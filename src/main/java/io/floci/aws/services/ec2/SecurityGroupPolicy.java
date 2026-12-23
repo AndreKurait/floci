@@ -11,9 +11,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Evaluates the live permissions on security groups, rather than the separately stored rule records. */
 public final class SecurityGroupPolicy {
+
+    private static final Pattern IPV4_FORM = Pattern.compile("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}");
+    private static final Pattern IPV6_FORM = Pattern.compile("[0-9a-fA-F:.]+");
 
     private SecurityGroupPolicy() {}
 
@@ -87,6 +91,21 @@ public final class SecurityGroupPolicy {
 
     static boolean matchesPeer(SecurityGroup group, IpPermission permission, Peer peer,
                                Map<String, List<String>> prefixLists) {
+        if (matchesPeerAddress(permission, peer, prefixLists)) {
+            return true;
+        }
+        if (permission.getUserIdGroupPairs() != null && peer.groupIds() != null
+                && Objects.equals(group.getVpcId(), peer.vpcId())) {
+            return permission.getUserIdGroupPairs().stream().anyMatch(reference ->
+                    peer.groupIds().contains(reference.getGroupId())
+                            && Objects.equals(reference.getUserId() == null
+                                    ? group.getOwnerId() : reference.getUserId(), peer.accountId()));
+        }
+        return false;
+    }
+
+    /** Whether an address rule of {@code permission} (CIDR or prefix list) covers the peer's logical address. */
+    static boolean matchesPeerAddress(IpPermission permission, Peer peer, Map<String, List<String>> prefixLists) {
         if (permission.getIpRanges() != null && permission.getIpRanges().stream()
                 .anyMatch(range -> inCidr(peer.logicalAddress(), range.getCidrIp()))) {
             return true;
@@ -103,18 +122,25 @@ public final class SecurityGroupPolicy {
                 }
             }
         }
-        if (permission.getUserIdGroupPairs() != null && peer.groupIds() != null
-                && Objects.equals(group.getVpcId(), peer.vpcId())) {
-            return permission.getUserIdGroupPairs().stream().anyMatch(reference ->
-                    peer.groupIds().contains(reference.getGroupId())
-                            && Objects.equals(reference.getUserId() == null
-                                    ? group.getOwnerId() : reference.getUserId(), peer.accountId()));
-        }
         return false;
     }
 
     static boolean inCidr(String address, String cidr) {
-        if (address == null || cidr == null || address.contains("%") || cidr.contains("%")) {
+        if (address == null || cidr == null) {
+            return false;
+        }
+        int slash = cidr.indexOf('/');
+        long own = ipv4(address, address.length());
+        long range = own < 0 ? -1 : ipv4(cidr, slash);
+        if (range >= 0) {
+            try {
+                int bits = Integer.parseInt(cidr, slash + 1, cidr.length(), 10);
+                return bits >= 0 && bits <= 32 && (own ^ range) >>> (32 - bits) == 0;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        if (address.contains("%") || cidr.contains("%")) {
             return false;
         }
         String[] parts = cidr.split("/", -1);
@@ -150,9 +176,35 @@ public final class SecurityGroupPolicy {
         return slash > 0 && inCidr(cidr.substring(0, slash), cidr);
     }
 
-    private static boolean literalAddress(String address) {
-        return address.indexOf(':') >= 0
-                ? address.matches("[0-9a-fA-F:.]+")
-                : address.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}");
+    /**
+     * The value of the dotted IPv4 address that ends before {@code end}, or -1 for any other text, one with a leading
+     * zero included. A policy pass asks for every peer's address, for every rule of every protected interface, so this
+     * neither matches a pattern nor makes an {@link InetAddress}.
+     */
+    static long ipv4(String text, int end) {
+        long value = 0;
+        int octets = 0;
+        int octet = -1;
+        for (int i = 0; i <= end; i++) {
+            char c = i < end ? text.charAt(i) : '.';
+            if (c >= '0' && c <= '9' && octet != 0) {
+                octet = Math.max(octet, 0) * 10 + c - '0';
+                if (octet > 255) {
+                    return -1;
+                }
+            } else if (c == '.' && octet >= 0 && octets < 4) {
+                value = value << 8 | octet;
+                octets++;
+                octet = -1;
+            } else {
+                return -1;
+            }
+        }
+        return octets == 4 ? value : -1;
+    }
+
+    /** Whether {@code address} has the form of an IP address, so parsing it never looks a name up. */
+    static boolean literalAddress(String address) {
+        return (address.indexOf(':') >= 0 ? IPV6_FORM : IPV4_FORM).matcher(address).matches();
     }
 }

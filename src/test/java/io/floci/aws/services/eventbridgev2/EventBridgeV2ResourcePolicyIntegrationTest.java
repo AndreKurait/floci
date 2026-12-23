@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundExcep
 
 import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.createBus;
 import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.rootClient;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -89,9 +90,5 @@ class EventBridgeV2ResourcePolicyIntegrationTest {
                     + "Use DeleteResourcePolicy to remove the resource policy.",
                     empty.awsErrorDetails().errorMessage());
         }
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 }

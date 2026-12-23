@@ -39,9 +39,11 @@ transport. This does not add Memcached transit encryption.
 For Redis/Valkey replication groups, cluster-mode groups included, and serverless caches, the auth
 proxy applies each associated user's `AccessString` to a private backend ACL identity.
 Valkey enforces command, key and Pub/Sub channel permissions. Authenticating a
-subscribe-only user does not grant `SET` or `FLUSHALL`. The backend default account
-is disabled once RBAC is used, so another `AUTH` or `HELLO AUTH` cannot regain its
-unrestricted permissions.
+subscribe-only user does not grant `SET` or `FLUSHALL`. A cache with no users, open or
+with an auth token, runs each session as a private backend identity too, with every permission but
+the restricted commands below. The backend default account is disabled at the first session, so
+another `AUTH` or `HELLO AUTH` cannot regain its unrestricted permissions, and no session can have its
+backend replicate from, or migrate keys into, another cache's backend.
 
 Backend passwords are generated in memory separately from frontend passwords and IAM
 tokens. Even `+@all` users cannot manage ACLs or backend configuration, load modules,
@@ -60,10 +62,9 @@ node's proxy, as it does on AWS. Sessions on a cluster node also cannot run the 
 subcommands ElastiCache restricts, which change the cluster's topology, slots or failover state:
 `ADDSLOTS`, `ADDSLOTSRANGE`, `BUMPEPOCH`, `DELSLOTS`, `DELSLOTSRANGE`, `FAILOVER`, `FLUSHSLOTS`,
 `FORGET`, `LINKS`, `MEET`, `REPLICATE`, `RESET`, `SAVECONFIG`, `SET-CONFIG-EPOCH` and `SETSLOT`.
-Before the first node disables its `default` account, Floci gives every node a private replication
-user and sets `masteruser` and `masterauth` to it, so replication keeps authenticating. A
-cluster-mode group nobody signs in to with a user never gets that password, which its unrestricted
-sessions could otherwise read with `CONFIG GET masterauth`.
+Before the first node disables its `default` account, which its first session does, Floci gives every
+node a private replication user and sets `masteruser` and `masterauth` to it, so replication keeps
+authenticating. No session can read that password back, since `CONFIG` is denied to every one.
 
 `ModifyUser` with `AccessString` or `AppendAccessString` is installed on the backend at once
 for every replication group, every node of a cluster-mode group and every serverless cache that
@@ -195,10 +196,10 @@ their containers `valkey-<id>` and keys both their proxies by it. Whichever crea
 is refused, whether it is `CreateCacheCluster` or `CreateReplicationGroup`, rather than allowed to
 remove the first's container.
 
-`CacheSubnetGroupName` must name a subnet group that exists, as on AWS, on the `Engine=redis` and
-`Engine=valkey` paths. `Engine=memcached` drops the parameter: it is neither checked nor echoed
-back. (`CreateReplicationGroup` does not check it either, so a replication group can still be
-created against a name nothing resolves.)
+`CacheSubnetGroupName` must name a subnet group that exists, as on AWS, in `CreateCacheCluster` for
+every engine and in `CreateReplicationGroup`; otherwise the create is refused with
+`CacheSubnetGroupNotFoundFault`. `default`, the group ElastiCache provides itself, is accepted
+without creating it.
 
 Each record re-reserves its proxy port as it is restored, before Floci serves anything, so a
 create is never handed a port a surviving cluster or replication group still advertises.
@@ -264,7 +265,7 @@ hostname as their preferred endpoint (`cluster-announce-hostname` with
 `cluster-preferred-endpoint-type hostname`, plus `cluster-announce-client-ipv4`/
 `cluster-announce-port`), so `CLUSTER SLOTS`, `CLUSTER SHARDS` and `MOVED`/`ASK` redirects hand
 clients the same name the `ConfigurationEndpoint` reports, while the cluster bus keeps using the
-container network. Any cluster-aware Redis/Valkey client works against the reported
+backend network. Any cluster-aware Redis/Valkey client works against the reported
 `ConfigurationEndpoint`.
 
 Because clients must resolve the announced name to follow redirects, a `FLOCI_HOSTNAME` that only
@@ -420,8 +421,8 @@ are read by polling each node's server with `INFO`.
 
 Only nodes with a running engine emit: every node of a cluster-mode group, and the primary of a group
 without cluster mode, whose replicas share its engine. Redis OSS groups, serverless caches and
-Memcached emit none, as on AWS. Once a user group's session has turned the backend's default user
-off, the metrics are read as the backend's administrator.
+Memcached emit none, as on AWS. Once a session has turned the backend's default user off, the metrics
+are read as the backend's administrator, as snapshots are taken.
 
 The `system.*` and `process.*` host metrics are read from the kernel's own files in the node's
 container whenever one is due:
@@ -573,10 +574,19 @@ do not restore a snapshot taken from one engine into another.
 | `FLOCI_SERVICES_ELASTICACHE_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_ELASTICACHE_PROXY_BASE_PORT` | `6379` | First host port in the ElastiCache proxy range |
 | `FLOCI_SERVICES_ELASTICACHE_PROXY_MAX_PORT` | `6399` | Last host port in the ElastiCache proxy range |
-| `FLOCI_SERVICES_ELASTICACHE_DEFAULT_IMAGE` | `valkey/valkey:8` | Docker image for Redis/Valkey containers |
+| `FLOCI_SERVICES_ELASTICACHE_DEFAULT_IMAGE` | `valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0` | Docker image for Redis/Valkey containers |
 | `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND` | `false` | Start and snapshot the backend for an image with no shell or CLI: [see above](#images-with-no-shell-or-cli) |
 | `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND_DBFILENAME` | `dump.rdb` | Snapshot file name the server loads at startup; a restore places the snapshot under it on either path |
 | `FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED` | `false` | Emit Valkey replication groups' OpenTelemetry metrics to CloudWatch: [see above](#opentelemetry-metrics) |
+
+### Docker networks
+
+A Valkey or Redis backend runs with protected mode off and answers every connection that reaches it, since
+clients reach it only through Floci's auth proxy. It joins `floci-aws-backend-elasticache`, a network only these
+backends and Floci are on, never the network Lambda functions, ECS tasks or EC2 instances share; see
+[Backend networks](../configuration/docker.md#backend-networks). Clients connect to the proxy's endpoint, which
+`DescribeReplicationGroups` reports. A Memcached cluster, which clients reach directly, stays on Floci's network.
+`FLOCI_SERVICES_ELASTICACHE_DOCKER_NETWORK` places both on a network of your choice instead.
 
 ### Docker Compose
 

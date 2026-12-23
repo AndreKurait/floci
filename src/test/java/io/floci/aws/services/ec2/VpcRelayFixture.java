@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -39,7 +40,7 @@ public final class VpcRelayFixture {
     public final ContainerBuilder.Builder builder;
     public final EmulatorConfig config;
     /** The relays Docker has. */
-    public final List<String> present = new ArrayList<>();
+    public final List<String> present = Collections.synchronizedList(new ArrayList<>());
     /** The addresses EC2 has leased. */
     public final Set<String> leased = new HashSet<>();
     /** Where the relays write themselves down, shared by every relays this fixture builds, as a restart shares it. */

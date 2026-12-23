@@ -24,6 +24,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -84,7 +85,13 @@ class ElastiCacheTlsProxyTest {
             CompletableFuture<String> received = CompletableFuture.supplyAsync(() -> {
                 try (Socket socket = backend.accept()) {
                     socket.setSoTimeout(5000);
-                    String[] command = new RespReader(socket.getInputStream()).readCommand();
+                    RespReader commands = new RespReader(socket.getInputStream());
+                    String[] command = commands.readCommand();
+                    // The proxy first sets up the session's restricted backend user.
+                    while (isSessionSetup(command)) {
+                        socket.getOutputStream().write("+OK\r\n".getBytes(StandardCharsets.UTF_8));
+                        command = commands.readCommand();
+                    }
                     socket.getOutputStream().write("+PONG\r\n".getBytes(StandardCharsets.UTF_8));
                     socket.getOutputStream().flush();
                     return command[0];
@@ -109,13 +116,13 @@ class ElastiCacheTlsProxyTest {
     void resetClosesEstablishedClientAndBackendSockets() throws Exception {
         FlociCertificateAuthority authority = FlociCertificateAuthority.loadOrCreate(directory);
         try (ServerSocket backend = new ServerSocket(0)) {
+            CompletableFuture<Socket> relayed = acceptingTheSessionSetup(backend);
             ElastiCacheAuthProxy proxy = proxy(authority, backend.getLocalPort());
             proxy.start(0);
             try (Socket client = tlsClient(authority, proxy.localPort(), "localhost")) {
-                backend.setSoTimeout(5000);
                 client.setSoTimeout(5000);
                 assertEquals("+OK", send(client, reader(client), AUTH));
-                try (Socket server = backend.accept()) {
+                try (Socket server = relayed.get(5, TimeUnit.SECONDS)) {
                     server.setSoTimeout(5000);
                     proxy.stopForReset();
                     assertEquals(-1, client.getInputStream().read());
@@ -294,12 +301,41 @@ class ElastiCacheTlsProxyTest {
         try (relayed) {
             RespReader reader = new RespReader(relayed.getInputStream());
             while (true) {
-                reader.readCommand();
-                relayed.getOutputStream().write("+PONG\r\n".getBytes(StandardCharsets.UTF_8));
+                String reply = isSessionSetup(reader.readCommand()) ? "+OK\r\n" : "+PONG\r\n";
+                relayed.getOutputStream().write(reply.getBytes(StandardCharsets.UTF_8));
                 relayed.getOutputStream().flush();
             }
         } catch (IOException expected) {
             // the proxy closed the relay, which ends the stream
         }
+    }
+
+    /** The commands the proxy sets a session's restricted backend user up with, which the backend accepts. */
+    private static boolean isSessionSetup(String[] command) {
+        return command.length > 0 && ("ACL".equalsIgnoreCase(command[0]) || "AUTH".equalsIgnoreCase(command[0]));
+    }
+
+    /** Accepts the proxy's relay, answers its session setup, and hands the connection over once it goes quiet. */
+    private static CompletableFuture<Socket> acceptingTheSessionSetup(ServerSocket backend) {
+        CompletableFuture<Socket> relayed = new CompletableFuture<>();
+        Thread.ofVirtual().start(() -> {
+            try {
+                Socket socket = backend.accept();
+                socket.setSoTimeout(500);
+                RespReader reader = new RespReader(socket.getInputStream());
+                try {
+                    while (isSessionSetup(reader.readCommand())) {
+                        socket.getOutputStream().write("+OK\r\n".getBytes(StandardCharsets.UTF_8));
+                        socket.getOutputStream().flush();
+                    }
+                } catch (SocketTimeoutException quiet) {
+                    // The setup is done: the proxy now waits for the client's commands.
+                }
+                relayed.complete(socket);
+            } catch (IOException e) {
+                relayed.completeExceptionally(e);
+            }
+        });
+        return relayed;
     }
 }

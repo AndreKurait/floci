@@ -32,18 +32,19 @@ class BedrockAgentCoreArnsTest {
     void namedReadsTheAccountRegionAndIdOfAResourceOfTheKindAsked() {
         assertEquals(Optional.of(new BedrockAgentCoreArns.NamedResource("123456789012", "eu-west-1", "rt-AbCdEfGhIj")),
                 BedrockAgentCoreArns.named("arn:aws:bedrock-agentcore:eu-west-1:123456789012:runtime/rt-AbCdEfGhIj",
-                        "runtime"));
+                        BedrockAgentCoreResourceType.RUNTIME));
         assertEquals(Optional.of(new BedrockAgentCoreArns.NamedResource("123456789012", "us-east-1", "h-1")),
-                BedrockAgentCoreArns.named("arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/h-1", "harness"));
+                BedrockAgentCoreArns.named("arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/h-1",
+                        BedrockAgentCoreResourceType.HARNESS));
     }
 
     @Test
     void namedIsEmptyForAnotherKindAnotherServiceOrNoArn() {
         assertEquals(Optional.empty(), BedrockAgentCoreArns.named(
-                "arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/h-1", "runtime"));
+                "arn:aws:bedrock-agentcore:us-east-1:123456789012:harness/h-1", BedrockAgentCoreResourceType.RUNTIME));
         assertEquals(Optional.empty(), BedrockAgentCoreArns.named(
-                "arn:aws:bedrock:us-east-1:123456789012:runtime/rt-1", "runtime"));
-        assertEquals(Optional.empty(), BedrockAgentCoreArns.named("runtime/rt-1", "runtime"));
-        assertEquals(Optional.empty(), BedrockAgentCoreArns.named(null, "runtime"));
+                "arn:aws:bedrock:us-east-1:123456789012:runtime/rt-1", BedrockAgentCoreResourceType.RUNTIME));
+        assertEquals(Optional.empty(), BedrockAgentCoreArns.named("runtime/rt-1", BedrockAgentCoreResourceType.RUNTIME));
+        assertEquals(Optional.empty(), BedrockAgentCoreArns.named(null, BedrockAgentCoreResourceType.RUNTIME));
     }
 }

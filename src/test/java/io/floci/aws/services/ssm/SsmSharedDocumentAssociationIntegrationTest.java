@@ -30,6 +30,11 @@ class SsmSharedDocumentAssociationIntegrationTest {
     private static final String OWNER = "100000008364";
     private static final String CONTENT = "{\"schemaVersion\":\"2.2\",\"description\":\"d\",\"mainSteps\":[{"
             + "\"action\":\"aws:runShellScript\",\"name\":\"s\",\"inputs\":{\"runCommand\":[\"echo hi\"]}}]}";
+    /**
+     * The nodes the association's InstanceIds target may name, which CreateAssociation is also checked on, granted so
+     * each case turns on the document alone.
+     */
+    private static final String NODES = "\"arn:aws:ec2:*:*:instance/*\",\"arn:aws:ssm:*:*:managed-instance/*\"";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -49,8 +54,8 @@ class SsmSharedDocumentAssociationIntegrationTest {
                         cleanup, RestAssured.port, auth(ACCOUNT, "iam"), userName);
                 EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), userName, "p", """
                         {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:CreateAssociation",
-                          "Resource":["arn:aws:ssm:*:*:association/*","%s","%s"]}]}"""
-                        .formatted(arn(shared), arn(unshared)));
+                          "Resource":["arn:aws:ssm:*:*:association/*","%s","%s",%s]}]}"""
+                        .formatted(arn(shared), arn(unshared), NODES));
                 try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
                         Region.US_EAST_1)) {
                     assertDoesNotThrow(() -> associate(user, arn(shared)));
@@ -77,7 +82,7 @@ class SsmSharedDocumentAssociationIntegrationTest {
                         cleanup, RestAssured.port, auth(ACCOUNT, "iam"), userName);
                 EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), userName, "p", """
                         {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:CreateAssociation",
-                          "Resource":"arn:aws:ssm:*:*:association/*"}]}""");
+                          "Resource":["arn:aws:ssm:*:*:association/*",%s]}]}""".formatted(NODES));
                 try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
                         Region.US_EAST_1)) {
                     SsmException denied = assertThrows(SsmException.class, () -> associate(user, arn(shared)));

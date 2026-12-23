@@ -1,0 +1,107 @@
+name: Maven cache
+
+# The one job that fills the Maven cache; every other job only restores it. A run calls it before the jobs that build,
+# so on the first run after a pom.xml change one runner fetches what is new from Maven Central, not each of them:
+# Central answers a runner that asks for too much with HTTP 429 for longer than a retry can wait (Nightly checks run
+# 51166889393, 2026-12-22: one of six jobs fetching the same few artifacts was refused for 17 minutes).
+#
+# GitHub lets a run read the caches of its own ref, of a pull request's base branch and of the default branch, and save
+# to its own ref alone. So a branch whose pom.xml is not main's needs a copy of its own, and what a pull request saves
+# is under refs/pull/N/merge, where no branch and no other pull request reads it.
+# A copy is about 800 MB of a repository's 10 GB, so none is saved where the run can read one for its pom.xml.
+#
+# The key says maven-all because every goal below filled the copy. One under the older maven-<os>- prefix, saved by a
+# test shard, lacks some of them: only this job reads it, to start from.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  fill:
+    name: Fill
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      filled: ${{ steps.maven-cache.outputs.cache-hit == 'true' || steps.fetch.outcome == 'success' }}
+    steps: &fill
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The usual run ends after these two lookups: the key is there.
+      - id: maven-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          lookup-only: true
+
+      # The Maven distribution ./mvnw runs. Its own cache, because the restore path is part of the cache version:
+      # adding it to the repository cache would make every reader of that key miss.
+      - id: maven-wrapper-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.maven-cache.outputs.cache-hit != 'true' || steps.maven-wrapper-cache.outputs.cache-hit != 'true'
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+          # no `cache: maven` - broken in this release line (restore misses, save
+          # fails with Path Validation Error).
+
+      - name: Bootstrap Maven distribution
+        if: steps.maven-wrapper-cache.outputs.cache-hit != 'true'
+        run: bash .github/ci/bootstrap-maven.sh
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.maven-wrapper-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.m2/wrapper
+          key: ${{ steps.maven-wrapper-cache.outputs.cache-primary-key }}
+
+      # An older pom's copy holds all but what the change adds, a test shard's all but some plugins.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.maven-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.m2/repository
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: |
+            maven-all-${{ runner.os }}-
+            maven-${{ runner.os }}-
+
+      # Every goal a reader of this cache runs, since a goal's plugin is fetched only when it runs: a cache filled by
+      # the test shards had no Checkstyle, and the Checkstyle workflow fetched it from Central on an exact hit. One
+      # small test makes Surefire fetch its JUnit provider; checkstyle.skip leaves the check itself to its workflow.
+      # A refusal that outlasts the retries ends this job, not the run: the next job tries on a runner of its own,
+      # with another address.
+      - name: Fetch what the readers run
+        id: fetch
+        if: steps.maven-cache.outputs.cache-hit != 'true'
+        continue-on-error: ${{ github.job == 'fill' }}
+        env:
+          MAVEN_RETRY_BUDGET_SECONDS: '300'
+        run: |
+          python3 .github/ci/maven_compile.py
+          python3 .github/ci/maven_compile.py surefire:test -B -Dtest=BoundedMapsTest
+          python3 .github/ci/maven_compile.py package -B -DskipTests
+          python3 .github/ci/maven_compile.py checkstyle:check clean -B -Dcheckstyle.skip
+
+      # Only after every goal passed: the key is immutable, and a partial copy would stay until the next pom change.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.fetch.outcome == 'success'
+        with:
+          path: ~/.m2/repository
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+
+  refill:
+    name: Fill on a second runner
+    needs: fill
+    if: needs.fill.outputs.filled != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps: *fill

@@ -18,6 +18,9 @@ public final class TestImages {
 
     public static final String BUSYBOX = "busybox:stable";
 
+    public static final String UBUNTU_NOBLE =
+            "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852";
+
     /**
      * For the one test that pulls the other architecture. A foreign-platform pull replaces what
      * the local tag points at on a daemon without the containerd image store, so it must not share
@@ -35,8 +38,13 @@ public final class TestImages {
     /** The same image AWS publishes at {@code public.ecr.aws/aws-observability/aws-for-fluent-bit:3}. */
     public static final String FLUENT_BIT = "amazon/aws-for-fluent-bit:3";
 
-    /** The tag {@code floci.services.ecr.registry-image} ships with. */
-    public static final String REGISTRY = "registry:2";
+    /**
+     * The image {@code floci.services.ecr.registry-image} ships with, tag and digest, so a test that
+     * starts the backing registry itself runs what Floci starts and the prefetch pulls one image for both.
+     * {@code ImageDefaultsPinnedTest} keeps the two equal. The declaration stays on one line:
+     * {@code prefetch-images.sh} reads it with grep.
+     */
+    public static final String REGISTRY = "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
 
     private TestImages() {
     }

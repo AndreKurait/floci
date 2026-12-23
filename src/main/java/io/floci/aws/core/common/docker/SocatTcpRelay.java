@@ -23,9 +23,10 @@ public final class SocatTcpRelay {
         return "TCP-LISTEN:" + port + LISTENER_OPTIONS;
     }
 
-    /** Listens on {@code port} on the IPv4 {@code address} alone. */
+    /** Listens on {@code port} on {@code address} alone, an IPv4 or an IPv6 literal. */
     public static String listen(int port, String address) {
-        return "TCP-LISTEN:" + port + ",bind=" + address + LISTENER_OPTIONS;
+        return address.contains(":") ? "TCP6-LISTEN:" + port + ",bind=[" + address + "],ipv6only=1" + LISTENER_OPTIONS
+                : "TCP-LISTEN:" + port + ",bind=" + address + LISTENER_OPTIONS;
     }
 
     /** Listens on {@code port} for IPv4 and IPv6 clients alike. */

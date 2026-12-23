@@ -4,6 +4,7 @@ import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -13,10 +14,12 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ForeignVolumeException;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsResourceType;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsRuntimes;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
@@ -34,7 +37,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.Closeable;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -132,7 +135,7 @@ public class FlinkContainerManager implements ShutdownHook {
         String arn = app.getApplicationArn();
         if (arn == null || arn.isBlank()) {
             arn = AwsArnUtils.Arn.of("kinesisanalytics", regionResolver.getDefaultRegion(),
-                    regionResolver.getAccountId(), "application/" + app.getApplicationName()).toString();
+                    regionResolver.getAccountId(), KinesisAnalyticsResourceType.APPLICATION.resource(app.getApplicationName())).toString();
         }
         return arn.replace(':', '-').replace('/', '-');
     }
@@ -164,7 +167,10 @@ public class FlinkContainerManager implements ShutdownHook {
         // container is created. (S3 read runs on the request thread → account context is available.)
         byte[] jarBytes = app.hasCode() ? readJar(app) : null;
         String region = regionOf(app);
-        List<String> awsBaselineEnv = awsEnv.sdkBaselineEnv(region, Optional.empty());
+        List<String> awsBaselineEnv = awsEnv.sdkBaselineEnv(region, Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("Managed Service for Apache Flink").inAccount(app.getAccountId()));
+        awsEnv.warnRoleNotVended("Managed Service for Apache Flink", "application " + app.getApplicationName(),
+                app.getServiceExecutionRole());
 
         LOG.infov("Starting Flink cluster for application {0} using image {1}{2}",
                 app.getApplicationName(), image, app.hasCode() ? " (with TaskManager)" : "");
@@ -187,7 +193,9 @@ public class FlinkContainerManager implements ShutdownHook {
                 .withJavaTrustStore()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "kinesisanalytics", app.getApplicationName(),
-                        app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region));
+                        app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region))
+                .inVpcOf(app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region, null,
+                        app.getVpcConfiguration() == null ? null : app.getVpcConfiguration().subnetIds());
         // Named volume (not the container's ephemeral filesystem) so snapshots survive a
         // Stop/StartApplication cycle — stopCluster() removes the JobManager container, but this
         // volume is only removed on DeleteApplication (removeSavepointsVolume), mirroring how other
@@ -195,8 +203,17 @@ public class FlinkContainerManager implements ShutdownHook {
         // Docker creates the volume root:root, but the official apache/flink images run Flink as
         // uid/gid 9999, so the volume root is chowned to that user before the JobManager starts.
         String savepointsVolume = resolveVolumeName(app);
-        lifecycleManager.ensureSharedVolume(savepointsVolume, OptionalInt.of(FLINK_UID),
-                OptionalInt.of(FLINK_GID), Optional.empty(), config.storage().efs().initImage());
+        try {
+            lifecycleManager.ensureOwnedSharedVolume(savepointsVolume, OptionalInt.of(FLINK_UID),
+                    OptionalInt.of(FLINK_GID), Optional.empty(), config.storage().efs().initImage());
+        } catch (ForeignVolumeException foreign) {
+            if (!foreign.unlabelled()) {
+                // Another Floci's volume, or one under another owner: its data is not this Floci's to move.
+                throw foreign;
+            }
+            throw new IllegalStateException(foreign.getMessage() + ". " + relabelSavepointsRemedy(savepointsVolume),
+                    foreign);
+        }
         jmSpec.withNamedVolume(savepointsVolume, SAVEPOINTS_MOUNT);
         if (!containerDetector.isRunningInContainer()) {
             jmSpec.withDynamicPort(JOBMANAGER_REST_PORT);
@@ -595,7 +612,7 @@ public class FlinkContainerManager implements ShutdownHook {
     /** Removes the persistent savepoints volume. Called only on DeleteApplication, never on a plain
      *  StopApplication (stopCluster), so snapshots survive a stop/restart cycle. */
     public void removeSavepointsVolume(FlinkApplication app) {
-        ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, resolveVolumeName(app));
+        ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, resolveVolumeName(app));
     }
 
     /**
@@ -605,6 +622,35 @@ public class FlinkContainerManager implements ShutdownHook {
      */
     public String savepointsVolumeName(FlinkApplication app) {
         return ContainerStorageHelper.dockerName(config, savepointsVolumeToken(app));
+    }
+
+    /**
+     * What to do when the savepoints volume is held by one with no Floci label at all, as a Floci build of 2026-09-24 to
+     * 2026-09-27 left them: a Docker volume's labels cannot be changed, so its data is copied into a volume of the same
+     * name that carries them (the application stopped, its data kept in a scratch volume of its own meanwhile, which
+     * must not exist yet so a leftover is never merged in).
+     */
+    private String relabelSavepointsRemedy(String volume) {
+        String scratch = volume + "-relabel";
+        StringBuilder labels = new StringBuilder();
+        ContainerStorageHelper.defaultLabels(config).forEach((key, value) -> labels.append(" --label ")
+                .append(shellQuoted(key + "=" + value)));
+        String configured = config.storage().efs().initImage();
+        String image = configured == null || configured.isBlank()
+                ? EmulatorConfig.EfsSharingConfig.DEFAULT_INIT_IMAGE : configured;
+        String copy = "docker run --rm -v %s:/from -v %s:/to " + image + " sh -c 'cp -a /from/. /to/'";
+        return "If it holds savepoints an earlier Floci build wrote without labels, stop the application and copy"
+                + " them into a labelled volume of the same name, in a POSIX shell (it stops if " + scratch + " already exists): ! docker"
+                + " volume inspect " + scratch + " >/dev/null 2>&1 && docker volume create " + scratch
+                + " && " + copy.formatted(volume, scratch)
+                + " && docker volume rm " + volume
+                + " && docker volume create" + labels + " " + volume
+                + " && " + copy.formatted(scratch, volume)
+                + " && docker volume rm " + scratch;
+    }
+
+    private static String shellQuoted(String text) {
+        return "'" + text.replace("'", "'\\''") + "'";
     }
 
     /** The savepoints volume token; the name is this with a prefix applied. */
@@ -717,19 +763,24 @@ public class FlinkContainerManager implements ShutdownHook {
         if (!containerIds.isEmpty()) {
             LOG.infov("Stopping {0} Flink cluster(s) on shutdown", containerIds.size());
         }
-        for (String applicationName : new ArrayList<>(taskManagerIds.keySet())) {
-            String tmId = taskManagerIds.remove(applicationName);
+        Set<String> runtimeKeys = new HashSet<>(taskManagerIds.keySet());
+        runtimeKeys.addAll(containerIds.keySet());
+        ContainerTeardowns.stopContainers(List.copyOf(runtimeKeys), this::stopTracked,
+                "Could not stop every Flink cluster");
+    }
+
+    /** The TaskManager first, as {@link #stopCluster} does: it shares the JobManager's network namespace. */
+    private void stopTracked(String runtimeKey) {
+        String tmId = taskManagerIds.remove(runtimeKey);
+        try {
             if (tmId != null) {
                 lifecycleManager.stopAndRemove(tmId, null);
             }
-        }
-        for (String applicationName : new ArrayList<>(containerIds.keySet())) {
-            String jmId = containerIds.remove(applicationName);
-            if (jmId == null) {
-                continue;
+        } finally {
+            String jmId = containerIds.remove(runtimeKey);
+            if (jmId != null) {
+                lifecycleManager.stopAndRemove(jmId, logStreams.remove(runtimeKey));
             }
-            Closeable logHandle = logStreams.remove(applicationName);
-            lifecycleManager.stopAndRemove(jmId, logHandle);
         }
     }
 

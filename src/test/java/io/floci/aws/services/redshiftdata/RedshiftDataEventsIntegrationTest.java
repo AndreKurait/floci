@@ -51,7 +51,7 @@ class RedshiftDataEventsIntegrationTest {
                 "detail", Map.of("statementName", List.of(name))));
         String queue = createRuleAndQueue(ACCOUNT, name, pattern);
         String otherQueue = createRuleAndQueue(OTHER_ACCOUNT, name, pattern);
-        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:" + ACCOUNT + ":cluster:analytics",
                 "localhost", 5439, "dev", "admin", "password"));
         when(factory.open(any())).thenThrow(new SQLException("connection refused"));
@@ -61,7 +61,8 @@ class RedshiftDataEventsIntegrationTest {
                             .put("StatementName", name), REGION, "arn:aws:iam::" + ACCOUNT + ":role/etl"))
                     .path("Id").asString();
             AtomicReference<JsonNode> delivered = new AtomicReference<>();
-            await().atMost(Duration.ofSeconds(10)).until(() -> {
+            await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(10))
+                    .until(() -> {
                 List<Message> messages = RequestScopes.callAs(ACCOUNT, REGION,
                         () -> sqs.receiveMessage(queue, 1, 30, 0, REGION));
                 if (messages.isEmpty()) {

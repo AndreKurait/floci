@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.EbsKeyUser;
 import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
@@ -21,6 +22,7 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -51,6 +53,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // an auto-assigned address. The __Floci prefix keeps them off the published Fn::GetAtt attributes.
     private static final String DECLARED_PRIVATE_IP_ATTR = "__FlociDeclaredPrivateIpAddress";
     private static final String DECLARED_AZ_ATTR = "__FlociDeclaredAvailabilityZone";
+    // Keep the resolved primary interface so removal and parameter-only changes replace it too.
+    private static final String DECLARED_PRIMARY_INTERFACE_ATTR = "__FlociDeclaredPrimaryNetworkInterface";
     // The instance profile declared last time, the instance's own or its launch template's, so an
     // update that drops it can be told from one that never declared one (the profile may have been
     // associated outside the stack).
@@ -71,7 +75,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     private static final String PRIOR_IN_PLACE_ATTR = "__FlociPriorInPlaceUpdate";
     private static final String DECLARED_PREFIX = "__FlociDeclared";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** RunInstances' refusal of network interfaces beside instance-level groups, word for word. */
+    private static final String INTERFACES_AND_INSTANCE_GROUPS =
+            "Network interfaces and an instance-level security groups may not be specified on the same request";
 
+    /** How long {@link #delete} waits for a terminated instance, and how often it looks. */
     private static final Duration TERMINATE_TIMEOUT = Duration.ofSeconds(90);
     private static final Duration TERMINATE_POLL = Duration.ofMillis(250);
 
@@ -84,6 +92,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         this(ec2Service, System::nanoTime, Thread::sleep);
     }
 
+    /** For tests that put the wait for termination on a timeline they control. */
     Ec2InstanceCfnProvisioner(Ec2Service ec2Service, LongSupplier nanoTime, Sleeper sleeper) {
         this.ec2Service = ec2Service;
         this.nanoTime = nanoTime;
@@ -143,8 +152,28 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (instanceType == null || instanceType.isBlank()) {
             instanceType = "t3.micro";
         }
-        String subnetId = ctx.resolveOptional(props, "SubnetId");
-        List<String> securityGroupIds = resolveSecurityGroupIds(props, engine);
+        String subnetId = ctx.resolveOptional(engine.omitNoValue(props), "SubnetId");
+        JsonNode primaryInterface = primaryNetworkInterface(props, engine);
+        if (primaryInterface != null && subnetId != null) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level subnet ID may not be specified on the same request", 400);
+        }
+        Boolean associatePublicIp = null;
+        if (primaryInterface != null) {
+            // The primary interface places the launch. Resolve it before the update check so a
+            // changed interface subnet replaces the instance just as an instance-level subnet does.
+            subnetId = ctx.resolveOptional(primaryInterface, "SubnetId");
+            String assocRaw = ctx.resolveOptional(primaryInterface, "AssociatePublicIpAddress");
+            if (assocRaw != null && !assocRaw.isBlank()) {
+                associatePublicIp = Boolean.parseBoolean(assocRaw);
+            }
+        }
+        List<String> securityGroupIds = resolveSecurityGroupIds(props, primaryInterface, engine);
+        if (primaryInterface != null && ltData != null && ltData.getSecurityGroupIds() != null
+                && !ltData.getSecurityGroupIds().isEmpty()) {
+            // RunInstances merges the template into the request, where its groups are instance-level ones.
+            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_GROUPS, 400);
+        }
         String privateIpAddress = ctx.resolveOptional(props, "PrivateIpAddress");
         String availabilityZone = ctx.resolveOptional(props, "AvailabilityZone");
         String userData = ctx.resolveOptional(props, "UserData");
@@ -156,6 +185,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (iamInstanceProfileArn == null) {
             iamInstanceProfileArn = ec2Service.iamInstanceProfileArn(ltData);
         }
+        // Read, and checked, before anything changes: a reused instance gets them with its other
+        // mutable properties, so a bad value found later would leave it half updated.
+        Boolean monitoring = ctx.resolveOptionalBoolean(props, "Monitoring");
+        Boolean sourceDestCheck = ctx.resolveOptionalBoolean(props, "SourceDestCheck");
+        Boolean ebsOptimized = ctx.resolveOptionalBoolean(props, "EbsOptimized");
+        String shutdownBehavior = shutdownBehavior(ctx.resolveOptional(props, "InstanceInitiatedShutdownBehavior"));
+        String tenancy = declaredText(ctx.resolveOptional(props, "Tenancy"));
+        String cpuCredits = cpuCredits(props, engine);
 
         // On update, keep the existing instance unless a createOnly property changed: a changed
         // ImageId, SubnetId or KeyName replaces it (compared against the instance, which carries
@@ -168,17 +205,25 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // it supplies changed, which replaces the instance as above.
         Instance prior = ctx.isUpdate() ? findInstance(region, ctx.priorPhysicalId()) : null;
         if (prior != null && !createOnlyChanged(prior, imageId, subnetId, keyName)
+                && !primaryInterfaceChanged(attributesBefore, primaryInterface, ctx)
                 && !declaredCreateOnlyChanged(attributesBefore, privateIpAddress, availabilityZone)) {
             // A reused instance still has its mutable properties reconciled to the template rather
             // than left at their prior values; re-read it so the published attributes reflect them.
             LaunchTemplateData.MetadataOptions metadataOptionsToApply = Ec2CfnMetadataOptions.toApply(
                     Ec2CfnMetadataOptions.parseDeclaredMembers(attributesBefore.get(DECLARED_METADATA_OPTIONS_ATTR)),
                     metadataOptions);
+            if (iamInstanceProfileArn != null && !iamInstanceProfileArn.equals(prior.getIamInstanceProfileArn())) {
+                ctx.passRoles(r, props,
+                        Map.of("ec2:AssociateIamInstanceProfile", profileRequest(iamInstanceProfileArn)));
+            }
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
+            Set<String> dropped = ctx.changes(INSTANCE, props).dropped();
             boolean otherChange = reconcileMutableProperties(region, prior, instanceType, securityGroupIds,
-                    userData, ctx.changes(INSTANCE, props).dropped().contains("UserData"));
+                    userData, dropped.contains("UserData"));
+            otherChange |= reconcileInstanceSettings(region, prior, monitoring, sourceDestCheck, ebsOptimized,
+                    shutdownBehavior, dropped);
             boolean tagsChanged = Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(),
                     Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), desiredTags);
             // The profile and the options are the changes a rollback can undo, so they come after
@@ -204,23 +249,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             r.setPhysicalId(current.getInstanceId());
             publishInstanceAttributes(r, current);
             storeDeclaredCreateOnly(r, privateIpAddress, availabilityZone);
+            putOrRemove(r, DECLARED_PRIMARY_INTERFACE_ATTR,
+                    primaryInterface == null ? null : primaryInterface.toString());
             putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
             putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
             Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
             return;
-        }
-
-        // The launch-time public-IP override rides on the primary network
-        // interface spec; absent means the subnet's MapPublicIpOnLaunch default.
-        Boolean associatePublicIp = null;
-        if (props != null) {
-            JsonNode networkInterfaces = props.path("NetworkInterfaces");
-            if (networkInterfaces.isArray() && !networkInterfaces.isEmpty()) {
-                String assocRaw = engine.resolve(networkInterfaces.get(0).path("AssociatePublicIpAddress"));
-                if (assocRaw != null && !assocRaw.isBlank()) {
-                    associatePublicIp = Boolean.parseBoolean(assocRaw);
-                }
-            }
         }
 
         r.getAttributes().remove(PRIOR_IN_PLACE_ATTR);
@@ -232,17 +266,25 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // while the prior instance still holds it, as on AWS, which creates the replacement first.
         String encodedUserData = userData == null ? null
                 : Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8));
-        if (ltData != null && !props.has("SecurityGroupIds")) {
+        // The template's groups are instance-level ones, refused above beside a declared primary interface.
+        if (ltData != null && primaryInterface == null && !props.has("SecurityGroupIds")) {
             securityGroupIds = ltData.getSecurityGroupIds();
         }
-        Reservation reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
-                securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
-                associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null,
-                blockDeviceMappings(props, engine, ltData), false, privateIpAddress);
+        ctx.passRoles(r, props, Map.of("ec2:RunInstances", profileRequest(iamInstanceProfileArn)));
+        Reservation reservation;
+        // The caller of a stack operation is checked for the role it passes, not for the keys of the volumes.
+        try (EbsKeyUser.Scope unchecked = EbsKeyUser.unchecked().enter()) {
+            reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
+                    securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
+                    associatePublicIp, null, 0, null, metadataOptions, cpuCredits, encodedUserData, false, null, tenancy,
+                    blockDeviceMappings(props, engine, ltData), false, privateIpAddress, null, null,
+                    shutdownBehavior);
+        }
         Instance instance = reservation.getInstances().get(0);
         r.setPhysicalId(instance.getInstanceId());
         r.getAttributes().put("InstanceId", instance.getInstanceId());
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        reconcileInstanceSettings(region, instance, monitoring, sourceDestCheck, ebsOptimized, null, Set.of());
         ec2Service.awaitContainerLaunch(instance);
         r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         // Re-read once the launch settles, as CloudFormation's own stabilization does, so the
@@ -250,6 +292,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         Instance launched = findInstance(region, instance.getInstanceId());
         publishInstanceAttributes(r, launched != null ? launched : instance);
         storeDeclaredCreateOnly(r, privateIpAddress, availabilityZone);
+        putOrRemove(r, DECLARED_PRIMARY_INTERFACE_ATTR,
+                primaryInterface == null ? null : primaryInterface.toString());
         putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
         putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
         Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
@@ -317,14 +361,85 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return declared != null && !declared.equals(actual);
     }
 
-    private List<String> resolveSecurityGroupIds(JsonNode props, CloudFormationTemplateEngine engine) {
+    private static JsonNode primaryNetworkInterface(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode interfaces = props != null ? engine.resolveNodeOmittingNoValue(props.get("NetworkInterfaces")) : null;
+        if (interfaces == null || interfaces.isNull() || interfaces.isMissingNode()) {
+            return null;
+        }
+        if (!interfaces.isArray()) {
+            throw new AwsException("InvalidParameterValue", "NetworkInterfaces must be a list", 400);
+        }
+        if (interfaces.isEmpty()) {
+            return null;
+        }
+        JsonNode primary = null;
+        for (JsonNode networkInterface : interfaces) {
+            CfnPropertyTypes.requireType("NetworkInterfaces", networkInterface, JsonNodeType.OBJECT);
+            if (!networkInterface.hasNonNull("DeviceIndex")) {
+                throw new AwsException("InvalidParameterValue",
+                        "Each network interface must specify a device index", 400);
+            }
+            if ("0".equals(JsonNodes.asText(networkInterface.path("DeviceIndex")))) {
+                if (primary != null) {
+                    throw new AwsException("InvalidParameterValue",
+                            "Network interfaces must have unique device indices", 400);
+                }
+                primary = networkInterface;
+            }
+        }
+        if (primary == null) {
+            throw new AwsException("InvalidParameterValue",
+                    "Network interfaces must include a primary interface with device index 0", 400);
+        }
+        return primary;
+    }
+
+    private static boolean primaryInterfaceChanged(Map<String, String> priorAttributes,
+                                                   JsonNode primaryInterface, ProvisionContext ctx) {
+        String previous = priorAttributes.get(DECLARED_PRIMARY_INTERFACE_ATTR);
+        if (previous != null) {
+            try {
+                return !MAPPER.readTree(previous).equals(primaryInterface);
+            } catch (JacksonException e) {
+                throw new IllegalStateException("Cannot read the previously declared primary network interface", e);
+            }
+        }
+        // A stack created before this declaration was recorded still exposes property presence.
+        JsonNode prior = ctx.priorProperties();
+        if (prior == null) {
+            return false;
+        }
+        JsonNode interfaces = prior.get("NetworkInterfaces");
+        boolean previouslyPresent = interfaces != null && !interfaces.isNull()
+                && !(interfaces.isArray() && interfaces.isEmpty());
+        return previouslyPresent != (primaryInterface != null);
+    }
+
+    private List<String> resolveSecurityGroupIds(JsonNode props, JsonNode primaryInterface,
+                                                 CloudFormationTemplateEngine engine) {
+        JsonNode instanceGroups = props == null ? null
+                : engine.resolveNodeOmittingNoValue(props.get("SecurityGroupIds"));
+        if (primaryInterface != null) {
+            JsonNode instanceGroupNames = props == null ? null
+                    : engine.resolveNodeOmittingNoValue(props.get("SecurityGroups"));
+            if (hasGroups(instanceGroups) || hasGroups(instanceGroupNames)) {
+                throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_GROUPS, 400);
+            }
+        }
+        JsonNode groups = primaryInterface == null ? instanceGroups : primaryInterface.get("GroupSet");
         List<String> securityGroupIds = new ArrayList<>();
-        if (props != null && props.has("SecurityGroupIds") && props.get("SecurityGroupIds").isArray()) {
-            for (JsonNode sg : props.get("SecurityGroupIds")) {
+        if (groups != null && !groups.isNull() && !groups.isMissingNode()) {
+            CfnPropertyTypes.requireType(primaryInterface == null ? "SecurityGroupIds" : "GroupSet",
+                    groups, JsonNodeType.ARRAY);
+            for (JsonNode sg : groups) {
                 securityGroupIds.add(engine.resolve(sg));
             }
         }
         return securityGroupIds;
+    }
+
+    private static boolean hasGroups(JsonNode groups) {
+        return groups != null && !groups.isNull() && !groups.isMissingNode() && !groups.isEmpty();
     }
 
     /**
@@ -361,6 +476,69 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             changed = true;
         }
         return changed;
+    }
+
+    /**
+     * Brings the instance's detailed monitoring, source/destination check, EBS optimization and shutdown
+     * behavior to the declared ones, through the calls MonitorInstances and ModifyInstanceAttribute make.
+     * A property the template does not declare is left alone, except that one the previous template
+     * declared and this one drops goes back to the default EC2 documents for it: monitoring off,
+     * source/destination checking on and shutdown stopping the instance. No page names a default for
+     * EbsOptimized, which depends on the instance type, so a dropped one stays. Returns whether it changed
+     * anything, which a stack rollback has no way to put back here.
+     */
+    private boolean reconcileInstanceSettings(String region, Instance instance, Boolean monitoring,
+                                              Boolean sourceDestCheck, Boolean ebsOptimized,
+                                              String shutdownBehavior, Set<String> dropped) {
+        String instanceId = instance.getInstanceId();
+        boolean changed = false;
+        Boolean wantedMonitoring = monitoring != null ? monitoring : dropped.contains("Monitoring") ? Boolean.FALSE : null;
+        if (wantedMonitoring != null && wantedMonitoring != "enabled".equals(instance.getMonitoring())) {
+            ec2Service.setInstanceMonitoring(region, List.of(instanceId), wantedMonitoring);
+            changed = true;
+        }
+        Boolean wantedCheck = sourceDestCheck != null ? sourceDestCheck
+                : dropped.contains("SourceDestCheck") ? Boolean.TRUE : null;
+        if (wantedCheck != null && wantedCheck != instance.isSourceDestCheck()) {
+            ec2Service.modifyInstanceAttribute(region, instanceId, "sourceDestCheck", wantedCheck.toString());
+            changed = true;
+        }
+        if (ebsOptimized != null && ebsOptimized != instance.isEbsOptimized()) {
+            ec2Service.modifyInstanceAttribute(region, instanceId, "ebsOptimized", ebsOptimized.toString());
+            changed = true;
+        }
+        String wantedBehavior = shutdownBehavior != null ? shutdownBehavior
+                : dropped.contains("InstanceInitiatedShutdownBehavior") ? "stop" : null;
+        if (wantedBehavior != null && !wantedBehavior.equals(
+                Objects.requireNonNullElse(instance.getInstanceInitiatedShutdownBehavior(), "stop"))) {
+            ec2Service.modifyInstanceAttribute(region, instanceId, "instanceInitiatedShutdownBehavior", wantedBehavior);
+            changed = true;
+        }
+        return changed;
+    }
+
+    /** InstanceInitiatedShutdownBehavior is stop or terminate; an absent one is null, which EC2 takes as stop. */
+    private static String shutdownBehavior(String declared) {
+        String behavior = declaredText(declared);
+        if (behavior != null && !"stop".equals(behavior) && !"terminate".equals(behavior)) {
+            throw new AwsException("InvalidParameterValue", "Value (" + behavior
+                    + ") for parameter instanceInitiatedShutdownBehavior is invalid. Valid values are 'stop' and 'terminate'.",
+                    400);
+        }
+        return behavior;
+    }
+
+    private static String declaredText(String declared) {
+        return declared == null || declared.isBlank() ? null : declared;
+    }
+
+    /** CreditSpecification.CPUCredits, which the launch validates, or null when the instance declares none. */
+    private static String cpuCredits(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode credit = props == null ? null : engine.resolveNode(props.get("CreditSpecification"));
+        if (credit == null || !credit.isObject()) {
+            return null;
+        }
+        return declaredText(JsonNodes.asText(credit.path("CPUCredits"), null));
     }
 
     /**
@@ -404,6 +582,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         return false;
+    }
+
+    private static JsonNode profileRequest(String profileArn) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putObject("IamInstanceProfile").put("Arn", profileArn);
+        return request;
     }
 
     private String resolveIamInstanceProfileArn(String nameOrArn) {

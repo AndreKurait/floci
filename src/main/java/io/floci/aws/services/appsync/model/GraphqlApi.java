@@ -20,7 +20,7 @@ public class GraphqlApi {
     private Map<String, Object> logConfig;
     private List<AdditionalAuthenticationProvider> additionalAuthenticationProviders;
     private Boolean xrayEnabled;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private Map<String, String> environmentVariables = new HashMap<>();
     private String apiType = "GRAPHQL";
     private String owner;

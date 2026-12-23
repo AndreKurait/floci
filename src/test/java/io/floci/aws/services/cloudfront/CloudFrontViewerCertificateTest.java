@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -51,10 +52,6 @@ class CloudFrontViewerCertificateTest {
         this.cloudFrontService = cloudFrontService;
         this.iamService = iamService;
         this.acmService = acmService;
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     private ServerCertificate uploadCertificate(String name) {

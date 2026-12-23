@@ -1,7 +1,12 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -30,6 +35,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -53,7 +59,9 @@ class WebSocketIntegrationInvokerHttpTargetTest {
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
                 JacksonConfig.jsonMapper(),
-                mock(VtlTemplateEngine.class));
+                mock(VtlTemplateEngine.class), mock(ServiceCallAuthorizer.class), mock(RegionResolver.class),
+                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class),
+                InetAddress::getAllByName, allowing(ApiGatewayIntegrationAuthorizer.class));
         backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         backend.createContext("/", exchange -> {
             receivedHost.set(exchange.getRequestHeaders().getFirst("Host"));
@@ -78,7 +86,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         Integration integration = new Integration();
         integration.setIntegrationType(type);
         integration.setIntegrationUri(uri);
-        return invoker.invoke("us-east-1", integration, "$default", "{}", Map.of(), Map.of(), Map.of());
+        return invoker.invoke("us-east-1", "api", "prod", "$default", integration, "{}", Map.of(), Map.of(), Map.of());
     }
 
     @Test
@@ -152,19 +160,20 @@ class WebSocketIntegrationInvokerHttpTargetTest {
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
                 JacksonConfig.jsonMapper(),
-                mock(VtlTemplateEngine.class),
+                mock(VtlTemplateEngine.class), mock(ServiceCallAuthorizer.class), mock(RegionResolver.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class),
                 host -> {
                     if (lookups.incrementAndGet() == 1) {
                         return new InetAddress[] {InetAddress.getByName("127.0.0.1")};
                     }
                     return new InetAddress[] {InetAddress.getByName("169.254.169.254")};
-                });
+                },
+                allowing(ApiGatewayIntegrationAuthorizer.class));
         String uri = "http://rebind.example.test:" + backend.getAddress().getPort() + "/";
         Integration integration = new Integration();
         integration.setIntegrationType(integrationType);
         integration.setIntegrationUri(uri);
 
-        IntegrationResult result = pinnedInvoker.invoke("us-east-1", integration, "$default", "{}", Map.of(), Map.of(), Map.of());
+        IntegrationResult result = pinnedInvoker.invoke("us-east-1", "api", "prod", "$default", integration, "{}", Map.of(), Map.of(), Map.of());
 
         assertEquals(200, result.statusCode());
         assertEquals("ok", result.body());

@@ -276,7 +276,11 @@ MANAGED = {"keys": [{"key": "kms:CallerAccount", "callerAccount": True, "row": "
                                {"service": "Amazon OpenSearch Service",
                                 "viaService": "es.AWS_region.amazonaws.com, aoss.AWS_region.amazonaws.com"},
                                {"service": "AWS Systems Manager", "viaService": "ssm.AWS_region.amazonaws.com"}],
-               "aliasFormat": "aws/service-name"}}
+               "aliasFormat": "aws/service-name",
+               "accountStatement": {"Sid": "Allow direct access to key metadata to the account", "Effect": "Allow",
+                                    "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+                                    "Action": ["kms:Describe*", "kms:Get*", "kms:List*", "kms:RevokeGrant"],
+                                    "Resource": "*"}}}
 
 
 def managed_key_policy(vendored: dict = MANAGED) -> dict:
@@ -291,11 +295,26 @@ def test_an_aws_managed_key_s_statement_names_its_caller_s_account_and_its_servi
                       "Condition": {"StringEquals": {"kms:CallerAccount": "${Account}",
                                                      "kms:ViaService": "${ViaService}"}},
                       "Action": ["kms:Decrypt"], "Resource": "*"},
+        # The statement on the account names it by its root ARN, which the key's account fills in.
+        "accountStatement": {"Sid": "Allow direct access to key metadata to the account", "Effect": "Allow",
+                             "Principal": {"AWS": "${AccountRoot}"},
+                             "Action": ["kms:Describe*", "kms:Get*", "kms:List*", "kms:RevokeGrant"],
+                             "Resource": "*"},
         "aliasPrefix": "aws/",
         # A ViaService name the table gives one service alone ("(EBS only)") is that service's.
         "viaServices": {"aoss": "aoss", "ebs": "ec2", "es": "es", "ssm": "ssm"}}
     # The vendored file is left as it was.
     assert MANAGED["managedKeys"]["statement"]["Sid"] == "Allow access through EBS"
+    assert MANAGED["managedKeys"]["accountStatement"]["Principal"] == {"AWS": "arn:aws:iam::111122223333:root"}
+
+
+def test_a_statement_on_the_account_naming_another_principal_is_refused():
+    for principal in ({"AWS": "*"}, {"AWS": "arn:aws:iam::111122223333:role/admin"},
+                      {"AWS": "arn:aws:iam::111122223333:root", "Service": "ec2.amazonaws.com"}, "*"):
+        changed = deepcopy(MANAGED)
+        changed["managedKeys"]["accountStatement"]["Principal"] = principal
+        with pytest.raises(ValueError, match="statement on the account names no account"):
+            managed_key_policy(changed)
 
 
 def test_a_statement_or_a_guide_naming_no_caller_s_account_or_no_via_service_name_of_its_table_is_refused():

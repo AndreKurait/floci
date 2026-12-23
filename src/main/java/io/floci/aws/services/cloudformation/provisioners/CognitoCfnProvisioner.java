@@ -236,6 +236,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             req.put("UserPoolId", ctx.priorPhysicalId());
             snapshot(r, cognitoService.userPoolSettings(ctx.priorPhysicalId()));
+            putDefaultsOfDroppedSettings(req, ctx);
             if (enabledMfasManaged) {
                 // The MFA mode goes out together with its factors in applyEnabledMfas, so the pool
                 // never pairs the new mode with the old factors.
@@ -263,6 +264,26 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     () -> rollbackUpdate(r),
                     () -> applyEnabledMfas(poolId, props, ctx));
         }
+    }
+
+    /**
+     * AWS, on UpdateUserPool: "If you don't provide a value for an attribute, Amazon Cognito sets it to its
+     * default value." The service here keeps a setting the request leaves out, so one the template no longer has is
+     * sent with the value of a new pool. One the stack never declared is left out, and stays.
+     */
+    private static void putDefaultsOfDroppedSettings(Map<String, Object> req, ProvisionContext ctx) {
+        UserPool fresh = new UserPool();
+        Map<String, Object> defaults = Map.of(
+                "AdminCreateUserConfig", fresh.getAdminCreateUserConfig(),
+                "AutoVerifiedAttributes", fresh.getAutoVerifiedAttributes(),
+                "LambdaConfig", fresh.getLambdaConfig(),
+                "Policies", fresh.getPolicies(),
+                "UserPoolTags", fresh.getUserPoolTags());
+        defaults.forEach((name, value) -> {
+            if (ctx.previouslyDeclared(name)) {
+                req.putIfAbsent(name, value);
+            }
+        });
     }
 
     private static boolean declaresEnabledMfas(JsonNode props, ProvisionContext ctx) {
@@ -339,6 +360,9 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         List<String> writeAttributes = ctx.resolveStringList(props, "WriteAttributes");
         Map<String, Object> refreshTokenRotation = resolveMapOrNull(props, "RefreshTokenRotation", ctx);
         Boolean enableTokenRevocation = parseBooleanOrNull(ctx.resolveOptional(props, "EnableTokenRevocation"));
+        Integer authSessionValidity = parseInteger(props, "AuthSessionValidity", ctx);
+        Boolean enablePropagateAdditionalUserContextData =
+                parseBooleanOrNull(ctx.resolveOptional(props, "EnablePropagateAdditionalUserContextData"));
 
         // UserPoolId and GenerateSecret are createOnly in the schema: a change to either replaces
         // the client, as on AWS, and the service's own update would refuse the pool move anyway,
@@ -348,13 +372,20 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         if (prior != null && Objects.equals(userPoolId, prior.getUserPoolId())
                 && generateSecret == prior.isGenerateSecret()) {
             snapshot(r, cognitoService.userPoolClientSettings(userPoolId, prior.getClientId()));
+            List<String> identityProviders = supportedIdentityProviders;
+            if (identityProviders.isEmpty()) {
+                // Null is the default, COGNITO, for a list the template dropped. One it never had stays as it is.
+                identityProviders = ctx.previouslyDeclared("SupportedIdentityProviders")
+                        ? null : prior.getSupportedIdentityProviders();
+            }
             client = cognitoService.updateUserPoolClient(
                     userPoolId, prior.getClientId(), clientName, allowedOAuthFlowsUserPoolClient,
                     allowedOAuthFlows, allowedOAuthScopes, analyticsConfiguration, callbackURLs,
                     defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
                     logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
-                    supportedIdentityProviders, tokenValidityUnits, writeAttributes,
-                    refreshTokenRotation, enableTokenRevocation);
+                    identityProviders, tokenValidityUnits, writeAttributes,
+                    refreshTokenRotation, enableTokenRevocation, authSessionValidity,
+                    enablePropagateAdditionalUserContextData);
         } else {
             Supplier<UserPoolClient> create = () -> cognitoService.createUserPoolClient(
                     userPoolId, clientName, generateSecret, allowedOAuthFlowsUserPoolClient,
@@ -362,7 +393,8 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
                     logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                     supportedIdentityProviders, tokenValidityUnits, writeAttributes,
-                    refreshTokenRotation, enableTokenRevocation);
+                    refreshTokenRotation, enableTokenRevocation, authSessionValidity,
+                    enablePropagateAdditionalUserContextData);
             // AWS client ids are random, so a create never collides with an existing client. Under
             // Floci's floci:override-cognito-client-id tag the id follows the name, and the store
             // would overwrite whichever client already holds it, the one being replaced or any

@@ -10,14 +10,17 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Provisions two {@code AWS::Backup::BackupVault} resources through a CloudFormation stack, one
+ * Provisions a locked vault with an access policy and notifications and updates them, and two
+ * {@code AWS::Backup::BackupVault} resources through a CloudFormation stack, one
  * named with a KMS key and tags and one with no properties at all. Asserts that {@code Ref} and
  * {@code Fn::GetAtt BackupVaultName} are the name and {@code Fn::GetAtt BackupVaultArn} the ARN
  * {@code DescribeBackupVault} serves, that an update changes tags on the same vault, and that
@@ -32,6 +35,8 @@ class BackupVaultCfnIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260905/us-east-1/backup/aws4_request";
     private static final String STACK = "backup-vault-cfn-it";
     private static final String NAMED = "backup-vault-cfn-it-named";
+    private static final String SETTINGS_STACK = "backup-vault-settings-cfn-it";
+    private static final String SETTINGS_VAULT = "backup-vault-settings-cfn-it-vault";
     private static final String KMS = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
 
     private static final String TEMPLATE = """
@@ -56,6 +61,70 @@ class BackupVaultCfnIntegrationTest {
           }
         }
         """.formatted(NAMED, KMS);
+
+    private static final String SETTINGS_TEMPLATE = """
+        {
+          "Parameters": {
+            "Topic": {"Type": "String"},
+            "Sid": {"Type": "String"}
+          },
+          "Resources": {
+            "Vault": {
+              "Type": "AWS::Backup::BackupVault",
+              "Properties": {
+                "BackupVaultName": "%s",
+                "AccessPolicy": {
+                  "Version": "2012-10-17",
+                  "Statement": [{
+                    "Sid": {"Ref": "Sid"},
+                    "Effect": "Deny",
+                    "Principal": "*",
+                    "Action": "backup:DeleteRecoveryPoint",
+                    "Resource": "*"
+                  }]
+                },
+                "Notifications": {
+                  "SNSTopicArn": {"Ref": "Topic"},
+                  "BackupVaultEvents": ["BACKUP_JOB_FAILED", "RESTORE_JOB_COMPLETED"]
+                },
+                "LockConfiguration": {"MinRetentionDays": 7, "MaxRetentionDays": 90}
+              }
+            }
+          }
+        }
+        """.formatted(SETTINGS_VAULT);
+
+    @Test
+    void aVaultsAccessPolicyNotificationsAndLockAreAppliedAndUpdated() {
+        String topic = "arn:aws:sns:us-east-1:000000000000:vault-alerts";
+        String otherTopic = "arn:aws:sns:us-east-1:000000000000:other-alerts";
+        cloudFormation(SETTINGS_STACK, SETTINGS_TEMPLATE, "CreateStack", Map.of("Topic", topic, "Sid", "First"));
+        describeStack(SETTINGS_STACK, "CREATE_COMPLETE");
+
+        describeVault(SETTINGS_VAULT)
+            .statusCode(200)
+            .body("Locked", equalTo(true))
+            .body("MinRetentionDays", equalTo(7))
+            .body("MaxRetentionDays", equalTo(90));
+        vaultSetting(SETTINGS_VAULT, "access-policy").statusCode(200).body("Policy", containsString("First"));
+        vaultSetting(SETTINGS_VAULT, "notification-configuration")
+            .statusCode(200)
+            .body("SNSTopicArn", equalTo(topic))
+            .body("BackupVaultEvents", containsInAnyOrder("BACKUP_JOB_FAILED", "RESTORE_JOB_COMPLETED"));
+
+        cloudFormation(SETTINGS_STACK, SETTINGS_TEMPLATE, "UpdateStack", Map.of("Topic", otherTopic, "Sid", "Second"));
+        describeStack(SETTINGS_STACK, "UPDATE_COMPLETE");
+
+        vaultSetting(SETTINGS_VAULT, "access-policy").statusCode(200)
+            .body("Policy", containsString("Second"))
+            .body("Policy", not(containsString("First")));
+        vaultSetting(SETTINGS_VAULT, "notification-configuration").statusCode(200).body("SNSTopicArn", equalTo(otherTopic));
+        describeVault(SETTINGS_VAULT).statusCode(200).body("Locked", equalTo(true));
+
+        cloudFormation(SETTINGS_STACK, SETTINGS_TEMPLATE, "DeleteStack", Map.of());
+        CfnStackWaits.awaitStackDeleted(SETTINGS_STACK);
+        describeVault(SETTINGS_VAULT).statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
 
     @Test
     void createUpdateAndDeleteBackupVaults() {
@@ -99,13 +168,17 @@ class BackupVaultCfnIntegrationTest {
     }
 
     private static void cloudFormation(String action, Map<String, String> parameters) {
+        cloudFormation(STACK, TEMPLATE, action, parameters);
+    }
+
+    private static void cloudFormation(String stack, String template, String action, Map<String, String> parameters) {
         RequestSpecification request = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
             .formParam("Action", action)
-            .formParam("StackName", STACK);
+            .formParam("StackName", stack);
         if (!"DeleteStack".equals(action)) {
-            request.formParam("TemplateBody", TEMPLATE);
+            request.formParam("TemplateBody", template);
         }
         int index = 1;
         for (Map.Entry<String, String> parameter : parameters.entrySet()) {
@@ -117,12 +190,16 @@ class BackupVaultCfnIntegrationTest {
     }
 
     private static String describeStacks(String expectedStatus) {
-        CfnStackWaits.awaitStatus(STACK, expectedStatus, CFN_AUTH);
+        return describeStack(STACK, expectedStatus);
+    }
+
+    private static String describeStack(String stack, String expectedStatus) {
+        CfnStackWaits.awaitStatus(stack, expectedStatus, CFN_AUTH);
         return given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
             .formParam("Action", "DescribeStacks")
-            .formParam("StackName", STACK)
+            .formParam("StackName", stack)
         .when().post("/").then().statusCode(200)
             .body(containsString("<StackStatus>" + expectedStatus + "</StackStatus>"))
             .extract().asString();
@@ -132,6 +209,10 @@ class BackupVaultCfnIntegrationTest {
 
     private static String outputValue(String xml, String key) {
         return XmlParser.extractPairs(xml, "Outputs", "OutputKey", "OutputValue").get(key);
+    }
+
+    private static ValidatableResponse vaultSetting(String name, String setting) {
+        return given().header("Authorization", BACKUP_AUTH).when().get("/backup-vaults/" + name + "/" + setting).then();
     }
 
     private static ValidatableResponse describeVault(String name) {

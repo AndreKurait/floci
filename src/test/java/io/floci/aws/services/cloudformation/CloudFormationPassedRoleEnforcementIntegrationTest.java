@@ -1,0 +1,241 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.util.List;
+import java.util.Map;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * With IAM enforcement on, a template gives a resource a role only as far as the stack's service role, or without one
+ * the caller of the operation, may pass it to the resource's service.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationEnforcementFixture {
+
+    private static final String JSON_1_1 = "application/x-amz-json-1.1";
+    private static final String HANDLE = ",\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}";
+
+    /** Each type, the service its role is passed to, and its properties: the role's name, the account, the role's ARN. */
+    private enum Passing {
+        FUNCTION("AWS::Lambda::Function", "lambda", """
+                "Runtime":"nodejs22.x","Handler":"index.handler","Role":"%3$s",
+                "Code":{"ZipFile":"exports.handler = async () => 1;"}"""),
+        TASK_DEFINITION("AWS::ECS::TaskDefinition", "ecs-tasks", """
+                "TaskRoleArn":"%1$s","ContainerDefinitions":[{"Name":"web","Image":"nginx","Memory":128}]"""),
+        SERVICE("AWS::ECS::Service", "ecs-tasks", """
+                "TaskDefinition":"%1$s","DesiredCount":0"""),
+        INSTANCE("AWS::EC2::Instance", "ec2", """
+                "ImageId":"ami-12345678","InstanceType":"t3.micro","IamInstanceProfile":"%1$s\""""),
+        LAUNCH_TEMPLATE("AWS::EC2::LaunchTemplate", "ec2", """
+                "LaunchTemplateData":{"IamInstanceProfile":{"Name":"%1$s"}}"""),
+        STATE_MACHINE("AWS::StepFunctions::StateMachine", "states", """
+                "RoleArn":"%3$s","DefinitionString":
+                "{\\"StartAt\\":\\"Done\\",\\"States\\":{\\"Done\\":{\\"Type\\":\\"Pass\\",\\"End\\":true}}}\""""),
+        RULE("AWS::Events::Rule", "events", """
+                "ScheduleExpression":"rate(1 day)","RoleArn":"%3$s\""""),
+        RULE_TARGET("AWS::Events::Rule", "events", """
+                "ScheduleExpression":"rate(1 day)","State":"DISABLED","Targets":[{"Id":"run","RoleArn":"%3$s",
+                "Arn":"arn:aws:states:us-east-1:%2$s:stateMachine:run"}]"""),
+        PIPE("AWS::Pipes::Pipe", "pipes", """
+                "RoleArn":"%3$s","DesiredState":"STOPPED","Source":"arn:aws:sqs:us-east-1:%2$s:source",
+                "Target":"arn:aws:sqs:us-east-1:%2$s:target\""""),
+        PROJECT("AWS::CodeBuild::Project", "codebuild", """
+                "ServiceRole":"%3$s","Artifacts":{"Type":"NO_ARTIFACTS"},
+                "Source":{"Type":"NO_SOURCE","BuildSpec":"version: 0.2"},"Environment":{"Type":"LINUX_CONTAINER",
+                "ComputeType":"BUILD_GENERAL1_SMALL","Image":"aws/codebuild/standard:7.0"}"""),
+        PIPELINE("AWS::CodePipeline::Pipeline", "codepipeline", """
+                "RoleArn":"%3$s","ArtifactStore":{"Type":"S3","Location":"artifacts"},"Stages":[
+                {"Name":"Gate","Actions":[{"Name":"Gate","ActionTypeId":{"Category":"Approval","Owner":"AWS",
+                "Provider":"Manual","Version":"1"}}]},
+                {"Name":"Release","Actions":[{"Name":"Release","ActionTypeId":{"Category":"Approval","Owner":"AWS",
+                "Provider":"Manual","Version":"1"}}]}]"""),
+        STREAM("AWS::KinesisFirehose::DeliveryStream", "firehose", """
+                "ExtendedS3DestinationConfiguration":{"BucketARN":"arn:aws:s3:::delivered","RoleARN":"%3$s"}"""),
+        SCHEDULE("AWS::Scheduler::Schedule", "scheduler", """
+                "ScheduleExpression":"rate(1 day)","FlexibleTimeWindow":{"Mode":"OFF"},"Target":{"RoleArn":"%3$s",
+                "Arn":"arn:aws:sqs:us-east-1:%2$s:target"}""");
+
+        private final String type;
+        private final String service;
+        private final String properties;
+
+        Passing(String type, String service, String properties) {
+            this.type = type;
+            this.service = service;
+            this.properties = properties;
+        }
+    }
+
+    private String first;
+    private String second;
+
+    /** Two roles any service may take, each held by an instance profile and a task definition of its name. */
+    @BeforeEach
+    void makeTheRoles() {
+        first = role("first");
+        second = role("second");
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aRoleIsGivenToAResourceOnlyByWhoMayPassIt(Passing passing) {
+        Map<String, String> passesToAnother = caller(STACKS_ONLY, pass(first, "glue"));
+        Map<String, String> passesTheFirst = caller(STACKS_ONLY, pass(first, passing.service));
+        Map<String, String> passesNone = caller(STACKS_ONLY);
+
+        assertCreateRefused(passesToAnother, template(passing, "first", ""), "iam:PassRole", first);
+        deleteStack(root);
+        deploy("CreateStack", passesTheFirst, template(passing, "first", ""), "CREATE_COMPLETE");
+        // Floci provisions the unchanged resource again, which hands out no role anew.
+        deploy("UpdateStack", passesNone, template(passing, "first", HANDLE), "UPDATE_COMPLETE");
+        deploy("UpdateStack", passesTheFirst, template(passing, "second", HANDLE), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(second));
+        deploy("UpdateStack", caller(STACKS_ONLY, pass(second, passing.service)), template(passing, "second", HANDLE),
+                "UPDATE_COMPLETE");
+    }
+
+    /** Code of another's choosing would run as the role as well, so a change needs the role to be passed again. */
+    @Test
+    void aChangeThatKeepsTheRoleNeedsItPassedAgain() {
+        String task = template(Passing.TASK_DEFINITION, "first", "");
+        deploy("CreateStack", root, task, "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY), task.replace("nginx", "attacker"), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(first));
+    }
+
+    /** A new name on an instance launches nothing, so its profile is not passed again. */
+    @Test
+    void aChangeOfAnInstanceThatKeepsItsProfilePassesNoRole() {
+        String instance = template(Passing.INSTANCE, "first", "");
+        deploy("CreateStack", root, instance, "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY), instance.replace("\"ImageId\"",
+                "\"Tags\":[{\"Key\":\"Name\",\"Value\":\"web\"}],\"ImageId\""), "UPDATE_COMPLETE");
+    }
+
+    @Test
+    void anInstanceIsGivenTheProfileOfItsLaunchTemplateOnlyByWhoMayPassItsRole() {
+        String name = "template-" + suffix;
+        EnforcementFixtures.query(port(), auth(account, "ec2"), "CreateLaunchTemplate", "Version", "2016-11-15",
+                "LaunchTemplateName", name, "LaunchTemplateData.IamInstanceProfile.Name", "first-" + suffix)
+                .statusCode(200);
+        String instance = resource("AWS::EC2::Instance", "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"t3.micro\","
+                + "\"LaunchTemplate\":{\"LaunchTemplateName\":\"" + name + "\",\"Version\":\"1\"}");
+
+        assertCreateRefused(caller(STACKS_ONLY), instance, "iam:PassRole", first);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, pass(first, "ec2")), instance, "CREATE_COMPLETE");
+    }
+
+    @Test
+    void theStacksServiceRolePassesTheRole() {
+        String able = serviceRole("able", pass(first, "states"));
+        Map<String, String> caller = caller(STACKS_ONLY, pass(able, "cloudformation"));
+
+        createAs(caller, template(Passing.STATE_MACHINE, "first", ""), able);
+        assertEquals("CREATE_COMPLETE", terminal());
+
+        send("UpdateStack", root, template(Passing.STATE_MACHINE, "second", ""), able);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("assumed-role/able-" + suffix + "/AWSCloudFormation"));
+    }
+
+    /** The unchanged template names a parameter that now holds another role. */
+    @Test
+    void anotherRoleBehindAnUnchangedTemplateIsAskedFor() {
+        parameter(first);
+        String template = template(Passing.STATE_MACHINE, "first", "")
+                .replace(first, "{{resolve:ssm:/role-" + suffix + "}}");
+        String withHandle = template(Passing.STATE_MACHINE, "first", HANDLE)
+                .replace(first, "{{resolve:ssm:/role-" + suffix + "}}");
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        parameter(second);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", "ssm:*", "*")), withHandle,
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(second));
+    }
+
+    /** What a rollback puts back is what the resource had, which its stack was allowed before. */
+    @Test
+    void aRollbackPutsTheEarlierRoleBackWithoutAskingForIt() {
+        deploy("CreateStack", root, template(Passing.STATE_MACHINE, "first", ""), "CREATE_COMPLETE");
+        String failing = ",\"Fails\":{\"Type\":\"AWS::SQS::Queue\",\"DependsOn\":\"Resource\","
+                + "\"Properties\":{\"MessageRetentionPeriod\":1}}";
+
+        deploy("UpdateStack", caller(STACKS_ONLY, pass(second, "states")),
+                template(Passing.STATE_MACHINE, "second", failing), "UPDATE_ROLLBACK_COMPLETE");
+
+        String machine = cfn("DescribeStackResource", root).formParam("LogicalResourceId", "Resource").when().post("/")
+                .then().statusCode(200).extract().xmlPath().getString("**.find { it.name() == 'PhysicalResourceId' }");
+        String described = given().header("Authorization", auth(account, "states"))
+                .header("X-Amz-Target", "AWSStepFunctions.DescribeStateMachine")
+                .contentType("application/x-amz-json-1.0").body("{\"stateMachineArn\":\"" + machine + "\"}")
+                .when().post("/").then().statusCode(200).extract().asString();
+        assertThat(described, containsString(first));
+    }
+
+    private String role(String name) {
+        String trust = TRUST_EC2.replace("\"ec2.amazonaws.com\"", "[\"ec2.amazonaws.com\",\"lambda.amazonaws.com\","
+                + "\"states.amazonaws.com\",\"ecs-tasks.amazonaws.com\",\"scheduler.amazonaws.com\","
+                + "\"pipes.amazonaws.com\",\"events.amazonaws.com\",\"codebuild.amazonaws.com\","
+                + "\"codepipeline.amazonaws.com\",\"firehose.amazonaws.com\"]");
+        String named = name + "-" + suffix;
+        String arn = EnforcementFixtures.createRole(cleanup, port(), account, "/", named, trust, NOTHING);
+        iam("CreateInstanceProfile", "InstanceProfileName", named).statusCode(200);
+        iam("AddRoleToInstanceProfile", "InstanceProfileName", named, "RoleName", named).statusCode(200);
+        cleanup.register(() -> {
+            iam("RemoveRoleFromInstanceProfile", "InstanceProfileName", named, "RoleName", named);
+            iam("DeleteInstanceProfile", "InstanceProfileName", named);
+        });
+        ecs("RegisterTaskDefinition", "{\"family\":\"" + named + "\",\"taskRoleArn\":\"" + arn
+                + "\",\"containerDefinitions\":[{\"name\":\"web\",\"image\":\"nginx\",\"memory\":128}]}");
+        ecs("CreateCluster", "{\"clusterName\":\"default\"}");
+        return arn;
+    }
+
+    private void ecs(String action, String body) {
+        given().header("Authorization", auth(account, "ecs")).contentType(JSON_1_1).body(body)
+                .header("X-Amz-Target", "AmazonEC2ContainerServiceV20141113." + action)
+                .when().post("/").then().statusCode(200);
+    }
+
+    private void parameter(String value) {
+        given().header("Authorization", auth(account, "ssm")).contentType(JSON_1_1)
+                .header("X-Amz-Target", "AmazonSSM.PutParameter").body("{\"Name\":\"/role-" + suffix
+                        + "\",\"Type\":\"String\",\"Overwrite\":true,\"Value\":\"" + value + "\"}")
+                .when().post("/").then().statusCode(200);
+    }
+
+    private static String pass(String role, String service) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"" + role
+                + "\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":\"" + service + ".amazonaws.com\"}}}";
+    }
+
+    private String template(Passing passing, String role, String more) {
+        String properties = passing.properties.formatted(role + "-" + suffix, account, List.of(first, second)
+                .get("first".equals(role) ? 0 : 1));
+        String template = resource(passing.type, properties);
+        return template.substring(0, template.length() - 2) + more + "}}";
+    }
+}

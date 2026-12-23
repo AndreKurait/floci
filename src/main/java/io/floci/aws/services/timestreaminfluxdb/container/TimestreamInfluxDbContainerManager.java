@@ -1,6 +1,7 @@
 package io.floci.aws.services.timestreaminfluxdb.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -204,8 +205,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
     /** Removes the persisted data volume and its {@code -config} sibling according to storage policy. */
     public void removeStorage(String dataVolumeName) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, dataVolumeName);
-            ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, dataVolumeName + "-config");
+            ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, dataVolumeName);
+            ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, dataVolumeName + "-config");
         }
     }
 
@@ -255,9 +256,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
         if (!resourceIds.isEmpty()) {
             LOG.infov("Stopping {0} Timestream for InfluxDB container(s) on shutdown", resourceIds.size());
         }
-        for (String resourceId : resourceIds) {
-            stop(resourceId, null);
-        }
+        ContainerTeardowns.stopContainers(resourceIds, resourceId -> stop(resourceId, null),
+                "Could not stop every Timestream for InfluxDB container");
     }
 
     /**
@@ -315,8 +315,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
 
     private void applyVolumes(ContainerBuilder.Builder builder, String resourceId, String dataVolumeName) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.applyNamedVolume(builder, lifecycleManager, dataVolumeName, DATA_PATH);
-            ContainerStorageHelper.applyNamedVolume(builder, lifecycleManager, dataVolumeName + "-config", CONFIG_PATH);
+            ContainerStorageHelper.applyOwnedNamedVolume(builder, lifecycleManager, dataVolumeName, DATA_PATH);
+            ContainerStorageHelper.applyOwnedNamedVolume(builder, lifecycleManager, dataVolumeName + "-config", CONFIG_PATH);
             return;
         }
         Path base = ContainerStorageHelper.hostResourcePath(config, SERVICE, resourceId);

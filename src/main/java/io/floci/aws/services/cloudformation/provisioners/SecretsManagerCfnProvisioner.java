@@ -3,9 +3,13 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.secretsmanager.RandomPasswordGenerator;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.secretsmanager.SecretsManagerService.ReplicaRegion;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -52,10 +56,15 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(SecretsManagerCfnProvisioner.class);
 
     private final SecretsManagerService secretsManagerService;
+    private final SecretKeyAuthorizer secretKeys;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public SecretsManagerCfnProvisioner(SecretsManagerService secretsManagerService) {
+    public SecretsManagerCfnProvisioner(SecretsManagerService secretsManagerService, SecretKeyAuthorizer secretKeys,
+                                        CfnOperationCaller operationCaller) {
         this.secretsManagerService = secretsManagerService;
+        this.secretKeys = secretKeys;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -120,15 +129,23 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         JsonNode generate = generateSecretStringNode(props, ctx);
         String generateIdentity = generate == null ? null : generate.toString();
+        List<ReplicaRegion> replicas = replicaRegions(ctx.engine(), props);
 
         Secret secret;
         if (prior != null && name.equals(prior.getName())) {
             secret = reconcileExisting(prior, props, description, kmsKeyId, tags, generate, generateIdentity,
                     r.getAttributes().get(GENERATE_IDENTITY_ATTR), ctx);
+            reconcileReplicas(secret, replicas, ctx);
         } else {
             String value = resolveSecretValue(props, ctx);
             secret = secretsManagerService.createSecret(name, value, null, description, kmsKeyId,
                     tagList(tags), region);
+            r.setPhysicalId(secret.getArn());
+            if (!replicas.isEmpty()) {
+                String arn = secret.getArn();
+                CfnRollback.guarded(r, ctx, true, () -> deleteSecretSafe(arn, region), () -> { },
+                        () -> replicate(arn, replicas, region));
+            }
         }
         r.setPhysicalId(secret.getArn());
         r.getAttributes().put("Arn", secret.getArn());
@@ -136,6 +153,45 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(NAME_MODE_ATTR, hasExplicitName ? NAME_MODE_EXPLICIT : NAME_MODE_GENERATED);
         r.getAttributes().put(GENERATE_IDENTITY_ATTR,
                 generateIdentity != null ? generateIdentity : GENERATE_IDENTITY_NONE);
+    }
+
+    private static List<ReplicaRegion> replicaRegions(CloudFormationTemplateEngine engine, JsonNode props) {
+        JsonNode resolved = props == null ? null : engine.resolveNode(props.get("ReplicaRegions"));
+        List<ReplicaRegion> replicas = new ArrayList<>();
+        if (resolved != null) {
+            resolved.forEach(replica -> replicas.add(new ReplicaRegion(JsonNodes.asText(replica.path("Region"), null),
+                    JsonNodes.asText(replica.path("KmsKeyId"), null))));
+        }
+        return replicas;
+    }
+
+    /**
+     * Adds the declared replicas the secret does not have, or has with another key, and deletes those of the Regions
+     * the previous template declared and this one drops: a replica added outside the stack stays.
+     */
+    private void reconcileReplicas(Secret secret, List<ReplicaRegion> desired, ProvisionContext ctx) {
+        List<Secret.ReplicaStatus> held = secret.getReplicationStatus() == null
+                ? List.of() : List.copyOf(secret.getReplicationStatus());
+        List<String> dropped = replicaRegions(ctx.priorEngine(), ctx.priorProperties()).stream()
+                .map(ReplicaRegion::region)
+                .filter(region -> desired.stream().noneMatch(replica -> replica.region().equals(region)))
+                .filter(region -> held.stream().anyMatch(status -> status.region().equals(region)))
+                .toList();
+        List<ReplicaRegion> missing = desired.stream()
+                .filter(replica -> held.stream().noneMatch(status -> status.region().equals(replica.region())
+                        && Objects.equals(status.kmsKeyId(), replica.kmsKeyId())))
+                .toList();
+        if (!missing.isEmpty()) {
+            replicate(secret.getArn(), missing, ctx.region());
+        }
+        if (!dropped.isEmpty()) {
+            secretsManagerService.removeRegionsFromReplication(secret.getArn(), dropped, ctx.region());
+        }
+    }
+
+    /** Whoever runs the stack needs the permissions on the keys that the caller of ReplicateSecretToRegions does. */
+    private void replicate(String arn, List<ReplicaRegion> replicas, String region) {
+        secretKeys.replicateSecretToRegions(operationCaller.caller(region), arn, replicas, false, region);
     }
 
     /** The resolved {@code GenerateSecretString} object, or null when the template has none. */
@@ -185,7 +241,10 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
                                      String priorGenerateIdentity, ProvisionContext ctx) {
         String region = ctx.region();
         String arn = prior.getArn();
-        Secret secret = secretsManagerService.updateSecret(arn, description, kmsKeyId, region);
+        // A KmsKeyId the previous template declared and this one drops goes back to the AWS managed key, which
+        // UpdateSecret names with an empty string; one nobody declared, set outside the stack, stays.
+        String kmsKey = kmsKeyId == null && ctx.previouslyDeclared("KmsKeyId") ? "" : kmsKeyId;
+        Secret secret = secretsManagerService.updateSecret(arn, description, kmsKey, region);
         if (description == null && ctx.changes(TYPE, props).dropped().contains("Description")) {
             secret = secretsManagerService.replaceSecretDescription(arn, null, region);
         }
@@ -240,6 +299,12 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
 
     private void deleteSecretSafe(String secretId, String region) {
         try {
+            // A secret that still has replicas cannot be deleted.
+            Secret secret = secretsManagerService.describeSecret(secretId, region);
+            if (secret.getReplicationStatus() != null && !secret.getReplicationStatus().isEmpty()) {
+                secretsManagerService.removeRegionsFromReplication(secretId, secret.getReplicationStatus().stream()
+                        .map(Secret.ReplicaStatus::region).toList(), region);
+            }
             secretsManagerService.deleteSecret(secretId, null, true, region);
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {

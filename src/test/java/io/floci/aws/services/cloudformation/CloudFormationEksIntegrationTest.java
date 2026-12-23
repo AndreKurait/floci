@@ -2,8 +2,10 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import io.restassured.path.xml.XmlPath;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -166,6 +168,96 @@ class CloudFormationEksIntegrationTest {
         } finally {
             CfnStackWaits.deleteStack(stack);
         }
+    }
+
+    @Test
+    void aNodegroupAndItsAutoScalingGroupFollowTheTemplateInPlaceAndAStackRollback() {
+        // Catches: settings that never reach the nodegroup, an update that replaces it for them or leaves its Auto
+        // Scaling group's sizes behind, and a rollback that keeps the new ones.
+        String stack = "cfn-eksng-set-" + Long.toString(System.nanoTime(), 36);
+        String original = "\"ScalingConfig\": {\"MinSize\": 1, \"DesiredSize\": 2, \"MaxSize\": 3},"
+                + " \"Labels\": {\"Team\": \"a\"}, \"UpdateConfig\": {\"MaxUnavailable\": 1}";
+        String changed = "\"ScalingConfig\": {\"MinSize\": 2, \"DesiredSize\": 4, \"MaxSize\": 6},"
+                + " \"Labels\": {\"Team\": \"b\"}, \"UpdateConfig\": {\"MaxUnavailablePercentage\": 50},"
+                + " \"Taints\": [{\"Key\": \"dedicated\", \"Value\": \"gpu\", \"Effect\": \"NO_SCHEDULE\"}]";
+        String refused = "\"ScalingConfig\": {\"MinSize\": 5, \"DesiredSize\": 4, \"MaxSize\": 6}";
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(client, stack, settingsStack("t3.large", original, false), "CREATE_COMPLETE");
+            String[] names = physicalId(client, stack, "Subject").split("/");
+            String path = "/clusters/" + names[0] + "/node-groups/" + names[1];
+            JsonPath created = given().get(path).jsonPath();
+            assertEquals(List.of("m5.large"), created.getList("nodegroup.instanceTypes"));
+            assertEquals("SPOT", created.getString("nodegroup.capacityType"));
+            assertSettings(created, List.of(1, 2, 3), "a", "1");
+
+            CfnStackWaits.updateStack(client, stack, settingsStack("t3.xlarge", changed, true),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            JsonPath restored = given().get(path).jsonPath();
+            assertSettings(restored, List.of(1, 2, 3), "a", "1");
+            assertEquals(Map.of("maxUnavailable", 1), restored.getMap("nodegroup.updateConfig"));
+            assertNull(restored.get("nodegroup.taints"));
+
+            CfnStackWaits.updateStack(client, stack, settingsStack("t3.2xlarge", changed, false), "UPDATE_COMPLETE");
+            JsonPath updated = given().get(path).jsonPath();
+            assertEquals(created.getString("nodegroup.nodegroupArn"), updated.getString("nodegroup.nodegroupArn"));
+            assertSettings(updated, List.of(2, 4, 6), "b", updated.getString("nodegroup.launchTemplate.version"));
+            assertNotEquals("1", updated.getString("nodegroup.launchTemplate.version"));
+            assertEquals(Map.of("maxUnavailablePercentage", 50), updated.getMap("nodegroup.updateConfig"));
+            assertEquals(List.of(Map.of("key", "dedicated", "value", "gpu", "effect", "NO_SCHEDULE")),
+                    updated.getList("nodegroup.taints"));
+
+            CfnStackWaits.updateStack(client, stack, settingsStack("t3.2xlarge", refused, false),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertSettings(given().get(path).jsonPath(), List.of(2, 4, 6), "b",
+                    updated.getString("nodegroup.launchTemplate.version"));
+
+            // The nodegroup's own properties say the same; only the launch template's latest version moved.
+            CfnStackWaits.updateStack(client, stack, settingsStack("t3.large", changed, false), "UPDATE_COMPLETE");
+            assertNotEquals(updated.getString("nodegroup.launchTemplate.version"),
+                    given().get(path).jsonPath().getString("nodegroup.launchTemplate.version"));
+
+            // As a client's, each update is recorded: two of each stack update that got to the nodegroup, of which
+            // one was rolled back, and one of the last.
+            String base = "/clusters/" + names[0] + "/updates";
+            List<String> ids = given().queryParam("nodegroupName", names[1]).get(base).jsonPath().getList("updateIds");
+            assertEquals(List.of("ConfigUpdate", "VersionUpdate", "ConfigUpdate", "VersionUpdate", "VersionUpdate"),
+                    ids.stream().map(id -> given().queryParam("nodegroupName", names[1]).get(base + "/" + id)
+                            .jsonPath().getString("update.type")).toList());
+        } finally {
+            CfnStackWaits.deleteStack(stack);
+        }
+    }
+
+    /** The nodegroup's sizes, with those of its Auto Scaling group, its label and its launch template version. */
+    private static void assertSettings(JsonPath nodegroup, List<Integer> sizes, String team, String templateVersion) {
+        assertEquals(sizes, List.of(nodegroup.getInt("nodegroup.scalingConfig.minSize"),
+                nodegroup.getInt("nodegroup.scalingConfig.desiredSize"),
+                nodegroup.getInt("nodegroup.scalingConfig.maxSize")));
+        String[] name = {"AutoScalingGroupNames.member.1",
+                nodegroup.getString("nodegroup.resources.autoScalingGroups[0].name")};
+        XmlPath group = QueryRequests.request("000000000000", "us-east-1", "autoscaling", "DescribeAutoScalingGroups",
+                name).post("/").then().statusCode(200).extract().xmlPath();
+        String member = "DescribeAutoScalingGroupsResponse.DescribeAutoScalingGroupsResult.AutoScalingGroups.member.";
+        assertEquals(sizes, List.of(group.getInt(member + "MinSize"), group.getInt(member + "DesiredCapacity"),
+                group.getInt(member + "MaxSize")));
+        assertEquals(Map.of("Team", team), nodegroup.getMap("nodegroup.labels"));
+        assertEquals(templateVersion, nodegroup.getString("nodegroup.launchTemplate.version"));
+    }
+
+    /** A nodegroup with a launch template, followed at its latest version, and {@code settings}. */
+    private static String settingsStack(String launchTemplateType, String settings, boolean fails) {
+        String others = "\"Cluster\": {\"Type\": \"AWS::EKS::Cluster\", \"Properties\": {\"RoleArn\":"
+                + " \"arn:aws:iam::000000000000:role/eks-cluster-role\"}}, \"Template\": {\"Type\":"
+                + " \"AWS::EC2::LaunchTemplate\", \"Properties\": {\"LaunchTemplateData\": {\"InstanceType\": \""
+                + launchTemplateType + "\"}}}";
+        String template = subjectStack(others, "", "AWS::EKS::Nodegroup", "\"ClusterName\": {\"Ref\": \"Cluster\"},"
+                + " \"NodeRole\": \"arn:aws:iam::000000000000:role/eks-node-role\", \"Subnets\": [\"subnet-aaaa1111\"],"
+                + " \"InstanceTypes\": [\"m5.large\"], \"CapacityType\": \"SPOT\", \"LaunchTemplate\": {\"Id\":"
+                + " {\"Ref\": \"Template\"}, \"Version\": {\"Fn::GetAtt\": [\"Template\", \"LatestVersionNumber\"]}},"
+                + " " + settings);
+        return fails ? template.substring(0, template.length() - 2)
+                + CfnStackWaits.failingResourceAfter("Subject") + "}}" : template;
     }
 
     @Test
@@ -367,6 +459,73 @@ class CloudFormationEksIntegrationTest {
     }
 
     @Test
+    void aClustersDeletionProtectionFollowsTheTemplateAndAStackRollback() {
+        // Catches: a template's DeletionProtection that never reaches the cluster, so a delete is not refused.
+        String stack = "cfn-eks-prot-" + Long.toString(System.nanoTime(), 36);
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(client, stack, protectedStack("true", false), "CREATE_COMPLETE");
+            String cluster = "/clusters/" + physicalId(client, stack, "Subject");
+            given().delete(cluster).then().statusCode(400).body(containsString("DeletionProtection"));
+
+            CfnStackWaits.updateStack(client, stack, protectedStack("false", true), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(true, given().get(cluster).jsonPath().getBoolean("cluster.deletionProtection"));
+
+            CfnStackWaits.updateStack(client, stack, protectedStack("false", false), "UPDATE_COMPLETE");
+            assertEquals(false, given().get(cluster).jsonPath().getBoolean("cluster.deletionProtection"));
+        } finally {
+            CfnStackWaits.deleteStack(stack);
+        }
+    }
+
+    @Test
+    void aClustersZonalShiftHybridNodeNetworksAndTierFollowTheTemplateAndAStackRollback() {
+        // Catches: settings a template declares that DescribeCluster does not return after the create, the update
+        // or its rollback.
+        String stack = "cfn-eks-hyb-" + Long.toString(System.nanoTime(), 36);
+        String mode = "\"AccessConfig\": {\"AuthenticationMode\": \"API\"}, ";
+        String first = mode + "\"ZonalShiftConfig\": {\"Enabled\": true}, \"ControlPlaneScalingConfig\": "
+                + "{\"Tier\": \"tier-xl\"}, \"RemoteNetworkConfig\": {\"RemoteNodeNetworks\": [{\"Cidrs\": "
+                + "[\"10.8.0.0/16\"]}], \"RemotePodNetworks\": [{\"Cidrs\": [\"10.9.0.0/16\"]}]}";
+        String second = mode + "\"ZonalShiftConfig\": {\"Enabled\": false}, "
+                + "\"ControlPlaneScalingConfig\": {\"Tier\": \"standard\"}";
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(client, stack, clusterStack(first, false), "CREATE_COMPLETE");
+            String cluster = "/clusters/" + physicalId(client, stack, "Subject");
+            Map<String, Object> networks = Map.of(
+                    "remoteNodeNetworks", List.of(Map.of("cidrs", List.of("10.8.0.0/16"))),
+                    "remotePodNetworks", List.of(Map.of("cidrs", List.of("10.9.0.0/16"))));
+            assertHybrid(given().get(cluster).jsonPath(), true, networks, "tier-xl");
+
+            CfnStackWaits.updateStack(client, stack, clusterStack(second, true), "UPDATE_ROLLBACK_COMPLETE");
+            assertHybrid(given().get(cluster).jsonPath(), true, networks, "tier-xl");
+
+            CfnStackWaits.updateStack(client, stack, clusterStack(second, false), "UPDATE_COMPLETE");
+            assertHybrid(given().get(cluster).jsonPath(), false, null, "standard");
+        } finally {
+            CfnStackWaits.deleteStack(stack);
+        }
+    }
+
+    private static void assertHybrid(JsonPath cluster, boolean zonalShift, Map<String, Object> networks, String tier) {
+        assertEquals(zonalShift, cluster.getBoolean("cluster.zonalShiftConfig.enabled"));
+        assertEquals(networks, cluster.get("cluster.remoteNetworkConfig"));
+        assertEquals(tier, cluster.getString("cluster.controlPlaneScalingConfig.tier"));
+    }
+
+    private static String protectedStack(String protection, boolean fails) {
+        return clusterStack("\"DeletionProtection\": " + protection, fails);
+    }
+
+    /** A cluster with {@code settings}, and a resource after it that fails when {@code fails}. */
+    private static String clusterStack(String settings, boolean fails) {
+        String template = subjectStack("", "", "AWS::EKS::Cluster", ROLE + settings);
+        return fails ? template.substring(0, template.length() - 2)
+                + CfnStackWaits.failingResourceAfter("Subject") + "}}" : template;
+    }
+
+    @Test
     void aSubnetOrSecurityGroupChangeIsAppliedInPlaceARefusedOneRollsBackAndAReorderingIsNoChange() {
         String stack = "cfn-eks-net-" + Long.toString(System.nanoTime(), 36);
         // {subnets, security groups, status, subnets change, security groups change}: a replaced subnet and a
@@ -399,6 +558,27 @@ class CloudFormationEksIntegrationTest {
                 }
                 before = after;
             }
+        } finally {
+            CfnStackWaits.deleteStack(stack);
+        }
+    }
+
+    @Test
+    void aClusterTakesTheSecurityGroupThatReplacesItsOwn() {
+        // Catches: a cluster left on the ID of a security group the same update replaced and deleted.
+        String stack = "cfn-eks-newsg-" + Long.toString(System.nanoTime(), 36);
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            String template = netStack("SubA, SubB", "Sg");
+            CfnStackWaits.createStack(client, stack, template, "CREATE_COMPLETE");
+            String id = physicalId(client, stack, "Subject");
+            String group = physicalId(client, stack, "Sg");
+            CfnStackWaits.updateStack(client, stack, template.replace("\"GroupDescription\": \"eks\"",
+                    "\"GroupDescription\": \"eks nodes\""), "UPDATE_COMPLETE");
+            assertNotEquals(group, physicalId(client, stack, "Sg"));
+            assertEquals(id, physicalId(client, stack, "Subject"));
+            assertEquals(List.of(physicalId(client, stack, "Sg")),
+                    given().get("/clusters/" + id).jsonPath().getList("cluster.resourcesVpcConfig.securityGroupIds"));
         } finally {
             CfnStackWaits.deleteStack(stack);
         }

@@ -1,9 +1,11 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import jakarta.inject.Inject;
@@ -72,7 +74,9 @@ public class LambdaLayerController {
                                         @Context UriInfo uriInfo,
                                         Map<String, Object> request) {
         String region = regionResolver.resolveRegion(headers);
-        LambdaLayerVersion lv = layerService.publishLayerVersion(region, layerName, request);
+        Caller caller = Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
+        LambdaLayerVersion lv = layerService.publishLayerVersion(region, layerName, request, caller);
         return Response.status(201).entity(buildLayerVersionResponse(lv, region, uriInfo)).build();
     }
 

@@ -49,13 +49,15 @@ public class AmiImageResolver {
 
     /**
      * Whether the catalog image boots systemd or runs a kubelet that registers its node, which only a privileged
-     * instance container can run. An unknown id resolves to the minimal default image, which needs no privilege.
+     * instance container can run. An unknown id resolves to the minimal default image, which needs no privilege. A guest
+     * VM image needs none either: its systemd and kubelet run on the guest's own kernel, not the container's.
      */
     public boolean needsPrivilegedInstance(String imageId) {
         if (imageId == null || imageId.isBlank()) {
             return false;
         }
         return imageCatalog.findByIdOrAlias(imageId)
+                .filter(image -> image.guestVmMemoryOverheadMib == null)
                 .map(image -> ResolvedAmiImage.SYSTEMD_RUNTIME.equals(image.guestRuntime)
                         || Boolean.TRUE.equals(image.kubeletRegistersNode))
                 .orElse(false);
@@ -72,7 +74,9 @@ public class AmiImageResolver {
                         ? ResolvedAmiImage.DEFAULT_RUNTIME
                         : image.guestRuntime,
                 Boolean.TRUE.equals(image.cloudInit),
-                dockerPlatform(image.architecture));
+                dockerPlatform(image.architecture),
+                image.volumeMounts(),
+                image.guestVmMemoryOverheadMib == null ? 0 : image.guestVmMemoryOverheadMib);
     }
 
     // EC2's i386, which Docker runs as linux/386, beside the two architectures every service names.

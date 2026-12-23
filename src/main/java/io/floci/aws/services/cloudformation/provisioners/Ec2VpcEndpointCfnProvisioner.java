@@ -1,9 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -13,6 +13,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -45,6 +46,7 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String vpcId = ctx.resolveOptional(props, "VpcId");
         String serviceName = ctx.resolveOptional(props, "ServiceName");
         String endpointType = ctx.resolveOptional(props, "VpcEndpointType");
@@ -61,7 +63,6 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         if ("not-specified".equals(ipAddressType)) {
             ipAddressType = null;
         }
-        String previousEndpointId = r.getPhysicalId();
         VpcEndpoint endpoint = ec2Service.createVpcEndpoint(ctx.region(), vpcId, serviceName,
                 endpointType != null ? endpointType : "Gateway",
                 resolveIdList(props, "RouteTableIds", ctx),
@@ -69,7 +70,7 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
                 resolveIdList(props, "SecurityGroupIds", ctx),
                 privateDnsEnabled,
                 policyDocument(props, ctx),
-                List.of(), List.of(), ipAddressType);
+                Ec2Tags.validatedTags(ctx.resolveTags(props, "Tags")), List.of(), ipAddressType);
         r.setPhysicalId(endpoint.getVpcEndpointId());
         r.getAttributes().put("Id", endpoint.getVpcEndpointId());
         // An unset attribute resolves to the literal "LogicalId.CreationTimestamp" rather than
@@ -80,9 +81,28 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("DnsEntries", ec2Service.endpointDnsEntries(endpoint).stream()
                 .map(entry -> entry.hostedZoneId() + ":" + entry.dnsName())
                 .collect(Collectors.joining(",")));
-        if (previousEndpointId != null && !previousEndpointId.equals(endpoint.getVpcEndpointId())) {
-            deleteReplacedEndpoint(previousEndpointId, ctx.region());
-        }
+        // The displaced endpoint is deleted once the update commits, and kept if a later resource fails it.
+        ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    @Override
+    public boolean retainsFailedUpdateState(StackResource resource) {
+        return ReplacementCleanup.hasReplacement(resource);
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return ReplacementCleanup.rollback(resource, this::delete);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        ReplacementCleanup.clear(resource);
     }
 
     @Override
@@ -125,13 +145,4 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         return ids;
     }
 
-    private void deleteReplacedEndpoint(String endpointId, String region) {
-        try {
-            ec2Service.deleteVpcEndpoints(region, List.of(endpointId));
-        } catch (AwsException e) {
-            if (!"InvalidVpcEndpointId.NotFound".equals(e.getErrorCode()) && e.getHttpStatus() != 404) {
-                throw e;
-            }
-        }
-    }
 }

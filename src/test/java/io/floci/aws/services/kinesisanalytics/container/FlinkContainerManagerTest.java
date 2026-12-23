@@ -15,12 +15,14 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ForeignVolumeException;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -30,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -62,7 +65,9 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -89,6 +94,8 @@ class FlinkContainerManagerTest {
             "AWS_ENDPOINT_URL=http://localhost.floci.io:4566");
 
     private ContainerLifecycleManager lifecycleManager;
+    private EmulatorConfig.StorageConfig storage;
+    private EmulatorConfig.DockerConfig dockerConfig;
     private LaunchedContainerAwsEnv awsEnv;
     private S3Service s3Service;
     private FlinkRestClient flinkRest;
@@ -97,7 +104,7 @@ class FlinkContainerManagerTest {
 
     @BeforeEach
     void setUp() {
-        EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
+        dockerConfig = mock(EmulatorConfig.DockerConfig.class);
         when(dockerConfig.imageRegistryBase()).thenReturn(Optional.empty());
         when(dockerConfig.resourceNamespace()).thenReturn(Optional.empty());
         when(dockerConfig.logMaxSize()).thenReturn("10m");
@@ -115,6 +122,7 @@ class FlinkContainerManagerTest {
         when(dnsConfig.containerFallbackEnabled()).thenReturn(false);
 
         EmulatorConfig.StorageConfig storageConfig = storageWithInitImage("busybox:stable");
+        storage = storageConfig;
 
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.docker()).thenReturn(dockerConfig);
@@ -140,7 +148,7 @@ class FlinkContainerManagerTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         s3Service = mock(S3Service.class);
         awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(eq("us-west-2"), eq(Optional.empty()))).thenReturn(AWS_ENV);
+        when(awsEnv.sdkBaselineEnv(eq("us-west-2"), eq(Optional.empty()), any())).thenReturn(AWS_ENV);
         flinkRest = mock(FlinkRestClient.class);
 
         manager = new FlinkContainerManager(
@@ -154,6 +162,19 @@ class FlinkContainerManagerTest {
                 s3Service,
                 flinkRest,
                 MAPPER);
+    }
+
+    @Test
+    void theSavepointsVolumeIsRemovedOnlyWhenThisFlociOwnsIt() {
+        when(storage.mode()).thenReturn("memory");
+        FlinkApplication app = new FlinkApplication();
+        app.setApplicationName("my-app");
+        app.setDockerVolumeName("floci-aws-kinesisanalytics-my-app-savepoints");
+
+        manager.removeSavepointsVolume(app);
+
+        verify(lifecycleManager).removeOwnedVolume("floci-aws-kinesisanalytics-my-app-savepoints");
+        verify(lifecycleManager, never()).removeVolume(anyString());
     }
 
     private static EmulatorConfig.StorageConfig storageWithInitImage(String initImage) {
@@ -198,6 +219,25 @@ class FlinkContainerManagerTest {
         manager.stopAll();
         verify(lifecycleManager).stopAndRemove("tm-survivor", null);
         verify(lifecycleManager).stopAndRemove(eq("jm-survivor"), any());
+    }
+
+    /** Each cluster's TaskManager goes before its JobManager, whose network namespace it shares. */
+    @Test
+    void shutdownStopsTheClustersSideBySide() {
+        survivingContainers("floci-aws-", "running");
+        when(flinkRest.isRestUp("http://jm:8081")).thenReturn(true);
+        when(flinkRest.jobState("http://jm:8081", "job-1")).thenReturn("RUNNING");
+        assertTrue(manager.adoptRunningCluster(codeApplication("first")));
+        assertTrue(manager.adoptRunningCluster(codeApplication("second")));
+        SideBySideStops taskManagers = new SideBySideStops(2);
+        Mockito.doAnswer(taskManagers).when(lifecycleManager).stopAndRemove("tm-survivor", null);
+
+        manager.stopAll();
+
+        taskManagers.assertBegunTogether();
+        InOrder order = Mockito.inOrder(lifecycleManager);
+        order.verify(lifecycleManager, times(2)).stopAndRemove("tm-survivor", null);
+        order.verify(lifecycleManager, times(2)).stopAndRemove(eq("jm-survivor"), any());
     }
 
     /** What survives of a cluster goes under both name forms, the current one and the legacy {@code floci-} one. */
@@ -535,6 +575,7 @@ class FlinkContainerManagerTest {
 
         FlinkApplication app = new FlinkApplication();
         app.setApplicationName("my-app");
+        app.setVpcConfiguration(new FlinkApplication.VpcConfiguration(List.of("subnet-1"), List.of("sg-1")));
 
         manager.startCluster(app);
 
@@ -544,6 +585,7 @@ class FlinkContainerManagerTest {
                 "io.floci.resource-id", "my-app",
                 "io.floci.account", "000000000000",
                 "io.floci.region", "us-east-1"));
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"));
     }
 
     @Test
@@ -640,7 +682,22 @@ class FlinkContainerManagerTest {
         assertEquals("floci-network", jmSpec.networkMode());
         assertTrue(jmSpec.extraHosts().contains("host.docker.internal:host-gateway"));
         assertTrue(jmSpec.dnsServers().contains("172.18.0.2"));
-        verify(awsEnv).sdkBaselineEnv("us-west-2", Optional.empty());
+        verify(awsEnv).sdkBaselineEnv("us-west-2", Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("Managed Service for Apache Flink"));
+    }
+
+    @Test
+    void clusterLaunchNamesTheServiceAndTheApplicationsAccountForTheNoCredentialsFallback() {
+        FlinkApplication app = application("account");
+        app.setAccountId("111111111111");
+        when(lifecycleManager.create(any())).thenReturn("jm-id");
+        when(lifecycleManager.startCreated(any(), any())).thenReturn(new ContainerInfo(
+                "jm-id", Map.of(8081, new EndpointInfo("localhost", 49152))));
+
+        manager.startCluster(app);
+
+        verify(awsEnv).sdkBaselineEnv("us-west-2", Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("Managed Service for Apache Flink").inAccount("111111111111"));
     }
 
     @Test
@@ -653,12 +710,89 @@ class FlinkContainerManagerTest {
         manager.startCluster(app);
 
         String volumeName = app.getDockerVolumeName();
-        verify(lifecycleManager).ensureSharedVolume(volumeName, OptionalInt.of(9999), OptionalInt.of(9999),
+        verify(lifecycleManager).ensureOwnedSharedVolume(volumeName, OptionalInt.of(9999), OptionalInt.of(9999),
                 Optional.empty(), "busybox:stable");
+        verify(lifecycleManager, never()).ensureSharedVolume(anyString(), any(OptionalInt.class),
+                any(OptionalInt.class), any(), anyString());
         ContainerSpec jmSpec = captureCreatedSpecs().getFirst();
         assertTrue(jmSpec.mounts().stream().anyMatch(mount -> mount.getType() == MountType.VOLUME
                 && volumeName.equals(mount.getSource())
                 && "/opt/flink/savepoints".equals(mount.getTarget())));
+    }
+
+    @Test
+    void startCluster_unlabelledSavepointsVolume_isRefusedWithTheRelabelCommands() {
+        FlinkApplication app = application("held");
+        doThrow(foreignVolume(true)).when(lifecycleManager)
+                .ensureOwnedSharedVolume(anyString(), any(OptionalInt.class), any(OptionalInt.class), any(),
+                        anyString());
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> manager.startCluster(app));
+
+        // The refusal says how to keep an unlabelled build's savepoints: copy them into a labelled volume of the name.
+        String volume = app.getDockerVolumeName();
+        String scratch = volume + "-relabel";
+        String message = refused.getMessage();
+        assertTrue(message.contains("held by a volume Floci did not create"), message);
+        assertTrue(message.contains("! docker volume inspect " + scratch + " >/dev/null 2>&1 && docker volume create "
+                + scratch), message);
+        assertTrue(message.contains("-v " + volume + ":/from -v " + scratch + ":/to busybox:stable sh -c"), message);
+        assertTrue(message.contains("docker volume rm " + volume), message);
+        assertTrue(message.contains("docker volume create --label 'floci=true' --label 'floci_emulator=floci-aws' "
+                + volume), message);
+        assertFalse(message.contains("floci-savepoints-copy"), message);
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).startCreated(any(), any());
+    }
+
+    @Test
+    void startCluster_savepointsVolumeOfAnotherOwner_getsNoRelabelCommands() {
+        FlinkApplication app = application("held");
+        ForeignVolumeException another = foreignVolume(false);
+        doThrow(another).when(lifecycleManager)
+                .ensureOwnedSharedVolume(anyString(), any(OptionalInt.class), any(OptionalInt.class), any(),
+                        anyString());
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> manager.startCluster(app));
+
+        assertSame(another, refused);
+        assertFalse(refused.getMessage().contains("docker volume"), refused.getMessage());
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).startCreated(any(), any());
+    }
+
+    @Test
+    void startCluster_savepointsVolumeThatCouldNotBeInspected_getsNoRelabelCommands() {
+        FlinkApplication app = application("unreadable");
+        IllegalStateException unreadable = new IllegalStateException("Could not read volume labels");
+        doThrow(unreadable).when(lifecycleManager)
+                .ensureOwnedSharedVolume(anyString(), any(OptionalInt.class), any(OptionalInt.class), any(),
+                        anyString());
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> manager.startCluster(app));
+
+        assertSame(unreadable, refused);
+        assertFalse(refused.getMessage().contains("docker volume"), refused.getMessage());
+    }
+
+    @Test
+    void relabelCommandsEscapeASingleQuoteInAnOperatorLabel() {
+        EmulatorConfig.DockerConfig.LabelEntry extra = mock(EmulatorConfig.DockerConfig.LabelEntry.class);
+        when(extra.key()).thenReturn("team");
+        when(extra.value()).thenReturn("o'brien");
+        when(dockerConfig.extraLabels()).thenReturn(List.of(extra));
+        FlinkApplication app = application("quoted");
+        doThrow(foreignVolume(true)).when(lifecycleManager)
+                .ensureOwnedSharedVolume(anyString(), any(OptionalInt.class), any(OptionalInt.class), any(),
+                        anyString());
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> manager.startCluster(app));
+
+        assertTrue(refused.getMessage().contains("--label 'team=o'\\''brien'"), refused.getMessage());
+    }
+
+    private static ForeignVolumeException foreignVolume(boolean unlabelled) {
+        return new ForeignVolumeException("Volume v is held by a volume Floci did not create; it is kept", unlabelled);
     }
 
     @Test
@@ -687,7 +821,8 @@ class FlinkContainerManagerTest {
         assertTrue(tmSpec.env().contains(
                 "FLINK_PROPERTIES=jobmanager.rpc.address: localhost\ntaskmanager.numberOfTaskSlots: 3"));
         assertEquals("container:jm-id", tmSpec.networkMode());
-        verify(awsEnv).sdkBaselineEnv("us-west-2", Optional.empty());
+        verify(awsEnv).sdkBaselineEnv("us-west-2", Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("Managed Service for Apache Flink"));
         // Both JVMs trust Floci's CA, as the job's SDK clients need for Floci over HTTPS.
         assertTrue(jmSpec.javaTrustStore());
         assertTrue(tmSpec.javaTrustStore());

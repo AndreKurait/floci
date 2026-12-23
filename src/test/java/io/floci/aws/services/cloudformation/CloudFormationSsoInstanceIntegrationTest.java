@@ -53,6 +53,7 @@ class CloudFormationSsoInstanceIntegrationTest {
         try (CloudFormationClient cfn = AwsTestClients.create(
                 CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1)) {
             String instanceArn = null;
+            ssoAdmin(ACCOUNT, "ListInstances", "{}").statusCode(200).body("Instances", empty());
             try {
                 Stack created = CfnStackWaits.createStack(cfn, stack,
                         TEMPLATE.formatted("first", "blue"), "CREATE_COMPLETE");
@@ -68,12 +69,17 @@ class CloudFormationSsoInstanceIntegrationTest {
                         .body("OwnerAccountId", equalTo(ACCOUNT))
                         .body("IdentityStoreId", equalTo(identityStoreId));
                 tags(instanceArn).body("Tags[0].Key", equalTo("team")).body("Tags[0].Value", equalTo("blue"));
+                ssoAdmin(ACCOUNT, "ListInstances", "{}").statusCode(200).body("Instances.size()", equalTo(1))
+                        .body("Instances[0].InstanceArn", equalTo(instanceArn))
+                        .body("Instances[0].Status", equalTo("ACTIVE"));
 
                 Stack updated = CfnStackWaits.updateStack(cfn, stack,
                         TEMPLATE.formatted("second", "green"), "UPDATE_COMPLETE");
                 assertEquals(instanceArn, CfnStackWaits.output(updated, "Ref"));
                 describeInstance(instanceArn).statusCode(200).body("Name", equalTo("second"));
                 tags(instanceArn).body("Tags[0].Value", equalTo("green"));
+                ssoAdmin(ACCOUNT, "ListInstances", "{}").statusCode(200).body("Instances.size()", equalTo(1))
+                        .body("Instances[0].InstanceArn", equalTo(instanceArn));
 
                 StackResourceDetail resource = cfn.describeStackResource(r -> r.stackName(stack)
                         .logicalResourceId("Instance")).stackResourceDetail();
@@ -83,6 +89,7 @@ class CloudFormationSsoInstanceIntegrationTest {
             }
             describeInstance(instanceArn).statusCode(400)
                     .body("__type", containsString("ResourceNotFoundException"));
+            ssoAdmin(ACCOUNT, "ListInstances", "{}").statusCode(200).body("Instances", empty());
         }
     }
 

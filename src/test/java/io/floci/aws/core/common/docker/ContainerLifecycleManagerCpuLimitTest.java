@@ -140,6 +140,35 @@ class ContainerLifecycleManagerCpuLimitTest {
         verify(infoCmd, times(2)).exec();
     }
 
+    /** What an adopting caller compares a survivor with: the quota a create made now would carry. */
+    @Test
+    void createdNanoCpusIsTheClampACreateApplies() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        InfoCmd infoCmd = mock(InfoCmd.class);
+        when(dockerClient.infoCmd()).thenReturn(infoCmd);
+        when(infoCmd.exec()).thenReturn(new Info().withNCPU(4).withCpuCfsQuota(true));
+        ContainerLifecycleManager manager = new ContainerLifecycleManager(dockerClient, dockerClient,
+                mock(ImageCacheService.class), mock(ContainerDetector.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+
+        assertEquals(Optional.of(4_000_000_000L), manager.createdNanoCpus(16_000_000_000L));
+        assertEquals(Optional.of(1_000_000_000L), manager.createdNanoCpus(1_000_000_000L));
+    }
+
+    /** A transient /info failure is reported as unknown, not as the unclamped quota, and is retried. */
+    @Test
+    void createdNanoCpusIsUnknownWhileTheDaemonCpuCountCannotBeRead() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        InfoCmd infoCmd = mock(InfoCmd.class);
+        when(dockerClient.infoCmd()).thenReturn(infoCmd);
+        when(infoCmd.exec()).thenThrow(new IllegalStateException("Docker temporarily unavailable"))
+                .thenReturn(new Info().withNCPU(2).withCpuCfsQuota(true));
+        ContainerLifecycleManager manager = new ContainerLifecycleManager(dockerClient, dockerClient,
+                mock(ImageCacheService.class), mock(ContainerDetector.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+
+        assertEquals(Optional.empty(), manager.createdNanoCpus(4_000_000_000L));
+        assertEquals(Optional.of(2_000_000_000L), manager.createdNanoCpus(4_000_000_000L));
+    }
+
     @Test
     void optionalQuotaChecksExplicitDaemonCapability() {
         DockerClient dockerClient = mock(DockerClient.class);

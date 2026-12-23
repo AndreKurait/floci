@@ -101,6 +101,18 @@ Namespace and workgroup state is account and Region scoped and persisted through
 - **`workgroupArn` is `arn:aws:redshift-serverless:<region>:<account>:workgroup/<workgroupId>`**, and `creationDate` is an ISO-8601 string like the namespace one. `workgroupVersion`, `patchVersion`, `crossAccountVpcs` and `endpoint.vpcEndpoints` are omitted.
 - **Tagging is keyed by `resourceArn`, not by name**, and namespaces and workgroups are the taggable Redshift Serverless resources in Floci. `TagResource` merges into the existing tags rather than replacing them, `UntagResource` removes by key, and any ARN that does not name a known namespace or workgroup in the caller's Region returns `ResourceNotFoundException`. Tags supplied at create are readable through `ListTagsForResource` and survive an update.
 
+### Managed admin credentials under IAM enforcement
+
+With [IAM enforcement](iam.md) on, the caller of `CreateNamespace`, `UpdateNamespace` or `RestoreFromSnapshot` needs
+[the permissions a provisioned cluster's managed password takes](redshift.md#managed-passwords-under-iam-enforcement).
+A missing one is refused with `AccessDeniedException` (403), and nothing is created or changed. Replacing the managed
+password or its key takes `secretsmanager:UpdateSecret` on the secret and the permissions for its key. Going back to a
+password of your own, with `manageAdminPassword=false` or by restoring a snapshot that has one, takes
+`secretsmanager:DeleteSecret` on the secret, and `DeleteNamespace` of a namespace whose password is managed needs the
+same permission on its secret. KMS sees the grants on the key as asked for through `redshift-serverless.<region>.amazonaws.com` (`kms:ViaService`). A namespace of
+a stack is checked the same way, for
+[the stack's execution role or whoever runs the operation](cloudformation.md#managed-passwords-under-iam-enforcement).
+
 ## AWS-compatible failures
 
 Every request is checked against the AWS model constraints before dispatch: required members, string lengths and patterns (including resource names and tag keys and values), list sizes (including subnets, security groups, and tag lists), number ranges, and enum values. Floci returns `ValidationException` for a malformed request or one breaking these model constraints, `ConflictException` when a namespace or workgroup name is already taken, when a namespace already has a workgroup, or when a namespace being deleted still has one, and `ResourceNotFoundException` for an unknown namespace or workgroup.

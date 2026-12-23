@@ -72,12 +72,12 @@ class CloudFormationEcrRepositoryTest {
         assertThat(waitForTerminal(stackName, 30)).isEqualTo("UPDATE_COMPLETE");
         assertThat(describeRepo().imageScanningConfiguration().scanOnPush()).isTrue();
 
-        // Dropping ImageScanningConfiguration leaves the stored scanOnPush value intact.
+        // Dropping ImageScanningConfiguration sets scanOnPush back to its default, false.
         cloudFormation.updateStack(r -> r
                 .stackName(stackName)
                 .templateBody(templateWithoutScanOnPush("IMMUTABLE")));
         assertThat(waitForTerminal(stackName, 30)).isEqualTo("UPDATE_COMPLETE");
-        assertThat(describeRepo().imageScanningConfiguration().scanOnPush()).isTrue();
+        assertThat(describeRepo().imageScanningConfiguration().scanOnPush()).isFalse();
 
         cloudFormation.deleteStack(DeleteStackRequest.builder().stackName(stackName).build());
         waitForDeleted(stackName, 30);

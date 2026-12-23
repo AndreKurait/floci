@@ -13,13 +13,17 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.RotationRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
@@ -62,7 +66,7 @@ public class EventBridgeV2EventSources implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(EventBridgeV2EventSources.class);
     private static final int GENERATED_SECRET_BYTES = 32;
-    private static final String TOKEN_NAMESPACE = "event-sourcev2";
+    private static final String TOKEN_NAMESPACE = EventBridgeV2ResourceType.EVENT_SOURCE.stem();
     private static final Duration ROTATION_TOKEN_MEMORY = Duration.ofHours(8);
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Map<String, String> ROTATION_MEMBERS = Map.of(
@@ -72,6 +76,7 @@ public class EventBridgeV2EventSources implements Resettable {
 
     private final AccountAwareStorageBackend<EventSourceV2> sources;
     private final SecretsManagerService secrets;
+    private final WebhookSecretAccess secretAccess;
     private final RegionResolver regionResolver;
     private final Clock clock;
     private final URI baseUrl;
@@ -83,21 +88,24 @@ public class EventBridgeV2EventSources implements Resettable {
 
     @Inject
     public EventBridgeV2EventSources(StorageFactory storageFactory, SecretsManagerService secrets,
-                                     RegionResolver regionResolver, EmulatorConfig config,
+                                     WebhookSecretAccess secretAccess, RegionResolver regionResolver,
+                                     EmulatorConfig config,
                                      TlsCertificateManager certificateManager, EventBridgeService eventBridge,
                                      KmsService kms) {
         this(storageFactory.create("eventbridgev2", "eventbridgev2-event-sources.json",
                         new TypeReference<Map<String, EventSourceV2>>() {}),
-                secrets, regionResolver, Clock.systemUTC(), config.effectiveBaseUrl(), certificateManager,
+                secrets, secretAccess, regionResolver, Clock.systemUTC(), config.effectiveBaseUrl(), certificateManager,
                 eventBridge, kms);
     }
 
     EventBridgeV2EventSources(AccountAwareStorageBackend<EventSourceV2> sources, SecretsManagerService secrets,
-                              RegionResolver regionResolver, Clock clock, String baseUrl,
+                              WebhookSecretAccess secretAccess, RegionResolver regionResolver, Clock clock,
+                              String baseUrl,
                               TlsCertificateManager certificateManager, EventBridgeService eventBridge,
                               KmsService kms) {
         this.sources = sources;
         this.secrets = secrets;
+        this.secretAccess = secretAccess;
         this.regionResolver = regionResolver;
         this.clock = clock;
         this.baseUrl = URI.create(baseUrl);
@@ -112,7 +120,8 @@ public class EventBridgeV2EventSources implements Resettable {
      * that holds its credential. A retry with the {@code ClientToken} of an earlier create returns that source when
      * it repeats the request, and fails when it changes it.
      */
-    EventSourceV2 create(JsonNode request, String region, Function<String, Optional<EventBusV2>> findBusByName) {
+    EventSourceV2 create(JsonNode request, String region, Caller caller,
+                         Function<String, Optional<EventBusV2>> findBusByName) {
         EventBridgeV2RequestShapes.check("CreateEventSource", request);
         String name = request.get("Name").stringValue(null);
         String eventBusArn = request.get("EventBusArn").stringValue(null);
@@ -165,7 +174,7 @@ public class EventBridgeV2EventSources implements Resettable {
         Instant now = clock.instant();
         EventSourceV2 source = new EventSourceV2();
         source.setName(name);
-        source.setArn(sourceArn(region, "webhook", name));
+        source.setArn(sourceArn(region, EventBridgeV2ResourceType.WEBHOOK_SOURCE, name));
         source.setEventBusArn(eventBusArn);
         source.setDescription(request.path("Description").stringValue(null));
         JsonNode echoed = WebhookEventsConfigurations.echo(webhook);
@@ -183,7 +192,7 @@ public class EventBridgeV2EventSources implements Resettable {
         source.setCreateRequestHash(requestHash);
         source.setWebhookHostId(hostId);
         source.setWebhookToken(WebhookTokens.newToken(hostId, random));
-        source.setSecretArn(createSecret(webhook, keyIdentifier, region));
+        source.setSecretArn(createSecret(webhook, keyIdentifier, region, caller));
         try {
             sources.put(key, source);
         } catch (RuntimeException e) {
@@ -200,9 +209,9 @@ public class EventBridgeV2EventSources implements Resettable {
                         "ClientToken was used by a previous request with different parameters", 409));
     }
 
-    private String sourceArn(String region, String kind, String name) {
+    private String sourceArn(String region, EventBridgeV2ResourceType kind, String name) {
         return regionResolver.buildArn("events", region,
-                "event-sourcev2/" + kind + "/" + name + "/" + EventBridgeV2Service.newId(random));
+                EventBridgeV2ResourceType.EVENT_SOURCE.prefix() + kind.prefix() + name + "/" + EventBridgeV2Service.newId(random));
     }
 
     private void checkPartnerSource(JsonNode partner, String region) {
@@ -244,7 +253,7 @@ public class EventBridgeV2EventSources implements Resettable {
         Instant now = clock.instant();
         EventSourceV2 source = new EventSourceV2();
         source.setName(name);
-        source.setArn(sourceArn(region, "aws.service", name));
+        source.setArn(sourceArn(region, EventBridgeV2ResourceType.AWS_SERVICE_SOURCE, name));
         source.setEventBusArn(eventBusArn);
         source.setDescription(request.path("Description").stringValue(null));
         source.setConfiguration(ServiceEventsConfigurations.echo(service));
@@ -309,7 +318,8 @@ public class EventBridgeV2EventSources implements Resettable {
      * Replaces the description the request gives and the whole webhook configuration. The credentials, the URL and
      * the secret stay as they are. A refused update changes nothing.
      */
-    EventSourceV2 update(JsonNode request, String region, Function<String, Optional<EventBusV2>> findBusByName) {
+    EventSourceV2 update(JsonNode request, String region, Caller caller,
+                         Function<String, Optional<EventBusV2>> findBusByName) {
         EventBridgeV2RequestShapes.check("UpdateEventSource", request);
         String arn = request.get("EventSourceArn").stringValue(null);
         checkArn(arn, region);
@@ -334,10 +344,8 @@ public class EventBridgeV2EventSources implements Resettable {
         if (newKey != null) {
             refuseAwsManagedKey(newKey, requireKey(newKey, region), region);
         }
-        if (webhook != null && !Objects.equals(newKey, WebhookEventsConfigurations.keyIdentifier(
-                source.getConfiguration().get(WebhookEventsConfigurations.WEBHOOK)))) {
-            secrets.updateSecret(source.getSecretArn(), null, newKey == null ? "" : newKey, region);
-        }
+        boolean changesKey = webhook != null && !Objects.equals(newKey, WebhookEventsConfigurations.keyIdentifier(
+                source.getConfiguration().get(WebhookEventsConfigurations.WEBHOOK)));
 
         EventSourceV2 changed = copyOf(source);
         changed.setDescription(request.hasNonNull("Description") ? request.get("Description").stringValue(null)
@@ -345,7 +353,25 @@ public class EventBridgeV2EventSources implements Resettable {
         changed.setConfiguration(webhook == null ? source.getConfiguration()
                 : WebhookEventsConfigurations.echo(webhook));
         changed.setLastModifiedTime(clock.instant());
-        sources.put(EventBridgeV2Service.storageKey(region, source.getName()), changed);
+        String storageKey = EventBridgeV2Service.storageKey(region, source.getName());
+        if (changesKey) {
+            secretAccess.changeKey(caller, source.getSecretArn(), newKey == null ? "" : newKey, region, () -> {
+                try {
+                    sources.put(storageKey, changed);
+                } catch (RuntimeException failure) {
+                    try {
+                        sources.put(storageKey, source);
+                    } catch (RuntimeException rollbackFailure) {
+                        if (rollbackFailure != failure) {
+                            failure.addSuppressed(rollbackFailure);
+                        }
+                    }
+                    throw failure;
+                }
+            });
+        } else {
+            sources.put(storageKey, changed);
+        }
         return changed;
     }
 
@@ -392,7 +418,7 @@ public class EventBridgeV2EventSources implements Resettable {
      * retry within 8 hours with a {@code ClientToken} of the source returns the ARN and changes nothing when it
      * repeats the request, and fails when it changes it.
      */
-    String rotateCredentials(JsonNode request, String region) {
+    String rotateCredentials(JsonNode request, String region, Caller caller) {
         EventBridgeV2RequestShapes.check("RotateWebhookCredentials", request);
         String arn = request.get("EventSourceArn").stringValue(null);
         checkArn(arn, region);
@@ -428,14 +454,15 @@ public class EventBridgeV2EventSources implements Resettable {
         }
         requireNotRevoked(source, "EventSource is revoked and its credentials cannot be rotated");
         requireSecretUsable(source, region);
+        secretAccess.requireCallerMayRotate(caller, source.getSecretArn(),
+                WebhookEventsConfigurations.BASIC.equals(authType), region);
 
         String current = secrets.getSecretValue(source.getSecretArn(), null, null, region).getSecretString();
         String replacement = WebhookEventsConfigurations.BASIC.equals(authType)
                 ? basicSecret(usernameOf(current), value != null ? value : generated())
                 : value != null ? value : generated();
         if (!replacement.equals(current)) {
-            secrets.rotateManagedSecretAfter(source.getSecretArn(), OWNING_SERVICE, region, () -> replacement,
-                    () -> { });
+            secretAccess.replaceValue(caller, source.getSecretArn(), replacement, OWNING_SERVICE, region);
         }
         EventSourceV2 changed = copyOf(source);
         changed.getRotationRequests().values().removeIf(entry -> !remembered(entry, now));
@@ -603,9 +630,9 @@ public class EventBridgeV2EventSources implements Resettable {
      * events: the rule of that id on the default bus of the bus's own account and Region.
      */
     boolean takesServiceEvents(String eventBusArn, String region, String ruleArn) {
-        String sourceId = ruleArn.substring(ruleArn.lastIndexOf('/') + 1);
+        String sourceId = AwsArnUtils.afterLastSlash(ruleArn);
         String managedRuleArn = regionResolver.buildArn("events", region,
-                AwsArnUtils.parse(eventBusArn).accountId(), "rule/" + sourceId);
+                AwsArnUtils.parse(eventBusArn).accountId(), EventBridgeResourceType.RULE.prefix() + sourceId);
         if (!managedRuleArn.equals(ruleArn) || !eventBridge.isManagedRule(sourceId, region)) {
             return false;
         }
@@ -703,7 +730,7 @@ public class EventBridgeV2EventSources implements Resettable {
         if (!kms.isAwsManagedKey(key.getArn())) {
             return;
         }
-        boolean alias = keyIdentifier.startsWith("alias/") || keyIdentifier.contains(":alias/");
+        boolean alias = keyIdentifier.startsWith(KmsResourceType.ALIAS.prefix()) || keyIdentifier.contains(":" + KmsResourceType.ALIAS.prefix());
         String shown = !alias ? key.getArn()
                 : AwsArnUtils.looksLikeArn(keyIdentifier) ? keyIdentifier
                 : regionResolver.buildArn("kms", region, keyIdentifier);
@@ -712,7 +739,7 @@ public class EventBridgeV2EventSources implements Resettable {
                 + "the AWS managed key aws/secretsmanager");
     }
 
-    private String createSecret(JsonNode webhook, String keyIdentifier, String region) {
+    private String createSecret(JsonNode webhook, String keyIdentifier, String region, Caller caller) {
         JsonNode auth = webhook.get("AuthConfiguration");
         String authType = WebhookEventsConfigurations.authType(webhook);
         String secretString;
@@ -728,7 +755,11 @@ public class EventBridgeV2EventSources implements Resettable {
             secretString = staticToken.hasNonNull("SecretValue") ? staticToken.get("SecretValue").stringValue(null)
                     : generated();
         }
-        return secrets.createSecret("events-webhook!" + UUID.randomUUID(), secretString, null, null, keyIdentifier,
+        String name = "events-webhook!" + UUID.randomUUID();
+        // The secret's random suffix is not assigned yet, and a policy's -?????? matches this one.
+        secretAccess.requireCallerMayStore(caller, name, regionResolver.buildArn("secretsmanager", region,
+                SecretsManagerResourceType.SECRET.prefix() + name + "-??????"), keyIdentifier);
+        return secretAccess.create(caller, name, secretString, keyIdentifier,
                 List.of(new Secret.Tag("aws:secretsmanager:owningService", OWNING_SERVICE)), OWNING_SERVICE,
                 region).getArn();
     }
@@ -784,7 +815,7 @@ public class EventBridgeV2EventSources implements Resettable {
 
     Optional<EventSourceV2> lookup(String eventSourceArn, String region, String accountId) {
         String[] resource = AwsArnUtils.parse(eventSourceArn).resource().split("/");
-        return resource.length == 4 && "event-sourcev2".equals(resource[0])
+        return resource.length == 4 && EventBridgeV2ResourceType.EVENT_SOURCE.stem().equals(resource[0])
                 ? sources.getForAccount(accountId, EventBridgeV2Service.storageKey(region, resource[2]))
                         .filter(source -> eventSourceArn.equals(source.getArn()))
                 : Optional.empty();
@@ -809,7 +840,7 @@ public class EventBridgeV2EventSources implements Resettable {
      * denied, and any other source type as not found.
      */
     void revoke(String eventSourceArn, String region) {
-        boolean webhook = "webhook".equals(AwsArnUtils.parse(eventSourceArn).resource().split("/")[1]);
+        boolean webhook = EventBridgeV2ResourceType.WEBHOOK_SOURCE.stem().equals(AwsArnUtils.parse(eventSourceArn).resource().split("/")[1]);
         EventSourceV2 source = lookup(eventSourceArn, region)
                 .orElseThrow(() -> webhook ? accessDenied() : notFound(eventSourceArn));
         if (source.isRevoked()) {

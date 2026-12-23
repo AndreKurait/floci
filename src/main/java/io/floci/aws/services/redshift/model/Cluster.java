@@ -146,6 +146,41 @@ public class Cluster {
     public boolean isMultiAZ() { return multiAZ; }
     public void setMultiAZ(boolean multiAZ) { this.multiAZ = multiAZ; }
 
+    // Settings the emulated engine does not act on. They are stored as given and returned by Describe;
+    // null means the request never gave one.
+    private Boolean encrypted;
+    private String kmsKeyId;
+    private String preferredMaintenanceWindow;
+    private Boolean allowVersionUpgrade;
+    private Boolean enhancedVpcRouting;
+    private String availabilityZone;
+    private Boolean availabilityZoneRelocation;
+
+    public Boolean getEncrypted() { return encrypted; }
+    public void setEncrypted(Boolean encrypted) { this.encrypted = encrypted; }
+    public String getKmsKeyId() { return kmsKeyId; }
+    public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
+    public String getPreferredMaintenanceWindow() { return preferredMaintenanceWindow; }
+    public void setPreferredMaintenanceWindow(String preferredMaintenanceWindow) {
+        this.preferredMaintenanceWindow = preferredMaintenanceWindow;
+    }
+    public Boolean getAllowVersionUpgrade() { return allowVersionUpgrade; }
+    public void setAllowVersionUpgrade(Boolean allowVersionUpgrade) { this.allowVersionUpgrade = allowVersionUpgrade; }
+    public Boolean getEnhancedVpcRouting() { return enhancedVpcRouting; }
+    public void setEnhancedVpcRouting(Boolean enhancedVpcRouting) { this.enhancedVpcRouting = enhancedVpcRouting; }
+    public String getAvailabilityZone() { return availabilityZone; }
+    public void setAvailabilityZone(String availabilityZone) { this.availabilityZone = availabilityZone; }
+    public Boolean getAvailabilityZoneRelocation() { return availabilityZoneRelocation; }
+    public void setAvailabilityZoneRelocation(Boolean availabilityZoneRelocation) {
+        this.availabilityZoneRelocation = availabilityZoneRelocation;
+    }
+
+    /** Private unless a request made it public, as on AWS. A cluster stored without the setting is private too. */
+    private boolean publiclyAccessible = false;
+
+    public boolean isPubliclyAccessible() { return publiclyAccessible; }
+    public void setPubliclyAccessible(boolean publiclyAccessible) { this.publiclyAccessible = publiclyAccessible; }
+
     // Real backend address of this cluster's PostgreSQL container. `endpoint` now points at the
     // auth proxy, not the container, so the container address is kept here for proxy wiring and
     // for restarting the proxy after a reboot or an adopt-on-startup.

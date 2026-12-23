@@ -38,15 +38,19 @@ public class RestAssuredJsonUtils {
     }
 
     public static void configureAwsContentTypes() {
-        RestAssured.config = RestAssured.config().encoderConfig(
-                EncoderConfig.encoderConfig()
-                        .encodeContentTypeAs(CONTENT_TYPE_AWS_JSON_1_0, ContentType.JSON)
-                        .encodeContentTypeAs(CONTENT_TYPE_AWS_JSON_1_1, ContentType.JSON)
-                        .encodeContentTypeAs("application/graphql", ContentType.JSON));
+        RestAssured.config = RestAssured.config().encoderConfig(awsEncoderConfig());
 
         if (!RestAssured.filters().contains(AWS_CONTENT_TYPE_FILTER)) {
             RestAssured.filters(AWS_CONTENT_TYPE_FILTER);
         }
+    }
+
+    /** Encodes request bodies sent as AWS JSON 1.0 or 1.1, or GraphQL, as JSON. */
+    public static EncoderConfig awsEncoderConfig() {
+        return EncoderConfig.encoderConfig()
+                .encodeContentTypeAs(CONTENT_TYPE_AWS_JSON_1_0, ContentType.JSON)
+                .encodeContentTypeAs(CONTENT_TYPE_AWS_JSON_1_1, ContentType.JSON)
+                .encodeContentTypeAs("application/graphql", ContentType.JSON);
     }
 
     public static Response awsAction(String target, String action, String body) {

@@ -7,6 +7,8 @@ import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
@@ -17,7 +19,6 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -29,6 +30,8 @@ class EventBridgeV2DeliveryRoleTest {
     private static final String SUBSCRIBER_ARN = "arn:aws:events:eu-west-1:111122223333:subscriber/s/abc";
     private static final String ROLE_ARN = "arn:aws:iam::111122223333:role/Delivery";
     private static final String QUEUE_ARN = "arn:aws:sqs:eu-west-1:111122223333:target";
+    private static final String TOPIC_ARN = "arn:aws:sns:eu-west-1:111122223333:sealed";
+    private static final String OTHER_TOPIC_ARN = "arn:aws:sns:eu-west-1:111122223333:open";
     private static final String OPERATION = "sqs:SendMessageBatch";
     private static final String DEAD_LETTER_ARN = "arn:aws:sqs:eu-west-1:111122223333:dead";
     private static final String DEAD_LETTER_ACTION = IamAuthorizedActions.subscriberDelivery().deadLetter();
@@ -38,6 +41,8 @@ class EventBridgeV2DeliveryRoleTest {
     private EmulatorConfig config;
     private ServiceRoleAuthorizer serviceRoles;
     private RoleResourceAccessAuthorizer roleAccess;
+    private SqsKeyAuthorizer queueKeys;
+    private SnsKeyAuthorizer topicKeys;
     private EventBridgeV2DeliveryRole role;
     private SubscriberV2 subscriber;
 
@@ -46,7 +51,9 @@ class EventBridgeV2DeliveryRoleTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         serviceRoles = mock(ServiceRoleAuthorizer.class);
         roleAccess = mock(RoleResourceAccessAuthorizer.class);
-        role = new EventBridgeV2DeliveryRole(config, serviceRoles, roleAccess);
+        queueKeys = mock(SqsKeyAuthorizer.class);
+        topicKeys = mock(SnsKeyAuthorizer.class);
+        role = new EventBridgeV2DeliveryRole(config, serviceRoles, roleAccess, queueKeys, topicKeys);
         ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode();
         invoke.put("TargetArn", QUEUE_ARN);
         invoke.put("RoleArn", ROLE_ARN);
@@ -74,16 +81,6 @@ class EventBridgeV2DeliveryRoleTest {
         assertFalse(role.mayCall(subscriber, OPERATION, REQUEST));
 
         verifyNoInteractions(roleAccess);
-    }
-
-    @Test
-    void mayCallWithRequestKeys_asksWithTheKeysTheRequestCarries() {
-        when(config.services().iam().enforcementEnabled()).thenReturn(true);
-        when(roleAccess.requestRefusal(any(), any(), any(), any(), any(), any(), isNull()))
-                .thenReturn(Optional.of("no access"));
-
-        assertFalse(role.mayCallWithRequestKeys(subscriber, OPERATION, REQUEST, "us-east-1"));
-        assertTrue(role.mayCall(subscriber, OPERATION, REQUEST, "us-east-1"));
     }
 
     @Test
@@ -145,5 +142,66 @@ class EventBridgeV2DeliveryRoleTest {
         assertTrue(role.mayPerform(subscriber, DEAD_LETTER_ACTION, DEAD_LETTER_ARN));
 
         verifyNoInteractions(serviceRoles, roleAccess);
+    }
+
+    @Test
+    void mayUseQueueKey_asksAboutTheDeliveryRoleAndTheQueue() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(queueKeys.roleProducerRefusal(ROLE_ARN, QUEUE_ARN)).thenReturn(Optional.of("no key"));
+
+        assertFalse(role.mayUseQueueKey(subscriber, QUEUE_ARN));
+        assertTrue(role.mayUseQueueKey(subscriber, DEAD_LETTER_ARN));
+
+        verify(queueKeys).roleProducerRefusal(ROLE_ARN, QUEUE_ARN);
+        verify(queueKeys).roleProducerRefusal(ROLE_ARN, DEAD_LETTER_ARN);
+    }
+
+    @Test
+    void mayUseQueueKey_enforcementOff_answersTrueAndAsksNothing() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+
+        assertTrue(role.mayUseQueueKey(subscriber, QUEUE_ARN));
+
+        verifyNoInteractions(queueKeys);
+    }
+
+    @Test
+    void mayUseQueueKey_withoutAKeyAuthorizer_answersFalseUnderEnforcement() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EventBridgeV2DeliveryRole unchecked =
+                new EventBridgeV2DeliveryRole(config, serviceRoles, roleAccess, null, topicKeys);
+
+        assertFalse(unchecked.mayUseQueueKey(subscriber, QUEUE_ARN));
+    }
+
+    @Test
+    void mayUseTopicKey_asksAboutTheDeliveryRoleAndTheTopic() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(topicKeys.roleProducerRefusal(ROLE_ARN, TOPIC_ARN)).thenReturn(Optional.of("no key"));
+
+        assertFalse(role.mayUseTopicKey(subscriber, TOPIC_ARN));
+        assertTrue(role.mayUseTopicKey(subscriber, OTHER_TOPIC_ARN));
+
+        verify(topicKeys).roleProducerRefusal(ROLE_ARN, TOPIC_ARN);
+        verify(topicKeys).roleProducerRefusal(ROLE_ARN, OTHER_TOPIC_ARN);
+        verifyNoInteractions(queueKeys);
+    }
+
+    @Test
+    void mayUseTopicKey_enforcementOff_answersTrueAndAsksNothing() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+
+        assertTrue(role.mayUseTopicKey(subscriber, TOPIC_ARN));
+
+        verifyNoInteractions(topicKeys);
+    }
+
+    @Test
+    void mayUseTopicKey_withoutAKeyAuthorizer_answersFalseUnderEnforcement() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EventBridgeV2DeliveryRole unchecked =
+                new EventBridgeV2DeliveryRole(config, serviceRoles, roleAccess, queueKeys, null);
+
+        assertFalse(unchecked.mayUseTopicKey(subscriber, TOPIC_ARN));
     }
 }

@@ -55,7 +55,8 @@ class FirehoseParquetSchemaRegionTest {
             return FirehoseParquetConverterTest.table(new Column("ticker", "string"));
         });
         FirehoseParquetConverter converter = new FirehoseParquetConverter(glueService, mock(FlociDuckClient.class),
-                mock(S3Service.class), JacksonConfig.jsonMapper(), regionResolver, FirehoseParquetConverterTest.STAGING);
+                mock(S3Service.class), JacksonConfig.jsonMapper(), regionResolver, FirehoseParquetConverterTest.STAGING,
+                mock(FirehoseDeliveryAccess.class));
         DeliveryStreamDescription stream = FirehoseParquetConverterTest.stream();
         stream.s3Destination().getDataFormatConversionConfiguration().getSchemaConfiguration().setRegion(schemaRegion);
 

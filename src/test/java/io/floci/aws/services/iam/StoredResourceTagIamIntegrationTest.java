@@ -23,9 +23,9 @@ import software.amazon.awssdk.services.efs.EfsClient;
 
 import java.net.URI;
 import java.util.Locale;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -383,9 +383,5 @@ class StoredResourceTagIamIntegrationTest {
     private static void denied(Runnable call) {
         AwsServiceException e = assertThrows(AwsServiceException.class, call::run);
         assertTrue(e.awsErrorDetails().errorCode().startsWith("AccessDenied"), e.awsErrorDetails().errorCode());
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

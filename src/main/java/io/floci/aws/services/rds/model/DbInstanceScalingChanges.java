@@ -6,9 +6,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.util.Set;
 
 /**
- * The compute, storage and engine-version members of ModifyDBInstance: the ones AWS applies with
- * an outage rather than in the background. A null member is one the request left out, which leaves
- * the instance's current value alone.
+ * The compute, storage, engine-version, Multi-AZ and port members of ModifyDBInstance: the ones AWS
+ * applies with an outage rather than in the background. A null member is one the request left out,
+ * which leaves the instance's current value alone.
  *
  * <p>Floci applies them as soon as the request lands. AWS defers them to the preferred maintenance
  * window unless ApplyImmediately is set, and reports them under PendingModifiedValues until then;
@@ -19,7 +19,9 @@ import java.util.Set;
 public record DbInstanceScalingChanges(String dbInstanceClass,
                                        Integer allocatedStorage,
                                        String engineVersion,
-                                       Boolean allowMajorVersionUpgrade) {
+                                       Boolean allowMajorVersionUpgrade,
+                                       Boolean multiAz,
+                                       Integer port) {
 
     /**
      * The engines whose AllocatedStorage member documents "the value supplied must be at least 10%
@@ -28,6 +30,12 @@ public record DbInstanceScalingChanges(String dbInstanceClass,
      */
     private static final Set<DatabaseEngine> TEN_PERCENT_MINIMUM_INCREASE =
             Set.of(DatabaseEngine.POSTGRES, DatabaseEngine.MYSQL, DatabaseEngine.MARIADB);
+
+    /** The changes a caller that touches neither the Multi-AZ deployment nor the port gives. */
+    public DbInstanceScalingChanges(String dbInstanceClass, Integer allocatedStorage, String engineVersion,
+                                    Boolean allowMajorVersionUpgrade) {
+        this(dbInstanceClass, allocatedStorage, engineVersion, allowMajorVersionUpgrade, null, null);
+    }
 
     public static DbInstanceScalingChanges unchanged() {
         return new DbInstanceScalingChanges(null, null, null, null);
@@ -46,7 +54,12 @@ public record DbInstanceScalingChanges(String dbInstanceClass,
         Integer resolvedStorage =
                 allocatedStorage == null ? null : resolvedAllocatedStorage(instance);
         return new DbInstanceScalingChanges(dbInstanceClass, resolvedStorage, engineVersion,
-                allowMajorVersionUpgrade);
+                allowMajorVersionUpgrade, multiAz, port);
+    }
+
+    public DbInstanceScalingChanges withoutMultiAz() {
+        return new DbInstanceScalingChanges(dbInstanceClass, allocatedStorage, engineVersion,
+                allowMajorVersionUpgrade, null, port);
     }
 
     /** Assigns the members of an instance resolved by {@link #resolveFor}. */
@@ -59,6 +72,12 @@ public record DbInstanceScalingChanges(String dbInstanceClass,
         }
         if (engineVersion != null && !engineVersion.isBlank()) {
             instance.setEngineVersion(engineVersion);
+        }
+        if (multiAz != null) {
+            instance.setMultiAz(multiAz);
+        }
+        if (port != null) {
+            instance.setRequestedPort(port);
         }
     }
 

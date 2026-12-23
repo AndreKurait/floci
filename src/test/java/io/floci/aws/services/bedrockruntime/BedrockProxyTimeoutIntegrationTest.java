@@ -40,15 +40,17 @@ class BedrockProxyTimeoutIntegrationTest {
     private static final int PORT = S3EnforceAuthProfile.BEDROCK_PROXY_PORT;
     private static final String MAPPED_MODEL_ID = S3EnforceAuthProfile.BEDROCK_PROXY_MAPPED_MODEL_ID;
 
-    private final CountDownLatch releaseBackend = new CountDownLatch(1);
     private HttpServer backend;
+    private CountDownLatch held;
 
     @BeforeEach
     void setUp() throws IOException {
         backend = HttpServer.create(new InetSocketAddress("127.0.0.1", PORT), 0);
+        held = new CountDownLatch(1);
+        CountDownLatch release = held;
         backend.createContext("/v1/chat/completions", exchange -> {
             try (exchange) {
-                if (releaseBackend.await(2, TimeUnit.SECONDS)) {
+                if (release.await(2, TimeUnit.SECONDS)) {
                     return;
                 }
                 // A missed proxy deadline still gets the successful backend response.
@@ -65,7 +67,7 @@ class BedrockProxyTimeoutIntegrationTest {
 
     @AfterEach
     void tearDown() {
-        releaseBackend.countDown();
+        held.countDown();
         backend.stop(0);
     }
 

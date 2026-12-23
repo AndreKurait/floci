@@ -314,6 +314,46 @@ class CloudFormationSsmParameterIntegrationTest {
         deleteStack(stackName);
     }
 
+    @Test
+    void createStack_appliesTheParametersPatternTierPoliciesAndDataType() {
+        String stackName = "ssm-param-settings-" + System.nanoTime();
+        String template = """
+            {
+              "Resources": {
+                "P": {
+                  "Type": "AWS::SSM::Parameter",
+                  "Properties": {
+                    "Name": "%s", "Type": "String", "Value": "42", "AllowedPattern": "^[0-9]+$",
+                    "Tier": "Advanced", "DataType": "integer",
+                    "Policies": "[{\\"Type\\":\\"NoChangeNotification\\",\\"Version\\":\\"1.0\\"}]"
+                  }
+                }
+              }
+            }
+            """.formatted(stackName);
+
+        cfn("CreateStack", stackName).formParam("TemplateBody", template)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.DescribeParameters")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{\"ParameterFilters\": [{\"Key\": \"Name\", \"Values\": [\"" + stackName + "\"]}]}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Parameters[0].AllowedPattern", equalTo("^[0-9]+$"))
+            .body("Parameters[0].Tier", equalTo("Advanced"))
+            .body("Parameters[0].DataType", equalTo("integer"))
+            .body("Parameters[0].Policies[0].PolicyType", equalTo("NoChangeNotification"));
+        deleteStack(stackName);
+    }
+
     private static void deleteStack(String stackName) {
         cfn("DeleteStack", stackName)
         .when()

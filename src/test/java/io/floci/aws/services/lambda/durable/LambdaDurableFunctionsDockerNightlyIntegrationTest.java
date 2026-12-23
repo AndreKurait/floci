@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.durable;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
@@ -42,7 +43,7 @@ class LambdaDurableFunctionsDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDockerAndFunction() throws Exception {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for Lambda durable function integration tests");
         given()
             .contentType("application/json")
@@ -117,15 +118,5 @@ class LambdaDurableFunctionsDockerNightlyIntegrationTest {
             zip.closeEntry();
         }
         return Base64.getEncoder().encodeToString(bytes.toByteArray());
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception expected) {
-            // Docker is unreachable, so requireDockerAndFunction() skips the test rather than failing it.
-            return false;
-        }
     }
 }

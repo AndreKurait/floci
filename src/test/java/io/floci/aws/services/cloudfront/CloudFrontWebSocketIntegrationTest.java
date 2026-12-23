@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -117,7 +118,7 @@ class CloudFrontWebSocketIntegrationTest {
         targetGroupArn = createTargetGroup("cloudfront-websocket-tg", "ip", backend.actualPort());
         registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
         listenerArn = createListener(loadBalancerArn, targetGroupArn, LISTENER_PORT);
-        await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> given()
+        await().atMost(Duration.ofSeconds(3)).ignoreExceptionsInstanceOf(IOException.class).untilAsserted(() -> given()
                 .baseUri("http://127.0.0.1")
                 .port(LISTENER_PORT)
             .when()

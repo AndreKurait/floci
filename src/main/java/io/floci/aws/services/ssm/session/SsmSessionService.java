@@ -3,6 +3,7 @@ package io.floci.aws.services.ssm.session;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -12,6 +13,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.ssm.SsmResourceType;
 import io.floci.aws.services.ssm.session.SessionDocumentResolver.ResolvedDocument;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway;
@@ -95,13 +97,16 @@ public class SsmSessionService implements Resettable {
         ResolvedDocument document = documents.resolve(region, documentName, parameters);
         deleteExpiredHistory();
         String sessionId = sessionId(owner);
-        String arn = AwsArnUtils.Arn.of("ssm", region, node.accountId(), "session/" + sessionId).toString();
+        String arn = AwsArnUtils.Arn.of("ssm", region, node.accountId(), SsmResourceType.SESSION.prefix() + sessionId).toString();
         String url = streamUrl(sessionId, requestBaseUri);
         String key = sessionKey(region, sessionId);
         SessionRequest request = new SessionRequest(sessionId, arn, owner, node, document.name(), document.content(),
                 document.parameters());
-        sessions.put(key, new SsmSession(sessionId, target, owner, document.name(), reason,
-                SessionState.CONNECTED, clock.instant(), null));
+        SsmSession session = new SsmSession(sessionId, target, owner, document.name(), reason,
+                SessionState.CONNECTED, clock.instant(), null);
+        session.setAccountId(node.accountId());
+        session.setRegion(region);
+        sessions.put(key, session);
         String token;
         try {
             token = gateway.startSession(request, state -> RequestScopes.runAs(node.accountId(), region,
@@ -147,7 +152,8 @@ public class SsmSessionService implements Resettable {
         List<Predicate<SsmSession>> predicates = filters.stream().map(SsmSessionService::filter).toList();
         Instant cutoff = clock.instant().minus(HISTORY_RETENTION);
         String prefix = sessionKey(region, "");
-        List<SsmSession> matching = sessions.scan(key -> key.startsWith(prefix)).stream()
+        List<SsmSession> matching = sessions.scan(key -> key.startsWith(prefix)
+                        || key.startsWith(region + "::")).stream()
                 .filter(session -> active == session.active())
                 .filter(session -> active || !session.endDate().isBefore(cutoff))
                 .filter(session -> predicates.stream().allMatch(predicate -> predicate.test(session)))
@@ -217,7 +223,7 @@ public class SsmSessionService implements Resettable {
                     }
                     return arn;
                 })
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", accountId, "root"));
+                .orElseGet(() -> regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()));
     }
 
     private static String sessionId(String ownerArn) {

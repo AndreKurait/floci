@@ -12,7 +12,8 @@ import java.util.Map;
  * own. Every setting is one its classes rely on: {@code EksPrivateEndpointDockerNightlyIntegrationTest} reaches a
  * private cluster's endpoint from a peered or attached VPC, and {@code ApsScraperDockerNightlyIntegrationTest} scrapes
  * a cluster from a collector in the cluster's VPC, and an MSK cluster's real Redpanda broker through a managed Kafka
- * exporter. Security group enforcement is off, as neither sets up rules for the traffic it sends.
+ * exporter. {@code MskBackendNetworkDockerNightlyIntegrationTest} runs MSK clusters in two accounts' VPCs. Security
+ * group enforcement is off, as none sets up rules for the traffic it sends.
  *
  * <p>The HTTP port, {@code floci.port} and {@code floci.base-url} are one free port, chosen once when the class loads,
  * as {@link SidecarContainersProfile} sets them: a k3s API server calls its token webhook on {@code floci.port}, and a

@@ -1,0 +1,259 @@
+package io.floci.aws.services.lambda;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.lambda.launcher.ContainerHandle;
+import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
+import io.floci.aws.services.lambda.model.ContainerState;
+import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
+import io.floci.aws.testing.MutableClock;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** The environments of functions that {@code pre-initialized-functions} names: a call finds one ready, or misses nothing. */
+@Timeout(30)
+class PreInitializedEnvironmentsTest {
+
+    private static final Duration IDLE_TIMEOUT = Duration.ofMinutes(1);
+
+    private final LambdaRuntimeLauncher launcher = mock(LambdaRuntimeLauncher.class);
+    private final MutableClock clock = new MutableClock();
+    private WarmPool pool;
+
+    @AfterEach
+    void stop() {
+        pool.shutdown();
+    }
+
+    private void start(String... functions) {
+        start(0, functions);
+    }
+
+    private void start(int maxTotal, String... functions) {
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.LambdaServiceConfig lambda = mock(EmulatorConfig.LambdaServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.lambda()).thenReturn(lambda);
+        when(lambda.containerIdleTimeoutSeconds()).thenReturn((int) IDLE_TIMEOUT.toSeconds());
+        when(lambda.warmPoolMaxPerFunction()).thenReturn(Optional.empty());
+        when(lambda.warmPoolMaxTotal()).thenReturn(maxTotal);
+        when(lambda.containerDrainTimeoutSeconds()).thenReturn(15);
+        when(lambda.preInitializedFunctions()).thenReturn(Optional.of(List.of(functions)));
+        when(launcher.isAlive(any())).thenReturn(true);
+        pool = new WarmPool(launcher, config, clock);
+    }
+
+    private static LambdaFunction function(String name) {
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName(name);
+        function.setFunctionArn("arn:aws:lambda:us-east-1:000000000000:function:" + name);
+        return function;
+    }
+
+    private static ContainerHandle environment(String id) {
+        return new ContainerHandle(id, "orders", mock(RuntimeApiServer.class), ContainerState.COLD);
+    }
+
+    private static ContainerHandle environmentThatFailsToInitialize(String id) throws Exception {
+        ContainerHandle environment = environment(id);
+        doThrow(new ExecutionException("init failed", null)).when(environment.getRuntimeApiServer())
+                .awaitInitialization(anyLong());
+        return environment;
+    }
+
+    /** Set under the locks a call needs to take the environment, so the call then finds it. */
+    private static void awaitWaiting(ContainerHandle environment) {
+        await().until(() -> environment.getState() == ContainerState.WARM);
+    }
+
+    @Test
+    void callsFindAsManyEnvironmentsAsTheConfigurationSays() {
+        start("orders=2");
+        LambdaFunction orders = function("orders");
+        ContainerHandle first = environment("first");
+        ContainerHandle second = environment("second");
+        ContainerHandle third = environment("third");
+        when(launcher.launch(orders)).thenReturn(first, second, third);
+
+        pool.deployed(orders, null);
+        awaitWaiting(first);
+        awaitWaiting(second);
+
+        assertEquals(Set.of(first, second), Set.of(pool.acquire(orders), pool.acquire(orders)));
+        verify(launcher, times(2)).launch(orders);
+        assertSame(third, pool.acquire(orders));
+    }
+
+    @Test
+    void anotherFunctionAndAnotherQualifierStartNothing() {
+        start("orders:live");
+        LambdaFunction orders = function("orders");
+
+        pool.deployed(orders, null);
+        pool.deployed(orders, "7");
+        pool.deployed(function("invoices"), "live");
+
+        verify(launcher, after(200).never()).launch(any());
+    }
+
+    @Test
+    void anEnvironmentThatFailsToInitializeIsStoppedAndStartedOnceMore() throws Exception {
+        start("orders");
+        LambdaFunction orders = function("orders");
+        ContainerHandle broken = environmentThatFailsToInitialize("broken");
+        ContainerHandle second = environment("second");
+        when(launcher.launch(orders)).thenReturn(broken, second);
+
+        pool.deployed(orders, null);
+
+        awaitWaiting(second);
+        verify(launcher).stop(broken);
+        assertSame(second, pool.acquire(orders));
+        verify(launcher, times(2)).launch(orders);
+    }
+
+    @Test
+    void aSecondFailureLeavesTheCallToStartItsOwn() throws Exception {
+        start("orders");
+        LambdaFunction orders = function("orders");
+        ContainerHandle broken = environmentThatFailsToInitialize("broken");
+        ContainerHandle brokenAgain = environmentThatFailsToInitialize("broken-again");
+        ContainerHandle own = environment("own");
+        when(launcher.launch(orders)).thenReturn(broken, brokenAgain, own);
+
+        pool.deployed(orders, null);
+
+        verify(launcher, timeout(5000)).stop(brokenAgain);
+        assertSame(own, pool.acquire(orders));
+        verify(launcher, times(3)).launch(orders);
+    }
+
+    @Test
+    void aStartThatFailsLeavesTheCallToStartItsOwn() {
+        start("orders");
+        LambdaFunction orders = function("orders");
+        ContainerHandle own = environment("own");
+        when(launcher.launch(orders)).thenThrow(new IllegalStateException("no such image")).thenReturn(own);
+
+        pool.deployed(orders, null);
+
+        verify(launcher, timeout(5000)).launch(orders);
+        assertSame(own, pool.acquire(orders));
+    }
+
+    @Test
+    void anUpdateDuringTheInitializationStopsTheOldEnvironment() throws Exception {
+        start("orders");
+        LambdaFunction orders = function("orders");
+        ContainerHandle old = environment("old");
+        ContainerHandle updated = environment("updated");
+        when(launcher.launch(orders)).thenReturn(old, updated);
+        CountDownLatch initializing = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        doAnswer(call -> {
+            initializing.countDown();
+            finish.await();
+            return null;
+        }).when(old.getRuntimeApiServer()).awaitInitialization(anyLong());
+        pool.deployed(orders, null);
+        initializing.await();
+
+        pool.drainEnvironment(orders);
+        finish.countDown();
+        verify(launcher, timeout(5000)).stop(old);
+        pool.deployed(orders, null);
+
+        awaitWaiting(updated);
+        assertSame(updated, pool.acquire(orders));
+    }
+
+    @Test
+    void callsThatStartAnEnvironmentGoFirstAndADeletionMeanwhileStartsNothing() throws Exception {
+        start("orders");
+        LambdaFunction orders = function("orders");
+        LambdaFunction called = function("called");
+        CountDownLatch launching = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        when(launcher.launch(called)).thenAnswer(call -> {
+            launching.countDown();
+            finish.await();
+            return environment("called");
+        });
+        Thread call = Thread.ofVirtual().start(() -> pool.acquire(called));
+        launching.await();
+
+        pool.deployed(orders, null);
+        verify(launcher, after(200).never()).launch(orders);
+        pool.drainFunction(orders);
+        finish.countDown();
+        call.join();
+
+        verify(launcher, after(200).never()).launch(orders);
+    }
+
+    @Test
+    void anEnvironmentStaysUntilItsFirstCallAndIsWarmLikeAnyOtherAfterIt() {
+        start("orders");
+        LambdaFunction orders = function("orders");
+        ContainerHandle environment = environment("only");
+        when(launcher.launch(orders)).thenReturn(environment);
+        pool.deployed(orders, null);
+        awaitWaiting(environment);
+
+        clock.advance(IDLE_TIMEOUT.multipliedBy(10));
+        pool.evictIdleContainers();
+        verify(launcher, never()).stop(environment);
+
+        pool.release(pool.acquire(orders));
+        clock.advance(IDLE_TIMEOUT);
+        pool.evictIdleContainers();
+        verify(launcher).stop(environment);
+    }
+
+    @Test
+    void theOverallLimitStopsUsedEnvironmentsFirst() {
+        start(2, "orders");
+        LambdaFunction orders = function("orders");
+        LambdaFunction called = function("called");
+        ContainerHandle waiting = environment("waiting");
+        ContainerHandle used = environment("used");
+        ContainerHandle usedLater = environment("used-later");
+        when(launcher.launch(orders)).thenReturn(waiting);
+        when(launcher.launch(called)).thenReturn(used, usedLater);
+        ContainerHandle first = pool.acquire(called);
+        ContainerHandle second = pool.acquire(called);
+        pool.deployed(orders, null);
+        awaitWaiting(waiting);
+
+        pool.release(first);
+        pool.release(second);
+
+        verify(launcher).stop(used);
+        assertSame(waiting, pool.acquire(orders));
+        assertSame(usedLater, pool.acquire(called));
+    }
+}

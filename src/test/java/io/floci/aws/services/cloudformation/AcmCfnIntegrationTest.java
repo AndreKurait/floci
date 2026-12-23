@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -8,11 +9,17 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.route53.Route53Client;
+import software.amazon.awssdk.services.route53.model.RRType;
+import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -38,6 +45,7 @@ class AcmCfnIntegrationTest {
     private static final String ACM_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String STACK = "acm-cfn-it";
     private static final String OPTIONS_STACK = "acm-cfn-options-it";
+    private static final String MISSING_ZONE = "Z0000000000000000000A";
 
     private static final String TEMPLATE = """
         {
@@ -93,27 +101,59 @@ class AcmCfnIntegrationTest {
 
     @Test
     void certificateStackExposesAnArnThatDescribeCertificateFinds() {
-        cloudFormation(STACK, "CreateStack", TEMPLATE, Map.of());
+        try (Route53Client route53 = AwsTestClients.create(Route53Client.builder(), "test", Region.US_EAST_1)) {
+            String zoneId = route53.createHostedZone(r -> r.name("cfn-it.example.com")
+                    .callerReference(UUID.randomUUID().toString())).hostedZone().id().replace("/hostedzone/", "");
+            cloudFormation(STACK, "CreateStack", TEMPLATE.replace(MISSING_ZONE, zoneId), Map.of());
 
-        String stacks = describeStacks(STACK, "CREATE_COMPLETE");
-        String arn = outputValue(stacks, "CertArn");
-        assertTrue(arn.startsWith("arn:aws:acm:us-east-1:"), "Fn::GetAtt CertificateArn must be an ARN: " + arn);
-        assertEquals(arn, outputValue(stacks, "CertRef"));
+            String stacks = describeStacks(STACK, "CREATE_COMPLETE");
+            String arn = outputValue(stacks, "CertArn");
+            assertTrue(arn.startsWith("arn:aws:acm:us-east-1:"), "Fn::GetAtt CertificateArn must be an ARN: " + arn);
+            assertEquals(arn, outputValue(stacks, "CertRef"));
 
-        describeCertificate(arn).then()
-            .statusCode(200)
-            .body("Certificate.CertificateArn", equalTo(arn))
-            .body("Certificate.DomainName", equalTo("api.cfn-it.example.com"))
-            .body("Certificate.Status", equalTo("ISSUED"))
-            .body("Certificate.Options.Export", equalTo("DISABLED"))
-            .body("Certificate.Options.CertificateTransparencyLoggingPreference", equalTo("ENABLED"));
+            Response described = describeCertificate(arn);
+            described.then()
+                .statusCode(200)
+                .body("Certificate.CertificateArn", equalTo(arn))
+                .body("Certificate.DomainName", equalTo("api.cfn-it.example.com"))
+                .body("Certificate.Status", equalTo("ISSUED"))
+                .body("Certificate.Options.Export", equalTo("DISABLED"))
+                .body("Certificate.Options.CertificateTransparencyLoggingPreference", equalTo("ENABLED"));
 
-        cloudFormation(STACK, "DeleteStack", null, Map.of());
-        CfnStackWaits.awaitStackDeleted(STACK);
+            String name = described.path("Certificate.DomainValidationOptions.find { it.DomainName == 'api.cfn-it.example.com' }"
+                    + ".ResourceRecord.Name");
+            String value = described.path("Certificate.DomainValidationOptions.find { it.DomainName == 'api.cfn-it.example.com' }"
+                    + ".ResourceRecord.Value");
+            List<ResourceRecordSet> written = validationRecords(route53, zoneId);
+            assertEquals(1, written.size(), "only the domain that names the zone gets a record");
+            assertEquals(name, written.get(0).name());
+            assertEquals(value, written.get(0).resourceRecords().get(0).value());
 
-        describeCertificate(arn).then()
-            .statusCode(400)
-            .body("__type", equalTo("ResourceNotFoundException"));
+            cloudFormation(STACK, "DeleteStack", null, Map.of());
+            CfnStackWaits.awaitStackDeleted(STACK);
+
+            describeCertificate(arn).then()
+                .statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundException"));
+            assertEquals(1, validationRecords(route53, zoneId).size(), "the record stays when the stack is deleted");
+        }
+    }
+
+    @Test
+    void aHostedZoneThatDoesNotExistFailsTheCertificateAndLeavesNothingBehind() {
+        String stack = "acm-cfn-missing-zone-it";
+        cloudFormation(stack, "CreateStack", TEMPLATE, Map.of());
+
+        describeStacks(stack, "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH),
+                containsString("No hosted zone found with ID: " + MISSING_ZONE));
+        cloudFormation(stack, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    private static List<ResourceRecordSet> validationRecords(Route53Client route53, String zoneId) {
+        return route53.listResourceRecordSets(r -> r.hostedZoneId(zoneId)).resourceRecordSets().stream()
+                .filter(set -> set.type() == RRType.CNAME).toList();
     }
 
     @Test

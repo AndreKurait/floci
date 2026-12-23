@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.pipes.PipeSettings;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
@@ -65,8 +66,10 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         JsonNode sourceParameters = resolvedObject(props, "SourceParameters", ctx);
         JsonNode targetParameters = resolvedObject(props, "TargetParameters", ctx);
         JsonNode enrichmentParameters = resolvedObject(props, "EnrichmentParameters", ctx);
+        PipeSettings settings = settings(props, ctx);
 
         Map<String, String> tags = parseCfnTags(props != null ? props.get("Tags") : null, ctx);
+        ctx.passRole(r, props, "pipes:CreatePipe", "RoleArn", roleArn);
 
         // provision is also the update path. createPipe throws ConflictException on an existing
         // name, and stablePhysicalName keeps that name steady across updates, so a second
@@ -79,10 +82,10 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         Pipe pipe = existingPipe != null
                 ? updateExistingPipe(r, existingPipe, name, source, target, roleArn, description,
                         desiredState, enrichment, sourceParameters, targetParameters,
-                        enrichmentParameters, tags, ctx)
+                        enrichmentParameters, settings, tags, ctx)
                 : createPipeAndRecordRenamedPrior(r, name, source, target, roleArn, description,
                         desiredState, enrichment, sourceParameters, targetParameters,
-                        enrichmentParameters, tags, priorPhysicalId, ctx);
+                        enrichmentParameters, settings, tags, priorPhysicalId, ctx);
 
         // Ref returns the pipe name; Fn::GetAtt Arn returns the pipe ARN.
         r.setPhysicalId(name);
@@ -101,8 +104,8 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
                                     String target, String roleArn, String description,
                                     DesiredState desiredState, String enrichment,
                                     JsonNode sourceParameters, JsonNode targetParameters,
-                                    JsonNode enrichmentParameters, Map<String, String> tags,
-                                    ProvisionContext ctx) {
+                                    JsonNode enrichmentParameters, PipeSettings settings,
+                                    Map<String, String> tags, ProvisionContext ctx) {
         // A Source that is absent, null or resolves blank is a missing required property, not a
         // changed one. The create path reports it as such, so this path reports it identically
         // instead of blaming a replacement the template never asked for.
@@ -122,7 +125,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         snapshotPipeBeforeUpdate(r, existingPipe, ctx.region());
         try {
             Pipe pipe = pipesService.updatePipe(name, target, roleArn, description, desiredState,
-                    enrichment, sourceParameters, targetParameters, enrichmentParameters,
+                    enrichment, sourceParameters, targetParameters, enrichmentParameters, settings,
                     ctx.region());
             reconcileTags(pipe, tags, ctx.region());
             return pipe;
@@ -183,9 +186,12 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         snapshot.set("sourceParameters", existingPipe.getSourceParameters());
         snapshot.set("targetParameters", existingPipe.getTargetParameters());
         snapshot.set("enrichmentParameters", existingPipe.getEnrichmentParameters());
+        snapshot.put("kmsKeyIdentifier", existingPipe.getKmsKeyIdentifier());
+        snapshot.set("logConfiguration", existingPipe.getLogConfiguration());
         snapshot.set("tags", objectMapper.valueToTree(
                 existingPipe.getTags() == null ? Map.of() : existingPipe.getTags()));
-        r.getAttributes().put(CfnRollback.PIPE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());    }
+        r.getAttributes().put(CfnRollback.PIPE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+    }
 
     /**
      * Puts the pipe back to what it carried before this update, under either shape the update takes:
@@ -301,6 +307,8 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
                 snapshotValue(snapshot, "sourceParameters"),
                 snapshotValue(snapshot, "targetParameters"),
                 snapshotValue(snapshot, "enrichmentParameters"),
+                new PipeSettings(snapshotText(snapshot, "kmsKeyIdentifier"),
+                        snapshotValue(snapshot, "logConfiguration")),
                 region);
         Map<String, String> tags = new HashMap<>();
         snapshot.path("tags").properties().iterator().forEachRemaining(
@@ -333,7 +341,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
                                                  String target, String roleArn, String description,
                                                  DesiredState desiredState, String enrichment,
                                                  JsonNode sourceParameters, JsonNode targetParameters,
-                                                 JsonNode enrichmentParameters,
+                                                 JsonNode enrichmentParameters, PipeSettings settings,
                                                  Map<String, String> tags, String priorPhysicalId,
                                                  ProvisionContext ctx) {
         Pipe preservedPriorPipe = priorPhysicalId != null && !priorPhysicalId.equals(name)
@@ -343,7 +351,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         try {
             pipe = pipesService.createPipe(name, source, target, roleArn, description, desiredState,
                     enrichment, sourceParameters, targetParameters, enrichmentParameters, tags,
-                    ctx.region());
+                    settings, ctx.region());
         } catch (RuntimeException failure) {
             if (preservedPriorPipe != null) {
                 // The prior pipe is untouched: the rename records its deletion for the committed
@@ -472,6 +480,21 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         pipesService.deletePipe(physicalId, region);
+    }
+
+    /**
+     * KmsKeyIdentifier and LogConfiguration, which UpdatePipe treats unlike the rest. A KmsKeyIdentifier
+     * the previous template declared and this one dropped goes out as the empty string, the value
+     * UpdatePipe documents for putting a pipe back on the AWS owned key. A dropped LogConfiguration is left
+     * as the pipe holds it: the UpdatePipe reference says a given one replaces the whole of the old, and
+     * names no way to remove it.
+     */
+    private PipeSettings settings(JsonNode props, ProvisionContext ctx) {
+        String kmsKeyIdentifier = ctx.resolveOptional(props, "KmsKeyIdentifier");
+        if (kmsKeyIdentifier == null && ctx.previouslyDeclared("KmsKeyIdentifier")) {
+            kmsKeyIdentifier = "";
+        }
+        return new PipeSettings(kmsKeyIdentifier, resolvedObject(props, "LogConfiguration", ctx));
     }
 
     private JsonNode resolvedObject(JsonNode props, String name, ProvisionContext ctx) {

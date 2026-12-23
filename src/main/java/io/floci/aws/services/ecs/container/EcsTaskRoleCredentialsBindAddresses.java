@@ -135,7 +135,7 @@ public class EcsTaskRoleCredentialsBindAddresses {
         if (currentContainer == null) {
             return List.of();
         }
-        Collection<String> byNetwork = currentContainer.resolveContainerAddresses().values();
+        Collection<String> byNetwork = currentContainer.resolveListenerAddresses().values();
         return byNetwork.stream()
                 .map(address -> address == null ? "" : address.strip())
                 .filter(NetworkExposureGuard::isIpLiteral)

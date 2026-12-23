@@ -72,7 +72,8 @@ public class ContainerCredentialsEndpoint {
         return env;
     }
 
-    private void startServer() {
+    /** Has the server listen, which a container without credentials can need too, see {@link EcsInstanceDockerSocket}. */
+    void startServer() {
         try {
             server.start().get(SERVER_START_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {

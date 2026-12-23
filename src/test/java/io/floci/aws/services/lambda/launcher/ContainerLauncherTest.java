@@ -2,6 +2,8 @@ package io.floci.aws.services.lambda.launcher;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.AttachContainerCmd;
+import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
@@ -9,21 +11,40 @@ import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.InspectExecCmd;
+import com.github.dockerjava.api.command.InspectExecResponse;
+import com.github.dockerjava.api.command.InspectNetworkCmd;
+import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.command.ListContainersCmd;
+import com.github.dockerjava.api.command.RemoveContainerCmd;
+import com.github.dockerjava.api.command.StopContainerCmd;
+import com.github.dockerjava.api.command.VersionCmd;
 import com.github.dockerjava.api.command.WaitContainerCmd;
+import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AccessMode;
+import com.github.dockerjava.api.model.AuthConfig;
 import com.github.dockerjava.api.model.ContainerConfig;
+import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
+import com.github.dockerjava.api.model.Network;
+import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.StreamType;
+import com.github.dockerjava.api.model.Version;
 import com.github.dockerjava.api.model.VersionComponent;
+import com.github.dockerjava.api.model.VersionPlatform;
+import com.github.dockerjava.api.model.WaitContainerCondition;
+import com.github.dockerjava.api.model.WaitResponse;
+import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.google.common.net.UrlEscapers;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerEngineDetector;
@@ -31,12 +52,20 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerExitEvents;
+import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImageCacheService;
+import io.floci.aws.core.common.docker.NamedSubnetVpcs;
+import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsContainerLogSink;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.efs.EfsService;
@@ -45,16 +74,31 @@ import io.floci.aws.services.efs.model.CreationInfo;
 import io.floci.aws.services.efs.model.PosixUser;
 import io.floci.aws.services.efs.model.RootDirectory;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.services.lambda.LambdaConcurrencyLimiter;
+import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.LambdaLayerFixtures;
 import io.floci.aws.services.lambda.LambdaLayerService;
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.LambdaTargetResolver;
+import io.floci.aws.services.lambda.WarmPool;
+import io.floci.aws.services.lambda.launcher.ExtensionShutdownWait.ExtensionExec;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.aws.services.lambda.zip.CodeStore;
+import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
-import io.floci.core.docker.DockerHostResolver;
+import io.floci.aws.testing.TestTime;
+import io.floci.aws.testing.ThreadStates;
+import io.floci.core.docker.ContainerDetector;
+import io.smallrye.config.EnvConfigSource;
+import io.smallrye.config.SmallRyeConfig;
+import io.smallrye.config.SmallRyeConfigBuilder;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -65,6 +109,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -72,30 +117,48 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.DockerDaemonVersionFixtures.stubDaemonVersion;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -103,17 +166,27 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.timeout;
 
 @ExtendWith(MockitoExtension.class)
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
+@ResourceLock(ParallelLocks.CONFIG_MAPPING)
 class ContainerLauncherTest {
+
+    private static final Duration PATIENT_EXTENSION_BUDGET = Duration.ofMinutes(10);
+    /** The resolver Floci's embedded DNS listens on, or a protected namespace's resolver file names. */
+    private static final String FLOCI_RESOLVER = "172.29.0.2";
+    /** Fails a stop that waits for extensions it must not wait for, well before that budget. */
+    private static final Duration HANG_GUARD = Duration.ofSeconds(20);
 
     @Mock ContainerLifecycleManager lifecycleManager;
     @Mock ContainerLogStreamer logStreamer;
@@ -127,9 +200,11 @@ class ContainerLauncherTest {
     @Mock DockerClient dockerClient;
     @Mock DockerClient streamingDockerClient;
     @Mock DockerHttpClient dockerHttp;
+    @Mock DockerExitEvents exitEvents;
     @Mock LambdaExecutionRoleCredentials executionRoleCredentials;
     @Mock LambdaLayerService layerService;
     @Mock Ec2Service ec2Service;
+    @Mock LambdaVpcNetworkManager vpcNetworkManager;
     @Mock EfsService efsService;
 
     @TempDir
@@ -137,23 +212,37 @@ class ContainerLauncherTest {
 
     ContainerLauncher launcher;
     RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
+
+    /** The timeline the launcher under test measures elapsed time on; it moves only when a test advances it. */
+    private final TestTime time = TestTime.create();
     /** Collects remote paths passed to withRemotePath across all copy mocks. */
     final List<String> capturedRemotePaths = new ArrayList<>();
     String capturedRuntimeBootstrap;
     final Map<String, String> capturedLayerFiles = new LinkedHashMap<>();
+    Closeable exitTransport;
+    RequestContext codeVolumeCaller;
+    private FakeVolumes volumes;
 
     @BeforeEach
     void setUp() {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.LambdaServiceConfig lambda = mock(EmulatorConfig.LambdaServiceConfig.class);
+        EmulatorConfig.IamServiceConfig iam = mock(EmulatorConfig.IamServiceConfig.class);
         EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
         EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
         EmulatorConfig.EfsSharingConfig efs = mock(EmulatorConfig.EfsSharingConfig.class);
+        EmulatorConfig.NetworkConfig network = mock(EmulatorConfig.NetworkConfig.class);
+        EmulatorConfig.VpcRoutingConfig routing = mock(EmulatorConfig.VpcRoutingConfig.class);
 
         when(config.services()).thenReturn(services);
+        lenient().when(config.network()).thenReturn(network);
+        lenient().when(network.vpcRouting()).thenReturn(routing);
+        lenient().when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
         when(services.lambda()).thenReturn(lambda);
         lenient().when(lambda.reconcileContainersOnStartup()).thenReturn(true);
-        when(lambda.dockerNetwork()).thenReturn(Optional.empty());
+        lenient().when(services.iam()).thenReturn(iam);
+        lenient().when(iam.lambdaIdentityVerificationEnabled()).thenReturn(false);
+        lenient().when(lambda.dockerNetwork()).thenReturn(Optional.empty());
         lenient().when(lambda.extraHosts()).thenReturn(Optional.empty());
         lenient().when(lambda.awsConfigPath()).thenReturn(Optional.empty());
         // The hot-reload directories the tests below mount, checked again at every launch.
@@ -162,8 +251,8 @@ class ContainerLauncherTest {
         lenient().when(hotReload.enabled()).thenReturn(true);
         lenient().when(hotReload.allowedPaths()).thenReturn(Optional.of(List.of("/home/ci/code", tempDir.toString())));
         when(config.docker()).thenReturn(docker);
-        when(docker.logMaxSize()).thenReturn("10m");
-        when(docker.logMaxFile()).thenReturn("3");
+        lenient().when(docker.logMaxSize()).thenReturn("10m");
+        lenient().when(docker.logMaxFile()).thenReturn("3");
         lenient().when(config.baseUrl()).thenReturn("http://localhost:4566");
         lenient().when(config.port()).thenReturn(4566);
         lenient().when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
@@ -181,13 +270,14 @@ class ContainerLauncherTest {
         lenient().when(efs.mountUser()).thenReturn(Optional.empty());
         lenient().when(efs.mountGroupAdd()).thenReturn(OptionalInt.empty());
 
-        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
+        lenient().when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
         // Default: pass images through unchanged, matching the real EcrRegistryManager's
         // behavior for non-ECR-shaped images. Individual ECR-rewrite tests override this.
         lenient().when(ecrRegistryManager.rewriteImageUri(any()))
                 .thenAnswer(inv -> inv.getArgument(0));
 
         launcher = newLauncher(imageResolver);
+        volumes = FakeVolumes.behind(lifecycleManager);
 
         when(runtimeApiServerFactory.create()).thenReturn(runtimeApiServer);
         when(runtimeApiServer.getPort()).thenReturn(9000);
@@ -196,6 +286,8 @@ class ContainerLauncherTest {
         lenient().when(runtimeApiServer.close()).thenReturn(CompletableFuture.completedFuture(null));
         when(dockerHostResolver.resolve()).thenReturn("127.0.0.1");
         lenient().when(executionRoleCredentials.forFunction(any())).thenReturn(Optional.empty());
+        lenient().when(vpcNetworkManager.prepare(any(), anyString(), anyString(), anyInt(), any()))
+                .thenReturn(Optional.empty());
 
         // lenient: the failure-path test (populate fails before any container is created) never
         // reaches these, but every success-path test does — they must not trip strict-stubs.
@@ -209,6 +301,17 @@ class ContainerLauncherTest {
         ListContainersCmd inventory = mock(ListContainersCmd.class, RETURNS_SELF);
         lenient().when(dockerClient.listContainersCmd()).thenReturn(inventory);
         lenient().when(inventory.exec()).thenReturn(List.of());
+        exitTransport = mock(Closeable.class);
+        WaitContainerCmd wait = mock(WaitContainerCmd.class, RETURNS_SELF);
+        lenient().when(dockerClient.waitContainerCmd("container-123")).thenReturn(wait);
+        lenient().when(streamingDockerClient.waitContainerCmd("container-123")).thenReturn(wait);
+        lenient().when(wait.exec(any())).thenAnswer(call -> {
+            WaitContainerResultCallback callback = call.getArgument(0);
+            callback.onStart(exitTransport);
+            return callback;
+        });
+        lenient().when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(mock(Closeable.class));
 
         // Stub the Docker copy chain so code and bootstrap archive copies
         // don't throw when the mock DockerClient is used. Each invocation
@@ -218,6 +321,13 @@ class ContainerLauncherTest {
         capturedRemotePaths.clear();
         capturedRuntimeBootstrap = null;
         capturedLayerFiles.clear();
+        // A second container finds the code that was copied into a volume through one that never started.
+        lenient().when(dockerClient.copyArchiveFromContainerCmd(any(), startsWith("/var/task/"))).thenAnswer(inv -> {
+            CopyArchiveFromContainerCmd cmd = mock(CopyArchiveFromContainerCmd.class);
+            when(cmd.exec()).thenReturn(new ByteArrayInputStream(
+                    RetryingTarCopier.singleFileTar("bundle.bin", new byte[]{1}, 0644)));
+            return cmd;
+        });
         lenient().when(dockerClient.copyArchiveToContainerCmd(any())).thenAnswer(inv -> {
             CopyArchiveToContainerCmd cmd = mock(CopyArchiveToContainerCmd.class);
             final InputStream[] captured = {null};
@@ -334,6 +444,341 @@ class ContainerLauncherTest {
         return platforms.get(platforms.size() - 1);
     }
 
+    @Test
+    void sharedExitEventsAreRegisteredBeforeStartAndRetiredWithoutPerContainerWaits() {
+        when(exitEvents.enabled()).thenReturn(true);
+
+        ContainerHandle handle = launcher.launch(imageFunction());
+
+        InOrder order = inOrder(exitEvents, logStreamer, lifecycleManager);
+        order.verify(exitEvents).register(eq("container-123"), any());
+        order.verify(logStreamer).attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any());
+        order.verify(lifecycleManager).startCreated(eq("container-123"), any());
+        verify(streamingDockerClient, never()).waitContainerCmd(anyString());
+        launcher.stop(handle);
+        verify(exitEvents).unregister("container-123");
+    }
+
+    @Test
+    void failedStartUnregistersSharedExitEventsBeforeReleasingTheRuntime() {
+        when(exitEvents.enabled()).thenReturn(true);
+        when(lifecycleManager.startCreated(eq("container-123"), any()))
+                .thenThrow(new IllegalStateException("Start refused"));
+
+        assertThrows(IllegalStateException.class, () -> launcher.launch(imageFunction()));
+
+        InOrder order = inOrder(runtimeApiServer, exitEvents, runtimeApiServerFactory);
+        order.verify(runtimeApiServer).quiesce();
+        order.verify(exitEvents).unregister("container-123");
+        order.verify(runtimeApiServerFactory).release(runtimeApiServer);
+        verify(streamingDockerClient, never()).waitContainerCmd(anyString());
+    }
+
+    @Test
+    void failedLaunchRemovalRetainsTheRuntimePortUntilTheWorkloadIsGone() {
+        IllegalStateException startFailure = new IllegalStateException("Start refused");
+        IllegalStateException removalFailure = new IllegalStateException("Removal refused");
+        when(lifecycleManager.startCreated(eq("container-123"), any())).thenThrow(startFailure);
+        doThrow(removalFailure).when(lifecycleManager)
+                .stopAndRemoveStrict(eq("container-123"), any(Closeable.class));
+
+        RetainedLaunchException failure = assertThrows(RetainedLaunchException.class,
+                () -> launcher.launch(imageFunction()));
+
+        assertSame(startFailure, failure.getCause());
+        assertEquals(startFailure.getMessage(), failure.getMessage());
+        assertEquals(List.of(removalFailure), Arrays.asList(startFailure.getSuppressed()));
+        verify(runtimeApiServer).quiesce();
+        verify(runtimeApiServer, never()).stop();
+        verify(runtimeApiServer, never()).close();
+        verify(runtimeApiServerFactory, never()).release(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void fastRuntimeExitKeepsItsFinalOutputAndExitStatusBeforeDaemonRemoval(boolean exitBeforeOutput) {
+        CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
+        ContainerLogStreamer actualStreamer = new ContainerLogStreamer(dockerClient, new CloudWatchLogsContainerLogSink(logs));
+        ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
+        LaunchedContainerAwsEnv awsEnv = new LaunchedContainerAwsEnv(
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566));
+        launcher = new ContainerLauncher(builder, lifecycleManager, actualStreamer, imageResolver,
+                runtimeApiServerFactory, dockerHostResolver, config, ecrRegistryManager,
+                layerService, awsEnv, executionRoleCredentials);
+        AtomicReference<ResultCallback<Frame>> output = new AtomicReference<>();
+        AtomicReference<WaitContainerResultCallback> exit = new AtomicReference<>();
+        AttachContainerCmd attach = mock(AttachContainerCmd.class, RETURNS_SELF);
+        lenient().when(dockerClient.attachContainerCmd("container-123")).thenReturn(attach);
+        lenient().when(attach.exec(any())).thenAnswer(call -> {
+            ResultCallback<Frame> callback = call.getArgument(0);
+            output.set(callback);
+            callback.onStart(mock(Closeable.class));
+            return callback;
+        });
+        WaitContainerCmd wait = mock(WaitContainerCmd.class, RETURNS_SELF);
+        lenient().when(dockerClient.waitContainerCmd("container-123")).thenReturn(wait);
+        lenient().when(streamingDockerClient.waitContainerCmd("container-123")).thenReturn(wait);
+        lenient().when(wait.exec(any())).thenAnswer(call -> {
+            WaitContainerResultCallback callback = call.getArgument(0);
+            exit.set(callback);
+            callback.onStart(mock(Closeable.class));
+            return callback;
+        });
+        when(lifecycleManager.startCreated(eq("container-123"), any())).thenAnswer(call -> {
+            assertNotNull(output.get(), "Output must be attached before the process can emit and disappear");
+            assertNotNull(exit.get(), "The exit waiter must be registered before a fast process can disappear");
+            WaitResponse response = mock(WaitResponse.class);
+            when(response.getStatusCode()).thenReturn(17);
+            if (exitBeforeOutput) {
+                exit.get().onNext(response);
+                exit.get().onComplete();
+            }
+            output.get().onNext(new Frame(StreamType.STDOUT, "final-".getBytes(StandardCharsets.UTF_8)));
+            output.get().onNext(new Frame(StreamType.STDOUT, "tail".getBytes(StandardCharsets.UTF_8)));
+            output.get().onComplete();
+            if (!exitBeforeOutput) {
+                exit.get().onNext(response);
+                exit.get().onComplete();
+            }
+            return new ContainerLifecycleManager.ContainerInfo("container-123", Map.of());
+        });
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("fast-exit");
+        function.setPackageType("Image");
+        function.setImageUri("example-runtime:1");
+        function.setAccountId("111111111111");
+        function.setFunctionArn("arn:aws:lambda:us-east-1:111111111111:function:fast-exit");
+
+        ContainerHandle handle = launcher.launch(function);
+
+        assertNotNull(handle.getLogStream());
+        verify(attach).withLogs(false);
+        verify(wait).withCondition(WaitContainerCondition.NEXT_EXIT);
+        verify(runtimeApiServer).handleRuntimeProcessExited(17);
+        verify(logs).putLogEventsForAccount(eq("111111111111"), anyString(), anyString(),
+                argThat(events -> events.size() == 1 && "final-tail".equals(events.getFirst().get("message"))),
+                eq("us-east-1"));
+        // Once before the start, for the working directory, and once after it, for the addresses the runtime
+        // connects from, which its Runtime API server is pinned to.
+        verify(dockerClient, times(2)).inspectContainerCmd("container-123");
+        InOrder launchOrder = inOrder(dockerClient, lifecycleManager);
+        launchOrder.verify(dockerClient).inspectContainerCmd("container-123");
+        launchOrder.verify(lifecycleManager).startCreated(eq("container-123"), any());
+        launchOrder.verify(dockerClient).inspectContainerCmd("container-123");
+        // This container reports no address, so its server answers loopback alone, never every address.
+        verify(runtimeApiServer).pinLoopbackOnly();
+        verify(runtimeApiServer, never()).pinPeers(any());
+    }
+
+    @Test
+    void cloudWatchDestinationExistsBeforeTheRuntimeStarts() {
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("early-output");
+        function.setPackageType("Image");
+        function.setImageUri("example-runtime:1");
+
+        launcher.launch(function);
+
+        InOrder order = inOrder(logStreamer, lifecycleManager);
+        order.verify(logStreamer).ensureLogGroupAndStreamForAccount(any(), anyString(), anyString(), any());
+        order.verify(lifecycleManager).startCreated(eq("container-123"), any());
+    }
+
+    @Test
+    void userDockerLabelsCannotReplaceTheLambdaRuntimeIdentity() {
+        when(config.services().lambda().dockerFlags()).thenReturn(Optional.of(
+                "--label io.floci.service=ec2 --label io.floci.account=222222222222 --label example=control"));
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("runtime-identity");
+        function.setPackageType("Image");
+        function.setImageUri("example-runtime:1");
+        function.setAccountId("111111111111");
+        function.setFunctionArn("arn:aws:lambda:us-east-1:111111111111:function:runtime-identity");
+
+        launcher.launch(function);
+
+        Map<String, String> labels = captureRealContainerSpec().labels();
+        assertEquals("lambda", labels.get("io.floci.service"));
+        assertEquals("111111111111", labels.get("io.floci.account"));
+        assertEquals("runtime-identity", labels.get("io.floci.resource-id"));
+        assertEquals("control", labels.get("example"));
+    }
+
+    // Catches: a function in a VPC taken for one in none, whose container may be on Floci's shared network alone.
+    @ParameterizedTest
+    @CsvSource(nullValues = "unset", value = {"unset, unset, none",
+            "unset, subnet-1, 111111111111/us-east-1/vpc-of-subnet-1", "vpc-1, subnet-1, 111111111111/us-east-1/vpc-1"})
+    void aFunctionsContainerSaysWhichVpcTheFunctionIsIn(String vpcId, String subnetId, String told) {
+        launcher = new ContainerLauncher(
+                NamedSubnetVpcs.tell(new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer)),
+                lifecycleManager, logStreamer, imageResolver, runtimeApiServerFactory, dockerHostResolver, config,
+                ecrRegistryManager, layerService, new LaunchedContainerAwsEnv(new ContainerReachableEndpoint(config,
+                        dockerHostResolver, embeddedDnsServer, null, 4566)), executionRoleCredentials);
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("placed");
+        function.setPackageType("Image");
+        function.setImageUri("example-runtime:1");
+        function.setAccountId("111111111111");
+        function.setFunctionArn("arn:aws:lambda:us-east-1:111111111111:function:placed");
+        function.setVpcId(vpcId);
+        if (subnetId != null) {
+            function.setVpcConfig(Map.of("SubnetIds", List.of(subnetId), "SecurityGroupIds", List.of()));
+        }
+
+        launcher.launch(function);
+
+        assertEquals(told, NamedSubnetVpcs.of(captureRealContainerSpec()));
+    }
+
+    @Test
+    void missingExitRegistrationNeverStartsTheCapturedContainer() {
+        when(streamingDockerClient.waitContainerCmd("container-123"))
+                .thenThrow(new NotFoundException("Captured container is missing"));
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("missing-wait");
+        function.setPackageType("Image");
+        function.setImageUri("example-runtime:1");
+
+        assertThrows(IllegalStateException.class, () -> launcher.launch(function));
+
+        verify(lifecycleManager, never()).startCreated(any(), any());
+        verify(lifecycleManager).stopAndRemoveStrict("container-123", null);
+        verify(runtimeApiServer, never()).handleRuntimeProcessExited(anyInt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failedNamespaceReadinessStopsBothColdAndProvisionedContainersBeforePoolAdmission(boolean provisioned) {
+        when(config.services().lambda().containerReadinessCommand()).thenReturn(Optional.of("probe"));
+        when(config.services().lambda().containerReadinessTimeoutSeconds()).thenReturn(10);
+        LambdaFunction function = imageFunction();
+        when(config.services().iam().lambdaIdentityVerificationEnabled()).thenReturn(true);
+        when(executionRoleCredentials.forFunction(function)).thenReturn(
+                Optional.of(new SessionCreds("ASIAEXAMPLE", "example-secret", "example-token")));
+        InspectContainerCmd container = mock(InspectContainerCmd.class, RETURNS_DEEP_STUBS);
+        when(dockerClient.inspectContainerCmd("container-123")).thenReturn(container);
+        when(container.exec().getState().getStartedAt()).thenReturn("current-start");
+        ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
+        ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
+        when(dockerClient.execCreateCmd("container-123")).thenReturn(create);
+        when(create.exec()).thenReturn(created);
+        when(created.getId()).thenReturn("probe-exec");
+        ExecStartCmd start = mock(ExecStartCmd.class, RETURNS_SELF);
+        when(dockerClient.execStartCmd("probe-exec")).thenReturn(start);
+        when(start.exec(any())).thenAnswer(call -> {
+            verify(lifecycleManager).startCreated(eq("container-123"), any());
+            verify(executionRoleCredentials).bindStartedContainer(
+                    function, "ASIAEXAMPLE", "container-123", "current-start");
+            ResultCallback<Frame> callback = call.getArgument(0);
+            callback.onStart(mock(Closeable.class));
+            callback.onComplete();
+            return callback;
+        });
+        InspectExecCmd inspect = mock(InspectExecCmd.class, RETURNS_DEEP_STUBS);
+        when(dockerClient.inspectExecCmd("probe-exec")).thenReturn(inspect);
+        when(inspect.exec().getExitCodeLong()).thenReturn(127L);
+        assertThrows(IllegalStateException.class, () -> {
+            if (provisioned) {
+                launcher.launchProvisioned(function);
+            } else {
+                launcher.launch(function);
+            }
+        });
+        verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any());
+        verify(runtimeApiServer).quiesce();
+        verify(runtimeApiServerFactory).release(runtimeApiServer);
+        verify(dockerClient, never()).copyArchiveFromContainerCmd("container-123", "/opt/extensions");
+    }
+
+    /**
+     * A function with the AppConfig agent layer has its relay started once its container runs, before the readiness
+     * probe; a launch that then fails stops the relay with the container.
+     */
+    @Test
+    void aLaunchThatFailsAfterTheAppConfigAgentRelayStartedStopsTheRelay() {
+        when(config.services().lambda().containerReadinessCommand()).thenReturn(Optional.of("probe"));
+        when(config.services().lambda().containerReadinessTimeoutSeconds()).thenReturn(10);
+        LambdaFunction function = imageFunction();
+        function.setLayers(List.of("arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356"));
+        AppConfigAgentRelay relays = mock(AppConfigAgentRelay.class);
+        when(relays.start(any(), eq("container-123"), any(), any(), any(), any())).thenReturn("relay-1");
+        launcher.appConfigAgentRelay = relays;
+        ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
+        ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
+        when(dockerClient.execCreateCmd("container-123")).thenReturn(create);
+        when(create.exec()).thenReturn(created);
+        when(created.getId()).thenReturn("probe-exec");
+        ExecStartCmd start = mock(ExecStartCmd.class, RETURNS_SELF);
+        when(dockerClient.execStartCmd("probe-exec")).thenReturn(start);
+        when(start.exec(any())).thenAnswer(call -> {
+            verify(relays).start(any(), eq("container-123"), any(), any(), any(), any());
+            ResultCallback<Frame> callback = call.getArgument(0);
+            callback.onStart(mock(Closeable.class));
+            callback.onComplete();
+            return callback;
+        });
+        InspectExecCmd inspect = mock(InspectExecCmd.class, RETURNS_DEEP_STUBS);
+        when(dockerClient.inspectExecCmd("probe-exec")).thenReturn(inspect);
+        when(inspect.exec().getExitCodeLong()).thenReturn(127L);
+
+        assertThrows(IllegalStateException.class, () -> launcher.launch(function));
+
+        verify(relays).stop("relay-1");
+        verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any());
+    }
+
+    /** The agent's relay runs beside the function, in a VPC too, and takes the way the function's runtime has to Floci. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theAppConfigAgentsRelayLeadsToTheFunctionsRuntimeApi(boolean inVpc) {
+        String namespace = inVpc ? protectedNetwork("10.0.0.2").helperId() : "container-123";
+        LambdaFunction function = imageFunction();
+        function.setLayers(List.of("arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356"));
+        AppConfigAgentRelay relays = mock(AppConfigAgentRelay.class);
+        launcher.appConfigAgentRelay = relays;
+
+        launcher.launch(function);
+
+        verify(relays).start(any(), eq("container-123"), eq(namespace), eq(runtimeApiServer), eq("127.0.0.1"), any());
+    }
+
+    @Test
+    void failedOutputReadinessCancelsThePrearmedWatcherWithoutStarting() throws Exception {
+        when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("Output attachment is not healthy"));
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("failed-attachment");
+        function.setPackageType("Image");
+        function.setImageUri("example-runtime:1");
+
+        assertThrows(IllegalStateException.class, () -> launcher.launch(function));
+
+        verify(lifecycleManager, never()).startCreated(any(), any());
+        verify(lifecycleManager).stopAndRemoveStrict("container-123", null);
+        verify(exitTransport).close();
+        verify(runtimeApiServer).quiesce();
+        verify(runtimeApiServer, never()).handleRuntimeProcessExited(anyInt());
+    }
+
+    @Test
+    void failedStartRetiresTheCapturedOutputAndWaitHandles() throws Exception {
+        Closeable output = mock(Closeable.class);
+        when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(output);
+        when(lifecycleManager.startCreated(eq("container-123"), any()))
+                .thenThrow(new IllegalStateException("Start refused"));
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("failed-start");
+        function.setPackageType("Image");
+        function.setImageUri("example-runtime:1");
+
+        assertThrows(IllegalStateException.class, () -> launcher.launch(function));
+
+        verify(lifecycleManager).stopAndRemoveStrict("container-123", output);
+        verify(exitTransport).close();
+        verify(runtimeApiServer).quiesce();
+    }
+
     /** Returns the read-only {@code /var/task} volume mount on the spec, or null if absent. */
     private static Mount varTaskVolumeMount(ContainerSpec spec) {
         if (spec.mounts() == null) {
@@ -401,6 +846,23 @@ class ContainerLauncherTest {
                         .filter(value -> value.startsWith("AWS_LAMBDA_LOG_FORMAT=")
                                 || value.startsWith("AWS_LAMBDA_LOG_LEVEL="))
                         .toList());
+    }
+
+    /**
+     * A function's container gets no raw sockets, as AWS Lambda gives a function none, so it cannot forge another
+     * container's address to its Runtime API server.
+     */
+    @Test
+    void launchGivesTheFunctionsContainerNoRawSockets() {
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("raw-fn");
+        fn.setHotReloadHostPath("/home/ci/code");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+
+        launcher.launch(fn);
+
+        assertTrue(captureRealContainerSpec().linuxOptions().capDrop().contains("NET_RAW"));
     }
 
     @Test
@@ -592,12 +1054,303 @@ class ContainerLauncherTest {
     private ContainerLauncher newLauncher(ImageResolver selectedResolver,
                                           CurrentContainerNetworkResolver networkResolver,
                                           ContainerReachableEndpoint endpoint) {
+        return newLauncher(selectedResolver, networkResolver, new LaunchedContainerAwsEnv(endpoint));
+    }
+
+    private ContainerLauncher newLauncher(ImageResolver selectedResolver,
+                                          CurrentContainerNetworkResolver networkResolver,
+                                          LaunchedContainerAwsEnv awsEnv) {
         ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer,
                 networkResolver, new ContainerEngineDetector(dockerClient));
         return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, dockerHttp, logStreamer, selectedResolver,
                 runtimeApiServerFactory, dockerHostResolver, config, regionResolver, ecrRegistryManager,
-                layerService, new LaunchedContainerAwsEnv(endpoint),
-                executionRoleCredentials, ec2Service, efsService, mock(DockerExitEvents.class));
+                layerService, awsEnv,
+                executionRoleCredentials, ec2Service, exitEvents,
+                codeVolumeFunctionStore(), vpcNetworkManager, null, time::nanoTime, efsService);
+    }
+
+    /**
+     * A launcher whose extension shutdown budget is long enough that it cannot run out during a
+     * test: a stop that waits when it should not then hangs instead of passing two seconds late.
+     */
+    private ContainerLauncher patientLauncher(LongSupplier nanoClock) {
+        ContainerReachableEndpoint endpoint =
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566);
+        ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer,
+                null, new ContainerEngineDetector(dockerClient));
+        return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, dockerHttp, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
+                ecrRegistryManager, layerService, new LaunchedContainerAwsEnv(endpoint),
+                executionRoleCredentials, ec2Service, exitEvents,
+                codeVolumeFunctionStore(), vpcNetworkManager, null, nanoClock, efsService, PATIENT_EXTENSION_BUDGET);
+    }
+
+    @Test
+    void protectedNetworkIsReleasedAfterItsWorkload() throws Exception {
+        LambdaVpcNetworkManager.Attachment attachment = protectedNetwork();
+        LambdaFunction function = protectedFunction();
+        function.setVpcId("vpc-protected");
+        function.setVpcConfig(Map.of("SubnetIds", List.of("subnet-protected")));
+        ContainerHandle handle = launcher.launch(function);
+        verify(ec2Service, never()).allocateVpcPrivateIp(anyString(), anyString(), anyString());
+        ContainerSpec spec = captureRealContainerSpec();
+        assertEquals("container:sg-helper", spec.networkMode());
+        assertEquals("true", spec.labels().get(ContainerStorageHelper.SECURITY_GROUP_WORKLOAD_LABEL));
+
+        launcher.stop(handle);
+
+        InOrder order = inOrder(lifecycleManager, vpcNetworkManager, runtimeApiServer);
+        order.verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any(), eq(1));
+        order.verify(vpcNetworkManager).release(attachment);
+        order.verify(runtimeApiServer).close();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "true, true, true, false",
+            "false, true, true, true",
+            "true, false, true, true",
+            "true, true, false, true"
+    })
+    void sdkEndpointOverrideFollowsThePreparedVpc(boolean attached, boolean routed, boolean publicApis,
+                                                 boolean override) throws Exception {
+        if (attached) {
+            protectedNetwork();
+        }
+        lenient().when(config.network().vpcRouting().enabled()).thenReturn(routed);
+        lenient().when(config.network().vpcRouting().publicAwsApi()).thenReturn(publicApis);
+
+        launcher.launch(protectedFunction());
+
+        ContainerSpec spec = captureRealContainerSpec();
+        assertEquals(override, spec.env().stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")));
+        assertTrue(spec.env().contains("AWS_REGION=us-east-1"));
+        assertTrue(spec.env().stream().anyMatch(value -> value.startsWith("AWS_LAMBDA_RUNTIME_API=")));
+    }
+
+    @Test
+    void routedVpcPreservesAnExplicitFunctionEndpoint() throws Exception {
+        protectedNetwork();
+        lenient().when(config.network().vpcRouting().enabled()).thenReturn(true);
+        lenient().when(config.network().vpcRouting().publicAwsApi()).thenReturn(true);
+        LambdaFunction function = protectedFunction();
+        function.setEnvironment(Map.of("AWS_ENDPOINT_URL", "https://explicit.example"));
+
+        launcher.launch(function);
+
+        assertTrue(captureRealContainerSpec().env().contains("AWS_ENDPOINT_URL=https://explicit.example"));
+    }
+
+    @Test
+    void spoofedAwsNamesKeepTheEndpointOfAFunctionWithoutFlocisResolver() throws Exception {
+        spoofAwsEndpoints();
+
+        // No embedded DNS server listens, so the function would resolve the real AWS names elsewhere.
+        launcher.launch(protectedFunction());
+
+        assertHasFlociEndpoint(captureRealContainerSpec().env());
+    }
+
+    @Test
+    void spoofedAwsNamesKeepTheEndpointOfAFunctionWhoseNamespaceHasNoFlociResolver() throws Exception {
+        spoofAwsEndpoints();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of(FLOCI_RESOLVER));
+        protectedNetwork(null);
+
+        launcher.launch(protectedFunction());
+
+        assertHasFlociEndpoint(captureRealContainerSpec().env());
+    }
+
+    @Test
+    void spoofedAwsNamesKeepTheEndpointOfAFunctionGivenTheHostsCredentials() throws Exception {
+        spoofAwsEndpoints();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of(FLOCI_RESOLVER));
+        LaunchedContainerAwsEnv awsEnv = spy(new LaunchedContainerAwsEnv(
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566)));
+        doReturn(true).when(awsEnv).forwardsHostCredentials(any(), any(), any());
+        launcher = newLauncher(imageResolver, null, awsEnv);
+
+        launcher.launch(protectedFunction());
+
+        assertHasFlociEndpoint(captureRealContainerSpec().env());
+        verify(awsEnv).forwardsHostCredentials(Optional.empty(), Optional.empty(), "111111111111");
+    }
+
+    @Test
+    void spoofedAwsNamesKeepTheEndpointOfAFunctionWithTheHostsMountedAwsConfig() throws Exception {
+        spoofAwsEndpoints();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of(FLOCI_RESOLVER));
+        when(config.services().lambda().awsConfigPath()).thenReturn(Optional.of(tempDir.toString()));
+
+        launcher.launch(protectedFunction());
+
+        List<String> env = captureRealContainerSpec().env();
+        assertTrue(env.contains("AWS_CONFIG_FILE=/opt/aws-config/config"), env.toString());
+        assertHasFlociEndpoint(env);
+    }
+
+    @Test
+    void spoofedAwsNamesLeaveAFunctionFlociResolvesForWithoutFlocisEndpointButWithItsOwn() throws Exception {
+        spoofAwsEndpoints();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of(FLOCI_RESOLVER));
+        LambdaFunction function = protectedFunction();
+        function.setEnvironment(Map.of("AWS_ENDPOINT_URL_S3", "https://own-s3.example.test"));
+
+        launcher.launch(function);
+
+        List<String> env = captureRealContainerSpec().env();
+        assertFalse(env.stream().filter(value -> !value.startsWith("AWS_ENDPOINT_URL_S3="))
+                .anyMatch(WorkloadEndpointEnvironment::isEndpointVariable), env.toString());
+        assertTrue(env.contains("AWS_ENDPOINT_URL_S3=https://own-s3.example.test"), env.toString());
+        // The function's placeholder keys name its account, and are no use to AWS.
+        assertTrue(env.contains("AWS_ACCESS_KEY_ID=111111111111"), env.toString());
+    }
+
+    @Test
+    void spoofedAwsNamesLeaveAFunctionInANamespaceWithFlocisResolverWithoutFlocisEndpoint() throws Exception {
+        spoofAwsEndpoints();
+        protectedNetwork(FLOCI_RESOLVER);
+
+        launcher.launch(protectedFunction());
+
+        List<String> env = captureRealContainerSpec().env();
+        assertFalse(env.stream().anyMatch(WorkloadEndpointEnvironment::isEndpointVariable), env.toString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"floci-net, false", "other-net, true"})
+    void spoofedAwsNamesKeepTheEndpointOfAFunctionOnANetworkFlocisResolverIsNotOn(String network, boolean kept)
+            throws Exception {
+        spoofAwsEndpoints();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of(FLOCI_RESOLVER));
+        // Floci listens on its own address on floci-net, which Docker isolates from every other network.
+        CurrentContainerNetworkResolver networkResolver = mock(CurrentContainerNetworkResolver.class);
+        when(networkResolver.resolveNetworkName()).thenReturn(Optional.of("floci-net"));
+        when(config.services().lambda().dockerNetwork()).thenReturn(Optional.of(network));
+        Network dockerNetwork = mock(Network.class);
+        lenient().when(dockerNetwork.getInternal()).thenReturn(false);
+        InspectNetworkCmd inspectNetwork = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        lenient().when(dockerClient.inspectNetworkCmd()).thenReturn(inspectNetwork);
+        lenient().when(inspectNetwork.exec()).thenReturn(dockerNetwork);
+
+        newLauncher(imageResolver, networkResolver).launch(protectedFunction());
+
+        List<String> env = captureRealContainerSpec().env();
+        assertEquals(kept, env.stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")), env.toString());
+    }
+
+    /** Lenient: a launch that finds no Floci resolver never asks. */
+    private void spoofAwsEndpoints() {
+        EmulatorConfig.DnsConfig dns = mock(EmulatorConfig.DnsConfig.class);
+        lenient().when(config.dns()).thenReturn(dns);
+        lenient().when(dns.spoofAwsEndpoints()).thenReturn(true);
+    }
+
+    private static void assertHasFlociEndpoint(List<String> env) {
+        assertTrue(env.stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")), env.toString());
+        assertTrue(env.stream().anyMatch(value -> value.startsWith("FLOCI_ENDPOINT=")), env.toString());
+    }
+
+    @Test
+    void failedProtectedContainerRemovalKeepsNetworkAndRuntimeLease() throws Exception {
+        protectedNetwork();
+        ContainerHandle handle = launcher.launch(protectedFunction());
+        doThrow(new IllegalStateException("Docker removal failed"))
+                .when(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any(), eq(1));
+
+        assertThrows(IllegalStateException.class, () -> launcher.stop(handle));
+
+        verify(vpcNetworkManager, never()).release(any());
+        verify(runtimeApiServer, never()).close();
+        verify(runtimeApiServerFactory, never()).release(any());
+    }
+
+    @Test
+    void failedLaunchReleasesItsPreparedNetwork() throws Exception {
+        LambdaVpcNetworkManager.Attachment attachment = protectedNetwork();
+        when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("Docker create failed"));
+        LambdaFunction function = protectedFunction();
+
+        assertThrows(IllegalStateException.class, () -> launcher.launch(function));
+
+        verify(vpcNetworkManager).release(attachment);
+        verify(runtimeApiServerFactory).release(runtimeApiServer);
+    }
+
+    @Test
+    void protectedNetworkDoesNotAlsoJoinTheOrdinaryVpcNetwork() throws Exception {
+        protectedNetwork();
+        LambdaFunction function = protectedFunction();
+        function.setVpcId("vpc-protected");
+        function.setVpcConfig(Map.of("SubnetIds", List.of("subnet-protected"),
+                "SecurityGroupIds", List.of("sg-protected")));
+
+        launcher.launch(function);
+
+        assertEquals("container:sg-helper", captureRealContainerSpec().networkMode());
+        verify(ec2Service, never()).allocateVpcPrivateIp(anyString(), anyString(), anyString());
+        verify(ec2Service, never()).attachContainerToVpc(anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void failedDnsOnlyLaunchKeepsExistingRemovalBudget() throws Exception {
+        when(config.services().lambda().dockerNetwork()).thenReturn(Optional.of("dns-isolated"));
+        when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("192.0.2.53"));
+        Network network = mock(Network.class);
+        when(network.getInternal()).thenReturn(true);
+        InspectNetworkCmd inspectNetwork = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.inspectNetworkCmd()).thenReturn(inspectNetwork);
+        when(inspectNetwork.exec()).thenReturn(network);
+        InspectVolumeCmd inspectVolume = mock(InspectVolumeCmd.class, RETURNS_DEEP_STUBS);
+        when(dockerClient.inspectVolumeCmd(anyString())).thenReturn(inspectVolume);
+        when(inspectVolume.exec().getMountpoint()).thenReturn("/daemon/volumes/resolver");
+        doThrow(new IllegalStateException("Docker start failed"))
+                .when(lifecycleManager).startCreated(eq("container-123"), any());
+        LambdaFunction function = protectedFunction();
+
+        assertThrows(IllegalStateException.class, () -> launcher.launch(function));
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any());
+        order.verify(lifecycleManager).removeIfExistsStrict("container-123", true);
+        order.verify(lifecycleManager).removeVolumeStrict(anyString());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), eq(1));
+        verify(runtimeApiServerFactory).release(runtimeApiServer);
+    }
+
+    private LambdaVpcNetworkManager.Attachment protectedNetwork() {
+        return protectedNetwork(FLOCI_RESOLVER);
+    }
+
+    /** A protected namespace whose resolver file names {@code resolver}, or none. */
+    private LambdaVpcNetworkManager.Attachment protectedNetwork(String resolver) {
+        LambdaVpcNetworkManager.Attachment attachment = new LambdaVpcNetworkManager.Attachment(
+                "111111111111", "us-east-1", "eni-protected", "sg-helper", resolver);
+        when(vpcNetworkManager.prepare(any(), anyString(), anyString(), anyInt(), any()))
+                .thenReturn(Optional.of(attachment));
+        return attachment;
+    }
+
+    private LambdaFunction protectedFunction() throws IOException {
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("protected-function");
+        function.setFunctionArn("arn:aws:lambda:us-east-1:111111111111:function:protected-function");
+        function.setRuntime("nodejs20.x");
+        function.setHandler("index.handler");
+        function.setCodeLocalPath(Files.createDirectory(tempDir.resolve("protected-code")).toString());
+        return function;
+    }
+
+    private void stubSelectedDaemonVersion(String platformName, List<VersionComponent> components) {
+        VersionCmd versionCmd = mock(VersionCmd.class);
+        Version version = mock(Version.class);
+        when(dockerClient.versionCmd()).thenReturn(versionCmd);
+        when(versionCmd.exec()).thenReturn(version);
+        when(version.getPlatform()).thenReturn(new VersionPlatform().withName(platformName));
+        when(version.getComponents()).thenReturn(components);
     }
 
     @ParameterizedTest
@@ -696,11 +1449,11 @@ class ContainerLauncherTest {
         });
 
         ArgumentCaptor<String> platformCaptor = ArgumentCaptor.forClass(String.class);
-        verify(lifecycleManager, times(2)).create(any(ContainerSpec.class), platformCaptor.capture());
+        verify(lifecycleManager, times(3)).create(any(ContainerSpec.class), platformCaptor.capture());
         assertTrue(platformCaptor.getAllValues().stream()
                 .allMatch("linux/arm64"::equals));
         ArgumentCaptor<ContainerSpec> specs = ArgumentCaptor.forClass(ContainerSpec.class);
-        verify(lifecycleManager, times(2)).create(specs.capture(), anyString());
+        verify(lifecycleManager, times(3)).create(specs.capture(), anyString());
         for (ContainerSpec spec : specs.getAllValues()) {
             assertEquals("4566", spec.labels().get("io.floci.owner"));
             assertEquals("lambda", spec.labels().get("io.floci.service"));
@@ -756,6 +1509,7 @@ class ContainerLauncherTest {
                 "io.floci.account", "222222222222",
                 "io.floci.region", "us-west-2",
                 "io.floci.owner", "4566",
+                "io.floci.vpc", "none",
                 "io.floci.lambda.run", spec.labels().get("io.floci.lambda.run")),
                 spec.labels());
     }
@@ -776,6 +1530,7 @@ class ContainerLauncherTest {
         launcher.launch(fn);
 
         assertEquals(javaTrustStore, captureRealContainerSpec().javaTrustStore());
+        assertTrue(captureRealContainerSpec().init(), "Runtime must receive normal Unix shutdown signals");
     }
 
     @ParameterizedTest
@@ -789,7 +1544,9 @@ class ContainerLauncherTest {
                 embeddedDnsServer, certificates, 4566)).launch(presigningFunction(runtime));
 
         ContainerSpec spec = captureRealContainerSpec();
-        assertTrue(spec.env().contains("AWS_ENDPOINT_URL=http://127.0.0.1:4566"));
+        // The fork's configured transport applies to the baseline, including custom runtimes.
+        // Managed runtimes additionally retain upstream's certificate-checked endpoint metadata.
+        assertTrue(spec.env().contains("AWS_ENDPOINT_URL=https://127.0.0.1:4566"));
         assertEquals(https ? "https://127.0.0.1:4566" : null, spec.httpsFlociEndpoint());
     }
 
@@ -848,6 +1605,65 @@ class ContainerLauncherTest {
         launcher.launch(imageFunction());
 
         assertTrue(captureRealContainerSpec().javaTrustStore());
+        assertTrue(captureRealContainerSpec().init(), "Custom images also need signal forwarding and reaping");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/var/lang/lib/security/cacerts, false",
+            "/var/lang/lib/security, false",
+            "/etc/pki/ca-trust/extracted/java/cacerts, false",
+            "/etc/pki/ca-trust/extracted/java, false",
+            "/var/lang/lib/security/cacerts.backup, true",
+            "/VAR/lang/lib/security, true",
+            "/var/lang/lib/../lib/security, false",
+            "/var/lang//lib/security/, false",
+            "/var/lang/lib/security/../other, true",
+            "/opt/cacerts, true"
+    })
+    void launchFunction_keepsAnExplicitlyMountedRuntimeTrustStore(String destination, boolean injectStore)
+            throws Exception {
+        Path codePath = Files.createDirectory(tempDir.resolve("code"));
+        when(config.services().lambda().dockerFlags()).thenReturn(Optional.of(
+                "--volume /host/trust:" + destination + ":ro"));
+        when(imageResolver.resolve(eq("java21"), any())).thenReturn("public.ecr.aws/lambda/java:21");
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("mounted-trust");
+        fn.setRuntime("java21");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+        fn.setEnvironment(Map.of("JAVA_TOOL_OPTIONS", "-Dapplication.option=kept"));
+
+        launcher.launch(fn);
+
+        ContainerSpec spec = captureRealContainerSpec();
+        assertEquals(injectStore, spec.javaTrustStore());
+        assertTrue(spec.env().contains("JAVA_TOOL_OPTIONS=-Dapplication.option=kept"));
+        assertTrue(spec.binds().stream().anyMatch(bind -> bind.getVolume().getPath().equals(destination)
+                && bind.getAccessMode() == AccessMode.ro));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void launchFunction_keepsAutomaticTrustForCustomJavaRuntimeImages(boolean platformOverride) throws Exception {
+        EmulatorConfig.LambdaServiceConfig lambda = config.services().lambda();
+        when(lambda.dockerFlags()).thenReturn(Optional.of(
+                "--platform linux/arm64 --volume /host/trust:/var/lang/lib/security/cacerts:ro"));
+        when(lambda.runtimeImages()).thenReturn(Map.of(
+                platformOverride ? "java21.linux.arm64" : "java21", "registry.example/custom-java:21"));
+        launcher = newLauncher(new ImageResolver(config));
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("custom-java-mounted-trust");
+        fn.setRuntime("java21");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(Files.createDirectory(tempDir.resolve("custom-java-code")).toString());
+
+        launcher.launch(fn);
+
+        ArgumentCaptor<ContainerSpec> captured = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).create(captured.capture(), eq("linux/arm64"));
+        assertEquals("registry.example/custom-java:21", captured.getValue().image());
+        assertTrue(captured.getValue().javaTrustStore());
     }
 
     @Test
@@ -963,6 +1779,11 @@ class ContainerLauncherTest {
 
     @Test
     void launchFunction_appliesConfiguredDockerFlagsToRealContainer() throws Exception {
+        InspectNetworkCmd inspectNetwork = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.inspectNetworkCmd()).thenReturn(inspectNetwork);
+        Network network = mock(Network.class);
+        when(network.getInternal()).thenReturn(false);
+        when(inspectNetwork.exec()).thenReturn(network);
         lenient().when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.18.0.4"));
         when(dockerHostResolver.resolve()).thenReturn("172.18.0.9");
         when(config.services().lambda().dockerFlags()).thenReturn(Optional.of(
@@ -1160,6 +1981,175 @@ class ContainerLauncherTest {
 
         // createAndStart must NOT be called — Lambda uses the split path
         verify(lifecycleManager, never()).createAndStart(any());
+        verify(dockerClient, never()).connectToNetworkCmd();
+    }
+
+    @Test
+    void additionalNetworksAreConnectedBeforeTheFunctionStarts() {
+        LambdaFunction fn = networkFunction();
+        SmallRyeConfig mapped = new SmallRyeConfigBuilder()
+                .withSources(new EnvConfigSource(Map.of(
+                        "FLOCI_SERVICES_LAMBDA_ADDITIONAL_DOCKER_NETWORKS",
+                        "primary-net,metadata-net,peer-net"), 300))
+                .withMapping(EmulatorConfig.class)
+                .build();
+        when(config.services().lambda().dockerNetwork()).thenReturn(Optional.of("primary-net"));
+        when(config.services().lambda().additionalDockerNetworks())
+                .thenReturn(mapped.getConfigMapping(EmulatorConfig.class).services().lambda().additionalDockerNetworks());
+        stubNetworkLookups("primary-net", "", Map.of(
+                "primary-net", "primary-id", "metadata-net", "metadata-id", "peer-net", "peer-id"));
+        ConnectToNetworkCmd metadata = mock(ConnectToNetworkCmd.class, RETURNS_SELF);
+        ConnectToNetworkCmd peer = mock(ConnectToNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.connectToNetworkCmd()).thenReturn(metadata, peer);
+
+        launcher.launch(fn);
+
+        assertEquals("primary-net", captureRealContainerSpec().networkMode());
+        InOrder order = inOrder(lifecycleManager, metadata, peer);
+        order.verify(lifecycleManager).create(any());
+        order.verify(metadata).withNetworkId("metadata-id");
+        order.verify(metadata).withContainerId("container-123");
+        order.verify(metadata).exec();
+        order.verify(peer).withNetworkId("peer-id");
+        order.verify(peer).withContainerId("container-123");
+        order.verify(peer).exec();
+        order.verify(lifecycleManager).startCreated(eq("container-123"), any());
+        verify(dockerClient, times(2)).connectToNetworkCmd();
+        ArgumentCaptor<ContainerNetwork> endpoint = ArgumentCaptor.forClass(ContainerNetwork.class);
+        verify(metadata).withContainerNetwork(endpoint.capture());
+        assertEquals(-1, new ObjectMapper().valueToTree(endpoint.getValue()).path("GwPriority").asInt());
+    }
+
+    @Test
+    void additionalNetworkAliasesDoNotReconnectThePrimaryOrDuplicateAnEndpoint() {
+        when(config.services().lambda().additionalDockerNetworks())
+                .thenReturn(Optional.of(List.of("primary-id", "metadata-net", "metadata-id")));
+        stubNetworkLookups("primary-net", "primary-id", Map.of(
+                "primary-id", "primary-id", "metadata-net", "metadata-id", "metadata-id", "metadata-id"));
+        ConnectToNetworkCmd metadata = mock(ConnectToNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.connectToNetworkCmd()).thenReturn(metadata);
+
+        launcher.launch(networkFunction());
+
+        verify(dockerClient, times(1)).connectToNetworkCmd();
+        verify(metadata).withNetworkId("metadata-id");
+        verify(metadata).exec();
+        verify(lifecycleManager).startCreated(eq("container-123"), any());
+    }
+
+    @Test
+    void missingNetworkLookupReleasesTheCreatedContainer() {
+        when(config.services().lambda().additionalDockerNetworks())
+                .thenReturn(Optional.of(List.of("missing-net")));
+        stubNetworkLookups("primary-net", "primary-id", Map.of());
+
+        assertThrows(NotFoundException.class, () -> launcher.launch(networkFunction()));
+
+        verify(dockerClient, never()).connectToNetworkCmd();
+        verify(lifecycleManager, never()).startCreated(any(), any());
+        verify(lifecycleManager).stopAndRemoveStrict("container-123", null);
+        verify(runtimeApiServerFactory).release(runtimeApiServer);
+    }
+
+    @Test
+    void absentAdditionalNetworksPreserveTheDefaultLaunch() {
+        SmallRyeConfig mapped = new SmallRyeConfigBuilder()
+                .withSources(new EnvConfigSource(Map.of(), 300))
+                .withMapping(EmulatorConfig.class)
+                .build();
+        Optional<List<String>> networks = mapped.getConfigMapping(EmulatorConfig.class)
+                .services().lambda().additionalDockerNetworks();
+        assertTrue(networks.isEmpty());
+        when(config.services().lambda().additionalDockerNetworks()).thenReturn(networks);
+
+        launcher.launch(networkFunction());
+
+        verify(lifecycleManager).create(any());
+        verify(lifecycleManager).startCreated(eq("container-123"), any());
+        verify(dockerClient, never()).connectToNetworkCmd();
+    }
+
+    @Test
+    void failedAdditionalNetworkAttachmentReleasesTheContainerAndRoleSession() {
+        LambdaFunction fn = networkFunction();
+        when(config.services().lambda().additionalDockerNetworks())
+                .thenReturn(Optional.of(List.of("metadata-net", "missing-net")));
+        stubNetworkLookups("primary-net", "primary-id", Map.of(
+                "metadata-net", "metadata-id", "missing-net", "missing-id"));
+        when(executionRoleCredentials.forFunction(fn)).thenReturn(Optional.of(
+                new SessionCreds("ASIANETWORKFAIL", "role-secret", "role-token")));
+        ConnectToNetworkCmd metadata = mock(ConnectToNetworkCmd.class, RETURNS_SELF);
+        ConnectToNetworkCmd missing = mock(ConnectToNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.connectToNetworkCmd()).thenReturn(metadata, missing);
+        doThrow(new IllegalStateException("network disappeared")).when(missing).exec();
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> launcher.launch(fn));
+
+        assertEquals("network disappeared", failure.getMessage());
+        verify(metadata).exec();
+        verify(lifecycleManager, never()).startCreated(any(), any());
+        verify(lifecycleManager).stopAndRemoveStrict("container-123", null);
+        verify(executionRoleCredentials).unregister("222233334444", "ASIANETWORKFAIL");
+        verify(runtimeApiServerFactory).release(runtimeApiServer);
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidAdditionalNetworks")
+    void invalidAdditionalNetworksFailBeforeContainerCreation(List<String> networks) {
+        when(config.services().lambda().additionalDockerNetworks()).thenReturn(Optional.of(networks));
+
+        assertThrows(IllegalArgumentException.class, () -> launcher.launch(networkFunction()));
+
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).startCreated(any(), any());
+        verify(dockerClient, never()).connectToNetworkCmd();
+        verify(runtimeApiServerFactory).release(runtimeApiServer);
+    }
+
+    private static Stream<List<String>> invalidAdditionalNetworks() {
+        return Stream.of(List.of(""), List.of("same", "same"), List.of("../outside"), List.of("two names"));
+    }
+
+    private void stubNetworkLookups(String primaryName, String primaryId, Map<String, String> ids) {
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse container = mock(InspectContainerResponse.class);
+        NetworkSettings settings = mock(NetworkSettings.class);
+        when(dockerClient.inspectContainerCmd("container-123")).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(container);
+        when(container.getNetworkSettings()).thenReturn(settings);
+        lenient().when(container.getConfig()).thenReturn(new ContainerConfig().withWorkingDir(""));
+        when(settings.getNetworks()).thenReturn(Map.of(
+                primaryName, new ContainerNetwork().withNetworkID(primaryId)));
+        InspectNetworkCmd networkLookup = mock(InspectNetworkCmd.class);
+        when(dockerClient.inspectNetworkCmd()).thenReturn(networkLookup);
+        AtomicReference<String> requested = new AtomicReference<>();
+        when(networkLookup.withNetworkId(anyString())).thenAnswer(call -> {
+            requested.set(call.getArgument(0));
+            return networkLookup;
+        });
+        Map<String, Network> resolved = new LinkedHashMap<>();
+        ids.forEach((name, id) -> {
+            Network network = mock(Network.class);
+            when(network.getId()).thenReturn(id);
+            resolved.put(name, network);
+        });
+        when(networkLookup.exec()).thenAnswer(call -> {
+            Network network = resolved.get(requested.get());
+            if (network == null) {
+                throw new NotFoundException("Network not found");
+            }
+            return network;
+        });
+    }
+
+    private static LambdaFunction networkFunction() {
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("network-function");
+        fn.setAccountId("222233334444");
+        fn.setFunctionArn("arn:aws:lambda:us-east-1:222233334444:function:network-function");
+        fn.setPackageType("Image");
+        fn.setImageUri("unit-lambda:latest");
+        return fn;
     }
 
     @Test
@@ -1272,6 +2262,69 @@ class ContainerLauncherTest {
                 "AWS_SECRET_ACCESS_KEY should be injected when awsConfigPath is absent");
         assertTrue(env.stream().anyMatch(e -> e.startsWith("AWS_SESSION_TOKEN=")),
                 "AWS_SESSION_TOKEN should be injected when awsConfigPath is absent");
+        assertFalse(env.contains("AWS_EC2_METADATA_DISABLED=true"),
+                "with IAM enforcement off the SDK is not kept from instance metadata");
+    }
+
+    @Test
+    void launchFunction_underIamEnforcementGetsNoPlaceholderKeysAndNoInstanceMetadata() throws Exception {
+        Path codePath = Files.createDirectory(tempDir.resolve("creds-enforced"));
+        enforceIam();
+        launcher = newLauncher(new LaunchedContainerAwsEnv(
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), config));
+
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("creds-enforced-fn");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+
+        launcher.launch(fn);
+
+        List<String> env = captureRealContainerSpec().env();
+        assertTrue(env.stream().noneMatch(e -> e.startsWith("AWS_ACCESS_KEY_ID=")));
+        assertTrue(env.stream().noneMatch(e -> e.startsWith("AWS_SECRET_ACCESS_KEY=")));
+        assertTrue(env.stream().noneMatch(e -> e.startsWith("AWS_SESSION_TOKEN=")));
+        assertTrue(env.contains("AWS_EC2_METADATA_DISABLED=true"));
+    }
+
+    @Test
+    void launchFunction_underIamEnforcementARoleSessionIsKeptAndNotCutOffFromItsOwnCredentials() throws Exception {
+        Path codePath = Files.createDirectory(tempDir.resolve("creds-enforced-role"));
+        enforceIam();
+        launcher = newLauncher(new LaunchedContainerAwsEnv(
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), config));
+
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("creds-enforced-role-fn");
+        fn.setAccountId("000000000000");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+        when(executionRoleCredentials.forFunction(fn)).thenReturn(Optional.of(
+                new SessionCreds("ASIAROLEKEY", "role-secret", "role-token")));
+
+        launcher.launch(fn);
+
+        List<String> env = captureRealContainerSpec().env();
+        assertTrue(env.contains("AWS_ACCESS_KEY_ID=ASIAROLEKEY"));
+        assertFalse(env.contains("AWS_EC2_METADATA_DISABLED=true"));
+    }
+
+    private void enforceIam() {
+        EmulatorConfig.IamServiceConfig iam = mock(EmulatorConfig.IamServiceConfig.class);
+        // Lenient: a launch that holds a role session never reads the switch, which is what that test shows.
+        lenient().when(iam.enforcementEnabled()).thenReturn(true);
+        lenient().when(config.services().iam()).thenReturn(iam);
+    }
+
+    private ContainerLauncher newLauncher(LaunchedContainerAwsEnv awsEnv) {
+        ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer,
+                null, new ContainerEngineDetector(dockerClient));
+        return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, dockerHttp, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
+                ecrRegistryManager, layerService, awsEnv, executionRoleCredentials, ec2Service, efsService,
+                mock(DockerExitEvents.class));
     }
 
     @ParameterizedTest
@@ -1373,6 +2426,27 @@ class ContainerLauncherTest {
         verify(runtimeApiServer, never()).enqueue(any());
     }
 
+    /** A layer AWS publishes has no content in Floci: Lambda Insights needs none, and a relay serves the AppConfig agent. */
+    @ParameterizedTest
+    @CsvSource({"arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356, 1",
+            "arn:aws:lambda:us-east-1:580247275435:layer:LambdaInsightsExtension:66, 0"})
+    void provisionedLaunchTakesALayerThatAwsPublishes(String layer, int relaysStarted) throws Exception {
+        LambdaFunction fn = imageFunction();
+        fn.setAccountId("123456789012");
+        fn.setFunctionArn("arn:aws:lambda:us-east-1:123456789012:function:with-aws-layer");
+        fn.setVersion("1");
+        fn.setLayers(List.of(layer));
+        AppConfigAgentRelay relays = mock(AppConfigAgentRelay.class);
+        launcher.appConfigAgentRelay = relays;
+        stubExtensionDiscovery();
+
+        launcher.launchProvisioned(fn);
+
+        verify(lifecycleManager).startCreated(eq("container-123"), any());
+        verify(relays, times(relaysStarted)).start(any(), eq("container-123"), any(), any(), any(), any());
+        verify(layerService, never()).resolveLayerByArnForAccount(anyString(), anyString(), anyString());
+    }
+
     private static Stream<String> unavailableLayerPaths() {
         return Stream.of("unresolved", "null-path", "absent", "regular-file");
     }
@@ -1472,19 +2546,27 @@ class ContainerLauncherTest {
         assertTrue(stream.matches("\\d{4}/\\d{2}/\\d{2}/custom-logs-fn\\[\\$LATEST][0-9a-f]{8}"), stream);
         verify(logStreamer).ensureLogGroupAndStreamForAccount(
                 eq("000000000000"), eq("/shared/app-logs"), eq(stream), eq("us-east-1"));
-        verify(logStreamer).attachForAccount(
+        verify(logStreamer).attachBeforeStartForAccount(
                 eq("000000000000"), eq("container-123"), eq("/shared/app-logs"), eq(stream),
-                eq("us-east-1"), eq("lambda:custom-logs-fn"));
+                eq("us-east-1"), eq("lambda:custom-logs-fn"), any());
     }
 
-    @Test
-    void launchFunction_endpointUsesListenPortNotAdvertisedBaseUrlPort() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void launchFunction_endpointUsesConfiguredTransportAndContainerPort(boolean tlsEnabled) throws Exception {
         // docker run -p 4811:4566 -e FLOCI_BASE_URL=http://localhost:4811: 4811 exists only on the
         // host. The function container reaches Floci over the Docker network, where it listens on
         // quarkus.http.port (4566, set in setUp), so that is the port AWS_ENDPOINT_URL must carry.
         Path codePath = Files.createDirectory(tempDir.resolve("endpoint-port"));
         // lenient: the fixed code never reads base-url here; the stub sets up the mismatch.
         lenient().when(config.baseUrl()).thenReturn("http://localhost:4811");
+        if (tlsEnabled) {
+            TlsCertificateManager certificates = enableTlsServing();
+            launcher = newLauncher(imageResolver, null, new ContainerReachableEndpoint(config, dockerHostResolver,
+                    embeddedDnsServer, certificates, 4566));
+        } else {
+            when(config.tls().enabled()).thenReturn(false);
+        }
 
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("endpoint-port-fn");
@@ -1495,7 +2577,8 @@ class ContainerLauncherTest {
         launcher.launch(fn);
 
         List<String> env = captureRealContainerSpec().env();
-        assertTrue(env.contains("AWS_ENDPOINT_URL=http://127.0.0.1:4566"), env.toString());
+        String scheme = tlsEnabled ? "https" : "http";
+        assertTrue(env.contains("AWS_ENDPOINT_URL=" + scheme + "://127.0.0.1:4566"), env.toString());
     }
 
     @Test
@@ -1533,9 +2616,31 @@ class ContainerLauncherTest {
         List<String> env = captureRealContainerSpec().env();
         assertTrue(env.contains("AWS_DEFAULT_REGION=eu-west-2"));
         assertTrue(env.contains("AWS_REGION=eu-west-2"));
-        verify(logStreamer).attachForAccount(
+        verify(logStreamer).attachBeforeStartForAccount(
                 eq("000000000000"), eq("container-123"), any(), any(),
-                eq("eu-west-2"), eq("lambda:region-arn-fn"));
+                eq("eu-west-2"), eq("lambda:region-arn-fn"), any());
+    }
+
+    /**
+     * An execution role Lambda cannot assume, as under IAM enforcement for a role deleted after the function was
+     * created, fails the launch with the refusal before any container is created, so no fallback credentials reach one.
+     */
+    @Test
+    void launchFunction_anExecutionRoleLambdaCannotAssumeStartsNoContainer() throws Exception {
+        Path codePath = Files.createDirectory(tempDir.resolve("refused-role"));
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("refused-role-fn");
+        fn.setAccountId("000000000000");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+        when(executionRoleCredentials.forFunction(fn)).thenThrow(new AwsException("InvalidParameterValueException",
+                "The role defined for the function cannot be assumed by Lambda.", 400));
+
+        AwsException refused = assertThrows(AwsException.class, () -> launcher.launch(fn));
+
+        assertEquals("InvalidParameterValueException", refused.getErrorCode());
+        verify(lifecycleManager, never()).create(any());
     }
 
     @Test
@@ -1604,6 +2709,68 @@ class ContainerLauncherTest {
         verify(ecrRegistryManager).rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
         assertEquals("localhost:4566/123456789012/us-east-1/backend-user:1",
                 spec.image());
+    }
+
+    @Test
+    void enforcedEcrImagePassesItsCredentialToContainerCreation() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        LambdaImagePullService pulls = mock(LambdaImagePullService.class);
+        AuthConfig credentials = new AuthConfig().withRegistryAddress("localhost:4566")
+                .withUsername("AWS").withPassword("per-pull");
+        Supplier<AuthConfig> credentialSource = () -> credentials;
+        doAnswer(invocation -> {
+            Function<Supplier<AuthConfig>, String> create = invocation.getArgument(2);
+            return create.apply(credentialSource);
+        }).when(pulls).pull(any(), anyString(), any());
+        when(lifecycleManager.createWithCredentials(any(), any(), eq(credentialSource))).thenReturn("container-123");
+        ContainerReachableEndpoint endpoint =
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566);
+        ContainerLauncher authorized = new ContainerLauncher(
+                new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer), lifecycleManager,
+                logStreamer, imageResolver, runtimeApiServerFactory, dockerHostResolver,
+                config, ecrRegistryManager, layerService, new LaunchedContainerAwsEnv(endpoint),
+                executionRoleCredentials, codeVolumeFunctionStore(), null, pulls);
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("image");
+        function.setPackageType("Image");
+        function.setImageUri("localhost:4566/111111111111/us-east-1/image:latest");
+        try {
+            authorized.launch(function);
+            verify(pulls).pull(eq(function), eq(function.getImageUri()), any());
+            verify(lifecycleManager).createWithCredentials(any(), any(), eq(credentialSource));
+            verify(lifecycleManager, never()).create(any());
+            verify(lifecycleManager, never()).create(any(), anyString());
+        } finally {
+            authorized.shutdown();
+        }
+    }
+
+    @Test
+    void enforcedEcrDenialReleasesRuntimeApiAndCreatesNoUncredentialedContainer() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        LambdaImagePullService pulls = mock(LambdaImagePullService.class);
+        doThrow(new AwsException("DENIED", "Image pull denied", 403))
+                .when(pulls).pull(any(), anyString(), any());
+        ContainerReachableEndpoint endpoint =
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566);
+        ContainerLauncher authorized = new ContainerLauncher(
+                new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer), lifecycleManager,
+                logStreamer, imageResolver, runtimeApiServerFactory, dockerHostResolver,
+                config, ecrRegistryManager, layerService, new LaunchedContainerAwsEnv(endpoint),
+                executionRoleCredentials, codeVolumeFunctionStore(), null, pulls);
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("image");
+        function.setPackageType("Image");
+        function.setImageUri("localhost:4566/111111111111/us-east-1/image:latest");
+        try {
+            assertThrows(RuntimeException.class, () -> authorized.launch(function));
+            verify(runtimeApiServer).stop();
+            verify(lifecycleManager, never()).create(any());
+            verify(lifecycleManager, never()).create(any(), anyString());
+            verify(lifecycleManager, never()).create(any(), any(), any());
+        } finally {
+            authorized.shutdown();
+        }
     }
 
     @Test
@@ -1716,6 +2883,29 @@ class ContainerLauncherTest {
     }
 
     @Test
+    void resolverRemovalFailureDoesNotLeakRuntimeApiPort() {
+        ContainerHandle handle = launcher.launch(imageFunction());
+        handle.setDnsResolverVolume("owned-resolver");
+        doThrow(new IllegalStateException("volume removal failed"))
+                .when(lifecycleManager).removeVolumeStrict("owned-resolver");
+
+        assertThrows(IllegalStateException.class, () -> launcher.stop(handle));
+
+        InOrder order = inOrder(lifecycleManager, runtimeApiServer, runtimeApiServerFactory);
+        order.verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any(), eq(1));
+        order.verify(runtimeApiServer).close();
+        order.verify(runtimeApiServerFactory).release(runtimeApiServer);
+        order.verify(lifecycleManager).removeVolumeStrict("owned-resolver");
+        doNothing().when(lifecycleManager).removeVolumeStrict("owned-resolver");
+        launcher.stop(handle);
+        launcher.stop(handle);
+        verify(runtimeApiServerFactory, times(1)).release(runtimeApiServer);
+        verify(runtimeApiServer, times(1)).close();
+        verify(lifecycleManager, times(2)).removeVolumeStrict("owned-resolver");
+        assertNull(handle.getDnsResolverVolume());
+    }
+
+    @Test
     void stopUnregistersExecutionRoleSession() throws Exception {
         Path codePath = Files.createDirectory(tempDir.resolve("role-session-stop"));
         LambdaFunction fn = new LambdaFunction();
@@ -1735,6 +2925,54 @@ class ContainerLauncherTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void stopUnregistersExecutionRoleSessionWhenDaemonRemovesTheRuntime(boolean removalInProgress) throws Exception {
+        Path codePath = Files.createDirectory(tempDir.resolve("role-session-daemon-removal"));
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("role-session-daemon-removal-fn");
+        fn.setAccountId("222233334444");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+        when(executionRoleCredentials.forFunction(fn)).thenReturn(Optional.of(
+                new SessionCreds("ASIADAEMONREMOVAL", "role-secret", "role-token")));
+        ContainerHandle handle = launcher.launch(fn);
+        ContainerLifecycleManager actualLifecycle = new ContainerLifecycleManager(
+                dockerClient, mock(ImageCacheService.class), mock(ContainerDetector.class), config);
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(dockerClient.stopContainerCmd(handle.getContainerId())).thenReturn(stop);
+        when(dockerClient.removeContainerCmd(handle.getContainerId())).thenReturn(remove);
+        doThrow(new ConflictException("removal already in progress")).when(remove).exec();
+        lenient().when(dockerClient.inspectContainerCmd(handle.getContainerId())).thenReturn(inspect);
+        if (removalInProgress) {
+            InspectContainerResponse response = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+            when(response.getState().getRunning()).thenReturn(false);
+            when(inspect.exec()).thenReturn(response).thenThrow(new NotFoundException("daemon removed runtime"));
+            WaitContainerCmd wait = mock(WaitContainerCmd.class, RETURNS_SELF);
+            when(dockerClient.waitContainerCmd(handle.getContainerId())).thenReturn(wait);
+            when(wait.exec(any(WaitContainerResultCallback.class))).thenAnswer(call -> {
+                WaitContainerResultCallback callback = call.getArgument(0);
+                callback.onComplete();
+                return callback;
+            });
+        } else {
+            when(inspect.exec()).thenThrow(new NotFoundException("daemon removed runtime"));
+        }
+        doAnswer(call -> {
+            actualLifecycle.stopAndRemoveStrict(call.getArgument(0), call.getArgument(1), call.getArgument(2));
+            return null;
+        }).when(lifecycleManager).stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream(), 1);
+
+        assertDoesNotThrow(() -> launcher.stop(handle));
+
+        verify(runtimeApiServer).close();
+        verify(runtimeApiServerFactory).release(runtimeApiServer);
+        verify(executionRoleCredentials).unregister("222233334444", "ASIADAEMONREMOVAL");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void stopRevokesCredentialsOnFailureAndRetainsRuntimeUntilRemovalSucceeds(boolean extensions) throws Exception {
         Path codePath = Files.createDirectory(tempDir.resolve("role-session-stop-retry"));
         LambdaFunction fn = new LambdaFunction();
@@ -1745,12 +2983,34 @@ class ContainerLauncherTest {
         fn.setCodeLocalPath(codePath.toString());
         when(executionRoleCredentials.forFunction(fn)).thenReturn(Optional.of(
                 new SessionCreds("ASIARETRYSESSION", "role-secret", "role-token")));
-        when(runtimeApiServer.hasRegisteredExtensions()).thenReturn(extensions);
+        if (extensions) {
+            // A running extension subscribed to SHUTDOWN: it ends once the quiesce notifies it, and
+            // the stop then goes on to remove the container. The retry must not wait for it again.
+            List<ResultCallback<Frame>> extensionOutputs = new ArrayList<>();
+            stubExtensionDiscovery("shutdown");
+            when(logStreamer.execLogCallbackForAccount(anyString(), anyString(), anyString(), anyString(),
+                    anyString())).thenAnswer(invocation -> new ResultCallback.Adapter<Frame>() { });
+            when(streamingDockerClient.execStartCmd(argThat(id -> id != null && id.startsWith("exec-launch-"))))
+                    .thenAnswer(invocation -> {
+                        ExecStartCmd start = mock(ExecStartCmd.class);
+                        when(start.exec(any())).thenAnswer(startInvocation -> {
+                            ResultCallback<Frame> callback = startInvocation.getArgument(0);
+                            extensionOutputs.add(callback);
+                            return callback;
+                        });
+                        return start;
+                    });
+            when(runtimeApiServer.extensionShutdownSubscriptions()).thenReturn(Map.of("shutdown", true));
+            doAnswer(invocation -> {
+                extensionOutputs.forEach(ResultCallback::onComplete);
+                return null;
+            }).when(runtimeApiServer).quiesce();
+        }
         ContainerHandle handle = launcher.launch(fn);
-        int timeout = extensions ? 2 : 1;
+        int timeout = 1;
         IllegalStateException failure = new IllegalStateException("Docker removal failed");
         doThrow(failure).doNothing().when(lifecycleManager)
-                .stopAndRemoveStrict("container-123", null, timeout);
+                .stopAndRemoveStrict("container-123", handle.getLogStream(), timeout);
 
         assertSame(failure, assertThrows(IllegalStateException.class, () -> launcher.stop(handle)));
 
@@ -1764,13 +3024,39 @@ class ContainerLauncherTest {
         InOrder order = inOrder(lifecycleManager, runtimeApiServer, runtimeApiServerFactory,
                 executionRoleCredentials);
         order.verify(runtimeApiServer).quiesce();
-        order.verify(lifecycleManager).stopAndRemoveStrict("container-123", null, timeout);
+        order.verify(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), timeout);
         order.verify(executionRoleCredentials).unregister("222233334444", "ASIARETRYSESSION");
         order.verify(runtimeApiServer).quiesce();
-        order.verify(lifecycleManager).stopAndRemoveStrict("container-123", null, timeout);
+        order.verify(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), timeout);
         order.verify(executionRoleCredentials).unregister("222233334444", "ASIARETRYSESSION");
+
         order.verify(runtimeApiServer).close();
         order.verify(runtimeApiServerFactory).release(runtimeApiServer);
+    }
+
+    @Test
+    void failedSessionRetirementPreservesTheOriginalRemovalFailureAndRuntimeOwnership() throws Exception {
+        Path codePath = Files.createDirectory(tempDir.resolve("role-session-retirement-failure"));
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("role-session-retirement-failure-fn");
+        fn.setAccountId("222233334444");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+        when(executionRoleCredentials.forFunction(fn)).thenReturn(Optional.of(
+                new SessionCreds("ASIARETIREMENTFAIL", "role-secret", "role-token")));
+        ContainerHandle handle = launcher.launch(fn);
+        IllegalStateException removalFailure = new IllegalStateException("Docker removal failed");
+        IllegalStateException retirementFailure = new IllegalStateException("Session storage unavailable");
+        doThrow(removalFailure).when(lifecycleManager)
+                .stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream(), 1);
+        doThrow(retirementFailure).when(executionRoleCredentials)
+                .unregister("222233334444", "ASIARETIREMENTFAIL");
+
+        assertSame(removalFailure, assertThrows(IllegalStateException.class, () -> launcher.stop(handle)));
+        assertEquals(List.of(retirementFailure), Arrays.asList(removalFailure.getSuppressed()));
+        verify(runtimeApiServer, never()).close();
+        verify(runtimeApiServerFactory, never()).release(runtimeApiServer);
     }
 
     @Test
@@ -1807,7 +3093,7 @@ class ContainerLauncherTest {
         order.verify(ec2Service).attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-a", "container-123",
                 "172.31.0.20");
         order.verify(lifecycleManager).startCreated(eq("container-123"), any());
-        order.verify(lifecycleManager).stopAndRemoveStrict("container-123", null, 1);
+        order.verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any(Closeable.class), eq(1));
         order.verify(ec2Service).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.20");
     }
 
@@ -1819,7 +3105,7 @@ class ContainerLauncherTest {
                 .thenReturn(Optional.of("floci-vpc-1"));
         ContainerHandle handle = launcher.launch(fn);
         doThrow(new RuntimeException("removal failed")).doNothing()
-                .when(lifecycleManager).stopAndRemoveStrict("container-123", null, 1);
+                .when(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any(Closeable.class), eq(1));
 
         assertThrows(RuntimeException.class, () -> launcher.stop(handle));
         verify(ec2Service, never()).releaseVpcPrivateIp(any(), any(), any(), any());
@@ -1839,7 +3125,7 @@ class ContainerLauncherTest {
         assertThrows(RuntimeException.class, () -> launcher.launch(fn));
 
         InOrder order = inOrder(lifecycleManager, ec2Service);
-        order.verify(lifecycleManager).stopAndRemoveStrict("container-123", null);
+        order.verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any(Closeable.class));
         order.verify(ec2Service).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.21");
     }
 
@@ -2027,6 +3313,34 @@ class ContainerLauncherTest {
     }
 
     @Test
+    void launchFunction_copiesLargeCodeIntoTheContainer_whenItsVolumeNameIsHeldByAForeignVolume() throws Exception {
+        Path codePath = Files.createDirectory(tempDir.resolve("foreign-code"));
+        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
+
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("foreign-fn");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+        fn.setCodeSha256("foreign-fn-sha-v1");
+        when(lifecycleManager.create(any())).thenReturn("container-123");
+        volumes.labels.put(codeVolumeOf(fn), Map.of("someone", "else"));
+
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(fn);
+        });
+
+        ContainerSpec spec = captureRealContainerSpec();
+        // Nothing is mounted from the foreign volume and no helper ever mounts it read-write: the one container
+        // is created, and the code is copied into it as small code is.
+        assertNull(varTaskVolumeMount(spec), "the foreign volume must not be mounted at /var/task");
+        verify(lifecycleManager, times(1)).create(any());
+        assertEquals(1, capturedRemotePaths.stream().filter("/var/task"::equals).count(),
+                "/var/task is copied once, into the function's own container");
+        verify(lifecycleManager, never()).stopAndRemove(any(), any(), anyInt());
+    }
+
+    @Test
     void launchFunction_usesReadOnlyVolume_forLargeCode() throws Exception {
         Path codePath = Files.createDirectory(tempDir.resolve("large-code"));
         Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
@@ -2037,7 +3351,7 @@ class ContainerLauncherTest {
         fn.setHandler("index.handler");
         fn.setCodeLocalPath(codePath.toString());
         fn.setCodeSha256("large-fn-sha-v1");
-        when(lifecycleManager.create(any())).thenReturn("helper-123", "container-123");
+        when(lifecycleManager.create(any())).thenReturn("helper-123", "check-123", "container-123");
 
         withLoweredCodeVolumeThreshold(() -> {
             launcher.launch(fn);
@@ -2051,23 +3365,20 @@ class ContainerLauncherTest {
         assertTrue(Boolean.TRUE.equals(codeMount.getReadOnly()), "/var/task volume should be read-only");
         assertTrue(spec.binds().isEmpty(), "large code: real container should have NO bind mounts");
 
-        // ...and /var/task is populated ONCE via a helper container (create -> start -> copy ->
-        // stopAndRemove), not copied onto the real container. The volume is populated exactly once.
+        // ...and /var/task is populated ONCE via a helper container that never starts, not copied onto the
+        // real container.
         assertEquals(1, capturedRemotePaths.stream().filter("/var/task"::equals).count(),
                 "/var/task should be copied exactly once (into the populate helper)");
-        // Two creates: the helper + the real container. The helper is discarded.
-        verify(lifecycleManager, times(2)).create(any());
-        verify(lifecycleManager, atLeastOnce()).ensureVolume(any());
-        verify(lifecycleManager).stopAndRemove("helper-123", null, 0);
-        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
-        InOrder order = inOrder(lifecycleManager);
-        order.verify(lifecycleManager).stopAndRemove("helper-123", null, 0);
-        order.verify(lifecycleManager).create(any());
-        order.verify(lifecycleManager).startCreated(eq("container-123"), any());
-        // A superseded code-version volume is never deleted synchronously within a single launch
-        // (see the cleanupSupersededVolumes tests below for the deferred sweep; this fn has no
-        // prior volume to supersede, since it's the fn's first deploy here).
-        verify(lifecycleManager, never()).removeVolume(any());
+        // Three creates: the helper, the one check of a run that the code is in the volume, and the real container.
+        verify(lifecycleManager, times(3)).create(any());
+        verify(lifecycleManager, atLeastOnce()).ensureOwnedVolume(any(), any());
+        verify(lifecycleManager).removeIfExistsStrict("check-123", true);
+        verify(lifecycleManager, timeout(30_000)).removeIfExistsStrict("helper-123", true);
+        verify(lifecycleManager, times(1)).startCreated(any(), any());
+        verify(lifecycleManager).startCreated(eq("container-123"), any());
+        assertEquals(codeVolumeOf(fn), codeMount.getSource());
+        assertEquals(Set.of(codeVolumeOf(fn)), volumes.labels.keySet());
+        assertEquals(0, launcher.codeVolumes().reserved(codeVolumeOf(fn)), "Docker holds the volume from here");
     }
 
     @Test
@@ -2090,15 +3401,44 @@ class ContainerLauncherTest {
         });
 
         InOrder order = inOrder(lifecycleManager, dockerClient);
-        order.verify(lifecycleManager).startCreated(eq("helper-123"), any());
         order.verify(dockerClient).copyArchiveToContainerCmd("helper-123");
-        order.verify(lifecycleManager).stopAndRemove("helper-123", null, 0);
+        order.verify(lifecycleManager).removeIfExistsStrict("helper-123", true);
+        verify(lifecycleManager, never()).startCreated(any(), any());
         verify(lifecycleManager, times(1)).create(any());
         verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
-        verify(lifecycleManager, never()).removeVolume(any());
         verify(runtimeApiServerFactory).release(runtimeApiServer);
-        assertFalse(Files.exists(tempDir.resolve("lambda-codevol-markers")
-                .resolve(ContainerLauncher.codeVolumeName(fn))));
+        assertTrue(volumes.labels.isEmpty(), "the unfinished volume is removed with its helper");
+        assertFalse(Files.exists(tempDir.resolve("lambda-codevol-markers").resolve(codeVolumeOf(fn))));
+    }
+
+    /**
+     * Under a daemon stall the helper's create can be accepted while its response is lost, so
+     * create() throws while the helper exists. populateCodeVolume removed a helper only
+     * when create() returned an id, so the helper stayed in Created state, and every later shutdown
+     * then kept the Floci parent for cleanup. The helper's name is unique to this populate, so a
+     * create that throws must still remove that name.
+     */
+    @Test
+    void launchFunction_helperCreateThatThrowsStillRemovesTheHelperByName() throws Exception {
+        Path codePath = Files.createDirectory(tempDir.resolve("helper-create-failure"));
+        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]);
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("helper-create-failure");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+        fn.setCodeSha256("helper-create-failure-sha");
+        when(lifecycleManager.create(any())).thenThrow(new ConflictException(
+                "The container name is already in use by its own lost-response create"));
+
+        withLoweredCodeVolumeThreshold(() -> assertThrows(RuntimeException.class, () -> launcher.launch(fn)));
+
+        ArgumentCaptor<ContainerSpec> helper = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).create(helper.capture());
+        assertTrue(helper.getValue().name().contains("codevol-helper-create-failure-"), helper.getValue().name());
+        verify(lifecycleManager).removeIfExistsStrict(helper.getValue().name(), true);
+        verify(lifecycleManager, never()).startCreated(any(), any());
+        verify(runtimeApiServerFactory).release(runtimeApiServer);
     }
 
     @Test
@@ -2119,7 +3459,7 @@ class ContainerLauncherTest {
         fn.setCodeSha256("leak-fn-sha-v1");
 
         // The code-volume populate fails (daemon under load), before any container is created.
-        doThrow(new RuntimeException("docker daemon busy")).when(lifecycleManager).ensureVolume(any());
+        doThrow(new RuntimeException("docker daemon busy")).when(lifecycleManager).ensureOwnedVolume(any(), any());
 
         withLoweredCodeVolumeThreshold(() -> {
             assertThrows(RuntimeException.class, () -> launcher.launch(fn));
@@ -2134,485 +3474,318 @@ class ContainerLauncherTest {
 
     @Test
     void launchFunction_reprovisionsCodeVolume_whenDockerHasNoRecordOfIt() throws Exception {
-        // Regression for #2164: the "populated" bookkeeping is only ever an in-memory cache of
-        // Docker's state, so a volume removed out of band (manual `docker volume rm`, or a stale
-        // in-memory flag left over from a process restart racing a prune) must not be trusted.
-        Path codePath = Files.createDirectory(tempDir.resolve("revalidate-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
+        // Regression for #2164: a volume removed out of band (`docker volume rm`, or a prune) must
+        // not be taken for populated on the strength of what this process or its record remembers.
+        LambdaFunction fn = codeVolumeFunction("revalidate-fn", "$LATEST", "revalidate-fn-sha-v1");
 
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(fn);
+            launcher.launch(fn);
+            assertEquals(1, codeCopies(), "a volume that is there is not filled again");
+            volumes.labels.clear();
+            launcher.launch(fn);
+        });
+
+        assertEquals(2, codeCopies());
+    }
+
+    @Test
+    void launchFunction_mountsOneReadOnlyVolumeForEveryFunctionWithTheSameCode() throws Exception {
+        LambdaFunctionStore store = injectedCodeVolumeStore();
+        List<LambdaFunction> functions = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            LambdaFunction fn = codeVolumeFunction("same-code-" + i, "$LATEST", "same-code-sha");
+            store.save("us-east-1", fn);
+            functions.add(fn);
+        }
+
+        withLoweredCodeVolumeThreshold(() -> {
+            for (LambdaFunction fn : functions) {
+                launcher.launch(fn);
+                launcher.launch(fn);
+            }
+        });
+
+        assertEquals(1, codeCopies());
+        ArgumentCaptor<ContainerSpec> specs = ArgumentCaptor.forClass(ContainerSpec.class);
+        // Ten functions' containers, the copy helper, and the check that the copy is in the volume.
+        verify(lifecycleManager, times(12)).create(specs.capture());
+        List<Mount> mounts = specs.getAllValues().stream().map(ContainerLauncherTest::varTaskVolumeMount).toList();
+        assertEquals(1, mounts.stream().map(Mount::getSource).distinct().count());
+        assertEquals(1, mounts.stream().filter(mount -> !Boolean.TRUE.equals(mount.getReadOnly())).count(),
+                "only the copy helper can write to the volume");
+        assertFalse(Boolean.TRUE.equals(mounts.getFirst().getReadOnly()));
+    }
+
+    @Test
+    void launchFunction_refusesAContainerWhoseCodeVolumeWasRemovedWhileItWasCreated() throws Exception {
+        LambdaFunction fn = codeVolumeFunction("pruned-fn", "$LATEST", "pruned-fn-sha");
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(fn);
+            when(lifecycleManager.create(any())).thenAnswer(call -> {
+                // Docker makes the missing volume for the container, empty and without Floci's labels.
+                volumes.labels.put(codeVolumeOf(fn), Map.of());
+                return "container-123";
+            });
+
+            assertThrows(IllegalStateException.class, () -> launcher.launch(fn));
+        });
+
+        verify(lifecycleManager, times(1)).startCreated(eq("container-123"), argThat(spec ->
+                Boolean.TRUE.equals(varTaskVolumeMount(spec).getReadOnly())));
+        verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any());
+        assertEquals(0, launcher.codeVolumes().reserved(codeVolumeOf(fn)));
+    }
+
+    @Test
+    void launchFunction_copiesAgainWhenTheCodeChangedAfterItWasRead() throws Exception {
+        LambdaFunction fn = codeVolumeFunction("racing-deploy", "$LATEST", "racing-deploy-sha");
+        String before = codeVolumeOf(fn);
+        AtomicBoolean replaced = new AtomicBoolean();
+        when(lifecycleManager.create(any())).thenAnswer(call -> {
+            if (replaced.compareAndSet(false, true)) {
+                Files.write(Path.of(fn.getCodeLocalPath()).resolve("bundle.bin"), new byte[9 * 1024]);
+            }
+            return "container-123";
+        });
+
+        withLoweredCodeVolumeThreshold(() -> launcher.launch(fn));
+
+        assertEquals(2, codeCopies());
+        assertEquals(List.of(before), volumes.removed, "the copy that is not what was read is not kept");
+        assertNotEquals(before, varTaskVolumeMount(captureRealContainerSpec()).getSource());
+    }
+
+    @Test
+    void ordinaryFunctionDeletionRetiresItsUnusedCurrentCodeVolume() throws Exception {
+        LambdaFunctionStore store = injectedCodeVolumeStore();
+        LambdaFunction fn = codeVolumeFunction("deleted-code-cache", "$LATEST", "deleted-cache-sha");
+        store.save("us-east-1", fn);
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(fn);
+            String volume = codeVolumeOf(fn);
+            normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
+            assertEquals(List.of(volume), volumes.removed);
+            assertTrue(store.get("us-east-1", fn.getFunctionName()).isEmpty());
+        });
+    }
+
+    @Test
+    void ordinaryVersionDeletionRetiresOnlyItsUnusedCodeVolume() throws Exception {
+        LambdaFunctionStore store = injectedCodeVolumeStore();
+        LambdaFunction latest = codeVolumeFunction("deleted-version-cache", "$LATEST", "latest-cache-sha");
+        LambdaFunction version = codeVolumeFunction("deleted-version-cache", "1", "version-cache-sha");
+        store.save("us-east-1", latest);
+        store.save("us-east-1", version);
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(latest);
+            launcher.launch(version);
+            String versionVolume = codeVolumeOf(version);
+            normalDeleteService(store).deleteFunction("us-east-1", version.getFunctionName(), "1");
+            assertEquals(List.of(versionVolume), volumes.removed);
+            assertTrue(volumes.labels.containsKey(codeVolumeOf(latest)));
+            assertTrue(store.get("us-east-1", latest.getFunctionName()).isPresent());
+        });
+    }
+
+    @Test
+    void deletionPreservesUninvokedSharedCodeInAnotherRegion() throws Exception {
+        LambdaFunctionStore store = injectedCodeVolumeStore();
+        LambdaFunction deleted = codeVolumeFunction("shared-code-cache", "$LATEST", "shared-cache-sha");
+        LambdaFunction remaining = codeVolumeFunction("shared-code-cache", "$LATEST", "shared-cache-sha");
+        remaining.setFunctionArn("arn:aws:lambda:eu-west-1:000000000000:function:shared-code-cache");
+        store.save("us-east-1", deleted);
+        store.save("eu-west-1", remaining);
+        String volume = codeVolumeOf(deleted);
+        assertEquals(volume, codeVolumeOf(remaining));
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(deleted);
+            normalDeleteService(store).deleteFunction("us-east-1", deleted.getFunctionName());
+            assertTrue(volumes.labels.containsKey(volume));
+
+            launcher.launch(remaining);
+            assertEquals(1, codeCopies(), "the uninvoked function's shared code remains populated");
+            normalDeleteService(store).deleteFunction("eu-west-1", remaining.getFunctionName());
+            assertEquals(List.of(volume), volumes.removed);
+        });
+    }
+
+    @Test
+    void anotherAccountsFunctionWithTheSameCodeHasAVolumeOfItsOwn() throws Exception {
+        LambdaFunctionStore store = injectedCodeVolumeStore();
+        LambdaFunction mine = codeVolumeFunction("shared-code-cache", "$LATEST", "shared-cache-sha");
+        LambdaFunction theirs = codeVolumeFunction("shared-code-cache", "$LATEST", "shared-cache-sha");
+        theirs.setAccountId("111111111111");
+        theirs.setFunctionArn("arn:aws:lambda:us-east-1:111111111111:function:shared-code-cache");
+        store.save("us-east-1", mine);
+        store.saveForAccount("111111111111", "us-east-1", theirs);
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(mine);
+            launcher.launch(theirs);
+            assertEquals(2, codeCopies());
+            assertEquals(Set.of(codeVolumeOf(mine), codeVolumeOf(theirs)), volumes.labels.keySet());
+
+            normalDeleteService(store).deleteFunction("us-east-1", mine.getFunctionName());
+            assertEquals(Set.of(codeVolumeOf(theirs)), volumes.labels.keySet());
+        });
+    }
+
+    @Test
+    void versionDeletionPreservesSharedCodeUntilTheRemainingLatestFunctionIsDeleted() throws Exception {
+        LambdaFunctionStore store = injectedCodeVolumeStore();
+        LambdaFunction latest = codeVolumeFunction("shared-version-cache", "$LATEST", "shared-version-sha");
+        LambdaFunction version = codeVolumeFunction("shared-version-cache", "1", "shared-version-sha");
+        store.save("us-east-1", latest);
+        store.save("us-east-1", version);
+        String volume = codeVolumeOf(version);
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(version);
+            normalDeleteService(store).deleteFunction("us-east-1", version.getFunctionName(), "1");
+            assertTrue(volumes.labels.containsKey(volume));
+            assertTrue(store.get("us-east-1", latest.getFunctionName()).isPresent());
+            normalDeleteService(store).deleteFunction("us-east-1", latest.getFunctionName());
+            assertEquals(List.of(volume), volumes.removed);
+        });
+    }
+
+    @Test
+    void codeVolumeLifecycleAsksForItsOwnVolumesAndNeverListsEveryVolumeOnTheDaemon() throws Exception {
+        LambdaFunctionStore store = injectedCodeVolumeStore();
+        LambdaFunction fn = codeVolumeFunction("own-volume-cache", "$LATEST", "own-volume-sha");
+        LambdaFunction uninvoked = codeVolumeFunction("own-volume-uninvoked", "$LATEST", "own-volume-uninvoked-sha");
+        store.save("us-east-1", fn);
+        store.save("us-east-1", uninvoked);
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(fn);
+            // After a restart the record is checked against its volume.
+            useInjectedLauncher(store);
+            launcher.launch(fn);
+            LambdaService service = normalDeleteService(store);
+            service.deleteFunction("us-east-1", uninvoked.getFunctionName());
+            service.deleteFunction("us-east-1", fn.getFunctionName());
+            launcher.cleanupUnusedVolumes();
+            assertTrue(volumes.labels.isEmpty());
+            // Docker's volume list holds every volume on the daemon, other tenants' too: a scoped daemon refuses it.
+            verify(dockerClient, never()).listVolumesCmd();
+        });
+    }
+
+    @Test
+    void legacyLauncherWithoutAFunctionStoreConservativelyRetainsDeletedCode() throws Exception {
+        LambdaFunctionStore store = codeVolumeFunctionStore();
+        ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
+        LaunchedContainerAwsEnv awsEnv = new LaunchedContainerAwsEnv(
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566));
+        launcher = new ContainerLauncher(builder, lifecycleManager, logStreamer, imageResolver,
+                runtimeApiServerFactory, dockerHostResolver, config, ecrRegistryManager,
+                layerService, awsEnv, executionRoleCredentials);
+        LambdaFunction fn = codeVolumeFunction("legacy-deleted-cache", "$LATEST", "legacy-cache-sha");
+        store.save("us-east-1", fn);
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(fn);
+            normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
+            launcher.cleanupUnusedVolumes();
+            assertTrue(volumes.removed.isEmpty());
+        });
+    }
+
+    @Test
+    void ordinaryDeletionAfterLauncherRestartRetiresThePersistedCodeVolume() throws Exception {
+        LambdaFunctionStore store = injectedCodeVolumeStore();
+        LambdaFunction fn = codeVolumeFunction("restart-deleted-cache", "$LATEST", "restart-cache-sha");
+        store.save("us-east-1", fn);
+        String volume = codeVolumeOf(fn);
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(fn);
+            assertTrue(Files.isRegularFile(tempDir.resolve("lambda-codevol-markers").resolve(volume)));
+            useInjectedLauncher(store);
+            normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
+            assertEquals(List.of(volume), volumes.removed);
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    /** A code-volume function store, with the launcher rebuilt over it. */
+    private LambdaFunctionStore injectedCodeVolumeStore() throws ReflectiveOperationException {
+        LambdaFunctionStore store = codeVolumeFunctionStore();
+        useInjectedLauncher(store);
+        return store;
+    }
+
+    private LambdaFunctionStore codeVolumeFunctionStore() {
+        codeVolumeCaller = new RequestContext();
+        codeVolumeCaller.setAccountId("000000000000");
+        Instance<RequestContext> context = mock(Instance.class);
+        lenient().when(context.get()).thenReturn(codeVolumeCaller);
+        StorageFactory factory = mock(StorageFactory.class);
+        when(factory.create(anyString(), anyString(), any()))
+                .thenReturn(new AccountAwareStorageBackend<>(new InMemoryStorage<>(), context, "000000000000"));
+        return new LambdaFunctionStore(factory);
+    }
+
+    /** The volume {@code fn}'s code goes to; the resolver of these tests names no image. */
+    private String codeVolumeOf(LambdaFunction fn) {
+        return launcher.codeVolumes().name(fn, null);
+    }
+
+    private long codeCopies() {
+        return capturedRemotePaths.stream().filter("/var/task"::equals).count();
+    }
+
+    private LambdaFunction codeVolumeFunction(String name, String version, String sha) throws IOException {
+        Path code = Files.createDirectories(tempDir.resolve(name + "-" + version));
+        Files.write(code.resolve("bundle.bin"), new byte[8 * 1024]);
         LambdaFunction fn = new LambdaFunction();
-        fn.setFunctionName("revalidate-fn");
+        fn.setFunctionName(name);
+        fn.setAccountId("000000000000");
+        fn.setFunctionArn("arn:aws:lambda:us-east-1:000000000000:function:" + name
+                + ("$LATEST".equals(version) ? "" : ":" + version));
+        fn.setVersion(version);
         fn.setRuntime("nodejs20.x");
         fn.setHandler("index.handler");
-        fn.setCodeLocalPath(codePath.toString());
-        fn.setCodeSha256("revalidate-fn-sha-v1");
-
-        // Docker never reports this volume as existing, simulating it being gone every time
-        // ensureCodeVolume checks, regardless of what the in-memory flag says.
-        when(lifecycleManager.volumeExists(anyString())).thenReturn(false);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(fn);
-            launcher.launch(fn);
-        });
-
-        // Populated twice, once per launch, because the bookkeeping alone is never trusted.
-        assertEquals(2, capturedRemotePaths.stream().filter("/var/task"::equals).count(),
-                "each launch should repopulate since Docker never confirms the volume exists");
+        fn.setCodeLocalPath(code.toString());
+        fn.setCodeSha256(sha);
+        return fn;
     }
 
-    @Test
-    void cleanupSupersededVolumes_removesPreviousVersionVolume_onceGracePeriodElapses() throws Exception {
-        Path codePath = Files.createDirectory(tempDir.resolve("cleanup-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-        // No volumeExists stub needed: v1 and v2 are each a first-ever population of their own
-        // distinct volume name, so populatedCodeVolumes.contains(volName) is false both times
-        // ensureCodeVolume checks it, short-circuiting the volumeExists call away entirely.
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("cleanup-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("cleanup-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("cleanup-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("cleanup-fn-sha-v2");
-        String volumeV2 = ContainerLauncher.codeVolumeName(v2);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            long originalGrace = ContainerLauncher.VOLUME_CLEANUP_GRACE_MS;
-            try {
-                launcher.launch(v1);
-                launcher.launch(v2);
-
-                // The v1 volume is superseded but not yet cleaned up: the grace period hasn't elapsed.
-                launcher.cleanupSupersededVolumes();
-                verify(lifecycleManager, never()).removeVolume(volumeV1);
-
-                // Once the grace period has (trivially) elapsed, the sweep removes exactly the
-                // superseded v1 volume, not the current v2 one.
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = -1;
-                launcher.cleanupSupersededVolumes();
-                verify(lifecycleManager, times(1)).removeVolume(volumeV1);
-                verify(lifecycleManager, never()).removeVolume(volumeV2);
-            } finally {
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = originalGrace;
-            }
-        });
+    private void useInjectedLauncher(LambdaFunctionStore store) throws ReflectiveOperationException {
+        ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
+        LaunchedContainerAwsEnv awsEnv = new LaunchedContainerAwsEnv(
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566));
+        Map<Class<?>, Object> dependencies = Map.ofEntries(
+                Map.entry(ContainerBuilder.class, builder),
+                Map.entry(DockerClient.class, streamingDockerClient),
+                Map.entry(DockerHttpClient.class, dockerHttp),
+                Map.entry(RegionResolver.class, regionResolver),
+                Map.entry(Ec2Service.class, ec2Service),
+                Map.entry(DockerExitEvents.class, mock(DockerExitEvents.class)),
+                Map.entry(LambdaVpcNetworkManager.class, vpcNetworkManager),
+                Map.entry(ContainerLifecycleManager.class, lifecycleManager),
+                Map.entry(ContainerLogStreamer.class, logStreamer),
+                Map.entry(ImageResolver.class, imageResolver),
+                Map.entry(RuntimeApiServerFactory.class, runtimeApiServerFactory),
+                Map.entry(io.floci.core.docker.DockerHostResolver.class, dockerHostResolver),
+                Map.entry(EmulatorConfig.class, config),
+                Map.entry(EcrRegistryManager.class, ecrRegistryManager),
+                Map.entry(LambdaLayerService.class, layerService),
+                Map.entry(LaunchedContainerAwsEnv.class, awsEnv),
+                Map.entry(LambdaExecutionRoleCredentials.class, executionRoleCredentials),
+                Map.entry(LambdaFunctionStore.class, store));
+        Constructor<?> injected = Arrays.stream(ContainerLauncher.class.getConstructors())
+                .filter(constructor -> constructor.isAnnotationPresent(Inject.class))
+                .findFirst().orElseThrow();
+        Object[] arguments = Arrays.stream(injected.getParameterTypes()).map(dependencies::get).toArray();
+        launcher = (ContainerLauncher) injected.newInstance(arguments);
     }
 
-    @Test
-    void rollingBackToAPreviousCodeVersion_rescuesItsVolumeFromCleanup() throws Exception {
-        // Regression: v1 -> v2 -> back to v1 (e.g. a CloudFormation rollback) resolves v1's volume
-        // name again, which is already populated - a fast-path hit in ensureCodeVolume. Without
-        // reconciling functionCurrentVolume/volumesPendingCleanup on that path too, v1 would stay
-        // queued as superseded from the v1 -> v2 step and the next sweep would delete the volume
-        // this function is actively using again.
-        Path codePath = Files.createDirectory(tempDir.resolve("rollback-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("rollback-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("rollback-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("rollback-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("rollback-fn-sha-v2");
-        String volumeV2 = ContainerLauncher.codeVolumeName(v2);
-
-        // Needed for the rollback launch below: v1's volume is already populated by then, so its
-        // fast path actually evaluates volumeExists instead of short-circuiting past it.
-        when(lifecycleManager.volumeExists(volumeV1)).thenReturn(true);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            long originalGrace = ContainerLauncher.VOLUME_CLEANUP_GRACE_MS;
-            try {
-                launcher.launch(v1);
-                launcher.launch(v2);
-                launcher.launch(v1); // roll back
-
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = -1;
-                launcher.cleanupSupersededVolumes();
-                verify(lifecycleManager, never()).removeVolume(volumeV1);
-                verify(lifecycleManager, times(1)).removeVolume(volumeV2);
-            } finally {
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = originalGrace;
-            }
-        });
-    }
-
-    /**
-     * The sweep works from this process's own map of names, so a name it tracked can belong to
-     * another resource namespace sharing the daemon: that volume is left alone, not requeued.
-     */
-    @Test
-    void cleanupSupersededVolumes_leavesAVolumeOfAnotherResourceNamespaceAlone() throws Exception {
-        Path codePath = Files.createDirectory(tempDir.resolve("cleanup-ns-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]);
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("cleanup-ns-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("cleanup-ns-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("cleanup-ns-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("cleanup-ns-fn-sha-v2");
-        when(lifecycleManager.tryVolumeLabels(volumeV1))
-                .thenReturn(Optional.of(Map.of("floci_namespace", "someone-else")));
-
-        withLoweredCodeVolumeThreshold(() -> {
-            long originalGrace = ContainerLauncher.VOLUME_CLEANUP_GRACE_MS;
-            try {
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = -1;
-                launcher.launch(v1);
-                launcher.launch(v2);
-
-                launcher.cleanupSupersededVolumes();
-                launcher.cleanupSupersededVolumes();
-
-                verify(lifecycleManager, never()).removeVolume(volumeV1);
-                verify(lifecycleManager, times(1)).tryVolumeLabels(volumeV1);
-            } finally {
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = originalGrace;
-            }
-        });
-    }
-
-    @Test
-    void cleanupSupersededVolumes_retriesOnALaterSweep_whenTheVolumeIsStillInUse() throws Exception {
-        // Regression: removeVolume() silently no-ops when Docker refuses because the volume is
-        // still in use (e.g. a slow-draining in-flight container outliving the grace period). The
-        // pending-cleanup entry must not be discarded in that case, or the volume is orphaned until
-        // someone manually runs `docker volume prune`- the exact problem this fix exists to avoid.
-        Path codePath = Files.createDirectory(tempDir.resolve("retry-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("retry-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("retry-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("retry-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("retry-fn-sha-v2");
-
-        // v1's volume persists (still in use) no matter how many times removal is attempted.
-        when(lifecycleManager.removeVolume(volumeV1)).thenReturn(false);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            long originalGrace = ContainerLauncher.VOLUME_CLEANUP_GRACE_MS;
-            try {
-                launcher.launch(v1);
-                launcher.launch(v2);
-
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = -1;
-                launcher.cleanupSupersededVolumes();
-                verify(lifecycleManager, times(1)).removeVolume(volumeV1);
-
-                // A later sweep must still retry it, not have silently dropped it after the first
-                // no-op'd attempt.
-                launcher.cleanupSupersededVolumes();
-                verify(lifecycleManager, times(2)).removeVolume(volumeV1);
-            } finally {
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = originalGrace;
-            }
-        });
-    }
-
-    @Test
-    void cleanupAndAConcurrentRollback_areMutuallyExclusiveForTheSameVolume() throws Exception {
-        // Regression: without a shared per-volume lock, a sweep that has already claimed a
-        // superseded volume (removed its pending-cleanup entry) could race a concurrent rollback
-        // that resolves the same volume name, marks it current, and hands it to a new container -
-        // while the sweep proceeds to actually delete it underneath that launch. Proving this
-        // requires real concurrency: this test forces cleanupSupersededVolumes to block mid-deletion
-        // (still holding the volume's lock) and asserts a concurrent rollback blocks too, rather than
-        // racing past it.
-        Path codePath = Files.createDirectory(tempDir.resolve("race-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("race-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("race-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("race-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("race-fn-sha-v2");
-
-        when(lifecycleManager.volumeExists(volumeV1)).thenReturn(true);
-
-        CountDownLatch cleanupHoldingLock = new CountDownLatch(1);
-        CountDownLatch releaseCleanup = new CountDownLatch(1);
-        doAnswer(inv -> {
-            cleanupHoldingLock.countDown();
-            // Blocks here while still holding volumeV1's per-volume lock, simulating a slow delete.
-            assertTrue(releaseCleanup.await(5, TimeUnit.SECONDS),
-                    "test did not release cleanup in time");
-            return null;
-        }).when(lifecycleManager).removeVolume(volumeV1);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            long originalGrace = ContainerLauncher.VOLUME_CLEANUP_GRACE_MS;
-            try {
-                launcher.launch(v1);
-                launcher.launch(v2);
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = -1;
-
-                Thread cleanupThread = new Thread(launcher::cleanupSupersededVolumes);
-                cleanupThread.start();
-                assertTrue(cleanupHoldingLock.await(5, TimeUnit.SECONDS),
-                        "cleanup never reached removeVolume");
-
-                AtomicBoolean rollbackReturned =
-                        new AtomicBoolean(false);
-                Thread rollbackThread = new Thread(() -> {
-                    launcher.launch(v1);
-                    rollbackReturned.set(true);
-                });
-                rollbackThread.start();
-
-                // Give the rollback every chance to (wrongly) proceed if the lock weren't shared.
-                Thread.sleep(200);
-                assertFalse(rollbackReturned.get(),
-                        "rollback must block while cleanup holds the volume's lock, not race past it");
-
-                releaseCleanup.countDown();
-                cleanupThread.join(5000);
-                rollbackThread.join(5000);
-                assertTrue(rollbackReturned.get(), "rollback should complete once cleanup releases the lock");
-            } finally {
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = originalGrace;
-            }
-        });
-    }
-
-    @Test
-    void cleanupSkipsAVolumeStillInFlight_evenPastItsGracePeriod() throws Exception {
-        // Regression: a launch that has resolved its code volume (ensureCodeVolume returned, its
-        // per-volume lock released) but hasn't yet reached lifecycleManager.create() has no real
-        // Docker container-to-volume reference for removeVolume's own in-use check to protect - and
-        // create() itself has no proven upper bound (observed ~80s under daemon load, longer than
-        // the default 60s grace period). This forces a second launch of v1 to block right before
-        // create() while a redeploy to v2 supersedes its volume and the grace period is made to
-        // elapse instantly, then asserts cleanup does NOT delete v1's volume while that launch is
-        // still in flight - only once it completes and releases its reference.
-        Path codePath = Files.createDirectory(tempDir.resolve("inflight-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("inflight-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("inflight-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("inflight-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("inflight-fn-sha-v2");
-
-        // Needed for the delayed re-launch below: v1's volume is already populated by then, so its
-        // fast path actually evaluates volumeExists instead of short-circuiting past it.
-        when(lifecycleManager.volumeExists(volumeV1)).thenReturn(true);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            long originalGrace = ContainerLauncher.VOLUME_CLEANUP_GRACE_MS;
-            try {
-
-                // Pre-populate v1's volume with an ordinary launch, before installing the create()
-                // blocking stub below - otherwise that stub would catch populateCodeVolume's own
-                // helper-container create() call instead of the real container's.
-                launcher.launch(v1);
-
-                CountDownLatch launchReachedCreate = new CountDownLatch(1);
-                CountDownLatch releaseLaunch = new CountDownLatch(1);
-                AtomicBoolean blockedOnce = new AtomicBoolean(false);
-                doAnswer(inv -> {
-                    if (blockedOnce.compareAndSet(false, true)) {
-                        // Only the delayed re-launch of v1 (the first caller after this stub is
-                        // installed) blocks here; v2's later launch below must not, or the test would
-                        // deadlock itself waiting on its own main thread to release the latch.
-                        launchReachedCreate.countDown();
-                        assertTrue(releaseLaunch.await(5, TimeUnit.SECONDS),
-                                "test did not release the delayed launch in time");
-                    }
-                    return "container-123";
-                }).when(lifecycleManager).create(any());
-
-                Thread launchThread = new Thread(() -> launcher.launch(v1));
-                launchThread.start();
-                assertTrue(launchReachedCreate.await(5, TimeUnit.SECONDS),
-                        "v1's delayed re-launch never reached create()");
-
-                assertEquals(1, launcher.inFlightCount(volumeV1),
-                        "ensureCodeVolume must mark the volume in-flight before create() confirms it");
-
-                // A redeploy resolves v2 and supersedes v1's volume while v1's own launch is still stuck.
-                launcher.launch(v2);
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = -1; // grace period elapses instantly
-
-                launcher.cleanupSupersededVolumes();
-                verify(lifecycleManager, never()).removeVolume(volumeV1);
-
-                // Let the delayed launch finish; it releases its in-flight reference on success.
-                releaseLaunch.countDown();
-                launchThread.join(5000);
-                assertEquals(0, launcher.inFlightCount(volumeV1),
-                        "in-flight count must be released once create() succeeds");
-
-                // Nothing is in flight anymore, so a later sweep is free to actually delete it.
-                launcher.cleanupSupersededVolumes();
-                verify(lifecycleManager, times(1)).removeVolume(volumeV1);
-            } finally {
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = originalGrace;
-            }
-        });
-    }
-
-    @Test
-    void concurrentRedeploysOfTheSameFunction_serializeTheCurrentVolumeTransition() throws Exception {
-        // Regression: functionCurrentVolume/volumesPendingCleanup reconciliation ran under the
-        // per-volume lock only, but two code versions of the same function resolve to two different
-        // volume names and so hold two different per-volume locks - meaning that reconciliation
-        // could interleave across a rapid back-to-back redeploy (v2 then v3), leaving the actually-
-        // current v3 volume mistakenly queued for cleanup while stale v2 stayed recorded as current.
-        // The three statements involved (remove pending-cleanup entry, swap in the new current
-        // volume, queue whatever was displaced) are plain map operations with no interception point
-        // inside them, so forcing that exact interleaving isn't reliably doable in a test. This
-        // instead verifies the fix's actual mechanism directly - a concurrent launch for a second
-        // code version of the same function must block on the same per-function lock object while
-        // another is still transitioning - the same style cleanupAndAConcurrentRollback... already
-        // uses to prove the per-volume lock.
-        Path codePath = Files.createDirectory(tempDir.resolve("xfn-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("xfn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("xfn-sha-v1");
-
-        withLoweredCodeVolumeThreshold(() -> {
-
-            Object functionLock = launcher.functionVolumeTransitionLockFor("xfn");
-            CountDownLatch testHoldingLock = new CountDownLatch(1);
-            CountDownLatch releaseLock = new CountDownLatch(1);
-            Thread holderThread = new Thread(() -> {
-                synchronized (functionLock) {
-                    testHoldingLock.countDown();
-                    try {
-                        assertTrue(releaseLock.await(5, TimeUnit.SECONDS),
-                                "test did not release the function lock in time");
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                    }
-                }
-            });
-            holderThread.start();
-            assertTrue(testHoldingLock.await(5, TimeUnit.SECONDS),
-                    "test thread never acquired the function lock");
-
-            AtomicBoolean launchReturned = new AtomicBoolean(false);
-            Thread launchThread = new Thread(() -> {
-                launcher.launch(v1);
-                launchReturned.set(true);
-            });
-            launchThread.start();
-
-            // Give the launch every chance to (wrongly) proceed if the transition weren't guarded
-            // by this same lock.
-            Thread.sleep(200);
-            assertFalse(launchReturned.get(),
-                    "launch must block on the function lock while another holder has it, not race past it");
-
-            releaseLock.countDown();
-            holderThread.join(5000);
-            launchThread.join(5000);
-            assertTrue(launchReturned.get(), "launch should complete once the function lock is released");
-        });
-    }
-
-    @Test
-    void codeVolumeLocks_isNeverPruned_evenAfterCleanupDeletesTheVolume() throws Exception {
-        // Regression: pruning a volume's lock entry while a waiter still held a reference to the
-        // removed entry's lock object let a third caller's computeIfAbsent create a *different* lock
-        // object for the same volume name, so the waiter (once granted the old lock) and that third
-        // caller (holding the new one) could run their supposedly mutually-exclusive sections
-        // concurrently - defeating the whole point. The actual JVM interleaving needed to trigger
-        // that is timing-dependent and not reliably forceable in a test, so this instead verifies the
-        // fix's real invariant directly: the lock entry must survive a full populate-then-delete
-        // cycle unchanged, which is what actually guarantees computeIfAbsent always returns the same
-        // object for a given volume name for the life of the process.
-        Path codePath = Files.createDirectory(tempDir.resolve("lock-persist-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("lock-persist-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("lock-persist-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("lock-persist-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("lock-persist-fn-sha-v2");
-
-        withLoweredCodeVolumeThreshold(() -> {
-            long originalGrace = ContainerLauncher.VOLUME_CLEANUP_GRACE_MS;
-            try {
-                launcher.launch(v1);
-                assertTrue(launcher.hasCodeVolumeLock(volumeV1), "lock must exist right after populate");
-
-                launcher.launch(v2); // supersedes v1's volume, queues it for cleanup
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = -1;
-                launcher.cleanupSupersededVolumes(); // deletes v1's volume for real
-
-                assertTrue(launcher.hasCodeVolumeLock(volumeV1),
-                        "lock must still exist even after the volume itself was deleted - "
-                                + "pruning it here is exactly the bug this test guards against");
-            } finally {
-                ContainerLauncher.VOLUME_CLEANUP_GRACE_MS = originalGrace;
-            }
-        });
+    private LambdaService normalDeleteService(LambdaFunctionStore store) {
+        lenient().when(config.services().lambda().containerDrainTimeoutSeconds()).thenReturn(15);
+        WarmPool pool = new WarmPool(launcher, config, Clock.systemUTC());
+        return new LambdaService(store, null, new LambdaConcurrencyLimiter(config), pool,
+                new CodeStore(tempDir.resolve("code-store")), new ZipExtractor(), null,
+                new RegionResolver("us-east-1", "000000000000"), null, null,
+                new LambdaTargetResolver(store, null), null, null, null, null, null,
+                null, null, null, null, null, new ObjectMapper(), null);
     }
 
     /** Builds a tar archive matching what {@code docker cp}/{@code copyArchiveFromContainerCmd}
@@ -2650,6 +3823,281 @@ class ContainerLauncherTest {
     /** Stubs container-123's /opt/extensions listing (via the Docker archive API, not exec) to
      *  return the given binary names, and stubs exec of each resulting /opt/extensions/<name> path
      *  to succeed immediately. */
+    @Test
+    void launchTracksSubscribedExecCompletionAndStopRetainsRuntimeGrace() throws Exception {
+        List<ExecCreateCmd> launches = stubExtensionDiscovery("shutdown", "invoke-only");
+        List<ResultCallback<Frame>> callbacks = new ArrayList<>();
+        when(logStreamer.execLogCallbackForAccount(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenAnswer(invocation -> new ResultCallback.Adapter<Frame>() { });
+        when(streamingDockerClient.execStartCmd(argThat(id -> id != null && id.startsWith("exec-launch-"))))
+                .thenAnswer(invocation -> {
+                    ExecStartCmd start = mock(ExecStartCmd.class);
+                    when(start.exec(any())).thenAnswer(startInvocation -> {
+                        ResultCallback<Frame> callback = startInvocation.getArgument(0);
+                        callbacks.add(callback);
+                        return callback;
+                    });
+                    return start;
+                });
+        when(runtimeApiServer.extensionShutdownSubscriptions())
+                .thenReturn(Map.of("shutdown", true, "invoke-only", false));
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("shutdown-order");
+        fn.setPackageType("Image");
+        fn.setImageUri("example:latest");
+        ContainerHandle handle = launcher.launch(fn);
+        ExtensionShutdownWait wait = handle.extensionShutdownWait(execId -> false);
+        assertFalse(wait.isComplete());
+        callbacks.get(capturedLaunchPaths(launches).indexOf("/opt/extensions/shutdown")).onComplete();
+        assertTrue(wait.isComplete(), "INVOKE-only exec must not hold shutdown open");
+
+        launcher.stop(handle);
+
+        InOrder order = inOrder(runtimeApiServer, lifecycleManager);
+        order.verify(runtimeApiServer).quiesce();
+        order.verify(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), 1);
+        order.verify(runtimeApiServer).close();
+    }
+
+    @Test
+    void stopRestoresInterruptAfterCompletingCleanup() {
+        ContainerHandle handle = launcher.launch(imageFunction());
+        doAnswer(invocation -> {
+            assertFalse(Thread.currentThread().isInterrupted(), "Daemon cleanup must be allowed to run");
+            return null;
+        }).when(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), 1);
+        Thread.currentThread().interrupt();
+        try {
+            launcher.stop(handle);
+            assertTrue(Thread.currentThread().isInterrupted());
+            verify(runtimeApiServer).close();
+            verify(runtimeApiServerFactory).release(runtimeApiServer);
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void stopWaitsForSubscribedExitAndAllowsInterruptDuringTheWait(boolean interrupt) throws Exception {
+        // The real two seconds could run out while a loaded machine stalls this thread.
+        ContainerLauncher patient = patientLauncher(System::nanoTime);
+        ContainerHandle handle = patient.launch(imageFunction());
+        CompletableFuture<Void> exit = new CompletableFuture<>();
+        handle.setExtensionExecs(Map.of("shutdown", new ExtensionExec("exec-shutdown", exit)));
+        CountDownLatch selectingExits = new CountDownLatch(1);
+        when(runtimeApiServer.extensionShutdownSubscriptions()).thenAnswer(invocation -> {
+            selectingExits.countDown();
+            return Map.of("shutdown", true);
+        });
+        doAnswer(invocation -> {
+            assertFalse(Thread.currentThread().isInterrupted());
+            return null;
+        }).when(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), 1);
+        AtomicReference<Thread> worker = new AtomicReference<>();
+        try (ExecutorService cleanup = Executors.newSingleThreadExecutor()) {
+            Future<Boolean> stopped = cleanup.submit(() -> {
+                worker.set(Thread.currentThread());
+                patient.stop(handle);
+                return Thread.currentThread().isInterrupted();
+            });
+            try {
+                assertTrue(selectingExits.await(5, TimeUnit.SECONDS));
+                await().atMost(5, TimeUnit.SECONDS).until(() ->
+                        stopped.isDone() || worker.get().getState() == Thread.State.TIMED_WAITING);
+                assertFalse(stopped.isDone(), "A subscribed exec must hold cleanup until exit or interruption");
+                verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), anyInt());
+                if (interrupt) {
+                    worker.get().interrupt();
+                } else {
+                    exit.complete(null);
+                }
+                assertEquals(interrupt, stopped.get(5, TimeUnit.SECONDS));
+                verify(runtimeApiServer).close();
+            } finally {
+                exit.complete(null);
+            }
+        }
+    }
+
+    static Stream<Arguments> extensionsWithoutAShutdownSubscription() {
+        return Stream.of(
+                Arguments.of("no extension", Map.of(), List.of()),
+                Arguments.of("INVOKE only or no events", Map.of("extension", false), List.of("extension")),
+                Arguments.of("never registered", Map.of(), List.of("extension")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("extensionsWithoutAShutdownSubscription")
+    void stopDoesNotWaitWithoutAShutdownSubscribedExtension(
+            String name, Map<String, Boolean> subscriptions, List<String> running) {
+        ContainerLauncher patient = patientLauncher(System::nanoTime);
+        ContainerHandle handle = patient.launch(imageFunction());
+        Map<String, ExtensionExec> execs = new HashMap<>();
+        running.forEach(extension -> execs.put(extension,
+                new ExtensionExec("exec-" + extension, new CompletableFuture<>())));
+        handle.setExtensionExecs(execs);
+        when(runtimeApiServer.extensionShutdownSubscriptions()).thenReturn(subscriptions);
+
+        // None of these processes ever exits, so a stop that waited for one would hang here.
+        assertTimeoutPreemptively(HANG_GUARD, () -> patient.stop(handle));
+
+        verify(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), 1);
+        verify(dockerClient, never()).inspectExecCmd(anyString());
+    }
+
+    @Test
+    void cleanupRetryAfterTheExtensionDeadlineDoesNotWaitAgain() {
+        AtomicLong now = new AtomicLong();
+        ContainerLauncher patient = patientLauncher(now::get);
+        ContainerHandle handle = patient.launch(imageFunction());
+        handle.setExtensionExecs(Map.of("shutdown", new ExtensionExec("exec-shutdown", new CompletableFuture<>())));
+        when(runtimeApiServer.extensionShutdownSubscriptions()).thenReturn(Map.of("shutdown", true));
+        // The first stop uses up the budget; the clock stands still afterwards.
+        doAnswer(invocation -> {
+            now.addAndGet(PATIENT_EXTENSION_BUDGET.toNanos());
+            return null;
+        }).doNothing().when(runtimeApiServer).quiesce();
+        IllegalStateException failure = new IllegalStateException("Docker removal failed");
+        doThrow(failure).doNothing().when(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), 1);
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> patient.stop(handle)));
+        // The extension never exits: a retry that started a new deadline would wait out a whole budget.
+        assertTimeoutPreemptively(HANG_GUARD, () -> patient.stop(handle));
+
+        verify(lifecycleManager, times(2)).stopAndRemoveStrict("container-123", handle.getLogStream(), 1);
+        verify(runtimeApiServer).close();
+    }
+
+    /**
+     * A start that fails on the client may still have started the process in the daemon. Its
+     * entry is kept, and a stop asks the daemon about it: it waits while the process runs and
+     * stops waiting once it does not, rather than assuming either.
+     */
+    @Test
+    void failedExtensionExecStartIsKeptAndResolvedByInspectingTheExec() throws Exception {
+        stubExtensionDiscovery("shutdown");
+        when(streamingDockerClient.execStartCmd(argThat(id -> id != null && id.startsWith("exec-launch-"))))
+                .thenAnswer(invocation -> {
+                    ExecStartCmd start = mock(ExecStartCmd.class);
+                    when(start.exec(any())).thenThrow(new IllegalStateException("connection reset"));
+                    return start;
+                });
+        when(runtimeApiServer.extensionShutdownSubscriptions()).thenReturn(Map.of("shutdown", true));
+        AtomicBoolean running = new AtomicBoolean(true);
+        InspectExecResponse exec = mock(InspectExecResponse.class);
+        when(exec.isRunning()).thenAnswer(invocation -> running.get());
+        stubExecInspection(exec);
+        stubContainerRunning(true);
+        ContainerLauncher patient = patientLauncher(System::nanoTime);
+        ContainerHandle handle = patient.launch(imageFunction());
+
+        try (ExecutorService cleanup = Executors.newSingleThreadExecutor()) {
+            Future<?> stopped = cleanup.submit(() -> patient.stop(handle));
+            try {
+                verify(exec, timeout(5000).atLeast(2)).isRunning();
+                assertFalse(stopped.isDone(), "A process the daemon reports as running keeps its grace");
+                verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), anyInt());
+            } finally {
+                running.set(false);
+            }
+            stopped.get(5, TimeUnit.SECONDS);
+        }
+        verify(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), 1);
+    }
+
+    @Test
+    void failedExtensionExecStartFailsAProvisionedLaunch() throws Exception {
+        stubExtensionDiscovery("shutdown");
+        IllegalStateException failure = new IllegalStateException("connection reset");
+        when(streamingDockerClient.execStartCmd(argThat(id -> id != null && id.startsWith("exec-launch-"))))
+                .thenAnswer(invocation -> {
+                    ExecStartCmd start = mock(ExecStartCmd.class);
+                    when(start.exec(any())).thenThrow(failure);
+                    return start;
+                });
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> launcher.launchProvisioned(imageFunction()));
+
+        assertSame(failure, thrown.getCause());
+    }
+
+    /**
+     * docker-java reports a failed read of an exec stream as {@code onError} followed by
+     * {@code onComplete}, so the stream never completes normally. The stop must then learn from
+     * the daemon that the process is gone instead of waiting out the budget.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"exec exited", "exec forgotten", "container stopped", "container removed"})
+    void stopAsksTheDaemonAboutAnExtensionWhoseOutputStreamFailed(String daemonState) throws Exception {
+        stubExtensionDiscovery("shutdown");
+        List<ResultCallback<Frame>> callbacks = new ArrayList<>();
+        when(logStreamer.execLogCallbackForAccount(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenAnswer(invocation -> new ResultCallback.Adapter<Frame>() { });
+        when(streamingDockerClient.execStartCmd(argThat(id -> id != null && id.startsWith("exec-launch-"))))
+                .thenAnswer(invocation -> {
+                    ExecStartCmd start = mock(ExecStartCmd.class);
+                    when(start.exec(any())).thenAnswer(startInvocation -> {
+                        ResultCallback<Frame> callback = startInvocation.getArgument(0);
+                        callbacks.add(callback);
+                        return callback;
+                    });
+                    return start;
+                });
+        when(runtimeApiServer.extensionShutdownSubscriptions()).thenReturn(Map.of("shutdown", true));
+        ContainerLauncher patient = patientLauncher(System::nanoTime);
+        ContainerHandle handle = patient.launch(imageFunction());
+        callbacks.getFirst().onError(new IOException("stream reset"));
+        callbacks.getFirst().onComplete();
+        InspectExecResponse exec = mock(InspectExecResponse.class);
+        switch (daemonState) {
+            case "exec exited" -> {
+                when(exec.isRunning()).thenReturn(false);
+                stubExecInspection(exec);
+            }
+            case "exec forgotten" -> stubExecInspection(new NotFoundException("no such exec"));
+            case "container stopped" -> {
+                when(exec.isRunning()).thenReturn(true);
+                stubExecInspection(exec);
+                stubContainerRunning(false);
+            }
+            default -> {
+                stubExecInspection(new IllegalStateException("daemon error"));
+                InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+                when(inspect.exec()).thenThrow(new NotFoundException("no such container"));
+                when(dockerClient.inspectContainerCmd("container-123")).thenReturn(inspect);
+            }
+        }
+
+        assertTimeoutPreemptively(HANG_GUARD, () -> patient.stop(handle));
+
+        verify(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), 1);
+    }
+
+    /** Stubs the inspection of a launched extension exec to return a response or throw. */
+    private void stubExecInspection(Object outcome) {
+        InspectExecCmd inspect = mock(InspectExecCmd.class);
+        if (outcome instanceof RuntimeException failure) {
+            when(inspect.exec()).thenThrow(failure);
+        } else {
+            when(inspect.exec()).thenReturn((InspectExecResponse) outcome);
+        }
+        when(dockerClient.inspectExecCmd(argThat(id -> id != null && id.startsWith("exec-launch-"))))
+                .thenReturn(inspect);
+    }
+
+    private void stubContainerRunning(boolean running) {
+        InspectContainerResponse.ContainerState state = mock(InspectContainerResponse.ContainerState.class);
+        when(state.getRunning()).thenReturn(running);
+        InspectContainerResponse container = mock(InspectContainerResponse.class);
+        when(container.getState()).thenReturn(state);
+        lenient().when(container.getConfig()).thenReturn(mock(ContainerConfig.class));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(container);
+        when(dockerClient.inspectContainerCmd("container-123")).thenReturn(inspect);
+    }
+
     private List<ExecCreateCmd> stubExtensionDiscovery(String... binaryNames) throws IOException {
         return stubExtensionDiscoveryFromTar(tarOf(binaryNames));
     }
@@ -2754,9 +4202,13 @@ class ContainerLauncherTest {
     @Test
     void launchFunction_holdsExtensionAndExitStreamsOnTheStreamingClient() throws Exception {
         stubExtensionDiscovery("lambda-adapter");
-        WaitContainerCmd wait = mock(WaitContainerCmd.class);
+        WaitContainerCmd wait = mock(WaitContainerCmd.class, RETURNS_SELF);
         when(streamingDockerClient.waitContainerCmd("container-123")).thenReturn(wait);
-        when(wait.exec(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(wait.exec(any())).thenAnswer(invocation -> {
+            WaitContainerResultCallback callback = invocation.getArgument(0);
+            callback.onStart(exitTransport);
+            return callback;
+        });
 
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("streaming-pool-fn");
@@ -2783,6 +4235,13 @@ class ContainerLauncherTest {
     @Test
     void launchFunction_forwardsExtensionOutputToCloudWatchLogs() throws Exception {
         CloudWatchLogsService cloudWatchLogs = mock(CloudWatchLogsService.class);
+        AttachContainerCmd attach = mock(AttachContainerCmd.class, RETURNS_SELF);
+        when(streamingDockerClient.attachContainerCmd("container-123")).thenReturn(attach);
+        when(attach.exec(any())).thenAnswer(call -> {
+            ResultCallback<Frame> callback = call.getArgument(0);
+            callback.onStart(mock(Closeable.class));
+            return callback;
+        });
         ContainerReachableEndpoint reachableEndpoint =
                 new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566);
         ContainerLauncher launcherWithRealStreamer = new ContainerLauncher(
@@ -2860,11 +4319,21 @@ class ContainerLauncherTest {
         fn.setPackageType("Image");
         fn.setImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/repo:latest");
 
-        // Readiness is delayed: awaitExtensionsReady only reports success after a pause, standing
-        // in for extension processes that take a moment to start up and poll for their first event.
+        // Readiness is delayed: awaitExtensionsReady only reports success once the launching thread
+        // has been seen held up on it, standing in for extension processes that take a moment to
+        // start up and poll for their first event. A launch that returned without waiting reaches
+        // the assertion below with readiness still outstanding.
+        Thread launching = Thread.currentThread();
         AtomicBoolean readinessComplete = new AtomicBoolean(false);
         when(runtimeApiServer.awaitExtensionsReady(anyLong())).thenAnswer(inv -> {
-            Thread.sleep(150);
+            CountDownLatch launchHeldUp = new CountDownLatch(1);
+            Thread watcher = new Thread(() -> {
+                ThreadStates.awaitParkedOrDone(launching);
+                launchHeldUp.countDown();
+            });
+            watcher.setDaemon(true);
+            watcher.start();
+            assertTrue(launchHeldUp.await(10, TimeUnit.SECONDS), "launch was never seen waiting on readiness");
             readinessComplete.set(true);
             return true;
         });

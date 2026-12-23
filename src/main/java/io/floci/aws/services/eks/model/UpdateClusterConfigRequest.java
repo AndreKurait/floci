@@ -19,23 +19,40 @@ public record UpdateClusterConfigRequest(
         ComputeConfig computeConfig,
         StorageConfig storageConfig,
         KubernetesNetworkConfig kubernetesNetworkConfig,
-        Boolean deletionProtection
+        Boolean deletionProtection,
+        ZonalShiftConfig zonalShiftConfig,
+        RemoteNetworkConfig remoteNetworkConfig,
+        ControlPlaneScalingConfig controlPlaneScalingConfig
 ) {
 
     /** As above, with no EKS Auto Mode change. */
     public UpdateClusterConfigRequest(ResourcesVpcConfig resourcesVpcConfig, Logging logging,
                                       AccessConfig accessConfig, UpgradePolicy upgradePolicy,
                                       String clientRequestToken) {
-        this(resourcesVpcConfig, logging, accessConfig, upgradePolicy, clientRequestToken, null, null, null, null);
+        this(resourcesVpcConfig, logging, accessConfig, upgradePolicy, clientRequestToken, null, null, null);
     }
 
-    /** As above, with the EKS Auto Mode members and no deletion protection change. */
+    /** As above, with the EKS Auto Mode members and none of those after them. */
     public UpdateClusterConfigRequest(ResourcesVpcConfig resourcesVpcConfig, Logging logging,
                                       AccessConfig accessConfig, UpgradePolicy upgradePolicy,
                                       String clientRequestToken, ComputeConfig computeConfig,
                                       StorageConfig storageConfig, KubernetesNetworkConfig kubernetesNetworkConfig) {
         this(resourcesVpcConfig, logging, accessConfig, upgradePolicy, clientRequestToken, computeConfig,
-                storageConfig, kubernetesNetworkConfig, null);
+                storageConfig, kubernetesNetworkConfig, null, null, null, null);
+    }
+
+    /** This request with another {@code resourcesVpcConfig}. */
+    public UpdateClusterConfigRequest withResourcesVpcConfig(ResourcesVpcConfig vpc) {
+        return new UpdateClusterConfigRequest(vpc, logging, accessConfig, upgradePolicy, clientRequestToken,
+                computeConfig, storageConfig, kubernetesNetworkConfig, deletionProtection, zonalShiftConfig,
+                remoteNetworkConfig, controlPlaneScalingConfig);
+    }
+
+    /** Whether the request names no member but its token. */
+    public boolean namesNoSetting() {
+        return resourcesVpcConfig == null && logging == null && accessConfig == null && upgradePolicy == null
+                && !changesAutoMode() && deletionProtection == null && zonalShiftConfig == null
+                && remoteNetworkConfig == null && controlPlaneScalingConfig == null;
     }
 
     /** Whether the request names any of the EKS Auto Mode members. */

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RdsMockProfile;
@@ -9,11 +10,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBInstance;
+import software.amazon.awssdk.services.rds.model.DBInstanceAutomatedBackup;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static io.floci.aws.testing.CfnStackWaits.failedResourceReason;
@@ -24,13 +28,16 @@ import static io.floci.aws.testing.RdsRequests.vpcSecurityGroupIds;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code VPCSecurityGroups} and {@code StorageEncrypted} on {@code AWS::RDS::DBInstance}, read back
  * through the AWS SDK: the groups follow the template in place, through a failed update, a group of
  * another VPC that RDS refuses, and a template that drops them, and a change of {@code StorageEncrypted}
- * either way replaces the instance. A cluster member's groups are its cluster's, so an update that
+ * either way replaces the instance. The backup, storage and monitoring settings follow the template too, and a failed
+ * update puts them back, the replication of the automated backups included. A read replica, a restored snapshot and a point in time copy their source, and a replica whose
+ * source the template drops is promoted. A cluster member's groups are its cluster's, so an update that
  * changes them fails, even when the template does so only through a parameter or a replaced group.
  */
 @QuarkusTest
@@ -85,14 +92,241 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         assertEquals(List.of(encrypted), stackInstanceIds());
     }
 
+    /** RDS cannot make a storage smaller, so a template that asks for it fails, and a rollback keeps the larger one. */
+    @Test
+    void anUpdateChangesTheClassStorageAndVersionAndAFailedOnePutsTheClassBack() {
+        String id = output(stack.create(sized("db.t3.micro", 20, "16.3", false)), "DbId");
+
+        stack.update(sized("db.t3.small", 30, "16.4", false), "UPDATE_COMPLETE");
+        assertSize(id, "db.t3.small", 30, "16.4");
+
+        stack.update(sized("db.t3.medium", 40, "16.4", true), "UPDATE_ROLLBACK_COMPLETE");
+        assertSize(id, "db.t3.small", 40, "16.4");
+
+        stack.update(sized("db.t3.small", 25, "16.4", false), "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(failedResourceReason(stack.name()).contains("Invalid storage size"));
+        assertSize(id, "db.t3.small", 40, "16.4");
+    }
+
+    @Test
+    void theBackupStorageAndMonitoringSettingsFollowTheTemplateAndARollbackPutsThemBack() {
+        String first = """
+                , "BackupRetentionPeriod": 5, "PreferredBackupWindow": "01:00-02:00", "CopyTagsToSnapshot": true,
+                "PreferredMaintenanceWindow": "sun:03:00-sun:04:00", "StorageType": "io1", "Iops": 1000,
+                "MaxAllocatedStorage": 200, "MultiAZ": true, "AutoMinorVersionUpgrade": false,
+                "MonitoringInterval": 60, "MonitoringRoleArn": "arn:aws:iam::000000000000:role/metrics",
+                "EnableCloudwatchLogsExports": ["postgresql", "upgrade"],
+                "EnablePerformanceInsights": true, "PerformanceInsightsRetentionPeriod": 31,
+                "DeleteAutomatedBackups": false""";
+        String id = output(stack.create(withSettings(first, false)), "DbId");
+        assertSettings(id, 5, true, 200, List.of("postgresql", "upgrade"), 60, 31);
+        DBInstance created = instance(id);
+        assertEquals(List.of("01:00-02:00", "sun:03:00-sun:04:00", "io1", 1000, true, false),
+                List.of(created.preferredBackupWindow(), created.preferredMaintenanceWindow(), created.storageType(),
+                        created.iops(), created.copyTagsToSnapshot(), created.autoMinorVersionUpgrade()));
+
+        // The dropped limit goes to the storage there is, which turns autoscaling off, and the log types are turned off.
+        String second = first.replace("\"BackupRetentionPeriod\": 5", "\"BackupRetentionPeriod\": 9")
+                .replace("\"MaxAllocatedStorage\": 200, \"MultiAZ\": true", "\"MultiAZ\": false")
+                .replace("\"EnableCloudwatchLogsExports\": [\"postgresql\", \"upgrade\"],", "");
+        assertEquals(id, output(stack.update(withSettings(second, false), "UPDATE_COMPLETE"), "DbId"));
+        assertSettings(id, 9, false, 100, List.of(), 60, 31);
+
+        String third = first.replace("\"BackupRetentionPeriod\": 5", "\"BackupRetentionPeriod\": 1")
+                .replace("\"MonitoringInterval\": 60", "\"MonitoringInterval\": 15")
+                .replace("\"PerformanceInsightsRetentionPeriod\": 31", "\"PerformanceInsightsRetentionPeriod\": 62");
+        stack.update(withSettings(third, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertSettings(id, 9, false, 100, List.of(), 60, 31);
+
+        CfnStackWaits.deleteStack(stack.name());
+        List<DBInstanceAutomatedBackup> kept = rds().describeDBInstanceAutomatedBackups(request ->
+                request.dbiResourceId(created.dbiResourceId())).dbInstanceAutomatedBackups();
+        assertEquals(List.of("retained"), kept.stream().map(DBInstanceAutomatedBackup::status).toList());
+        rds().deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(created.dbiResourceId()));
+    }
+
+    @Test
+    void anInstanceCopiesWhatItsTemplateNamesAndAReplicaWithoutItsSourceIsPromoted() {
+        Stack created = stack.create(copyTemplate("""
+                "SourceDBInstanceIdentifier": {"Ref": "Primary"}, "PreferredMaintenanceWindow": "sun:07:00-sun:08:00\""""));
+        String primary = output(created, "PrimaryId");
+        String replica = output(created, "DbId");
+        assertEquals(primary, instance(replica).readReplicaSourceDBInstanceIdentifier());
+        assertEquals("sun:07:00-sun:08:00", instance(replica).preferredMaintenanceWindow());
+        assertCopied(replica);
+
+        Stack promoted = stack.update(copyTemplate("\"BackupRetentionPeriod\": 2"), "UPDATE_COMPLETE");
+        assertEquals(replica, output(promoted, "DbId"));
+        assertNull(instance(replica).readReplicaSourceDBInstanceIdentifier());
+        assertEquals(2, instance(replica).backupRetentionPeriod());
+
+        String snapshot = stack.name() + "-snapshot";
+        rds().createDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot).dbInstanceIdentifier(primary));
+        String fromSnapshot = "\"DBSnapshotIdentifier\": \"" + snapshot + "\", \"BackupRetentionPeriod\": 4";
+        // RDS refuses the storage type once the snapshot is restored, and the restored instance goes with it.
+        stack.update(copyTemplate(fromSnapshot + ", \"StorageType\": \"standard\""), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(replica), stackInstanceIds());
+
+        String restored = output(stack.update(copyTemplate(fromSnapshot), "UPDATE_COMPLETE"), "DbId");
+        assertEquals(List.of(restored), stackInstanceIds());
+        assertNotEquals(replica, restored);
+        assertEquals(4, instance(restored).backupRetentionPeriod());
+        assertCopied(restored);
+
+        String recovered = output(stack.update(copyTemplate("""
+                "SourceDBInstanceIdentifier": {"Ref": "Primary"}, "UseLatestRestorableTime": true"""),
+                "UPDATE_COMPLETE"), "DbId");
+        assertEquals(List.of(recovered), stackInstanceIds());
+        assertNotEquals(restored, recovered);
+        assertNull(instance(recovered).readReplicaSourceDBInstanceIdentifier());
+        assertCopied(recovered);
+        rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot));
+    }
+
+    @Test
+    void theAutomatedBackupsAreReplicatedWhereTheTemplateSaysAndARollbackPutsThatBack() {
+        String west = ", \"BackupRetentionPeriod\": 3, \"AutomaticBackupReplicationRegion\": \"us-west-2\"";
+        String id = output(stack.create(withSettings(west, false)), "DbId");
+        String resourceId = instance(id).dbiResourceId();
+        assertEquals("replicating 3", replicatedBackup(resourceId, Region.US_WEST_2));
+        assertEquals(1, instance(id).dbInstanceAutomatedBackupsReplications().size());
+
+        String ireland = west.replace("us-west-2", "eu-west-1") + ", \"AutomaticBackupReplicationRetentionPeriod\": 9";
+        stack.update(withSettings(ireland, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("replicating 3", replicatedBackup(resourceId, Region.US_WEST_2));
+        assertEquals("retained 9", replicatedBackup(resourceId, Region.EU_WEST_1));
+
+        stack.update(withSettings(ireland, false), "UPDATE_COMPLETE");
+        assertEquals("retained 3", replicatedBackup(resourceId, Region.US_WEST_2));
+        assertEquals("replicating 9", replicatedBackup(resourceId, Region.EU_WEST_1));
+
+        // The Region of the instance itself is refused before anything changes.
+        stack.update(withSettings(west.replace("us-west-2", "us-east-1").replace(": 3", ": 4"), false),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(failedResourceReason(stack.name()).contains("must be in a Region other than us-east-1"));
+        assertEquals(3, instance(id).backupRetentionPeriod());
+        assertEquals("replicating 9", replicatedBackup(resourceId, Region.EU_WEST_1));
+
+        stack.update(withSettings("", false), "UPDATE_COMPLETE");
+        assertEquals("retained 9", replicatedBackup(resourceId, Region.EU_WEST_1));
+        assertEquals(List.of(), instance(id).dbInstanceAutomatedBackupsReplications());
+        for (Region region : List.of(Region.US_WEST_2, Region.EU_WEST_1)) {
+            try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), "test", region)) {
+                rds.deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(resourceId));
+            }
+        }
+    }
+
+    private static String replicatedBackup(String resourceId, Region region) {
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), "test", region)) {
+            DBInstanceAutomatedBackup backup = rds.describeDBInstanceAutomatedBackups(request ->
+                    request.dbiResourceId(resourceId)).dbInstanceAutomatedBackups().getFirst();
+            return backup.status() + " " + backup.backupRetentionPeriod();
+        }
+    }
+
+    @Test
+    void theNetworkTypeFollowsTheTemplateWhereTheSubnetsHaveIpv6() {
+        String id = output(stack.create(dualStackTemplate("DUAL", false)), "DbId");
+        assertEquals("DUAL", instance(id).networkType());
+
+        stack.update(dualStackTemplate("IPV4", true), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("DUAL", instance(id).networkType());
+
+        assertEquals(id, output(stack.update(dualStackTemplate("IPV4", false), "UPDATE_COMPLETE"), "DbId"));
+        assertEquals("IPV4", instance(id).networkType());
+    }
+
+    @Test
+    void aDualNetworkTypeIsRefusedInSubnetsWithoutIpv6() {
+        String id = output(stack.create(template(null, false, false)), "DbId");
+
+        stack.update(withSettings(", \"NetworkType\": \"DUAL\"", false), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertTrue(failedResourceReason(stack.name()).contains("does not support the DUAL network type"));
+        assertEquals("IPV4", instance(id).networkType());
+    }
+
+    /** A DB instance of {@code networkType} in a VPC whose two subnets have IPv6. */
+    private static String dualStackTemplate(String networkType, boolean laterFails) {
+        return """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.44.0.0/16"}},
+                  "Ipv6": {"Type": "AWS::EC2::VPCCidrBlock", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "AmazonProvidedIpv6CidrBlock": true}},
+                  %s, %s,
+                  "Group": {"Type": "AWS::RDS::DBSubnetGroup", "Properties": {"DBSubnetGroupDescription": "dual",
+                    "SubnetIds": [{"Ref": "SubnetA"}, {"Ref": "SubnetB"}]}},
+                  "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+                    "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20, "MasterUsername": "dbadmin",
+                    "MasterUserPassword": "password123", "DBSubnetGroupName": {"Ref": "Group"},
+                    "NetworkType": "%s"}}%s
+                }, "Outputs": {"DbId": {"Value": {"Ref": "Db"}}}}
+                """.formatted(ipv6Subnet("SubnetA", "us-east-1a", 0), ipv6Subnet("SubnetB", "us-east-1b", 1), networkType,
+                laterFails ? CfnStackWaits.failingResourceAfter("Db") : "");
+    }
+
+    private static String ipv6Subnet(String logicalId, String zone, int index) {
+        return """
+                "%s": {"Type": "AWS::EC2::Subnet", "DependsOn": "Ipv6", "Properties": {"VpcId": {"Ref": "Vpc"},
+                  "AvailabilityZone": "%s", "CidrBlock": "10.44.%d.0/24", "Ipv6CidrBlock": {"Fn::Select": [%d, {"Fn::Cidr": [
+                    {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}, 4, "64"]}]}}}"""
+                .formatted(logicalId, zone, index, index);
+    }
+
+    private void assertCopied(String id) {
+        DBInstance instance = instance(id);
+        assertEquals(List.of("postgres", "dbadmin", "app", 30, "db.t3.small"),
+                List.of(instance.engine(), instance.masterUsername(), instance.dbName(), instance.allocatedStorage(),
+                        instance.dbInstanceClass()));
+    }
+
+    /** A primary instance and {@code Db}, which has {@code properties} alone. */
+    private static String copyTemplate(String properties) {
+        return """
+                {"Resources": {
+                  "Primary": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+                    "DBInstanceClass": "db.t3.small", "AllocatedStorage": 30, "MasterUsername": "dbadmin",
+                    "MasterUserPassword": "password123", "DBName": "app", "BackupRetentionPeriod": 3}},
+                  "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {%s}}
+                }, "Outputs": {"DbId": {"Value": {"Ref": "Db"}}, "PrimaryId": {"Value": {"Ref": "Primary"}}}}
+                """.formatted(properties);
+    }
+
+    private void assertSettings(String id, int retention, boolean multiAz, int storageLimit, List<String> logs,
+                                int monitoring, int insightsRetention) {
+        DBInstance instance = instance(id);
+        assertEquals(Arrays.asList(retention, multiAz, storageLimit, logs, monitoring, insightsRetention),
+                Arrays.asList(instance.backupRetentionPeriod(), instance.multiAZ(), instance.maxAllocatedStorage(),
+                        instance.enabledCloudwatchLogsExports(), instance.monitoringInterval(),
+                        instance.performanceInsightsRetentionPeriod()));
+    }
+
+    private static String withSettings(String settings, boolean laterFails) {
+        return template(null, false, laterFails).replace("\"AllocatedStorage\": 20", "\"AllocatedStorage\": 100")
+                .replace("\"MasterUserPassword\": \"password123\"", "\"MasterUserPassword\": \"password123\"" + settings);
+    }
+
+    private void assertSize(String id, String instanceClass, int storage, String version) {
+        DBInstance instance = instance(id);
+        assertEquals(List.of(instanceClass, storage, version),
+                List.of(instance.dbInstanceClass(), instance.allocatedStorage(), instance.engineVersion()));
+    }
+
+    private static String sized(String instanceClass, int storage, String version, boolean laterFails) {
+        return template(null, false, laterFails)
+                .replace("\"db.t3.micro\", \"AllocatedStorage\": 20", """
+                        "%s", "AllocatedStorage": %d, "EngineVersion": "%s\"""".formatted(instanceClass, storage, version));
+    }
+
     @ParameterizedTest
-    @CsvSource({"Second, first, UPDATE_ROLLBACK_COMPLETE", "First, replaced, UPDATE_ROLLBACK_FAILED"})
+    @CsvSource({"Second, first, UPDATE_ROLLBACK_COMPLETE", "First, replaced, UPDATE_ROLLBACK_COMPLETE"})
     void aMembersGroupsChangedOnlyThroughAParameterOrAReplacedGroupFailTheUpdate(String group, String firstDescription,
                                                                                String status) {
         String id = output(stack.create(memberTemplate("First", "first")), "MemberId");
         List<String> groups = vpcSecurityGroupIds(rds(), id);
 
-        // A replaced security group is not rolled back, so that update's rollback fails at First.
+        // Replacement cleanup restores the original security group before the failed member update rolls back.
         stack.update(memberTemplate(group, firstDescription), status);
         String reason = failedResourceReason(stack.name());
         assertTrue(reason.contains("Modify vpc security group for the DB Cluster"), reason);

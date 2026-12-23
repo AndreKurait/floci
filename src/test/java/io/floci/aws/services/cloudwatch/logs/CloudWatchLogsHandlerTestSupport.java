@@ -8,7 +8,10 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import tools.jackson.databind.ObjectMapper;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Shared in-memory handler fixture for CloudWatch Logs tests. */
 final class CloudWatchLogsHandlerTestSupport {
@@ -35,12 +38,19 @@ final class CloudWatchLogsHandlerTestSupport {
                 10_000,
                 resolver
         );
+        // Every key is one the caller may use, named by its ARN: LogGroupKeyAuthorizer's own tests refuse them.
+        LogGroupKeyAuthorizer keys = mock(LogGroupKeyAuthorizer.class);
+        when(keys.requireAssociable(any(), anyString(), anyString(), anyString()))
+                .thenAnswer(call -> call.getArgument(2));
         CloudWatchLogsHandler handler = new CloudWatchLogsHandler(
                 service,
                 new CloudWatchLogsCrossAccountService(
-                        new InMemoryStorage<>(), new InMemoryStorage<>(), resolver, MAPPER),
+                        new InMemoryStorage<>(), new InMemoryStorage<>(), resolver, MAPPER,
+                        mock(CloudWatchLogsDestinationTargetService.class)),
                 new CloudWatchLogsMetricFilterService(service, mock(CloudWatchMetricsService.class), resolver),
-                MAPPER
+                MAPPER,
+                mock(CloudWatchLogsSubscriptionAdmissionService.class),
+                keys
         );
         return new Fixture(service, handler, MAPPER);
     }

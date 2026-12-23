@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointDnsEntry;
 import org.junit.jupiter.api.Test;
@@ -24,9 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -248,7 +251,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
     }
 
     @Test
-    void updateReplacesAndDeletesPreviousEndpoint() {
+    void updateReplacesTheEndpointAndDeletesThePreviousOneOnlyOnCommit() {
         when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
                 anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any()))
                 .thenReturn(endpoint("vpce-new"));
@@ -258,10 +261,65 @@ class Ec2VpcEndpointCfnProvisionerTest {
                 .put("VpcId", "vpc-1")
                 .put("ServiceName", "com.amazonaws.us-east-1.s3");
 
-        provisioner.provision(r, props, ctx());
+        provisioner.provision(r, props, updateCtx("vpce-old"));
 
         assertEquals("vpce-new", r.getPhysicalId());
+        verify(ec2, never()).deleteVpcEndpoints(any(), any());
+        provisioner.completeUpdate(r);
         verify(ec2).deleteVpcEndpoints("us-east-1", List.of("vpce-old"));
+    }
+
+    @Test
+    void aRolledBackUpdateDeletesTheReplacementAndKeepsThePreviousEndpoint() {
+        when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any()))
+                .thenReturn(endpoint("vpce-new"));
+        StackResource r = resource();
+        r.setPhysicalId("vpce-old");
+        ObjectNode props = mapper.createObjectNode()
+                .put("VpcId", "vpc-1")
+                .put("ServiceName", "com.amazonaws.us-east-1.s3");
+        provisioner.provision(r, props, updateCtx("vpce-old"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("vpce-old", r.getPhysicalId());
+        verify(ec2).deleteVpcEndpoints("us-east-1", List.of("vpce-new"));
+        verify(ec2, never()).deleteVpcEndpoints("us-east-1", List.of("vpce-old"));
+    }
+
+    @Test
+    void tagsAreCreatedWithTheEndpointAndAnUpdateSendsTheTemplatesTags() {
+        when(ec2.createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
+                anyList(), anyList(), anyList(), any(), any(), anyList(), anyList(), any()))
+                .thenReturn(endpoint("vpce-tagged"));
+        ObjectNode props = mapper.createObjectNode()
+                .put("VpcId", "vpc-1")
+                .put("ServiceName", "com.amazonaws.us-east-1.s3");
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "prod");
+
+        provisioner.provision(resource(), props, ctx());
+        verify(ec2).createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
+                anyList(), anyList(), anyList(), any(), isNull(),
+                argThat((List<Tag> tags) -> tags.size() == 1 && "env".equals(tags.getFirst().getKey())
+                        && "prod".equals(tags.getFirst().getValue())),
+                anyList(), any());
+
+        StackResource r = resource();
+        r.setPhysicalId("vpce-tagged");
+        ObjectNode untagged = mapper.createObjectNode()
+                .put("VpcId", "vpc-1")
+                .put("ServiceName", "com.amazonaws.us-east-1.s3");
+        provisioner.provision(r, untagged, updateCtx("vpce-tagged"));
+        verify(ec2).createVpcEndpoint(anyString(), anyString(), anyString(), anyString(),
+                anyList(), anyList(), anyList(), any(), isNull(),
+                argThat((List<Tag> tags) -> tags.isEmpty()), anyList(), any());
+    }
+
+    private ProvisionContext updateCtx(String priorPhysicalId) {
+        ProvisionContext base = ctx();
+        return new ProvisionContext(base.engine(), base.region(), base.accountId(), base.stackName(),
+                priorPhysicalId);
     }
 
     @Test

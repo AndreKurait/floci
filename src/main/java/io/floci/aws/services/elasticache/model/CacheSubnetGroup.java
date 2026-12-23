@@ -16,7 +16,7 @@ public class CacheSubnetGroup {
     private String vpcId;
     /** Subnet id to availability zone, in the order the subnets were given. */
     private Map<String, String> subnetAvailabilityZones = new LinkedHashMap<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public CacheSubnetGroup() {
     }

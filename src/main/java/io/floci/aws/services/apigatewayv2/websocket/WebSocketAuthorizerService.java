@@ -1,12 +1,18 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
+import io.floci.aws.services.apigateway.ExecuteApiResourceType;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -20,6 +26,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Service responsible for invoking and evaluating Lambda REQUEST authorizers
@@ -40,27 +47,28 @@ public class WebSocketAuthorizerService {
     private final AuthorizerPolicyEvaluator authorizerPolicyEvaluator;
     private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
 
+    private final ServiceCallAuthorizer serviceCallAuthorizer;
+    private final ServiceRoleCallAuthorizer serviceRoleCallAuthorizer;
+    private final RegionResolver regionResolver;
+
     @Inject
     public WebSocketAuthorizerService(ApiGatewayV2Service apiGatewayV2Service,
                                       LambdaService lambdaService,
                                       WebSocketProxyEventBuilder proxyEventBuilder,
                                       ObjectMapper objectMapper,
                                       AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
+                                      ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
+                                      ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.lambdaService = lambdaService;
         this.proxyEventBuilder = proxyEventBuilder;
         this.objectMapper = objectMapper;
         this.authorizerPolicyEvaluator = authorizerPolicyEvaluator;
-        this.integrationAuthorizer = integrationAuthorizer;
-    }
-
-    public WebSocketAuthorizerService(ApiGatewayV2Service apiGatewayV2Service,
-                                      LambdaService lambdaService,
-                                      WebSocketProxyEventBuilder proxyEventBuilder,
-                                      ObjectMapper objectMapper,
-                                      AuthorizerPolicyEvaluator authorizerPolicyEvaluator) {
-        this(apiGatewayV2Service, lambdaService, proxyEventBuilder, objectMapper, authorizerPolicyEvaluator, null);
+        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.regionResolver = regionResolver;
+        this.serviceRoleCallAuthorizer = serviceRoleCallAuthorizer;
+        this.integrationAuthorizer = Objects.requireNonNull(integrationAuthorizer);
     }
 
     /**
@@ -72,25 +80,27 @@ public class WebSocketAuthorizerService {
      * @param authorizer         what the connection's events carry as {@code requestContext.authorizer}: the
      *                           function's {@code principalId} and its {@code context}, each value as a string, as
      *                           AWS gives them. Null when no authorizer function ran
+     * @param usageIdentifierKey the API key the function returned, null when it returned none
      * @param integrationLatency how long the authorizer function took, in milliseconds
      */
     public record AuthorizerResult(boolean allowed, int statusCode, Map<String, String> authorizer,
-                                   long integrationLatency) {
+                                   String usageIdentifierKey, long integrationLatency) {
 
-        public static AuthorizerResult allow(Map<String, String> authorizer, long integrationLatency) {
-            return new AuthorizerResult(true, 200, authorizer, integrationLatency);
+        public static AuthorizerResult allow(Map<String, String> authorizer, String usageIdentifierKey,
+                                             long integrationLatency) {
+            return new AuthorizerResult(true, 200, authorizer, usageIdentifierKey, integrationLatency);
         }
 
         public static AuthorizerResult deny() {
-            return new AuthorizerResult(false, 403, null, 0);
+            return new AuthorizerResult(false, 403, null, null, 0);
         }
 
         public static AuthorizerResult unauthorized() {
-            return new AuthorizerResult(false, 401, null, 0);
+            return new AuthorizerResult(false, 401, null, null, 0);
         }
 
         public static AuthorizerResult error() {
-            return new AuthorizerResult(false, 500, null, 0);
+            return new AuthorizerResult(false, 500, null, null, 0);
         }
     }
 
@@ -112,10 +122,11 @@ public class WebSocketAuthorizerService {
         Authorizer authorizer = apiGatewayV2Service.getAuthorizer(region, apiId, authorizerId);
 
         if (!"REQUEST".equals(authorizer.getAuthorizerType())) {
-            // Only REQUEST type authorizers are supported for WebSocket APIs
-            LOG.debugv("Authorizer {0} is not REQUEST type (is {1}), allowing by default",
-                    authorizerId, authorizer.getAuthorizerType());
-            return AuthorizerResult.allow(null, 0);
+            // A WebSocket API's authorizer is a REQUEST one: CreateAuthorizer gives JWT as "supported only for HTTP
+            // APIs". One of another type decides nothing, so the connection is refused as for a broken authorizer.
+            LOG.warnv("Authorizer {0} of WebSocket API {1} is not a REQUEST authorizer (it is {2}); refusing $connect",
+                    authorizerId, apiId, authorizer.getAuthorizerType());
+            return AuthorizerResult.error();
         }
 
         // Validate identity source expressions
@@ -153,8 +164,8 @@ public class WebSocketAuthorizerService {
         // The authorizer is invoked either as API Gateway itself, decided by the function policy, or as the role
         // the authorizer names, decided by that role, as for an integration with or without credentialsArn
         String methodArn = proxyEventBuilder.buildMethodArn(region, apiId, connection.getStageName());
-        if (!mayInvokeAuthorizer(functionName, region, apiId, authorizerId, methodArn,
-                authorizer.getAuthorizerCredentialsArn())) {
+        String credentials = authorizer.getAuthorizerCredentialsArn();
+        if (!mayInvokeAuthorizer(functionName, region, apiId, authorizerId, methodArn, credentials)) {
             LOG.warnv("IAM enforcement refused the authorizer Lambda {0} for API {1}", functionName, apiId);
             return AuthorizerResult.error();
         }
@@ -163,10 +174,35 @@ public class WebSocketAuthorizerService {
         InvokeResult invokeResult;
         long started = System.nanoTime();
         try {
-            invokeResult = lambdaService.invokeTarget(region, functionName,
+            String functionArn = regionResolver == null ? functionName
+                    : LambdaArnUtils.functionArn(functionName, regionResolver.getPartition(), region,
+                            regionResolver.getAccountId());
+            if (serviceCallAuthorizer != null || serviceRoleCallAuthorizer != null) {
+                String accountId = regionResolver.getAccountId();
+
+                Decision decision;
+                if (credentials == null || credentials.isBlank()
+                        || callerPassthroughWithoutIdentity(credentials)) {
+                    String sourceArn = AwsArnUtils.Arn.of("execute-api",
+                            LambdaArnUtils.invokeRegion(functionName, region), accountId,
+                            apiId + ExecuteApiResourceType.AUTHORIZER.resource(authorizerId)).toString();
+                    decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
+                            sourceArn, accountId);
+                } else {
+                    // mayInvokeAuthorizer already checked this role and target with a registered session.
+                    decision = integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
+                            ? Decision.ALLOW
+                            : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
+                                    "lambda:InvokeFunction", functionArn, accountId, regionResolver.getPartition());
+                }
+                if (decision == Decision.DENY) {
+                    return AuthorizerResult.error();
+                }
+            }
+            invokeResult = lambdaService.invokeTarget(region, functionArn,
                     authorizerEventJson.getBytes(), InvocationType.RequestResponse);
         } catch (Exception e) {
-            LOG.warnv("Lambda authorizer invocation failed for API {0}: {1}", apiId, e.getMessage());
+            LOG.warnv(e, "Lambda authorizer invocation failed for API {0}: {1}", apiId, e.getMessage());
             return AuthorizerResult.error();
         }
         long integrationLatency = (System.nanoTime() - started) / 1_000_000;
@@ -205,9 +241,11 @@ public class WebSocketAuthorizerService {
                 return AuthorizerResult.deny();
             }
 
-            return AuthorizerResult.allow(authorizerContext(policy), integrationLatency);
+            JsonNode usageIdentifierKey = policy.path("usageIdentifierKey");
+            return AuthorizerResult.allow(authorizerContext(policy),
+                    usageIdentifierKey.isString() ? JsonNodes.asText(usageIdentifierKey) : null, integrationLatency);
         } catch (Exception e) {
-            LOG.warnv("Failed to parse authorizer policy for API {0}: {1}", apiId, e.getMessage());
+            LOG.warnv(e, "Failed to parse authorizer policy for API {0}: {1}", apiId, e.getMessage());
             return AuthorizerResult.error();
         }
     }
@@ -262,22 +300,27 @@ public class WebSocketAuthorizerService {
      * The source is the authorizer's own ARN
      * ({@code arn:aws:execute-api:<region>:<account>:<api-id>/authorizers/<id>}), which is what the API Gateway
      * guide has callers grant a Lambda authorizer, not the {@code $connect} route ARN the event reports as its
-     * {@code methodArn}. The Region is the function's when its reference names one, since Lambda authorizes the
-     * call in the Region it is invoked in. A refusal fails the authorizer, which refuses the upgrade, and the
-     * function is not invoked.
+     * {@code methodArn}. Its Region is the function's, which the Lambda guide has a cross-Region grant name.
+     * A refusal fails the authorizer and prevents the function invocation and upgrade.
      */
     private boolean mayInvokeAuthorizer(String functionName, String apiRegion, String apiId, String authorizerId,
                                         String methodArn, String credentialsArn) {
-        if (integrationAuthorizer == null) {
-            return true;
-        }
         AwsArnUtils.Arn route = AwsArnUtils.parse(methodArn);
         String region = LambdaArnUtils.invokeRegion(functionName, apiRegion);
         String sourceArn = AwsArnUtils.Arn.of("execute-api", region, route.accountId(),
-                apiId + "/authorizers/" + authorizerId).toString();
+                apiId + ExecuteApiResourceType.AUTHORIZER.resource(authorizerId)).toString();
         String functionArn = LambdaArnUtils.functionArn(functionName, route.partition(), region, route.accountId());
         return integrationAuthorizer.mayCallWithoutCallerIdentity(credentialsArn, "lambda:InvokeFunction", functionArn,
                 region, sourceArn, route.accountId());
+    }
+
+    private boolean callerPassthroughWithoutIdentity(String credentials) {
+        if (!AwsArnUtils.isArnFor(credentials, "iam")) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(credentials);
+        return arn.partition().equals(regionResolver.getPartition()) && arn.region().isEmpty()
+                && "*".equals(arn.accountId()) && IamResourceType.USER.resource("*").equals(arn.resource());
     }
 
     /**

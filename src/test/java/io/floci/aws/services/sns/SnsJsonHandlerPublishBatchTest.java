@@ -19,6 +19,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tests that SnsJsonHandler.handle("PublishBatch", ...) refuses a request it cannot read as a whole.
@@ -34,7 +35,7 @@ class SnsJsonHandlerPublishBatchTest {
 
     @BeforeEach
     void setUp() {
-        handler = new SnsJsonHandler(fixture.snsService, objectMapper);
+        handler = new SnsJsonHandler(fixture.snsService, mock(SnsKeyAuthorizer.class), objectMapper);
     }
 
     @Test
@@ -52,7 +53,7 @@ class SnsJsonHandlerPublishBatchTest {
         good.put("Id", "good");
         good.put("Message", "valid-message");
 
-        AwsException e = assertThrows(AwsException.class, () -> handler.handle("PublishBatch", request, REGION));
+        AwsException e = assertThrows(AwsException.class, () -> handler.handle("PublishBatch", request, REGION, null));
 
         assertEquals("MalformedInput", e.getErrorCode());
         assertEquals("Invalid Base64 encoding", e.getMessage());
@@ -70,7 +71,7 @@ class SnsJsonHandlerPublishBatchTest {
         blob.put("DataType", "Binary");
         blob.put("BinaryValue", "YW !Jj");
 
-        Response response = handler.handle("PublishBatch", request, REGION);
+        Response response = handler.handle("PublishBatch", request, REGION, null);
 
         assertEquals(200, response.getStatus());
         assertEquals("abc", new String(fixture.receive("json-lenient").get(0).getMessageAttributes().get("blob")
@@ -86,7 +87,7 @@ class SnsJsonHandlerPublishBatchTest {
         entry.put("Message", "{\"default\":\"d\",\"sqs\":\"for sqs\"}");
         entry.put("MessageStructure", "json");
 
-        handler.handle("PublishBatch", request, REGION);
+        handler.handle("PublishBatch", request, REGION, null);
 
         List<Message> messages = fixture.receive("json-structure");
         assertEquals(1, messages.size());
@@ -98,7 +99,7 @@ class SnsJsonHandlerPublishBatchTest {
         ObjectNode request = request(fixture.topicWithRawQueue("json-no-id"));
         request.putArray("PublishBatchRequestEntries").addObject().put("Message", "m");
 
-        AwsException e = assertThrows(AwsException.class, () -> handler.handle("PublishBatch", request, REGION));
+        AwsException e = assertThrows(AwsException.class, () -> handler.handle("PublishBatch", request, REGION, null));
 
         assertEquals("ValidationError", e.getErrorCode());
         assertEquals("1 validation error detected: Value null at 'publishBatchRequestEntries.1.member.id'"
@@ -109,7 +110,7 @@ class SnsJsonHandlerPublishBatchTest {
     void publishBatch_withoutTheList_isAMissingMember() {
         ObjectNode request = request(fixture.topicWithRawQueue("json-no-list"));
 
-        AwsException e = assertThrows(AwsException.class, () -> handler.handle("PublishBatch", request, REGION));
+        AwsException e = assertThrows(AwsException.class, () -> handler.handle("PublishBatch", request, REGION, null));
 
         assertEquals("1 validation error detected: Value null at 'publishBatchRequestEntries'"
                 + " failed to satisfy constraint: Member must not be null", e.getMessage());
@@ -120,7 +121,7 @@ class SnsJsonHandlerPublishBatchTest {
         ObjectNode request = request(fixture.topicWithRawQueue("json-empty-list"));
         request.putArray("PublishBatchRequestEntries");
 
-        AwsException e = assertThrows(AwsException.class, () -> handler.handle("PublishBatch", request, REGION));
+        AwsException e = assertThrows(AwsException.class, () -> handler.handle("PublishBatch", request, REGION, null));
 
         assertEquals("EmptyBatchRequest", e.getErrorCode());
     }

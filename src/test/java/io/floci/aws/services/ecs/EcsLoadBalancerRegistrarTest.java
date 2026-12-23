@@ -107,6 +107,23 @@ class EcsLoadBalancerRegistrarTest {
                 "target should be deregistered");
     }
 
+    /** Docker can give a container another host port when it is started again. */
+    @Test
+    void aTaskRegisteredAgainKeepsOnlyTheTargetsItHasNow() {
+        String tgArn = createTargetGroup("reg-tg-restarted");
+        EcsTask task = taskWithContainer("web", 8080, 34567);
+        EcsServiceModel svc = serviceWithLb(tgArn, "web", 8080);
+        registrar.registerTask(task, svc, REGION);
+
+        task.getContainers().getFirst().setNetworkBindings(List.of(new NetworkBinding("0.0.0.0", 8080, 34568, "tcp")));
+        registrar.registerTask(task, svc, REGION);
+
+        List<TargetHealth> health = elbV2Service.describeTargetHealth(REGION, tgArn, null);
+        assertEquals(List.of(34568), health.stream().map(target -> target.getTarget().getPort()).toList());
+        registrar.deregisterTask(task, svc, REGION);
+        assertTrue(elbV2Service.describeTargetHealth(REGION, tgArn, null).isEmpty());
+    }
+
     @Test
     void deregisterTaskReportsTheLongestDeregistrationDelayOfItsTargetGroups() {
         String defaultTg = createTargetGroup("reg-tg-drain-default");
@@ -126,6 +143,25 @@ class EcsLoadBalancerRegistrarTest {
         registrar.registerTask(task, both, REGION);
         assertEquals(Duration.ofSeconds(300), registrar.deregisterTask(task, both, REGION));
         assertEquals(Duration.ZERO, registrar.deregisterTask(task, both, REGION), "nothing left to deregister");
+    }
+
+    @Test
+    void anyTargetUnhealthyIsTrueOnlyForARecordedTargetThatFailedForAsLongAsItsGroupAsks() {
+        String tgArn = createTargetGroup("reg-tg-unhealthy");
+        EcsTask task = taskWithContainer("web", 8080, 34900);
+        EcsTask unregistered = taskWithContainer("web", 8080, 34901);
+        registrar.registerTask(task, serviceWithLb(tgArn, "web", 8080), REGION);
+        assertFalse(registrar.anyTargetUnhealthy(unregistered), "a task that registered nothing has no failed target");
+
+        assertFalse(registrar.anyTargetUnhealthy(task), "initial health is not a failed check");
+
+        TargetHealth unhealthy = new TargetHealth();
+        unhealthy.setState("unhealthy");
+        doReturn(List.of(unhealthy)).when(elbV2Service).describeTargetHealth(eq(REGION), eq(tgArn), any());
+        assertFalse(registrar.anyTargetUnhealthy(task), "faster probes report unhealthy before the group's own would");
+
+        doReturn(true).when(elbV2Service).targetFailedForGroupInterval(eq(REGION), eq(tgArn), any());
+        assertTrue(registrar.anyTargetUnhealthy(task));
     }
 
     @Test
@@ -311,6 +347,63 @@ class EcsLoadBalancerRegistrarTest {
     }
 
     @Test
+    void attachedVpcTargetUsesContainerPortAndRecordedDeregistration() {
+        String tgArn = createTargetGroup("reg-tg-attached-vpc");
+        EcsTask task = taskWithContainer("web", 8080, 34567);
+        Container container = task.getContainers().getFirst();
+        container.setAttachedVpcAddress("10.0.0.10");
+        doReturn("vpc-regtest").when(containerManager).taskVpcId(task, REGION);
+        EcsServiceModel svc = serviceWithLb(tgArn, "web", 8080);
+
+        registrar.registerTask(task, svc, REGION);
+
+        TargetDescription registered = elbV2Service.describeTargetHealth(REGION, tgArn, null)
+                .getFirst().getTarget();
+        assertEquals("10.0.0.10", registered.getId());
+        assertEquals(8080, registered.getPort());
+        container.setAttachedVpcAddress("10.0.0.11");
+        registrar.deregisterTask(task, svc, REGION);
+        assertTrue(elbV2Service.describeTargetHealth(REGION, tgArn, null).isEmpty(),
+                "deregistration must use the original recorded address");
+    }
+
+    @Test
+    void targetGroupInAnotherVpcKeepsLegacyHostRouting() {
+        String tgArn = createTargetGroup("reg-tg-foreign-vpc-host");
+        EcsTask task = taskWithContainer("web", 8080, 34568);
+        Container container = task.getContainers().getFirst();
+        container.setAttachedVpcAddress("10.0.0.10");
+        doReturn("vpc-other").when(containerManager).taskVpcId(task, REGION);
+        EcsServiceModel svc = serviceWithLb(tgArn, "web", 8080);
+
+        registrar.registerTask(task, svc, REGION);
+
+        TargetDescription registered = elbV2Service.describeTargetHealth(REGION, tgArn, null)
+                .getFirst().getTarget();
+        assertEquals("127.0.0.1", registered.getId());
+        assertEquals(34568, registered.getPort());
+        registrar.deregisterTask(task, svc, REGION);
+    }
+
+    @Test
+    void evictUnrecordedTargetsScopesPrivateAddressesToTheirVpc() {
+        String local = createTargetGroup("reg-tg-vpc-local");
+        TargetGroup foreign = elbV2Service.createTargetGroup(REGION, "reg-tg-vpc-foreign", "HTTP", "HTTP1",
+                8080, "vpc-other", "ip",
+                null, null, true, null, null, null, null, null, null, null, Map.of());
+        String foreignArn = foreign.getTargetGroupArn();
+        elbV2Service.registerTargets(REGION, local, List.of(target("10.0.0.10", 8080)));
+        elbV2Service.registerTargets(REGION, foreignArn, List.of(target("10.0.0.10", 8080)));
+
+        registrar.evictUnrecordedTargets(taskWithContainer("web", 8080, 8080), List.of(local, foreignArn),
+                List.of(new EcsTaskAddress("10.0.0.10", 8080, "vpc-regtest")), REGION);
+
+        assertTrue(elbV2Service.describeTargetHealth(REGION, local, null).isEmpty());
+        assertEquals(1, elbV2Service.describeTargetHealth(REGION, foreignArn, null).size(),
+                "the same private address in another VPC belongs to another task");
+    }
+
+    @Test
     void evictUnrecordedTargetsKeepsATargetOnAPortTheTaskDoesNotServe() {
         String tgArn = createTargetGroup("reg-tg-evict-port");
         elbV2Service.registerTargets(REGION, tgArn, List.of(target("172.19.0.5", 8080), target("172.19.0.5", 9000)));
@@ -383,6 +476,20 @@ class EcsLoadBalancerRegistrarTest {
         registrar.releaseInstancePorts(task.getTaskArn());
         assertFalse(instancePorts.isBound("000000000000", "i-0abc1234def567890", 34800),
                 "the host port is free again once the task has stopped");
+    }
+
+    /** Its container listens on the instance itself, so nothing maps a port of the instance to it. */
+    @Test
+    void aHostTaskIsATargetAsAnyProcessOfItsInstanceIs() {
+        String tgArn = createTargetGroup("reg-tg-host", "instance");
+        EcsTask task = taskWithContainer("web", 8080, 8080);
+        task.setOnInstanceNetwork(true);
+
+        registrar.registerTask(task, serviceWithLb(tgArn, "web", 8080), "i-0abc1234def567891", REGION);
+
+        TargetDescription target = elbV2Service.describeTargetHealth(REGION, tgArn, null).getFirst().getTarget();
+        assertEquals(List.of("i-0abc1234def567891", 8080), List.of(target.getId(), target.getPort()));
+        assertFalse(instancePorts.isBound("000000000000", "i-0abc1234def567891", 8080));
     }
 
     @Test

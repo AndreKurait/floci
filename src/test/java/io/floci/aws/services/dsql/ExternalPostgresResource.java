@@ -40,6 +40,7 @@ public final class ExternalPostgresResource implements QuarkusTestResourceLifecy
             server = ExternalPostgresServer.start("floci-dsql-external", PASSWORD, "POSTGRES_PASSWORD=" + PASSWORD,
                     "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256");
             port = server.port();
+            overrides.put("floci.services.dsql.external.host", server.host());
         } catch (ExternalPostgresServer.DockerUnavailableException e) {
             LOG.warnv(e, "No external PostgreSQL for the DSQL tests; they skip");
             // Nothing listens on port 1; the tests skip before they create a cluster.

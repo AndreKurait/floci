@@ -18,7 +18,7 @@ public class IotCertificate {
     private Instant creationDate;
     private Instant notBefore;
     private Instant notAfter;
-    private Map<String, String> tags = new TreeMap<>();
+    private volatile Map<String, String> tags = new TreeMap<>();
 
     public String getCertificateId() { return certificateId; }
     public void setCertificateId(String certificateId) { this.certificateId = certificateId; }

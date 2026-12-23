@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static io.floci.aws.services.redshift.RedshiftService.regionalKey;
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -239,7 +240,8 @@ class RedshiftRegionalRecordsMigrationTest {
 
         new RedshiftService(factory, mock(RedshiftContainerManager.class), config,
                 new RegionResolver("us-east-1", ACCOUNT), mock(RedshiftProxyManager.class),
-                mock(DockerHostResolver.class), new RedshiftCredentialBroker(), null, JacksonConfig.jsonMapper(), null)
+                mock(DockerHostResolver.class), new RedshiftCredentialBroker(), null, JacksonConfig.jsonMapper(), null,
+                allowServiceCalls())
                 .migrateRegionalRecords();
 
         assertEquals(Instant.parse("2026-11-01T00:00:00Z"),
@@ -265,6 +267,7 @@ class RedshiftRegionalRecordsMigrationTest {
     private RedshiftService service(String region) {
         return new RedshiftService(factory, mock(RedshiftContainerManager.class), config,
                 new RegionResolver(region, ACCOUNT), mock(RedshiftProxyManager.class), mock(DockerHostResolver.class),
-                new RedshiftCredentialBroker());
+                new RedshiftCredentialBroker(),
+                allowServiceCalls());
     }
 }

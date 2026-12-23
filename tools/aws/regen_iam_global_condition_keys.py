@@ -22,8 +22,9 @@ pages say they serve a resource only in the Region it is in. This file takes, fo
   request, such as `requesterAddress`, the requester's IP address, `regionCalled`, the Region called in the request,
   or `requestTime`, its date and time; of the VPC endpoint it was made through, such as `endpointId` or
   `endpointVpcArn`; of the principal that made it, such as `principalArn`; of the service principal calling on a
-  resource's behalf, such as `sourceArn`; of its temporary credentials, such as `tokenIssueTime`; and of the resource
-  it acts on, such as `resourceAccount`. An entry giving two is refused;
+  resource's behalf, such as `sourceArn`, or the service principals that made a call on the principal's behalf, such
+  as `calledVia`; of its temporary credentials, such as `tokenIssueTime`; and of the resource it acts on, such as
+  `resourceAccount`. An entry giving two is refused;
 - `tagKeyPrefix`, for the key of one tag (`aws:RequestTag/tag-key`), the key's name before the tag's key;
 - `forwardedCallValue` and `directCallValue`, its value on a call a service makes with forward access sessions, and on
   one the principal makes directly;
@@ -349,8 +350,9 @@ def build(source: dict, generator: str, namespaces: set[str] | None = None,
                     "says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service "
                     "makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; "
                     "`valueFrom` is what gives its value: the request, the VPC endpoint it was made through, the "
-                    "principal that made it, the service principal calling on a resource's behalf, its temporary "
-                    "credentials or the resource it acts on; `tagKeyPrefix` is the name of the key of one tag before "
+                    "principal that made it, the service principal calling on a resource's behalf, the service "
+                    "principals that made a call on the principal's behalf, its temporary credentials or the "
+                    "resource it acts on; `tagKeyPrefix` is the name of the key of one tag before "
                     "the tag's key; `forwardedCallValue` and `directCallValue` are its value on "
                     "a call a service makes with forward access sessions and on one the principal makes directly. "
                     "`principalTypes` is the aws:PrincipalType the principal key values table gives each principal, "

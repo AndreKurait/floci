@@ -164,7 +164,8 @@ class S3NotificationsTest {
                                 .id("lambda-filtered")
                                 .lambdaFunctionArn(functionArn)
                                 .events(Event.S3_OBJECT_CREATED_PUT)
-                                .filter(filter("incoming/", ".csv"))
+                                // Not incoming/: that would overlap the queue's entry, which AWS refuses.
+                                .filter(filter("lambda/", ".csv"))
                                 .build())
                         .build())
                 .build());
@@ -200,7 +201,7 @@ class S3NotificationsTest {
                     assertThat(config.lambdaFunctionArn()).isEqualTo(functionArn);
                     assertThat(config.events()).contains(Event.S3_OBJECT_CREATED_PUT);
                     assertThat(config.filter().key().filterRules())
-                            .anyMatch(rule -> rule.name() == FilterRuleName.PREFIX && "incoming/".equals(rule.value()))
+                            .anyMatch(rule -> rule.name() == FilterRuleName.PREFIX && "lambda/".equals(rule.value()))
                             .anyMatch(rule -> rule.name() == FilterRuleName.SUFFIX && ".csv".equals(rule.value()));
                 });
     }

@@ -1,5 +1,9 @@
 package io.floci.aws.core.common.docker;
 
+import io.floci.aws.core.common.ContainerTeardowns;
+
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -38,11 +42,12 @@ public final class ContainerLaunches {
 
     /** Stops each run in progress whose id {@code ids} takes, as {@link Launch#stopNow} does. */
     public void stopEach(Predicate<String> ids, ContainerLifecycleManager lifecycleManager, int stopTimeoutSeconds) {
-        launches.forEach((id, launch) -> {
-            if (ids.test(id)) {
-                launch.stopNow(lifecycleManager, stopTimeoutSeconds);
-            }
-        });
+        List<Launch> stopping = launches.entrySet().stream()
+                .filter(run -> ids.test(run.getKey())).map(Map.Entry::getValue).toList();
+        // All of them are asked first, so a run that waits for its turn learns of it now.
+        stopping.forEach(Launch::requestStop);
+        ContainerTeardowns.stopContainers(stopping, launch -> launch.stopNow(lifecycleManager, stopTimeoutSeconds),
+                "Could not stop every run");
     }
 
     /** A run in progress: its container, once up and until claimed, and whether it was asked to stop. */

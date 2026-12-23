@@ -36,6 +36,7 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayExecuteApiHostFilter.class);
     public static final String NOT_FOUND_BODY = "{\"message\":\"Not Found\"}";
+    public static final String FORBIDDEN_BODY = "{\"message\":\"Forbidden\"}";
     private static final String DEFAULT_STAGE = "$default";
     private static final String EXECUTE_API_LABEL = ".execute-api.";
     private static final Pattern EXECUTE_API_PREFIX = Pattern.compile("^([a-z0-9-]+)\\.execute-api\\.(.+)$",
@@ -131,7 +132,7 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
 
         switch (decision.kind()) {
             case NONE -> { }
-            case DISABLED -> requestContext.abortWith(notFoundResponse());
+            case DISABLED -> requestContext.abortWith(forbiddenResponse());
             case REST_API -> routeToRestApi(requestContext, originalUri, originalPath, decision.apiId());
             case HTTP_API -> routeToHttpApi(requestContext, host, originalUri, originalPath, decision);
         }
@@ -159,9 +160,10 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
         }
     }
 
-    private static Response notFoundResponse() {
-        return Response.status(Response.Status.NOT_FOUND)
-                .entity(NOT_FOUND_BODY)
+    /** A call to the default endpoint of an API that disabled it: clients "will receive a 403 Forbidden status code". */
+    private static Response forbiddenResponse() {
+        return Response.status(Response.Status.FORBIDDEN)
+                .entity(FORBIDDEN_BODY)
                 .type(MediaType.APPLICATION_JSON)
                 .build();
     }
@@ -402,7 +404,8 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
      * {@code /{stage}/@connections[/{connectionId}]} (raw or percent-encoded {@code @}).
      */
     private static boolean isConnectionsManagementPath(String path) {
-        return path != null && (path.contains("/@connections") || path.contains("/%40connections"));
+        return path != null && (path.contains(ExecuteApiResourceType.CONNECTIONS.prefix())
+                || path.contains(ExecuteApiResourceType.CONNECTIONS.encodedPrefix()));
     }
 
     private static String stripPort(String host) {

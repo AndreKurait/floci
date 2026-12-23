@@ -30,8 +30,9 @@ Supported MVP 2 behavior:
 
 - Thing types: `CreateThingType`, `DescribeThingType`, `ListThingTypes`, `UpdateThingType`, `DeprecateThingType`, and `DeleteThingType` with typed `CreateThing` association and in-use delete protection.
 - Static thing groups: `CreateThingGroup`, `DescribeThingGroup`, `ListThingGroups`, `UpdateThingGroup`, `DeleteThingGroup`, `AddThingToThingGroup`, `RemoveThingFromThingGroup`, `ListThingsInThingGroup`, and `ListThingGroupsForThing`.
-- Jobs control plane: `CreateJob`, `DescribeJob`, and `ListJobs`, including thing ARN targets and static thing group targets.
+- Jobs control plane: `CreateJob`, `DescribeJob`, `ListJobs`, and `DeleteJob`, including thing ARN targets and static thing group targets.
 - Jobs data plane: pending-job listing, `StartNextPendingJobExecution`, `DescribeJobExecution`, and `UpdateJobExecution` with version conflicts and terminal-state checks.
+- A snapshot job becomes `COMPLETED` after every stored execution reaches a terminal state. Continuous jobs remain open. Deletion removes the job and all its executions within its account and region; deleting an in-progress job requires `force=true`. Deletion finishes synchronously. `DeleteJob` enforces IAM grants against the job ARN. Customer-managed namespace jobs and their Greengrass notifications remain unsupported; passing `namespaceId` is refused without deleting anything.
 - Endpoint discovery accepts `iot:Jobs` and `iot:CredentialProvider` in addition to IoT Data endpoint types.
 - MQTT clients can use QoS 1 subscribe/publish paths with broker PUBACK and delivery behavior.
 - MQTT persistent sessions: a connection with MQTT 3.1.1 `cleanSession=0`, or MQTT 5 with a Session Expiry Interval above 0, keeps its subscriptions when it disconnects, and each QoS 1 message matching one of its QoS 1 subscriptions is stored for it and expires after the Message Expiry Interval on the MQTT 5 `PUBLISH`, if set. As on AWS, 0 counts as 1 second. A reconnect with `cleanSession=0` (MQTT 5 `Clean Start=0`) gets `sessionPresent=1` and the stored messages after the `CONNACK`, without subscribing again; a clean connect discards the session. An MQTT 3.1.1 session expires after AWS's default persistent session expiry period of one hour, an MQTT 5 session after its Session Expiry Interval, at most that hour; a longer interval is lowered to it and the `CONNACK` reports the lowered value. An MQTT 5 `DISCONNECT` with a Session Expiry Interval replaces the one from `CONNECT`, and 0 ends the session, but cannot make a session that connected with 0 persistent. As on AWS, a session is resumed only from the account and Region that created it and over the MQTT version that created it, and QoS 0 messages are not stored.
@@ -565,6 +566,15 @@ Supported rule behavior:
 - `republish` action republishes to another MQTT topic through `IotMqttBrokerService`.
 - `sqs` action sends to an SQS queue through Floci's SQS service boundary.
 - `sns` action publishes to an SNS topic through Floci's SNS service boundary.
+- With IAM enforcement on, an `sqs` or `sns` action to a queue or topic encrypted with a customer managed KMS key is
+  checked as the role the action's `roleArn` names, on that key's policy and the role's policies, as for the
+  [SQS](sqs.md#the-queues-kms-key) and [SNS](sns.md#the-topics-kms-key) send. The AWS IoT `sqs` and `sns` rule action
+  pages (`sqs-rule-action.html`, `sns-rule-action.html`) say that for a queue or topic encrypted with a customer
+  managed key "the service must have permission to use the AWS KMS key on the caller's behalf", and point to the key
+  management section of the SQS and SNS guides, which name the actions. They do not say whose permission that is, so
+  taking it to be the role the action names, which the pages have make the send, is inferred. An action the
+  role may not make fails like any other failed action, and the rule's `errorAction` receives it. The role's own
+  `sqs:SendMessage` or `sns:Publish` is not checked.
 - `s3` action writes to the configured bucket/key through Floci's S3 service boundary.
 - `dynamoDBv2` action writes JSON object fields as DynamoDB attribute values through Floci's DynamoDB service boundary, as the account that owns the rule.
 - `kinesis` action puts the document into a Kinesis stream through Floci's Kinesis service boundary.

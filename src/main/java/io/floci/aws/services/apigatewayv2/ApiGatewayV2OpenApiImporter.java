@@ -102,6 +102,38 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         this.service = service;
     }
 
+    @Override
+    public List<String> importedHttpApiRoles(String document, String region) {
+        ImportPlan importPlan;
+        try {
+            importPlan = plan(document, null, false);
+        } catch (AwsException expected) {
+            // The normal importer reports invalid definitions before assigning any credentials.
+            LOG.debugv(expected, "Invalid HTTP API import has no role assignments");
+            return List.of();
+        }
+        List<String> roles = new ArrayList<>();
+        for (AuthorizerSpec spec : importPlan.authorizerSpecs()) {
+            if ("CUSTOM".equals(spec.authorizationType()) && spec.request() != null
+                    && spec.request().get("authorizerCredentialsArn") instanceof String role) {
+                roles.add(role);
+            }
+        }
+        forEachImportedOperation(importPlan.openAPI(), (method, path, operation) -> {
+            Map<String, Object> definition = extensionAsMap(
+                    operation == null ? null : operation.getExtensions(), EXT_INTEGRATION);
+            if (definition != null) {
+                Map<String, Object> request = toIntegrationRequest(definition);
+                if (("AWS".equals(request.get("integrationType"))
+                        || "AWS_PROXY".equals(request.get("integrationType")))
+                        && request.get("credentialsArn") instanceof String role) {
+                    roles.add(role);
+                }
+            }
+        });
+        return roles;
+    }
+
     // ──────────────────────────── Entry points ────────────────────────────
 
     /** ImportApi — creates a brand new HTTP API from an OpenAPI 3 document. */
@@ -200,7 +232,15 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     private record ImportPlan(OpenAPI openAPI, String pathPrefix, List<AuthorizerSpec> authorizerSpecs,
                               List<String> warnings, List<String> importInfo) {}
 
-    private ImportPlan plan(String specBody, String basePathMode, boolean failOnWarnings) {
+    /**
+     * What an import with {@code basePathMode} puts before the path of each route of the definition. A definition the
+     * import refuses is refused here too, with {@code failOnWarnings} one that has a warning.
+     */
+    public static String routePrefix(String specBody, String basePathMode, boolean failOnWarnings) {
+        return plan(specBody, basePathMode, failOnWarnings).pathPrefix();
+    }
+
+    private static ImportPlan plan(String specBody, String basePathMode, boolean failOnWarnings) {
         if (specBody == null || specBody.isBlank()) {
             throw new AwsException("BadRequestException", "Body is required for OpenAPI import", 400);
         }

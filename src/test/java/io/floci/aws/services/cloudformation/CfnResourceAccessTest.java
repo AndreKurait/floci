@@ -1,0 +1,153 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestChecks.Check;
+import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.CheckDecision;
+import io.floci.aws.services.iam.model.CallerContext;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/** Who a stack operation's requests are decided for, and with which keys. */
+class CfnResourceAccessTest {
+
+    private static final String ACCOUNT = "123456789012";
+    private static final Map<String, String> FORM = Map.of("RoleName", "app");
+    private static final Check CHECK = new Check("iam:DeleteRole", "arn:aws:iam::" + ACCOUNT + ":role/app", Map.of());
+
+    private final IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+    private final GetStackOutputRoleAuthorizer callers = mock(GetStackOutputRoleAuthorizer.class);
+    private final RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+    private final RegionResolver regions = mock(RegionResolver.class);
+    private final CfnResourceAccess access = new CfnResourceAccess(enforcement, callers, roleAccess, regions);
+    private final Caller.Session caller = new Caller.Session(CallerContext.of(List.of()),
+            CallerArns.accountRoot("arn:aws:iam::" + ACCOUNT + ":user/deployer", ACCOUNT));
+
+    @BeforeEach
+    void enforce() {
+        when(enforcement.enforces()).thenReturn(true);
+        when(regions.getPartition()).thenReturn("aws");
+        when(regions.getAccountId()).thenReturn(ACCOUNT);
+        when(callers.reader(ACCOUNT, "aws")).thenReturn(Optional.of(caller));
+        when(callers.reader(ACCOUNT, "aws-cn")).thenReturn(Optional.of(caller));
+        when(roleAccess.requestRefusalAs(anyString(), any(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Optional.empty());
+    }
+
+    @Test
+    void nothingIsDecidedWithEnforcementOff() {
+        when(enforcement.enforces()).thenReturn(false);
+
+        access.requireIam("iam:DeleteRole", FORM);
+
+        verifyNoInteractions(callers, roleAccess);
+    }
+
+    @Test
+    void anOperationNobodyIsKnownForIsRefused() {
+        when(callers.reader(ACCOUNT, "aws")).thenReturn(Optional.empty());
+        letTheRequestBeDecided();
+
+        AwsException refused = assertThrows(AwsException.class, () -> access.requireIam("iam:DeleteRole", FORM));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals("The request names no caller.", refused.getMessage());
+    }
+
+    /** What reader answers for an identity known by name alone decides nothing, so it is none. */
+    @Test
+    void aCallerWithoutPoliciesIsRefused() {
+        when(callers.reader(ACCOUNT, "aws")).thenReturn(Optional.of(new Caller.Session(null, caller.session())));
+
+        assertThrows(AwsException.class, () -> access.requireIam("iam:DeleteRole", FORM));
+    }
+
+    @Test
+    void anInstanceWithoutAnExecutionRoleIsRefusedAsAccessDenied() {
+        when(callers.reader(ACCOUNT, "aws"))
+                .thenThrow(new AwsException("AccessDeniedException", "CloudFormation cannot assume it", 400));
+
+        AwsException refused = assertThrows(AwsException.class, () -> access.requireIam("iam:DeleteRole", FORM));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals(403, refused.getHttpStatus());
+        assertEquals("CloudFormation cannot assume it", refused.getMessage());
+    }
+
+    @Test
+    void aRefusalIsAccessDeniedWithItsReason() {
+        when(roleAccess.requestRefusalAs(eq("iam:DeleteRole"), any(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Optional.of("no identity-based policy allows it"));
+
+        AwsException refused = assertThrows(AwsException.class, () -> access.requireIam("iam:DeleteRole", FORM));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals("no identity-based policy allows it", refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"aws, us-east-1", "aws-cn, cn-northwest-1"})
+    void iamIsAskedInItsPartitionsGlobalRegion(String partition, String region) {
+        when(regions.getPartition()).thenReturn(partition);
+        letTheRequestBeDecided();
+        when(roleAccess.sessionRefusal(any(), any(), anyString(), anyString(), anyString(), anyMap(), any()))
+                .thenReturn(Optional.empty());
+
+        access.requireIam("iam:DeleteRole", FORM);
+
+        ArgumentCaptor<SentRequest> request = ArgumentCaptor.forClass(SentRequest.class);
+        verify(roleAccess).requestRefusalAs(eq("iam:DeleteRole"), request.capture(), eq(partition), eq(region),
+                eq(ACCOUNT), any());
+        assertEquals(FORM, request.getValue().form());
+        verify(roleAccess).sessionRefusal(eq(caller.policies()), eq(caller.session()), eq(CHECK.action()),
+                eq(CHECK.resource()), eq(region), anyMap(), isNull());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theCallersOwnRequestAloneIsOneCloudFormationForwards(boolean forwards) {
+        when(callers.forwardsCaller()).thenReturn(forwards);
+        letTheRequestBeDecided();
+        ArgumentCaptor<Map<String, List<String>>> keys = ArgumentCaptor.captor();
+        when(roleAccess.sessionRefusal(any(), any(), anyString(), anyString(), anyString(), keys.capture(), any()))
+                .thenReturn(Optional.empty());
+
+        access.requireIam("iam:DeleteRole", FORM);
+
+        assertEquals(List.of("app"), keys.getValue().get("iam:ResourceTag/name"));
+        assertEquals(forwards ? List.of("cloudformation.amazonaws.com") : null, keys.getValue().get("aws:CalledVia"));
+        assertEquals(forwards ? List.of("true") : null, keys.getValue().get("aws:ViaAWSService"));
+    }
+
+    /** Has the authorizer decide one check of the request, as the real one does. */
+    private void letTheRequestBeDecided() {
+        when(roleAccess.requestRefusalAs(anyString(), any(), anyString(), anyString(), anyString(), any()))
+                .thenAnswer(call -> call.getArgument(5, CheckDecision.class)
+                        .refusal(CHECK, Map.of("iam:ResourceTag/name", List.of("app"))));
+    }
+}

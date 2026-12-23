@@ -107,6 +107,16 @@ class DynamoDbApiStreamReaderTest {
     }
 
     @Test
+    void thePartitionKeyNameIsTheHashKeyOfTheStreamsKeySchema() throws Exception {
+        DynamoDbStreamReader reader = reader(call -> ok("""
+                {"StreamDescription":{"KeySchema":[{"AttributeName":"day","KeyType":"RANGE"},
+                  {"AttributeName":"customer","KeyType":"HASH"}],"Shards":[]}}"""));
+
+        assertEquals("customer", reader.partitionKeyName(STREAM));
+        assertEquals("DescribeStream", calls.get(0).action());
+    }
+
+    @Test
     void describeStreamSendsTheLimitAndReadsAMissingLastEvaluatedShardIdAsNull() throws Exception {
         DynamoDbStreamReader reader = reader(call -> ok("{\"StreamDescription\":{\"Shards\":[]}}"));
 

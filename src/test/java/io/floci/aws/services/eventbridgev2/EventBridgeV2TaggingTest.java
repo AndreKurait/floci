@@ -87,7 +87,7 @@ class EventBridgeV2TaggingTest {
         secrets = mock(SecretsManagerService.class, RETURNS_DEEP_STUBS);
         kms = mock(KmsService.class);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(sources,
-                secrets, regionResolver, clock,
+                secrets, WebhookSourceFixture.unenforced(secrets), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
         buses = spy(AccountAwareStorageBackend.<EventBusV2>inMemory(ACCOUNT));
         subscribers = spy(AccountAwareStorageBackend.<SubscriberV2>inMemory(ACCOUNT));

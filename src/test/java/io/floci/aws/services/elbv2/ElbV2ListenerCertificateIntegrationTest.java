@@ -17,6 +17,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -58,10 +59,6 @@ class ElbV2ListenerCertificateIntegrationTest {
      */
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
-    }
 
     private String uploadCertificate() {
         CertificateGenerator.GeneratedCertificate pair = GENERATOR.generateSelfSignedCertificate(

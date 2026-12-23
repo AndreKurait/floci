@@ -1,25 +1,28 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmActionConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -31,12 +34,12 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** {@code AWS::CloudWatch::Alarm}. */
 class CloudWatchCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
 
     private CloudWatchMetricsService metrics;
@@ -54,14 +57,6 @@ class CloudWatchCfnProvisionerTest {
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         ctx = new ProvisionContext(engine, REGION, "000000000000", "my-stack");
-    }
-
-    private static JsonNode props(String json) {
-        try {
-            return MAPPER.readTree(json);
-        } catch (Exception e) {
-            throw new IllegalArgumentException(e);
-        }
     }
 
     private MetricAlarm provisionAndCapture(String json) {
@@ -152,6 +147,46 @@ class CloudWatchCfnProvisionerTest {
 
         assertEquals(5, alarm.getEvaluationPeriods());
         assertEquals(2, alarm.getDatapointsToAlarm());
+    }
+
+    @Test
+    void metricQueriesRetainTheirPercentilesAndExpressionsWithoutASingleMetricPeriod() {
+        MetricAlarm alarm = provisionAndCapture("""
+                {"AlarmName": "latency", "Metrics": [
+                  {"Id": "sample", "ReturnData": false, "MetricStat": {
+                    "Metric": {"Namespace": "Example", "MetricName": "Latency"},
+                    "Period": 60, "Stat": "p90"}},
+                  {"Id": "scaled", "Expression": "sample * 2", "ReturnData": true}
+                ]}
+                """);
+        assertNull(alarm.getPeriod());
+        assertEquals(2, alarm.getMetrics().size());
+        assertEquals("p90", alarm.getMetrics().getFirst().metricStat().stat());
+        assertEquals("Example", alarm.getMetrics().getFirst().metricStat().metric().namespace());
+        assertEquals("sample * 2", alarm.getMetrics().getLast().expression());
+        assertTrue(alarm.getMetrics().getLast().returnData());
+    }
+
+    @Test
+    void metricsMustBeAnArrayBeforeCallingTheService() {
+        for (String metricsJson : List.of("{}", "1", "\"invalid\"")) {
+            AwsException refused = assertThrows(AwsException.class, () -> provisionAndCapture(
+                    "{\"AlarmName\": \"latency\", \"Metrics\": " + metricsJson + "}"));
+            assertEquals("ValidationError", refused.getErrorCode());
+            assertTrue(refused.getMessage().startsWith("Property [Metrics] expected type: JSONArray, found: "),
+                    refused.getMessage());
+        }
+        verifyNoInteractions(metrics);
+    }
+
+    /** The service refuses a single-metric member beside Metrics, so the alarm hands it both as set. */
+    @Test
+    void extendedStatisticAndMetricQueriesReachTheServiceAsMembers() {
+        provisionAndCapture("""
+                {"AlarmName": "latency", "ExtendedStatistic": "p90",
+                 "Metrics": [{"Id": "sample", "Expression": "1"}]}
+                """);
+        assertTrue(evaluation().members().containsAll(Set.of("ExtendedStatistic", "Metrics")));
     }
 
     /** ActionsEnabled is true on AWS unless explicitly disabled, so an absent property means true. */
@@ -273,5 +308,170 @@ class CloudWatchCfnProvisionerTest {
     void deleteReachesTheService() {
         provisioner.delete("AWS::CloudWatch::Alarm", "cpu-high", REGION);
         verify(metrics).deleteAlarms(List.of("cpu-high"), REGION);
+    }
+
+    // --- Tags, ThresholdMetricId, EvaluationWindow, WarmUpConfiguration and ActionConfiguration ---
+
+    private static final String BASE = """
+            {"AlarmName":"tagged","MetricName":"m","Namespace":"n","ComparisonOperator":"GreaterThanThreshold",
+             "EvaluationPeriods":1,"Threshold":1,"Statistic":"Sum","Period":60}
+            """;
+    private static final String WITH_SETTINGS = """
+            {"AlarmName":"tagged","MetricName":"m","Namespace":"n","ComparisonOperator":"GreaterThanThreshold",
+             "EvaluationPeriods":1,"Threshold":1,"Statistic":"Sum","Period":60,
+             "WarmUpConfiguration":{"WarmUpPeriodDurationInMinutes":30,"OnlyStartEvaluatingAfterWarmUpPeriodEnds":true},
+             "ActionConfiguration":{"AlarmTagsPropagation":{"Enabled":true,"IncludedTagKeys":["team"]}},
+             "EvaluationWindow":{"WallClockWindow":{"Timezone":"UTC"}},
+             "Tags":[{"Key":"team","Value":"a"},{"Key":"env","Value":"dev"}]}
+            """;
+    private static final String WITH_BAND = """
+            {"AlarmName":"band","ComparisonOperator":"GreaterThanThreshold",
+             "EvaluationPeriods":1,"ThresholdMetricId":"band",
+             "Metrics":[{"Id":"band","Expression":"m1 * 2","ReturnData":true},
+               {"Id":"m1","ReturnData":false,"MetricStat":{"Stat":"Sum","Period":60,
+                 "Metric":{"MetricName":"m","Namespace":"n"}}}]}
+            """;
+    private static final String WITHOUT_BAND = """
+            {"AlarmName":"band","ComparisonOperator":"GreaterThanThreshold","EvaluationPeriods":1,"Threshold":1,
+             "Metrics":[{"Id":"m1","ReturnData":true,"MetricStat":{"Stat":"Sum","Period":60,
+                 "Metric":{"MetricName":"m","Namespace":"n"}}}]}
+            """;
+
+    private CloudWatchMetricsService realMetrics() {
+        return new CloudWatchMetricsService(new InMemoryStorageFactory("000000000000"),
+                new RegionResolver(REGION, "000000000000"));
+    }
+
+    private StackResource deploy(CloudWatchMetricsService real, String json) {
+        StackResource r = new StackResource();
+        r.setLogicalId("Alarm");
+        r.setResourceType("AWS::CloudWatch::Alarm");
+        r.setAttributes(new HashMap<>());
+        new CloudWatchCfnProvisioner(real).provision(r, props(json),
+                new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000", "my-stack"));
+        return r;
+    }
+
+    private void update(CloudWatchMetricsService real, StackResource r, String previous, String current)
+            throws Exception {
+        new CloudWatchCfnProvisioner(real).provision(r, props(current),
+                ProvisionContexts.update(REGION, "000000000000", "my-stack", r.getPhysicalId(), previous));
+    }
+
+    private MetricAlarm stored(CloudWatchMetricsService real, String name) {
+        return real.describeAlarms(List.of(name), null, REGION).getFirst();
+    }
+
+    @Test
+    void createPassesTheEvaluationSettingsToTheService() {
+        MetricAlarm alarm = provisionAndCapture(WITH_SETTINGS);
+
+        assertEquals(30, alarm.getWarmUpConfiguration().warmUpPeriodDurationInMinutes());
+        assertTrue(alarm.getWarmUpConfiguration().onlyStartEvaluatingAfterWarmUpPeriodEnds());
+        assertEquals(new AlarmActionConfiguration.AlarmTagsPropagation(true, null, List.of("team")),
+                alarm.getActionConfiguration().alarmTagsPropagation());
+        assertEquals("UTC", alarm.getEvaluationWindow().wallClockWindow().timezone());
+        assertNull(alarm.getEvaluationWindow().slidingWindow());
+    }
+
+    @Test
+    void createStoresTheTagsAndTheSettings() {
+        CloudWatchMetricsService real = realMetrics();
+
+        StackResource r = deploy(real, WITH_SETTINGS);
+
+        MetricAlarm alarm = stored(real, "tagged");
+        assertEquals(30, alarm.getWarmUpConfiguration().warmUpPeriodDurationInMinutes());
+        assertEquals("UTC", alarm.getEvaluationWindow().wallClockWindow().timezone());
+        assertEquals(List.of("team"), alarm.getActionConfiguration().alarmTagsPropagation().includedTagKeys());
+        assertEquals(Map.of("team", "a", "env", "dev"),
+                real.listTagsForResource(r.getAttributes().get("Arn"), REGION));
+    }
+
+    @Test
+    void thresholdMetricIdIsStoredWithTheMetrics() {
+        CloudWatchMetricsService real = realMetrics();
+
+        deploy(real, WITH_BAND);
+
+        assertEquals("band", stored(real, "band").getThresholdMetricId());
+    }
+
+    @Test
+    void changedSettingsAndTagsApplyOnUpdate() throws Exception {
+        CloudWatchMetricsService real = realMetrics();
+        StackResource r = deploy(real, WITH_SETTINGS);
+        String changed = WITH_SETTINGS.replace("\"WarmUpPeriodDurationInMinutes\":30",
+                        "\"WarmUpPeriodDurationInMinutes\":45")
+                .replace("\"Timezone\":\"UTC\"", "\"Timezone\":\"Europe/Paris\"")
+                .replace("{\"Key\":\"env\",\"Value\":\"dev\"}", "{\"Key\":\"env\",\"Value\":\"prod\"}");
+
+        update(real, r, WITH_SETTINGS, changed);
+
+        MetricAlarm alarm = stored(real, "tagged");
+        assertEquals(45, alarm.getWarmUpConfiguration().warmUpPeriodDurationInMinutes());
+        assertEquals("Europe/Paris", alarm.getEvaluationWindow().wallClockWindow().timezone());
+        assertEquals(Map.of("team", "a", "env", "prod"),
+                real.listTagsForResource(alarm.getAlarmArn(), REGION));
+    }
+
+    @Test
+    void settingsAndTagsDroppedFromTheTemplateAreClearedOnUpdate() throws Exception {
+        CloudWatchMetricsService real = realMetrics();
+        StackResource r = deploy(real, WITH_SETTINGS);
+
+        update(real, r, WITH_SETTINGS, BASE);
+
+        MetricAlarm alarm = stored(real, "tagged");
+        assertNull(alarm.getWarmUpConfiguration());
+        assertNull(alarm.getActionConfiguration());
+        assertNull(alarm.getEvaluationWindow());
+        assertTrue(real.listTagsForResource(alarm.getAlarmArn(), REGION).isEmpty());
+    }
+
+    @Test
+    void aDroppedThresholdMetricIdIsClearedOnUpdate() throws Exception {
+        CloudWatchMetricsService real = realMetrics();
+        StackResource r = deploy(real, WITH_BAND);
+
+        update(real, r, WITH_BAND, WITHOUT_BAND);
+
+        assertNull(stored(real, "band").getThresholdMetricId());
+    }
+
+    @Test
+    void aTagTheTemplateDropsIsRemovedAndTheOthersStay() throws Exception {
+        CloudWatchMetricsService real = realMetrics();
+        StackResource r = deploy(real, WITH_SETTINGS);
+        String fewer = WITH_SETTINGS.replace(",{\"Key\":\"env\",\"Value\":\"dev\"}", "");
+
+        update(real, r, WITH_SETTINGS, fewer);
+
+        assertEquals(Map.of("team", "a"), real.listTagsForResource(r.getAttributes().get("Arn"), REGION));
+    }
+
+    @Test
+    void tagsAddedOutsideTheStackSurviveAnUpdateThatNeverDeclaredThem() throws Exception {
+        CloudWatchMetricsService real = realMetrics();
+        StackResource r = deploy(real, BASE);
+        real.tagResource(r.getAttributes().get("Arn"), Map.of("outside", "yes"), REGION);
+
+        update(real, r, BASE, BASE.replace("\"Threshold\":1", "\"Threshold\":2"));
+
+        assertEquals(Map.of("outside", "yes"), real.listTagsForResource(r.getAttributes().get("Arn"), REGION));
+    }
+
+    @Test
+    void anEvaluationWindowThatIsNotAnObjectIsRefusedBeforeTheService() {
+        StackResource r = new StackResource();
+        r.setLogicalId("Alarm");
+        r.setResourceType("AWS::CloudWatch::Alarm");
+        r.setAttributes(new HashMap<>());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"AlarmName": "a", "EvaluationWindow": 30}
+                """), ctx));
+
+        verifyNoInteractions(metrics);
     }
 }

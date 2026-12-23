@@ -14,18 +14,22 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * The service and task definition settings an ECS stack declares reach ECS, so DescribeServices
@@ -203,6 +207,160 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
             .body("services[0].serviceRegistries[0].port", nullValue());
     }
 
+    /** Registered by a stack or through the API, one definition reads back the same. */
+    @Test
+    void createStack_taskDefinition_readsBackAsTheSameOneRegisteredThroughTheApi() {
+        String name = stackName();
+        submitTemplate("CreateStack", name, """
+            {"Resources": {"TaskDef": {"Type": "AWS::ECS::TaskDefinition", "Properties": {
+              "Family": "%s-stack",
+              "NetworkMode": "bridge",
+              "PidMode": "task",
+              "IpcMode": "task",
+              "EnableFaultInjection": "true",
+              "PlacementConstraints": [{"Type": "memberOf", "Expression": "attribute:ecs.os-type == linux"}],
+              "ProxyConfiguration": {"Type": "APPMESH", "ContainerName": "proxy",
+                "ProxyConfigurationProperties": [{"Name": "ProxyIngressPort", "Value": "15000"}]},
+              "Tags": [{"Key": "team", "Value": "search"}],
+              "Volumes": [{"Name": "data"}],
+              "ContainerDefinitions": [
+                {"Name": "init", "Image": "app:v1", "Memory": 64, "Essential": false},
+                {"Name": "proxy", "Image": "app:v1", "Memory": 64, "Essential": false,
+                  "HealthCheck": {"Command": ["CMD-SHELL", "true"]}},
+                {
+                  "Name": "app",
+                  "Image": "app:v1",
+                  "Cpu": 128,
+                  "Memory": 256,
+                  "MemoryReservation": 128,
+                  "PortMappings": [{"ContainerPort": 80, "Name": "http", "AppProtocol": "http2"}],
+                  "Environment": [{"Name": "MODE", "Value": "prod"}],
+                  "EnvironmentFiles": [{"Type": "s3", "Value": "arn:aws:s3:::settings/app.env"}],
+                  "Secrets": [{"Name": "DB", "ValueFrom": "arn:aws:ssm:us-east-1:000000000000:parameter/db"}],
+                  "MountPoints": [{"SourceVolume": "data", "ContainerPath": "/data", "ReadOnly": true}],
+                  "VolumesFrom": [{"SourceContainer": "init", "ReadOnly": true}],
+                  "DependsOn": [{"ContainerName": "init", "Condition": "SUCCESS"},
+                                {"ContainerName": "proxy", "Condition": "HEALTHY"}],
+                  "StartTimeout": 120,
+                  "StopTimeout": "90",
+                  "RestartPolicy": {"Enabled": "true", "IgnoredExitCodes": [0, "143"], "RestartAttemptPeriod": 60},
+                  "EntryPoint": ["/entry"],
+                  "Command": ["serve"],
+                  "User": "1000",
+                  "WorkingDirectory": "/srv",
+                  "Hostname": "app",
+                  "Privileged": false,
+                  "ReadonlyRootFilesystem": true,
+                  "Interactive": true,
+                  "PseudoTerminal": true,
+                  "DnsServers": ["10.0.0.2"],
+                  "DnsSearchDomains": ["internal"],
+                  "DockerSecurityOptions": ["no-new-privileges"],
+                  "DockerLabels": {"Team.Name": "search"},
+                  "RepositoryCredentials": {"CredentialsParameter": "arn:aws:secretsmanager:us-east-1:000000000000:secret:r"},
+                  "Ulimits": [{"Name": "nofile", "SoftLimit": 1024, "HardLimit": 4096}],
+                  "SystemControls": [{"Namespace": "net.core.somaxconn", "Value": "1024"}],
+                  "ResourceRequirements": [{"Type": "GPU", "Value": "1"}],
+                  "VersionConsistency": "disabled",
+                  "LogConfiguration": {"LogDriver": "json-file", "Options": {"Max-Size": "10m"}}
+                }
+              ]
+            }}}}
+            """.formatted(name));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
+        ecs("RegisterTaskDefinition", """
+            {
+              "family": "%s-api",
+              "networkMode": "bridge",
+              "pidMode": "task",
+              "ipcMode": "task",
+              "enableFaultInjection": true,
+              "placementConstraints": [{"type": "memberOf", "expression": "attribute:ecs.os-type == linux"}],
+              "proxyConfiguration": {"type": "APPMESH", "containerName": "proxy",
+                "properties": [{"name": "ProxyIngressPort", "value": "15000"}]},
+              "tags": [{"key": "team", "value": "search"}],
+              "volumes": [{"name": "data"}],
+              "containerDefinitions": [
+                {"name": "init", "image": "app:v1", "memory": 64, "essential": false},
+                {"name": "proxy", "image": "app:v1", "memory": 64, "essential": false,
+                  "healthCheck": {"command": ["CMD-SHELL", "true"]}},
+                {
+                  "name": "app",
+                  "image": "app:v1",
+                  "cpu": 128,
+                  "memory": 256,
+                  "memoryReservation": 128,
+                  "portMappings": [{"containerPort": 80, "name": "http", "appProtocol": "http2"}],
+                  "environment": [{"name": "MODE", "value": "prod"}],
+                  "environmentFiles": [{"type": "s3", "value": "arn:aws:s3:::settings/app.env"}],
+                  "secrets": [{"name": "DB", "valueFrom": "arn:aws:ssm:us-east-1:000000000000:parameter/db"}],
+                  "mountPoints": [{"sourceVolume": "data", "containerPath": "/data", "readOnly": true}],
+                  "volumesFrom": [{"sourceContainer": "init", "readOnly": true}],
+                  "dependsOn": [{"containerName": "init", "condition": "SUCCESS"},
+                                {"containerName": "proxy", "condition": "HEALTHY"}],
+                  "startTimeout": 120,
+                  "stopTimeout": 90,
+                  "restartPolicy": {"enabled": true, "ignoredExitCodes": [0, 143], "restartAttemptPeriod": 60},
+                  "entryPoint": ["/entry"],
+                  "command": ["serve"],
+                  "user": "1000",
+                  "workingDirectory": "/srv",
+                  "hostname": "app",
+                  "privileged": false,
+                  "readonlyRootFilesystem": true,
+                  "interactive": true,
+                  "pseudoTerminal": true,
+                  "dnsServers": ["10.0.0.2"],
+                  "dnsSearchDomains": ["internal"],
+                  "dockerSecurityOptions": ["no-new-privileges"],
+                  "dockerLabels": {"Team.Name": "search"},
+                  "repositoryCredentials": {"credentialsParameter": "arn:aws:secretsmanager:us-east-1:000000000000:secret:r"},
+                  "ulimits": [{"name": "nofile", "softLimit": 1024, "hardLimit": 4096}],
+                  "systemControls": [{"namespace": "net.core.somaxconn", "value": "1024"}],
+                  "resourceRequirements": [{"type": "GPU", "value": "1"}],
+                  "versionConsistency": "disabled",
+                  "logConfiguration": {"logDriver": "json-file", "options": {"Max-Size": "10m"}}
+                }
+              ]
+            }
+            """.formatted(name));
+
+        assertEquals(describeDefinition(name + "-api"), describeDefinition(name + "-stack"));
+        describeTaskDefinition(name + "-stack")
+            .body("taskDefinition.containerDefinitions[2].dependsOn[1].condition", equalTo("HEALTHY"))
+            .body("taskDefinition.containerDefinitions[2].stopTimeout", equalTo(90))
+            .body("taskDefinition.containerDefinitions[2].restartPolicy.ignoredExitCodes", equalTo(List.of(0, 143)))
+            .body("tags[0].value", equalTo("search"));
+    }
+
+    @Test
+    void createStack_containerThatDependsOnAnUnknownOne_failsAsRegisterTaskDefinitionDoes() {
+        String name = stackName();
+        submitTemplate("CreateStack", name, """
+            {"Resources": {"TaskDef": {"Type": "AWS::ECS::TaskDefinition", "Properties": {
+              "ContainerDefinitions": [{"Name": "app", "Image": "app:v1", "Memory": 64,
+                "DependsOn": [{"ContainerName": "missing", "Condition": "START"}]}]
+            }}}}
+            """);
+
+        assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
+        assertThat(CfnStackWaits.failedResourceReason(name), containsString("missing"));
+    }
+
+    /** What DescribeTaskDefinition reports for {@code family}, without what names the revision and says when it was registered. */
+    private static Map<String, Object> describeDefinition(String family) {
+        Map<String, Object> answer = describeTaskDefinition(family).extract().path("$");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> definition = new HashMap<>((Map<String, Object>) answer.get("taskDefinition"));
+        definition.keySet().removeAll(Set.of("family", "taskDefinitionArn", "registeredAt"));
+        definition.put("tags", answer.get("tags"));
+        return definition;
+    }
+
+    private static ValidatableResponse describeTaskDefinition(String family) {
+        return ecs("DescribeTaskDefinition", "{\"taskDefinition\": \"" + family + "\", \"include\": [\"TAGS\"]}");
+    }
+
     @Test
     void updateStack_ecsService_appliesAChangedSettingAndKeepsTheOthers() {
         String name = stackName();
@@ -244,6 +402,60 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
             .body("services[0].capacityProviderStrategy[0].weight", equalTo(2))
             .body("services[0].serviceRegistries[0].registryArn", containsString(":servicediscovery:"))
             .body("services[0].deploymentConfiguration.maximumPercent", equalTo(150));
+    }
+
+    @Test
+    void createStack_executeCommandAndPropagatedTags_reachTheService() {
+        String name = stackName();
+        createServiceStack(name, "\"EnableExecuteCommand\": true", "\"PropagateTags\": \"SERVICE\"");
+
+        describeService(name)
+            .body("services[0].enableExecuteCommand", equalTo(true))
+            .body("services[0].propagateTags", equalTo("SERVICE"));
+    }
+
+    @Test
+    void updateStack_droppedExecuteCommandAndPropagateTags_goBackToAwsDefaults() {
+        String name = stackName();
+        createServiceStack(name, "\"EnableExecuteCommand\": true", "\"PropagateTags\": \"TASK_DEFINITION\"");
+
+        updateServiceStack(name, 1);
+
+        describeService(name)
+            .body("services[0].enableExecuteCommand", equalTo(false))
+            .body("services[0].propagateTags", equalTo("NONE"));
+    }
+
+    @Test
+    void createStack_healthCheckGracePeriodAndPlatformVersion_reachTheService() {
+        String name = stackName();
+        createServiceStack(name, "\"HealthCheckGracePeriodSeconds\": 60", "\"PlatformVersion\": \"LATEST\"");
+
+        describeService(name)
+            .body("services[0].healthCheckGracePeriodSeconds", equalTo(60))
+            .body("services[0].platformVersion", equalTo("LATEST"));
+    }
+
+    @Test
+    void updateStack_healthCheckGracePeriodChanged_appliesTheNewValue() {
+        String name = stackName();
+        createServiceStack(name, "\"HealthCheckGracePeriodSeconds\": 60");
+
+        updateServiceStack(name, 1, "\"HealthCheckGracePeriodSeconds\": 90");
+
+        describeService(name).body("services[0].healthCheckGracePeriodSeconds", equalTo(90));
+    }
+
+    @Test
+    void updateStack_droppedHealthCheckGracePeriodAndPlatformVersion_goBackToAwsDefaults() {
+        String name = stackName();
+        createServiceStack(name, "\"HealthCheckGracePeriodSeconds\": 60", "\"PlatformVersion\": \"1.4.0\"");
+
+        updateServiceStack(name, 1);
+
+        describeService(name)
+            .body("services[0].healthCheckGracePeriodSeconds", equalTo(0))
+            .body("services[0].platformVersion", equalTo("LATEST"));
     }
 
     @Test
@@ -376,6 +588,73 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
             .body("services[0].capacityProviderStrategy[0].capacityProvider", equalTo("FARGATE_SPOT"));
     }
 
+    private static final String MONITORING_SETTING = "\"Monitoring\": {\"MetricConfigurations\": "
+            + "[{\"MetricNames\": [\"CPUUtilization\", \"MemoryUtilization\"], \"ResolutionSeconds\": \"20\"}]}";
+    private static final String VOLUMES_SETTING = "\"VolumeConfigurations\": [{\"Name\": \"data\", "
+            + "\"ManagedEBSVolume\": {\"RoleArn\": \"arn:aws:iam::000000000000:role/ecs-infrastructure\", "
+            + "\"SizeInGiB\": \"10\", \"VolumeType\": \"gp3\", \"Encrypted\": \"true\"}}]";
+    private static final String LATTICE_SETTING = "\"VpcLatticeConfigurations\": [{\"PortName\": \"http\", "
+            + "\"RoleArn\": \"arn:aws:iam::000000000000:role/ecs-infrastructure\", "
+            + "\"TargetGroupArn\": \"arn:aws:vpc-lattice:us-east-1:000000000000:targetgroup/tg-0123456789abcdef0\"}]";
+    private static final String GATEWAY_SETTING = "\"GatewayConnectors\": [{\"PortName\": \"http\", "
+            + "\"Filters\": {\"AccessTypes\": [\"PUBLIC\"]}, "
+            + "\"HealthCheck\": {\"HealthCheckPath\": \"/\", \"HealthCheckPort\": \"8080\"}}]";
+
+    @Test
+    void createStack_monitoringVolumesLatticeAndGatewayConnectors_reachTheServiceTyped() {
+        String name = stackName();
+        createServiceStack(name, MONITORING_SETTING, VOLUMES_SETTING, LATTICE_SETTING, GATEWAY_SETTING);
+
+        describeService(name)
+            .body("services[0].monitoring.metricConfigurations[0].metricNames",
+                    equalTo(List.of("CPUUtilization", "MemoryUtilization")))
+            .body("services[0].monitoring.metricConfigurations[0].resolutionSeconds", equalTo(20))
+            .body("services[0].volumeConfigurations[0].name", equalTo("data"))
+            .body("services[0].volumeConfigurations[0].managedEBSVolume.sizeInGiB", equalTo(10))
+            .body("services[0].volumeConfigurations[0].managedEBSVolume.encrypted", equalTo(true))
+            .body("services[0].volumeConfigurations[0].managedEBSVolume.volumeType", equalTo("gp3"))
+            .body("services[0].vpcLatticeConfigurations[0].portName", equalTo("http"))
+            .body("services[0].vpcLatticeConfigurations[0].targetGroupArn", containsString(":targetgroup/"))
+            .body("services[0].gatewayConnectors[0].filters.accessTypes", equalTo(List.of("PUBLIC")))
+            .body("services[0].gatewayConnectors[0].healthCheck.healthCheckPort", equalTo(8080));
+    }
+
+    @Test
+    void updateStack_volumesAndMonitoring_areChangedClearedByAnEmptyListAndKeptWhenDropped() {
+        String name = stackName();
+        createServiceStack(name, MONITORING_SETTING, VOLUMES_SETTING, GATEWAY_SETTING);
+
+        updateServiceStack(name, 1, MONITORING_SETTING, "\"VolumeConfigurations\": []", GATEWAY_SETTING);
+        describeService(name)
+            .body("services[0].volumeConfigurations", equalTo(List.of()))
+            .body("services[0].monitoring.metricConfigurations[0].resolutionSeconds", equalTo(20));
+
+        updateServiceStack(name, 1, VOLUMES_SETTING);
+        describeService(name)
+            .body("services[0].volumeConfigurations[0].managedEBSVolume.sizeInGiB", equalTo(10))
+            .body("services[0].monitoring.metricConfigurations[0].resolutionSeconds", equalTo(20))
+            .body("services[0].gatewayConnectors[0].portName", equalTo("http"));
+    }
+
+    @Test
+    void updateStack_forceNewDeployment_startsADeploymentOnlyWhenEnabled() {
+        String name = stackName();
+        createServiceStack(name, MONITORING_SETTING);
+        String first = primaryDeploymentId(name);
+
+        updateServiceStack(name, 1, MONITORING_SETTING, "\"ForceNewDeployment\": "
+                + "{\"EnableForceNewDeployment\": false, \"ForceNewDeploymentNonce\": \"one\"}");
+        assertEquals(first, primaryDeploymentId(name));
+
+        updateServiceStack(name, 1, MONITORING_SETTING, "\"ForceNewDeployment\": "
+                + "{\"EnableForceNewDeployment\": true, \"ForceNewDeploymentNonce\": \"two\"}");
+        assertNotEquals(first, primaryDeploymentId(name));
+    }
+
+    private static String primaryDeploymentId(String name) {
+        return describeService(name).extract().path("services[0].deployments.find { it.status == 'PRIMARY' }.id");
+    }
+
     /**
      * One row per case of the AWS::ECS::Service DesiredCount contract: a new service without it gets 1, and an
      * update that leaves it out omits it from UpdateService, so the stored count stays. Columns: the declaration
@@ -437,6 +716,9 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
 
     private static String serviceTemplate(String stackName, int desiredCount, String... settings) {
         String declared = List.of(settings).stream().map(setting -> ", " + setting).collect(Collectors.joining());
+        if (List.of(settings).stream().noneMatch(setting -> setting.contains("\"CapacityProviderStrategy\""))) {
+            declared += ", \"LaunchType\": \"FARGATE\"";
+        }
         return SERVICE_TEMPLATE.formatted(stackName, Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"), desiredCount, declared);
     }
 

@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectTargets;
+import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.AccessConfig;
@@ -40,6 +42,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.core.common.docker.ContainerStorageHelper.resourceIdentityLabels;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1301,6 +1304,31 @@ class EmrContainersServiceTest {
                 null, "floci-net", delays, new EmrContainersService.EndpointGateways(servers,
                         new EmrContainersKernelContainers(runner, task -> Thread.ofPlatform().daemon().start(task)),
                         "registry.internal/emr-on-eks/notebook-spark/%s", "http://floci.test:4566/"));
+    }
+
+    // Catches: a job run or a notebook's kernel taken for one in no VPC, or in the VPC of another EKS cluster.
+    @Test
+    void aJobRunsAndAnEndpointsKernelsContainersAreInTheirEksClustersVpc() {
+        Told analytics = new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "vpc-1"));
+        when(eks.vpcOfCluster(ACCOUNT_ID, REGION, EKS_CLUSTER)).thenReturn(Optional.of(analytics));
+        when(eks.vpcOfCluster(ACCOUNT_ID, REGION, ACCESS_ENTRY_CLUSTER)).thenReturn(Optional.of(
+                new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "vpc-2"))));
+        EmrContainersService service = service(600);
+        String clusterId = virtualCluster(service, EKS_CLUSTER);
+        String run = startJobRun(service, clusterId).get("id").stringValue();
+        String endpoint = service.createManagedEndpoint(clusterId, json("""
+                {"name": "studio", "type": "JUPYTER_ENTERPRISE_GATEWAY", "releaseLabel": "%s",
+                 "executionRoleArn": "%s", "clientToken": "e1"}
+                """.formatted(RELEASE, ROLE))).get("id").stringValue();
+
+        for (String work : List.of(run, endpoint, endpoint + "-4f1c")) {
+            assertEquals(Optional.of(analytics), service.vpcOfContainer("c",
+                    resourceIdentityLabels("emr-containers", work, ACCOUNT_ID, REGION)), work);
+        }
+        assertEquals(Optional.empty(), service.vpcOfContainer("c",
+                resourceIdentityLabels("emr-containers", endpoint + "4f1c", ACCOUNT_ID, REGION)));
+        assertEquals(Optional.empty(), service.vpcOfContainer("c",
+                resourceIdentityLabels("emr-containers", run, "111111111111", REGION)));
     }
 
     private String gatewayEndpoint(EmrContainersService service, String clusterId) {

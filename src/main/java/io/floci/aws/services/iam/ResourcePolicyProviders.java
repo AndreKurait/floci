@@ -95,15 +95,27 @@ public final class ResourcePolicyProviders {
      */
     public static List<ResourcePolicyProvider.ResourcePolicy> policiesFor(
             Instance<ResourcePolicyProvider> providers, String credentialScope, String action, String resourceArn) {
+        return policiesFor(providers, credentialScope, action, action, resourceArn);
+    }
+
+    /** Policies for a permission checked as part of the original request operation. */
+    public static List<ResourcePolicyProvider.ResourcePolicy> policiesFor(
+            Instance<ResourcePolicyProvider> providers, String credentialScope, String action,
+            String operationAction, String resourceArn) {
         if (providers == null || providers.isUnsatisfied()) {
             return List.of();
         }
         boolean effective = ResourcePolicyRequirements.effectiveIn(action, resourceArn);
         List<ResourcePolicyProvider.ResourcePolicy> policies = new ArrayList<>();
         for (ResourcePolicyProvider provider : providers) {
-            List<ResourcePolicyProvider.ResourcePolicy> supplied =
-                    action == null ? provider.getResourcePolicies(credentialScope, resourceArn)
-                            : provider.getResourcePolicies(credentialScope, action, resourceArn);
+            List<ResourcePolicyProvider.ResourcePolicy> supplied;
+            if (action == null) {
+                supplied = provider.getResourcePolicies(credentialScope, resourceArn);
+            } else if (action.equals(operationAction)) {
+                supplied = provider.getResourcePolicies(credentialScope, action, resourceArn);
+            } else {
+                supplied = provider.getResourcePolicies(credentialScope, action, operationAction, resourceArn);
+            }
             if (supplied == null) {
                 continue;
             }

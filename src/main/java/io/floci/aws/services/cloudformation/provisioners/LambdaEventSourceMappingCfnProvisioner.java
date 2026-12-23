@@ -30,7 +30,10 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
     // Options that update in place: omitting one from an UpdateStack template clears it.
     private static final List<String> CLEARABLE_OPTIONS = List.of(
             "MaximumBatchingWindowInSeconds", "MaximumRetryAttempts", "MaximumRecordAgeInSeconds",
-            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig");
+            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig");
+
+    // Structures an update leaves as they are for a null, and removes for an empty one.
+    private static final List<String> EMPTIED_STRUCTURES = List.of("ProvisionedPollerConfig", "LoggingConfig");
 
     private final LambdaService lambdaService;
 
@@ -58,6 +61,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
                     "Property FunctionName is required for AWS::Lambda::EventSourceMapping", 400);
         }
         req.put("FunctionName", functionName);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         String eventSourceArn = ctx.resolveOptional(props, "EventSourceArn");
         if (eventSourceArn != null) {
@@ -70,7 +74,8 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         }
 
         for (String name : List.of("BatchSize", "MaximumBatchingWindowInSeconds",
-                "MaximumRetryAttempts", "MaximumRecordAgeInSeconds")) {
+                "MaximumRetryAttempts", "MaximumRecordAgeInSeconds", "ParallelizationFactor",
+                "TumblingWindowInSeconds")) {
             putInteger(req, props, ctx, name);
         }
 
@@ -82,7 +87,8 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             req.put("BisectBatchOnFunctionError", Boolean.parseBoolean(bisect));
         }
 
-        for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig")) {
+        for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig",
+                "ProvisionedPollerConfig", "LoggingConfig")) {
             if (props != null && props.has(name)) {
                 JsonNode resolved = ctx.engine().resolveNode(props.get(name));
                 if (resolved == null || resolved.isNull() || (resolved.isString() && resolved.stringValue(null).isEmpty())) {
@@ -94,17 +100,9 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
                 req.put(name, MAPPER.convertValue(withoutNoValue(resolved), Map.class));
             }
         }
-        if (req.get("ScalingConfig") instanceof Map<?, ?> scaling
-                && scaling.get("MaximumConcurrency") instanceof String concurrency) {
-            Map<Object, Object> coerced = new HashMap<>(scaling);
-            try {
-                coerced.put("MaximumConcurrency", Integer.parseInt(concurrency));
-            } catch (NumberFormatException e) {
-                throw new AwsException("ValidationError",
-                        "Value of property ScalingConfig.MaximumConcurrency must be an integer.", 400);
-            }
-            req.put("ScalingConfig", coerced);
-        }
+        coerceInteger(req, "ScalingConfig", "MaximumConcurrency");
+        coerceInteger(req, "ProvisionedPollerConfig", "MinimumPollers");
+        coerceInteger(req, "ProvisionedPollerConfig", "MaximumPollers");
 
         String startingPosition = ctx.resolveOptional(props, "StartingPosition");
         if (startingPosition != null) {
@@ -156,6 +154,28 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
                 req.putIfAbsent(name, null);
             }
         }
+        if (ctx.previouslyDeclared("ParallelizationFactor")) {
+            // Lambda leaves the factor as it is for a null, so a dropped one is set back to its default.
+            req.putIfAbsent("ParallelizationFactor", 1);
+        }
+        if (ctx.previouslyDeclared("TumblingWindowInSeconds")) {
+            // Likewise; 0 is no tumbling window.
+            req.putIfAbsent("TumblingWindowInSeconds", 0);
+        }
+        for (String name : EMPTIED_STRUCTURES) {
+            if (ctx.previouslyDeclared(name)) {
+                req.putIfAbsent(name, Map.of());
+            }
+        }
+        if (ctx.previouslyDeclared("BatchSize")) {
+            // A null batch size keeps the current one, so a dropped one is set back to the default of the
+            // source type: 10 for SQS and 100 for the others (CreateEventSourceMapping, BatchSize).
+            req.putIfAbsent("BatchSize", LambdaService.defaultEventSourceBatchSize(eventSourceArn));
+        }
+        if (ctx.previouslyDeclared("Enabled")) {
+            // A dropped Enabled leaves the mapping as it was; its default is true (CreateEventSourceMapping).
+            req.putIfAbsent("Enabled", true);
+        }
 
         if (ctx.isUpdate() && ctx.priorPhysicalId() != null) {
             String uuid = ctx.priorPhysicalId();
@@ -180,15 +200,33 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             }
             EventSourceMapping updated = lambdaService.updateEventSourceMapping(uuid, req);
             String esmArn = LambdaArnUtils.eventSourceMappingArn(updated.getRegion(), updated.getAccountId(), uuid);
+            reconcileTags(esmArn, tags);
             r.setPhysicalId(uuid);
             r.getAttributes().put("Id", uuid);
             r.getAttributes().put("EventSourceMappingArn", esmArn);
         } else {
+            if (!tags.isEmpty()) {
+                req.put("Tags", tags);
+            }
             EventSourceMapping esm = lambdaService.createEventSourceMapping(ctx.region(), req);
             String esmArn = LambdaArnUtils.eventSourceMappingArn(esm.getRegion(), esm.getAccountId(), esm.getUuid());
             r.setPhysicalId(esm.getUuid());
             r.getAttributes().put("Id", esm.getUuid());
             r.getAttributes().put("EventSourceMappingArn", esmArn);
+        }
+    }
+
+    /**
+     * Drives the mapping's tags to {@code desired}, as CloudFormation does on update: a key the template
+     * drops is untagged, and a template with no {@code Tags} leaves the mapping untagged.
+     */
+    private void reconcileTags(String esmArn, Map<String, String> desired) {
+        List<String> stale = ProvisionContext.staleTagKeys(lambdaService.listTags(esmArn), desired);
+        if (!stale.isEmpty()) {
+            lambdaService.untagResource(esmArn, stale);
+        }
+        if (!desired.isEmpty()) {
+            lambdaService.tagResource(esmArn, desired);
         }
     }
 
@@ -203,6 +241,21 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             throw new AwsException("ValidationError",
                     "Value of property " + name + " must be an integer.", 400);
         }
+    }
+
+    /** Turns the text a template may give an integer of a structure as into the number the API takes. */
+    private static void coerceInteger(Map<String, Object> req, String name, String member) {
+        if (!(req.get(name) instanceof Map<?, ?> structure) || !(structure.get(member) instanceof String value)) {
+            return;
+        }
+        Map<Object, Object> coerced = new HashMap<>(structure);
+        try {
+            coerced.put(member, Integer.parseInt(value));
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError",
+                    "Value of property " + name + "." + member + " must be an integer.", 400);
+        }
+        req.put(name, coerced);
     }
 
     /**

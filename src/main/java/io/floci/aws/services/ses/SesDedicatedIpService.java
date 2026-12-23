@@ -134,8 +134,9 @@ public class SesDedicatedIpService implements SesTaggable {
         synchronized (poolMutationLock) {
             DedicatedIpPool pool = dedicatedIpPoolStore.get(key)
                     .orElseThrow(() -> tagTargetNotFound(poolName));
-            pool.setTags(SesTags.merge(pool.getTags(), newTags));
-            dedicatedIpPoolStore.put(key, pool);
+            List<Tag> previous = pool.getTags();
+            pool.setTags(SesTags.merge(previous, newTags));
+            SesTags.commit(() -> dedicatedIpPoolStore.put(key, pool), previous, pool::setTags);
         }
         LOG.infov("Tagged SES dedicated IP pool: {0} in region {1} (+{2} tags)", poolName, region, newTags.size());
     }
@@ -148,10 +149,11 @@ public class SesDedicatedIpService implements SesTaggable {
                     .orElseThrow(() -> tagTargetNotFound(poolName));
             Set<String> toRemove = new HashSet<>(tagKeys);
             // Copy-on-write: the stored list may be immutable, and unlocked readers iterate it.
-            List<Tag> remaining = new ArrayList<>(pool.getTags());
+            List<Tag> previous = pool.getTags();
+            List<Tag> remaining = new ArrayList<>(previous);
             remaining.removeIf(t -> toRemove.contains(t.key()));
             pool.setTags(remaining);
-            dedicatedIpPoolStore.put(key, pool);
+            SesTags.commit(() -> dedicatedIpPoolStore.put(key, pool), previous, pool::setTags);
         }
         LOG.infov("Untagged SES dedicated IP pool: {0} in region {1} (-{2} keys)", poolName, region, tagKeys.size());
     }

@@ -16,6 +16,9 @@ import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.RecordingDynamoDbBackend.Invocation;
 import io.floci.aws.services.firehose.FirehoseService;
@@ -26,8 +29,10 @@ import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import org.junit.jupiter.api.Test;
@@ -47,6 +52,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -95,7 +101,9 @@ class DynamoDbFacadeTest {
 
     @Test
     void cloudFormationTableUsesTheStackRegion() throws Exception {
-        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade);
+        DynamoDbOperations operations = mock(DynamoDbOperations.class);
+        when(operations.execute(any())).thenReturn(new Reply(200, null, Map.of()));
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, operations);
         StackResource table = cfnResource("Orders", "AWS::DynamoDB::Table");
 
         provisioner.provision(table, mapper.readTree("{\"TableName\":\"orders\",\"ProvisionedThroughput\":"
@@ -105,13 +113,14 @@ class DynamoDbFacadeTest {
 
         assertEquals(List.of(
                 new Invocation("createTable", DEFAULT_ACCOUNT, OTHER_REGION),
-                new Invocation("listTagsOfResource", DEFAULT_ACCOUNT, OTHER_REGION),
-                new Invocation("deleteTable", DEFAULT_ACCOUNT, OTHER_REGION)), backend.invocations());
+                new Invocation("listTagsOfResource", DEFAULT_ACCOUNT, OTHER_REGION)), backend.invocations());
+        verify(operations).execute(new Call(new Scope(DEFAULT_ACCOUNT, OTHER_REGION),
+                Api.DYNAMODB, "DeleteTable", mapper.readTree("{\"TableName\":\"orders\"}")));
     }
 
     @Test
     void cloudFormationProvisionsUnderTheStackAccountRatherThanTheAmbientOne() throws Exception {
-        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade);
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(DynamoDbOperations.class));
         ProvisionContext stack = cfnContext(OWNER_ACCOUNT, OTHER_REGION);
 
         provisioner.provision(cfnResource("Orders", "AWS::DynamoDB::GlobalTable"), mapper.readTree("""
@@ -203,6 +212,7 @@ class DynamoDbFacadeTest {
                 mock(IotMqttBrokerService.class), mock(SqsService.class), mock(SnsService.class),
                 mock(S3Service.class), mock(KinesisService.class), facade, mock(LambdaService.class),
                 mock(FirehoseService.class), mock(CloudWatchLogsService.class),
-                inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper), null);
+                inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper), null,
+                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class));
     }
 }

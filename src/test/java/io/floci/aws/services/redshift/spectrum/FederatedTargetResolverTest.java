@@ -4,7 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.rds.RdsEndpointLocator;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
@@ -17,6 +18,7 @@ import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.redshift.spectrum.FederatedTargetResolver.ResolvedBackend;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizers;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -34,7 +36,6 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -51,7 +52,7 @@ class FederatedTargetResolverTest {
     private RdsBackendGate backendGate;
     private RdsBackendEndpointResolver endpointResolver;
     private SecretsManagerService secretsManager;
-    private ServiceRoleAuthorizer authorizer;
+    private ServiceRoleRequestAuthorizer authorizer;
     private FederatedTargetResolver resolver;
     private AtomicReference<String> openedUrl;
     private AtomicReference<Properties> openedProps;
@@ -62,11 +63,11 @@ class FederatedTargetResolverTest {
         backendGate = mock(RdsBackendGate.class);
         endpointResolver = mock(RdsBackendEndpointResolver.class);
         secretsManager = mock(SecretsManagerService.class);
-        authorizer = mock(ServiceRoleAuthorizer.class);
+        authorizer = mock(ServiceRoleRequestAuthorizer.class);
         openedUrl = new AtomicReference<>();
         openedProps = new AtomicReference<>();
 
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.empty());
+        when(authorizer.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
         SecretVersion secret = new SecretVersion();
         secret.setSecretString("{\"username\":\"pguser\",\"password\":\"pgpass\"}");
         when(secretsManager.getSecretValue(eq(SECRET_ARN), isNull(), isNull(), eq(REGION))).thenReturn(secret);
@@ -77,7 +78,8 @@ class FederatedTargetResolverTest {
         when(rdsService.listDbClusters(isNull(), eq(REGION))).thenReturn(List.of());
 
         resolver = new FederatedTargetResolver(new RdsEndpointLocator(rdsService), backendGate, endpointResolver,
-                new RoleSecretReader(secretsManager, authorizer, JacksonConfig.jsonMapper()), REGION, (String url, Properties props) -> {
+                new RoleSecretReader(secretsManager, authorizer, JacksonConfig.jsonMapper(),
+                        SecretKeyAuthorizers.unchecked(secretsManager)), REGION, (String url, Properties props) -> {
                     openedUrl.set(url);
                     openedProps.set(props);
                     return mock(Connection.class);
@@ -183,7 +185,8 @@ class FederatedTargetResolverTest {
 
     @Test
     void rejectsUnauthorizedIamRoleWithSqlState42501() {
-        when(authorizer.refusal(eq(ROLE), eq(ACCOUNT), eq(ServicePrincipals.of("redshift")), isNull(), anyList()))
+        when(authorizer.refusal(eq(new ServiceRole(ROLE, ACCOUNT, ServicePrincipals.of("redshift"), null)),
+                eq("secretsmanager:GetSecretValue"), any(), eq(ACCOUNT), eq(REGION)))
                 .thenReturn(Optional.of("Role is not authorized to read secret"));
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,

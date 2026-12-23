@@ -35,8 +35,8 @@ public final class VpcRoutes {
     /** The {@code proto} of every route Floci programs: unassigned in iproute2's {@code rt_protos}. */
     public static final int ROUTE_PROTOCOL = 252;
     private static final Cidr4 LINK_LOCAL = Cidr4.parse("169.254.0.0/16").orElseThrow();
-    /** A host name or IPv4 address, nothing a shell would read otherwise. */
-    private static final Pattern HOST = Pattern.compile("[A-Za-z0-9.-]+");
+    /** A host name, IPv4 address or container name, which may have underscores; nothing a shell reads otherwise. */
+    private static final Pattern HOST = Pattern.compile("[A-Za-z0-9._-]+");
     /**
      * The prefix of the IP-in-IP devices the script gives a namespace for its routes through a VPC peering
      * connection's or a transit gateway's router, one per router, named after its address.
@@ -105,7 +105,8 @@ public final class VpcRoutes {
     /**
      * The routes of {@code tables} whose target is an instance, a network interface, a VPC peering connection or a
      * transit gateway, each with the address its target answers at (a peering connection's or a transit gateway's, its
-     * router's on the table's VPC network, while the connection is active or the gateway is attached to the VPC). The
+     * router's on the table's VPC network, while the connection is active or the gateway is attached to the VPC). An
+     * unavailable transit gateway target stays as a blackhole to prevent fallback to a wider route. The
      * default route is left out, whatever its target: it is the container's way to Floci and the internet. A route
      * whose target can't be found or has no address is logged as one that can't be programmed for
      * {@code programmedFor} (for example {@code "EC2 instance i-1"}) and left out.
@@ -182,7 +183,7 @@ public final class VpcRoutes {
                             : ec2Service.transitGatewayRouterAddress(route.getTransitGatewayId(),
                                     accountId != null ? accountId : table.getOwnerId(), region, table.getVpcId())
                                     .orElse(null);
-                    putThroughRouter(resolved, dest, router, blackholes, () -> LOG.warnv(
+                    putThroughRouter(resolved, dest, router, true, () -> LOG.warnv(
                             "Cannot program route {0} for {1}: transit gateway {2} has no router on the VPC: it has no "
                                     + "available attachment in it, neither two attachments to route between nor one "
                                     + "and a peering, or their VPCs have no Docker network to join",

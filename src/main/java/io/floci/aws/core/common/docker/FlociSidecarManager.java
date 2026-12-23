@@ -93,6 +93,23 @@ public abstract class FlociSidecarManager implements ContainerTeardown {
         return container;
     }
 
+    /** Refuses a managed start, by throwing, before any container is removed or made; nothing by default. */
+    protected void beforeStart() {
+    }
+
+    /**
+     * Puts the container on its network and makes {@code port} reachable to Floci: by default on Floci's shared
+     * Docker network, the port published on the host address {@link PublishedPortAddress} chooses. A sidecar that
+     * belongs on a network of its own places itself there instead; throwing refuses the start.
+     */
+    protected ContainerBuilder.Builder place(ContainerBuilder.Builder container, int port) {
+        return container.withDynamicPort(port).withDockerNetwork(config.docker().network());
+    }
+
+    /** Drops what a subclass kept of its managed container, once that container's URL is dropped. */
+    protected void forget() {
+    }
+
     public synchronized boolean isAvailable() {
         if (resolvedUrl != null) {
             if (containerId == null || probeHealth(resolvedUrl)) {
@@ -166,6 +183,7 @@ public abstract class FlociSidecarManager implements ContainerTeardown {
     private void discardStaleManagedEndpoint() {
         String staleUrl = resolvedUrl;
         resolvedUrl = null;
+        forget();
         LOG.warnv("{0} sidecar at {1} is no longer healthy; restarting the managed container",
                 sidecar.displayName(), staleUrl);
         try {
@@ -178,15 +196,14 @@ public abstract class FlociSidecarManager implements ContainerTeardown {
     }
 
     private void startContainer() {
+        beforeStart();
         String image = image();
         LOG.infov("Starting {0} sidecar container using image {1}", sidecar.displayName(), image);
         String containerName = ContainerStorageHelper.dockerName(config, "floci-" + sidecar.name());
         lifecycleManager.removeIfExists(containerName);
 
-        ContainerSpec spec = customize(containerBuilder.newContainer(image)
-                .withName(containerName)
-                .withDynamicPort(sidecar.port())
-                .withDockerNetwork(config.docker().network())
+        ContainerSpec spec = customize(place(containerBuilder.newContainer(image).withName(containerName),
+                sidecar.port())
                 .withEmbeddedDns()
                 .withLogRotation())
                 .build();
@@ -270,6 +287,7 @@ public abstract class FlociSidecarManager implements ContainerTeardown {
         }
         LOG.infov("Stopping {0} sidecar container", sidecar.displayName());
         resolvedUrl = null;
+        forget();
         lifecycleManager.stopAndRemoveStrict(containerId, null);
         containerId = null;
     }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticache.proxy;
 
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.TransitEncryption;
 import org.jboss.logging.Logger;
@@ -105,13 +106,12 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
     }
 
     /**
-     * Whether sessions run as private backend users: once the cache has users, and for as long as the
-     * backend keeps its default user off. Readies a cluster's replication before its first such session.
+     * Sessions always run as private backend users, which carry AWS's restricted commands: a cache with no users
+     * too, whose sessions would otherwise run as the backend's unrestricted default user and could, for one, have it
+     * replicate from or migrate keys into another cache's backend. Readies a cluster's replication before its first
+     * such session, since the backend's default user goes off with it.
      */
     private boolean controlsBackendAccess() throws IOException {
-        if (!passwordValidator.hasMembers() && !backendAcl.initialized()) {
-            return false;
-        }
         if (!backendAcl.initialized() && passwordValidator.clusterMode()) {
             try {
                 passwordValidator.prepareClusterReplication();
@@ -255,6 +255,11 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
         /** Read per connection: a modify can move the cache from preferred to required while the proxy runs. */
         default TransitEncryption transitEncryption() {
             return TransitEncryption.NONE;
+        }
+
+        /** Where the cache is in its VPC, read per connection; null when any VPC reaches it. */
+        default VpcResource vpc() {
+            return VpcResource.UNKNOWN;
         }
 
         default String accessString(String username) {

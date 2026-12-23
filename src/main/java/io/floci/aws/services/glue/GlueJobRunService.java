@@ -409,8 +409,7 @@ public class GlueJobRunService implements Resettable {
 
     private void launch(JobRun run, Job job, Map<String, String> arguments) {
         Duration timeout = run.getTimeout() == null ? Duration.ZERO : Duration.ofMinutes(run.getTimeout());
-        List<String> connections = job.getConnections() != null && job.getConnections().getConnections() != null
-                ? job.getConnections().getConnections() : List.of();
+        List<String> connections = connectionsOf(job);
         GlueScriptRunner.Run request = new GlueScriptRunner.Run(run.getId(), job.getName(),
                 regionResolver.getAccountId(), regionResolver.getRegion(), job.getRole(),
                 job.getCommand().getScriptLocation(), GlueScriptRunner.argumentList(arguments), image,
@@ -649,4 +648,9 @@ public class GlueJobRunService implements Resettable {
     public record StopError(String jobName, String jobRunId, String errorCode, String errorMessage) {}
 
     public record StopResult(List<StoppedRun> stopped, List<StopError> errors) {}
+
+    private static List<String> connectionsOf(Job job) {
+        return job.getConnections() != null && job.getConnections().getConnections() != null
+                ? job.getConnections().getConnections() : List.of();
+    }
 }

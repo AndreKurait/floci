@@ -15,6 +15,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iot.model.IotPolicy;
 import io.floci.aws.services.iot.model.IotShadow;
@@ -24,7 +25,9 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
@@ -92,6 +95,8 @@ class IotServiceTest {
     private static final String ACCOUNT = "000000000000";
     private static final String TOPIC = "devices/d1/metrics";
     private static final String QUEUE_URL = "http://localhost:4566/000000000000/metrics";
+    private static final String RULE_ROLE_ARN = "arn:aws:iam::000000000000:role/rule";
+    private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:metrics";
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:handler";
     private static final String ERROR_FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:errors";
     private static final String SHADOW_QUEUE_URL = "http://localhost:4566/000000000000/shadow-events";
@@ -114,6 +119,9 @@ class IotServiceTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SqsService sqs = mock(SqsService.class);
+    private final SnsService sns = mock(SnsService.class);
+    private final SqsKeyAuthorizer queueKeys = mock(SqsKeyAuthorizer.class);
+    private final SnsKeyAuthorizer topicKeys = mock(SnsKeyAuthorizer.class);
     private final LambdaService lambda = mock(LambdaService.class);
     private final DynamoDbItemAccess dynamoDb = mock(DynamoDbItemAccess.class);
     private final FirehoseService firehose = mock(FirehoseService.class);
@@ -151,7 +159,7 @@ class IotServiceTest {
                 recorder,
                 broker,
                 sqs,
-                mock(SnsService.class),
+                sns,
                 mock(S3Service.class),
                 mock(KinesisService.class),
                 new DynamoDbFacade(dynamoDb, mock(DynamoDbTableAccess.class), new RegionResolver(REGION, ACCOUNT)),
@@ -159,7 +167,7 @@ class IotServiceTest {
                 firehose,
                 logs,
                 inlineMock(FlociCertificateAuthority.class),
-                new IamPolicyEvaluator(mapper), null);
+                new IamPolicyEvaluator(mapper), null, () -> queueKeys, () -> topicKeys);
     }
 
     /**
@@ -366,6 +374,61 @@ class IotServiceTest {
 
         verify(lambda).invoke(eq(REGION), eq(FUNCTION_ARN), any(), eq(InvocationType.Event));
         verify(lambda, never()).invoke(eq(REGION), eq(ERROR_FUNCTION_ARN), any(), any());
+    }
+
+    @Test
+    void sqsAction_isCheckedOnTheQueuesKeyAsTheRoleItNames() throws Exception {
+        createRule("metricsRule", sqsThenLambdaRule(null));
+
+        publish("{\"v\":1}");
+
+        verify(queueKeys).requireProducer(Caller.role(RULE_ROLE_ARN), QUEUE_URL, REGION);
+        verify(sqs).sendMessage(eq(QUEUE_URL), eq("{\"v\":1}"), isNull(), eq(REGION));
+    }
+
+    @Test
+    void sqsAction_aRoleThatMayNotUseTheQueuesKey_sendsNothingAndTheErrorActionHearsOfIt() throws Exception {
+        createRule("metricsRule", sqsThenLambdaRule(lambdaErrorAction()));
+        doThrow(new AwsException("KMS.AccessDeniedException", "the rule role may not use the key", 400))
+                .when(queueKeys).requireProducer(any(), eq(QUEUE_URL), eq(REGION));
+
+        publish("{\"v\":1}");
+
+        verify(sqs, never()).sendMessage(anyString(), anyString(), any(), anyString());
+        verify(lambda).invoke(eq(REGION), eq(FUNCTION_ARN), any(), eq(InvocationType.Event));
+        JsonNode failure = capturedInvocationPayload(ERROR_FUNCTION_ARN).get("failures").get(0);
+        assertEquals("SqsAction", failure.get("failedAction").asString());
+        assertTrue(failure.get("errorMessage").asString().contains("may not use the key"), failure.toString());
+    }
+
+    @Test
+    void snsAction_isCheckedOnTheTopicsKeyAsTheRoleItNames() throws Exception {
+        createRule("metricsRule", snsRule());
+
+        publish("{\"v\":1}");
+
+        verify(topicKeys).requireProducer(Caller.role(RULE_ROLE_ARN), TOPIC_ARN);
+        verify(sns).publish(eq(TOPIC_ARN), isNull(), eq("{\"v\":1}"), isNull(), eq(REGION));
+    }
+
+    @Test
+    void snsAction_aRoleThatMayNotUseTheTopicsKey_publishesNothing() throws Exception {
+        createRule("metricsRule", snsRule());
+        doThrow(new AwsException("KMS.AccessDeniedException", "the rule role may not use the key", 400))
+                .when(topicKeys).requireProducer(any(), eq(TOPIC_ARN));
+
+        assertDoesNotThrow(() -> publish("{\"v\":1}"));
+
+        verify(sns, never()).publish(anyString(), any(), anyString(), any(), anyString());
+    }
+
+    private static String snsRule() {
+        return """
+            {
+              "sql": "SELECT * FROM 'devices/+/metrics'",
+              "actions": [{"sns": {"targetArn": "%s", "roleArn": "%s"}}]
+            }
+            """.formatted(TOPIC_ARN, RULE_ROLE_ARN);
     }
 
     @Test

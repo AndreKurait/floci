@@ -19,6 +19,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -101,13 +102,16 @@ class ElbV2WebSocketIntegrationTest {
         targetGroupArn = createTargetGroup("websocket-tg", "ip", backend.actualPort());
         registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
         listenerArn = createListener(loadBalancerArn, targetGroupArn, LISTENER_PORT);
-        await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> given()
-                .baseUri("http://127.0.0.1")
-                .port(LISTENER_PORT)
-            .when()
-                .get("/")
-            .then()
-                .statusCode(400));
+        await().atMost(Duration.ofSeconds(3))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .ignoreExceptionsInstanceOf(IOException.class)
+                .untilAsserted(() -> given()
+                        .baseUri("http://127.0.0.1")
+                        .port(LISTENER_PORT)
+                    .when()
+                        .get("/")
+                    .then()
+                        .statusCode(400));
     }
 
     @AfterEach

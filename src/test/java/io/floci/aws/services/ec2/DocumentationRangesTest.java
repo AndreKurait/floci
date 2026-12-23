@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -10,6 +11,8 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 // Its helper probes binds; these cases only compute.
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -24,6 +27,12 @@ class DocumentationRangesTest {
                 List.of(address("192.0.2.1"), address("198.51.100.200"))));
         assertEquals(Optional.empty(), DocumentationRanges.rangeHolding(
                 List.of(address("192.0.2.1"), address("198.51.100.200"), address("203.0.113.9"))));
+    }
+
+    @Test
+    void containsIsByPrefix() {
+        assertTrue(CidrCanonicalizer.contains("192.0.2.0/24", "192.0.2.255"));
+        assertFalse(CidrCanonicalizer.contains("192.0.2.0/24", "192.0.3.0"));
     }
 
     private static InetAddress address(String literal) throws Exception {

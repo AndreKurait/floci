@@ -39,6 +39,9 @@ class CloudFormationFlowLogGroupIntegrationTest {
                         .parameters(parameter -> parameter.parameterKey("Marker").parameterValue("updated")));
                 Stack updated = CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
                 assertEquals(flowId, CfnStackWaits.output(updated, "FlowId"));
+                // The update keeps the group and the delivery role too.
+                assertEquals(CfnStackWaits.output(created, "GroupName"), CfnStackWaits.output(updated, "GroupName"));
+                assertEquals(CfnStackWaits.output(created, "RoleArn"), CfnStackWaits.output(updated, "RoleArn"));
                 assertFlow(ec2, flowId, created, "updated");
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);

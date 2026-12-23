@@ -12,6 +12,7 @@ import io.floci.aws.core.common.kafka.KafkaTopicPartition;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -45,6 +46,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -88,11 +90,9 @@ public class PipesPoller implements Resettable {
     private final ConcurrentHashMap<String, KinesisProgress> kinesisProgress = new ConcurrentHashMap<>();
     /** Per pipe, its DynamoDB Stream progress, which a poll only starts while the pipe polls. */
     private final ConcurrentHashMap<String, DynamoDbProgress> dynamoDbProgress = new ConcurrentHashMap<>();
-    private final ExecutorService pollExecutor = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "pipes-poller");
-        t.setDaemon(true);
-        return t;
-    });
+    /** Per pipe, why its role may not read its source queue, as last logged: the same reason is not logged again. */
+    private final ConcurrentHashMap<String, String> sourceRefusals = new ConcurrentHashMap<>();
+    private final ExecutorService pollExecutor;
 
     @Inject
     public PipesPoller(Vertx vertx,
@@ -105,6 +105,27 @@ public class PipesPoller implements Resettable {
                        ObjectMapper objectMapper,
                        EmulatorConfig config,
                        RegionResolver regionResolver) {
+        this(vertx, sqsService, kinesisService, streamReader, kafkaConsumerManager, targetInvoker, filterMatcher,
+                objectMapper, config, regionResolver, Executors.newCachedThreadPool(r -> {
+                    Thread t = new Thread(r, "pipes-poller");
+                    t.setDaemon(true);
+                    return t;
+                }));
+    }
+
+    /** For tests that decide when a poll runs: the executor each tick hands its poll to. */
+    PipesPoller(Vertx vertx,
+                SqsService sqsService,
+                KinesisService kinesisService,
+                DynamoDbStreamReader streamReader,
+                PipesKafkaConsumerManager kafkaConsumerManager,
+                PipesTargetInvoker targetInvoker,
+                PipesFilterMatcher filterMatcher,
+                ObjectMapper objectMapper,
+                EmulatorConfig config,
+                RegionResolver regionResolver,
+                ExecutorService pollExecutor) {
+        this.pollExecutor = pollExecutor;
         this.vertx = vertx;
         this.sqsService = sqsService;
         this.kinesisService = kinesisService;
@@ -115,6 +136,22 @@ public class PipesPoller implements Resettable {
         this.objectMapper = objectMapper;
         this.baseUrl = config.effectiveBaseUrl();
         this.regionResolver = regionResolver;
+    }
+
+    PipesPoller(Vertx vertx, SqsService sqsService, KinesisService kinesisService,
+                DynamoDbStreamReader streamReader, PipesKafkaConsumerManager kafkaConsumerManager,
+                PipesTargetInvoker targetInvoker, PipesFilterMatcher filterMatcher, ObjectMapper objectMapper,
+                EmulatorConfig config, ExecutorService pollExecutor) {
+        this(vertx, sqsService, kinesisService, streamReader, kafkaConsumerManager, targetInvoker, filterMatcher,
+                objectMapper, config, new RegionResolver(config.defaultRegion(), config.defaultAccountId()), pollExecutor);
+    }
+
+    public PipesPoller(Vertx vertx, SqsService sqsService, KinesisService kinesisService,
+                       DynamoDbStreamReader streamReader, PipesKafkaConsumerManager kafkaConsumerManager,
+                       PipesTargetInvoker targetInvoker, PipesFilterMatcher filterMatcher, ObjectMapper objectMapper,
+                       EmulatorConfig config) {
+        this(vertx, sqsService, kinesisService, streamReader, kafkaConsumerManager, targetInvoker, filterMatcher,
+                objectMapper, config, new RegionResolver(config.defaultRegion(), config.defaultAccountId()));
     }
 
     void setClockForTest(LongSupplier clockMs) {
@@ -159,6 +196,7 @@ public class PipesPoller implements Resettable {
 
     public void stopPolling(Pipe pipe) {
         String pipeKey = pipeKey(pipe);
+        sourceRefusals.remove(pipeKey);
         Long timerId = timerIds.remove(pipeKey);
         if (timerId != null) {
             vertx.cancelTimer(timerId);
@@ -210,13 +248,44 @@ public class PipesPoller implements Resettable {
         });
     }
 
+    /**
+     * Logs why the pipe's role may not read its source queue or stream, once: a pipe polls every second, so the same
+     * reason is not logged again until a poll finds the source readable or empty, the reason changes or the pipe
+     * stops.
+     *
+     * @return whether the reason was logged
+     */
+    boolean warnSourceRefusal(Pipe pipe, String reason) {
+        if (reason.equals(sourceRefusals.put(pipeKey(pipe), reason))) {
+            return false;
+        }
+        LOG.warnv("Pipe {0}: its role may not read {1}: {2}", pipe.getName(), pipe.getSource(), reason);
+        return true;
+    }
+
     void pollSqs(Pipe pipe, String region) {
         String queueUrl = AwsArnUtils.arnToQueueUrl(pipe.getSource(), baseUrl);
         int batchSize = getBatchSize(pipe, "SqsQueueParameters");
-        List<Message> messages = sqsService.receiveMessage(queueUrl, Math.min(10, batchSize), 30, 0, region);
-        if (messages.isEmpty()) {
+        // The pipe's role decrypts what the queue's key encrypted, as the SQS guide asks of a consumer of a queue
+        // that uses a customer managed key: kms:Decrypt. A role that may not reads nothing.
+        Optional<String> unreadable = targetInvoker.sourceKeyRefusal(pipe, queueUrl, region);
+        if (unreadable.isPresent()) {
+            warnSourceRefusal(pipe, unreadable.get());
             return;
         }
+        List<Message> messages = sqsService.receiveMessage(queueUrl, Math.min(10, batchSize), 30, 0, region);
+        if (messages.isEmpty()) {
+            sourceRefusals.remove(pipeKey(pipe));
+            return;
+        }
+        // A message sent after the check above is checked on the key it was encrypted with, and put back when the
+        // role may not decrypt it.
+        Optional<String> unreadableMessages = targetInvoker.receivedKeyRefusal(pipe, queueUrl, region, messages);
+        if (unreadableMessages.isPresent()) {
+            warnSourceRefusal(pipe, unreadableMessages.get());
+            return;
+        }
+        sourceRefusals.remove(pipeKey(pipe));
         LOG.infov("Pipe {0}: received {1} SQS message(s)", pipe.getName(), messages.size());
 
         List<ObjectNode> recordNodes = buildSqsRecordNodes(messages, pipe);
@@ -318,6 +387,14 @@ public class PipesPoller implements Resettable {
                 current != null && Objects.equals(current.streamCreated(), streamCreated)
                         ? current
                         : new KinesisProgress(streamCreated, new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet()));
+        // The pipe's role decrypts what the stream's key encrypted, as the Kinesis guide asks of a consumer of a stream
+        // that uses a customer managed key: kms:Decrypt. A role that may not reads nothing, and the iterators stay.
+        Optional<String> unreadable = targetInvoker.streamSourceKeyRefusal(pipe, stream.getStreamArn());
+        if (unreadable.isPresent()) {
+            warnSourceRefusal(pipe, unreadable.get());
+            return;
+        }
+        sourceRefusals.remove(pipeKey(pipe));
         Set<String> listed = new HashSet<>();
         stream.getShards().forEach(shard -> listed.add(shard.getShardId()));
         for (KinesisShard shard : stream.getShards()) {
@@ -1016,6 +1093,12 @@ public class PipesPoller implements Resettable {
         if (dlqArn == null) {
             return false;
         }
+        Optional<String> keyRefusal = targetInvoker.keyRefusal(pipe, dlqArn);
+        if (keyRefusal.isPresent()) {
+            LOG.errorv("Pipe {0}: its role may not send to DLQ {1} under its key: {2}",
+                    pipe.getName(), dlqArn, keyRefusal.get());
+            return false;
+        }
         try {
             // A dead-letter queue can be an SNS topic as well as an SQS queue.
             if (AwsArnUtils.isArnFor(dlqArn, "sns")) {
@@ -1259,7 +1342,7 @@ public class PipesPoller implements Resettable {
      */
     static String kinesisStreamName(String source) {
         String resource = AwsArnUtils.resourceIfArnFor(source, "kinesis").orElse(source);
-        String name = resource.startsWith("stream/") ? resource.substring("stream/".length()) : resource;
+        String name = resource.startsWith(KinesisResourceType.STREAM.prefix()) ? resource.substring(KinesisResourceType.STREAM.prefix().length()) : resource;
         int slash = name.indexOf('/');
         return slash >= 0 ? name.substring(0, slash) : name;
     }

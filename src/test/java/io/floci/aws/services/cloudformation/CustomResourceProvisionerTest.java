@@ -9,8 +9,8 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -18,9 +18,14 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -53,6 +58,7 @@ class CustomResourceProvisionerTest {
     private LambdaService lambdaService;
     private CustomResourceResponseStore store;
     private CfnResourceDispatcher provisioner;
+    private SnsService snsService;
 
     @BeforeEach
     void setUp() {
@@ -60,10 +66,12 @@ class CustomResourceProvisionerTest {
         store = new CustomResourceResponseStore(new ProviderFrameworkDetector(lambdaService));
         ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
         when(endpoint.baseUrl()).thenReturn("http://floci:4566");
-        when(endpoint.customResourceResponseBaseUrl()).thenReturn("http://floci:4566");
+        when(endpoint.customResourceResponseBaseUrl(any())).thenReturn("https://floci:4566");
 
+        snsService = mock(SnsService.class);
         provisioner = CfnProvisionerFixture.builder()
                 .lambda(lambdaService)
+                .sns(snsService)
                 .objectMapper(mapper)
                 .customResourceResponseStore(store)
                 .reachableEndpoint(endpoint)
@@ -91,13 +99,13 @@ class CustomResourceProvisionerTest {
 
     /** Stubs the Lambda to PUT, for each event it is sent, the response {@code answer} builds. */
     private void respond(Function<JsonNode, ObjectNode> answer) {
-        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
                 .thenAnswer(inv -> {
                     JsonNode event = mapper.readTree((byte[]) inv.getArgument(2));
                     String responseUrl = event.get("ResponseURL").asString();
                     String token = responseUrl.substring(responseUrl.lastIndexOf('/') + 1);
                     store.complete(token, answer.apply(event));
-                    return new InvokeResult(200, null, "null".getBytes(), null, "req-1");
+                    return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
                 });
     }
 
@@ -135,6 +143,138 @@ class CustomResourceProvisionerTest {
     }
 
     @Test
+    void aHandlerThatAnswersAfterItsInvocationReturnedIsWaitedForUntilServiceTimeout() throws Exception {
+        ScheduledExecutorService later = Executors.newSingleThreadScheduledExecutor();
+        try {
+            when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
+                    .thenAnswer(inv -> {
+                        JsonNode event = mapper.readTree((byte[]) inv.getArgument(2));
+                        String responseUrl = event.get("ResponseURL").asString();
+                        String token = responseUrl.substring(responseUrl.lastIndexOf('/') + 1);
+                        later.schedule(() -> store.complete(token, success("late-1", Map.of("K", "v"))),
+                                1500, TimeUnit.MILLISECONDS);
+                        return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
+                    });
+            ObjectNode withTimeout = props();
+            withTimeout.put("ServiceTimeout", 20);
+
+            StackResource created = provisioner.provision("MyCr", "Custom::Test", withTimeout,
+                    engine(), "us-east-1", "000000000000", "my-stack");
+
+            assertEquals("late-1", created.getPhysicalId());
+            assertEquals("v", created.getAttributes().get("K"));
+        } finally {
+            later.shutdownNow();
+        }
+    }
+
+    /** Lambda repeats a failed asynchronous invocation, so the answer can come from any attempt. */
+    @Test
+    void anAnswerIsTakenWhenItComesWhateverBecomesOfTheInvocation() {
+        CompletableFuture<InvokeResult> running = new CompletableFuture<>();
+        InvokeResult failed = new InvokeResult(200, "Unhandled", "{}".getBytes(), null, "req-1");
+        for (CompletableFuture<InvokeResult> invocation : List.of(running, CompletableFuture.completedFuture(failed))) {
+            when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any())).thenAnswer(inv -> {
+                String responseUrl = mapper.readTree((byte[]) inv.getArgument(2)).get("ResponseURL").asString();
+                store.complete(responseUrl.substring(responseUrl.lastIndexOf('/') + 1), success("phys-1", Map.of("K", "v")));
+                return invocation;
+            });
+
+            StackResource created = create();
+
+            assertEquals("CREATE_COMPLETE", created.getStatus(), created.getStatusReason());
+            assertEquals("phys-1", created.getPhysicalId());
+        }
+        assertFalse(running.isDone(), "the handler may run on after its answer");
+    }
+
+    @Test
+    void aHandlerWhoseLastAttemptFailsWithoutAnAnswerFailsTheResourceWithItsError() {
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any())).thenReturn(CompletableFuture.completedFuture(
+                new InvokeResult(200, "Unhandled", "{\"errorMessage\":\"exit status 1\"}".getBytes(), null, "req-1")));
+
+        StackResource failed = create();
+
+        assertEquals("CREATE_FAILED", failed.getStatus());
+        assertTrue(failed.getStatusReason().contains("exit status 1"), failed.getStatusReason());
+    }
+
+    @Test
+    void serviceTimeoutAlsoEndsTheWaitForAnInvocationThatIsStillRepeated() {
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any())).thenReturn(new CompletableFuture<>());
+        ObjectNode withTimeout = props();
+        withTimeout.put("ServiceTimeout", 1);
+
+        StackResource failed = provisioner.provision("MyCr", "Custom::Test",
+                withTimeout, engine(), "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("CREATE_FAILED", failed.getStatus());
+        assertTrue(failed.getStatusReason().contains("ServiceTimeout of 1 seconds"), failed.getStatusReason());
+    }
+
+    @Test
+    void aHandlerThatNeverAnswersFailsAtItsServiceTimeoutNamingTheRequest() {
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
+                .thenReturn(CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1")));
+        ObjectNode withTimeout = props();
+        withTimeout.put("ServiceTimeout", 1);
+
+        long started = System.nanoTime();
+        StackResource failed = provisioner.provision("MyCr", "Custom::Test",
+                withTimeout, engine(), "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("CREATE_FAILED", failed.getStatus());
+        assertTrue(failed.getStatusReason().contains("did not receive a response from your Custom Resource")
+                        && failed.getStatusReason().contains("ServiceTimeout of 1 seconds")
+                        && failed.getStatusReason().contains("requestId ["), failed.getStatusReason());
+        assertTrue(Duration.ofNanos(System.nanoTime() - started).toSeconds() < 8,
+                "the wait is the 1 s ServiceTimeout, not the default hour");
+    }
+
+    @Test
+    void anInvalidServiceTimeoutIsRefusedBeforeAnythingIsSent() {
+        for (Object bad : new Object[] {0, 3601, -5, "soon"}) {
+            ObjectNode invalid = props();
+            if (bad instanceof String text) {
+                invalid.put("ServiceTimeout", text);
+            } else {
+                invalid.put("ServiceTimeout", (int) bad);
+            }
+            StackResource failed = provisioner.provision("MyCr", "Custom::Test",
+                    invalid, engine(), "us-east-1", "000000000000", "my-stack");
+            assertEquals("CREATE_FAILED", failed.getStatus(), String.valueOf(bad));
+            assertTrue(failed.getStatusReason().contains("invalid ServiceTimeout"), failed.getStatusReason());
+        }
+        verify(lambdaService, times(0)).invokeEvent(any(), any(), any());
+    }
+
+    @Test
+    void anSnsTopicServiceTokenReceivesTheRequestAndItsAnswerCompletesTheResource() throws Exception {
+        String topic = "arn:aws:sns:us-east-1:000000000000:cr-requests";
+        List<JsonNode> published = new ArrayList<>();
+        when(snsService.publish(eq(topic), any(), any(String.class), any(), eq("us-east-1"))).thenAnswer(inv -> {
+            JsonNode event = mapper.readTree((String) inv.getArgument(2));
+            published.add(event);
+            String responseUrl = event.get("ResponseURL").asString();
+            store.complete(responseUrl.substring(responseUrl.lastIndexOf('/') + 1),
+                    success("sns-phys", Map.of("Via", "sns")));
+            return "message-id";
+        });
+        ObjectNode viaTopic = props();
+        viaTopic.put("ServiceToken", topic);
+
+        StackResource created = provisioner.provision("MyCr", "Custom::Test", viaTopic,
+                engine(), "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("sns-phys", created.getPhysicalId());
+        assertEquals("sns", created.getAttributes().get("Via"));
+        assertEquals(1, published.size());
+        assertEquals("Create", published.get(0).get("RequestType").asString());
+        assertEquals(topic, published.get(0).get("ServiceToken").asString());
+        verify(lambdaService, times(0)).invokeEvent(any(), any(), any());
+    }
+
+    @Test
     void createInvokesHandlerAndCapturesPhysicalIdAndData() {
         stubHandler("phys-123", Map.of("Greeting", "hello"));
 
@@ -147,13 +287,12 @@ class CustomResourceProvisionerTest {
 
         // The event carried the expected request shape.
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
-        verify(lambdaService).invoke(eq("us-east-1"), eq(SERVICE_TOKEN), payload.capture(),
-                eq(InvocationType.RequestResponse));
+        verify(lambdaService).invokeEvent(eq("us-east-1"), eq(SERVICE_TOKEN), payload.capture());
         JsonNode event = readEvent(payload);
         assertEquals("Create", event.get("RequestType").asString());
         // The real stack id, so a handler can DescribeStacks(event.StackId).
         assertEquals(STACK_ID, event.get("StackId").asString());
-        assertTrue(event.get("ResponseURL").asString().startsWith("http://floci:4566/cfn-response/"));
+        assertTrue(event.get("ResponseURL").asString().startsWith("https://floci:4566/cfn-response/"));
         assertEquals("hi", event.get("ResourceProperties").get("Message").asString());
         // CloudFormation carries ServiceToken both at the top level and inside ResourceProperties.
         assertEquals(SERVICE_TOKEN, event.get("ServiceToken").asString());
@@ -181,8 +320,7 @@ class CustomResourceProvisionerTest {
         assertEquals("CREATE_COMPLETE", r.getStatus());
 
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
-        verify(lambdaService).invoke(eq("us-east-1"), eq(SERVICE_TOKEN), payload.capture(),
-                eq(InvocationType.RequestResponse));
+        verify(lambdaService).invokeEvent(eq("us-east-1"), eq(SERVICE_TOKEN), payload.capture());
         JsonNode event = readEvent(payload);
         assertEquals("Update", event.get("RequestType").asString());
         assertEquals(STACK_ID, event.get("StackId").asString());
@@ -194,7 +332,7 @@ class CustomResourceProvisionerTest {
 
     @Test
     void handlerFailureMarksResourceCreateFailed() {
-        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
                 .thenAnswer(inv -> {
                     JsonNode event = mapper.readTree((byte[]) inv.getArgument(2));
                     String responseUrl = event.get("ResponseURL").asString();
@@ -203,7 +341,7 @@ class CustomResourceProvisionerTest {
                     response.put("Status", "FAILED");
                     response.put("Reason", "boom");
                     store.complete(token, response);
-                    return new InvokeResult(200, null, "null".getBytes(), null, "req-1");
+                    return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
                 });
 
         StackResource r = provisioner.provision("MyCr", "Custom::Test", props(),
@@ -230,8 +368,7 @@ class CustomResourceProvisionerTest {
                 engine(), "us-east-1", "000000000000", "my-stack",
                 created.getPhysicalId(), created.getAttributes());
 
-        verify(lambdaService, times(1)).invoke(any(), eq(SERVICE_TOKEN), any(),
-                eq(InvocationType.RequestResponse));
+        verify(lambdaService, times(1)).invokeEvent(any(), eq(SERVICE_TOKEN), any());
         assertEquals("CREATE_COMPLETE", updated.getStatus());
         assertEquals("phys-123", updated.getPhysicalId());
         assertEquals("hello", updated.getAttributes().get("Greeting"));
@@ -250,8 +387,7 @@ class CustomResourceProvisionerTest {
                 engine(), "us-east-1", "000000000000", "my-stack",
                 created.getPhysicalId(), created.getAttributes());
 
-        verify(lambdaService, times(2)).invoke(any(), eq(SERVICE_TOKEN), any(),
-                eq(InvocationType.RequestResponse));
+        verify(lambdaService, times(2)).invokeEvent(any(), eq(SERVICE_TOKEN), any());
     }
 
     @Test
@@ -263,8 +399,7 @@ class CustomResourceProvisionerTest {
         provisioner.delete(r, "us-east-1");
 
         ArgumentCaptor<byte[]> payloads = ArgumentCaptor.forClass(byte[].class);
-        verify(lambdaService, times(2)).invoke(any(), eq(SERVICE_TOKEN), payloads.capture(),
-                eq(InvocationType.RequestResponse));
+        verify(lambdaService, times(2)).invokeEvent(any(), eq(SERVICE_TOKEN), payloads.capture());
         JsonNode deleteEvent = readEvent(() -> payloads.getAllValues().get(1));
         assertEquals("Delete", deleteEvent.get("RequestType").asString());
         assertEquals(STACK_ID, deleteEvent.get("StackId").asString());
@@ -417,7 +552,7 @@ class CustomResourceProvisionerTest {
         assertEquals("CREATE_FAILED", failed.getStatus());
         assertEquals("Modifying service token is not allowed.", failed.getStatusReason());
         assertFalse(provisioner.retainsFailedUpdateState(failed));
-        verify(lambdaService, times(1)).invoke(any(), any(), any(), any());
+        verify(lambdaService, times(1)).invokeEvent(any(), any(), any());
     }
 
     @Test
@@ -617,8 +752,7 @@ class CustomResourceProvisionerTest {
 
     private List<JsonNode> capturedEvents(int count) {
         ArgumentCaptor<byte[]> payloads = ArgumentCaptor.forClass(byte[].class);
-        verify(lambdaService, times(count)).invoke(any(), eq(SERVICE_TOKEN), payloads.capture(),
-                eq(InvocationType.RequestResponse));
+        verify(lambdaService, times(count)).invokeEvent(any(), eq(SERVICE_TOKEN), payloads.capture());
         List<JsonNode> events = new ArrayList<>();
         for (byte[] payload : payloads.getAllValues()) {
             events.add(readEvent(() -> payload));

@@ -29,7 +29,7 @@ public class Subscription {
     private String accountId;
 
     @JsonProperty("Attributes")
-    private Map<String, String> attributes = new HashMap<>();
+    private volatile Map<String, String> attributes = new HashMap<>();
 
     public Subscription() {}
 

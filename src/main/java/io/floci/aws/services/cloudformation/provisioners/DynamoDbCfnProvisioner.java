@@ -7,9 +7,14 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.CapacityUnits;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.PointInTimeRecovery;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.ThroughputChange;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.ThroughputSpec;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.TimeToLive;
@@ -37,6 +42,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -56,10 +62,10 @@ import java.util.Set;
  *
  * <p>A table's {@code TimeToLiveSpecification} is reconciled against what DescribeTimeToLive
  * reports, so UpdateTimeToLive is called only when the setting differs. Its
- * {@code KinesisStreamSpecification} is reconciled against the table's active Kinesis streaming
- * destinations the same way. An in-place update of an {@code AWS::DynamoDB::Table} keeps the tags,
- * stream, TTL setting and Kinesis streaming destinations it replaces, so a failed stack update can
- * put all four back.
+ * {@code KinesisStreamSpecification} is reconciled against active streaming destinations.
+ * In-place updates retain tags, stream, TTL, deletion protection and Kinesis destinations
+ * for rollback. Stack deletion uses the public DynamoDB operation and respects protection
+ * enabled either by the stack or through the DynamoDB API.
  */
 @ApplicationScoped
 public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
@@ -71,6 +77,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(DynamoDbCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TimeToLive TIME_TO_LIVE_OFF = new TimeToLive(false, null);
+    private static final PointInTimeRecovery POINT_IN_TIME_RECOVERY_OFF = new PointInTimeRecovery(false, null);
     private static final ThroughputSpec NO_THROUGHPUT = new ThroughputSpec(null, null);
     private static final String PAY_PER_REQUEST = "PAY_PER_REQUEST";
 
@@ -80,9 +87,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final int TABLE_NAME_MAX_LENGTH = 255;
     private static final String KINESIS_STREAM_SPECIFICATION = "KinesisStreamSpecification";
     private static final String RESOURCE_POLICY = "ResourcePolicy";
-    private static final String DELETION_PROTECTION = "DeletionProtectionEnabled";
     /** The document this resource last attached, so a reference that now resolves differently is written again. */
     static final String APPLIED_POLICY_ATTR = "__FlociDynamoDbAppliedResourcePolicy";
+    /** The document this resource last attached to the table's stream, and that stream's ARN. */
+    static final String APPLIED_STREAM_POLICY_ATTR = "__FlociDynamoDbAppliedStreamPolicy";
+    static final String APPLIED_STREAM_POLICY_ARN_ATTR = "__FlociDynamoDbAppliedStreamPolicyArn";
+    private static final String STREAM_SPECIFICATION = "StreamSpecification";
+    private static final String STREAM_POLICY_SNAPSHOT = "streamPolicy";
     private static final String DESTINATION_ACTIVE = "ACTIVE";
     private static final int STREAM_ARN_MIN_LENGTH = 37;
     private static final int STREAM_ARN_MAX_LENGTH = 1024;
@@ -92,10 +103,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private final DynamoDbFacade dynamoDb;
+    private final DynamoDbOperations operations;
+    private final DynamoDbCfnTableShape tableShape;
+    private final DynamoDbCfnTableSettings tableSettings;
 
     @Inject
-    public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb) {
+    public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, DynamoDbOperations operations) {
         this.dynamoDb = dynamoDb;
+        this.operations = operations;
+        this.tableShape = new DynamoDbCfnTableShape(dynamoDb,
+                (scope, request) -> callDynamoDb(scope, "UpdateTable", request));
+        this.tableSettings = new DynamoDbCfnTableSettings(tableShape::update, this::callDynamoDb);
     }
 
     @Override
@@ -131,7 +149,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             case "AWS::DynamoDB::Table", "AWS::DynamoDB::GlobalTable" -> CfnDeletes.safeDelete(
                     "DynamoDB table", physicalId,
                     // Deletes get no ProvisionContext; the engine and Cloud Control run them as the stack account.
-                    () -> dynamoDb.tables().deleteTable(dynamoDb.scope(region), physicalId),
+                    () -> callDynamoDb(dynamoDb.scope(region), "DeleteTable",
+                            MAPPER.createObjectNode().put("TableName", physicalId)),
                     "ResourceNotFoundException");
             // Nothing to derive from the id alone once the attributes are gone; the replica stays.
             case "Custom::DynamoDBReplica" -> LOG.warnv(
@@ -153,11 +172,25 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
+        CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(engine);
+        JsonNode protection = TABLE.equals(r.getResourceType()) && props != null
+                ? types.read("DeletionProtectionEnabled", props.get("DeletionProtectionEnabled"),
+                        CfnPropertyTypes.propertyShape(TABLE, "DeletionProtectionEnabled")) : null;
+        types.finish();
+        boolean protectionManaged = TABLE.equals(r.getResourceType())
+                && (protection != null || ctx.previouslyDeclared("DeletionProtectionEnabled"));
+        boolean desiredProtection = protection != null && protection.booleanValue();
         // The engine's change decides whether the update replaces the table: TableName and
-        // ImportSourceSpecification are create-only in the registry. A named table cannot be
-        // replaced under the same name.
+        // ImportSourceSpecification are create-only in the registry. So does a change of the keys, the local
+        // secondary indexes or an attribute's type, which DynamoDB cannot make to a table. A named table
+        // cannot be replaced under the same name.
+        boolean changesKeys = ctx.isUpdate() && ctx.priorPhysicalId() != null && changesKeys(props, ctx);
+        if (changesKeys && GLOBAL_TABLE.equals(r.getResourceType())) {
+            throw new AwsException("ValidationError", "Changing the keys, the local secondary indexes or the type of an "
+                    + "attribute requires resource replacement, which is not supported for " + GLOBAL_TABLE + ".", 400);
+        }
         boolean replaces = TABLE.equals(r.getResourceType()) && ctx.isUpdate() && ctx.priorPhysicalId() != null
-                && ctx.changes(TABLE, props).requiresReplacement();
+                && (changesKeys || ctx.changes(TABLE, props).requiresReplacement());
         String explicitName = ctx.resolveOptional(props, "TableName");
         // Without a replacement, an update without a TableName keeps the name generated on create
         // rather than minting another: a fresh name here created a second table on every
@@ -177,6 +210,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // survives an update; removing a block the previous template declared turns TTL off.
         boolean ttlManaged = ttlDeclared || ctx.previouslyDeclared("TimeToLiveSpecification");
         TimeToLive desiredTtl = ttlDeclared ? declaredTimeToLive(ttlSpec, engine) : TIME_TO_LIVE_OFF;
+        // Point-in-time recovery follows TTL: a stack that never declared it leaves it alone, and removing the
+        // block the previous template declared turns it off.
+        JsonNode pitrSpec = props != null ? engine.resolveNode(props.get("PointInTimeRecoverySpecification")) : null;
+        boolean pitrDeclared = pitrSpec != null && !pitrSpec.isNull();
+        boolean pitrManaged = pitrDeclared || ctx.previouslyDeclared("PointInTimeRecoverySpecification");
+        PointInTimeRecovery desiredPitr = pitrDeclared
+                ? declaredPointInTimeRecovery(pitrSpec, engine) : POINT_IN_TIME_RECOVERY_OFF;
         JsonNode kinesisSpec = props != null ? engine.resolveNode(props.get(KINESIS_STREAM_SPECIFICATION)) : null;
         boolean kinesisDeclared = kinesisSpec != null && !kinesisSpec.isNull();
         if (kinesisDeclared) {
@@ -189,16 +229,24 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
         // GlobalTable and the replica resource carry their own throughput settings, which are not read here.
         boolean plainTable = TABLE.equals(r.getResourceType());
-        // Likewise a global table's policy lives on each replica, so only a plain table's block is read.
-        String desiredPolicy = plainTable ? declaredResourcePolicy(props, engine) : null;
-        boolean policyManaged = plainTable && (desiredPolicy != null || ctx.previouslyDeclared(RESOURCE_POLICY));
-        Boolean declaredProtection = plainTable ? ctx.resolveOptionalBoolean(props, DELETION_PROTECTION) : null;
-        // A stack that never declared the property leaves protection alone; removing it the previous template
-        // declared returns the table to the default, which is off.
-        boolean protectionManaged = declaredProtection != null || plainTable && ctx.previouslyDeclared(DELETION_PROTECTION);
-        boolean desiredProtection = Boolean.TRUE.equals(declaredProtection);
+        boolean globalTable = GLOBAL_TABLE.equals(r.getResourceType());
+        // A global table's policy lives on each replica: the one in the stack's Region is this table's.
+        JsonNode ownReplica = globalTable ? localReplica(props, ctx) : null;
+        String desiredPolicy = plainTable ? declaredResourcePolicy(props, engine)
+                : globalTable ? declaredResourcePolicy(ownReplica, engine) : null;
+        boolean policyManaged = plainTable ? desiredPolicy != null || ctx.previouslyDeclared(RESOURCE_POLICY)
+                : globalTable && (desiredPolicy != null || r.getAttributes().containsKey(APPLIED_POLICY_ATTR));
+        // The stream's policy is the StreamSpecification's, or a global table's own replica's
+        // ReplicaStreamSpecification's. A stack that never declared one leaves the stream's alone.
+        JsonNode streamPolicySpec = plainTable ? (props != null ? props.get(STREAM_SPECIFICATION) : null)
+                : ownReplica != null ? ownReplica.get("ReplicaStreamSpecification") : null;
+        String desiredStreamPolicy = declaredStreamPolicy(streamPolicySpec, engine);
+        boolean streamPolicyManaged = (plainTable || globalTable)
+                && (desiredStreamPolicy != null || r.getAttributes().containsKey(APPLIED_STREAM_POLICY_ATTR));
         ThroughputSpec tableThroughput = plainTable ? declaredThroughput(props, "#", ctx) : NO_THROUGHPUT;
         Map<String, ThroughputSpec> indexThroughput = new LinkedHashMap<>();
+        DynamoDbCfnTableSettings.Settings settings = plainTable && dynamoDb.tables().keepsTableSettings()
+                ? DynamoDbCfnTableSettings.declared(props, ctx) : null;
         JsonNode sseSpec = props != null ? engine.resolveNode(props.get("SSESpecification")) : null;
 
         List<KeySchemaElement> keySchema = new ArrayList<>();
@@ -339,28 +387,29 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 currentTtl = dynamoDb.tables().timeToLive(scope, tableName);
                 requireTimeToLiveChangeAllowed(currentTtl, desiredTtl);
             }
+            PointInTimeRecovery currentPitr = pitrManaged || inPlaceUpdate
+                    ? dynamoDb.tables().pointInTimeRecovery(scope, tableName) : null;
             Map<String, String> currentTags = dynamoDb.tables().listTagsOfResource(scope, table.getTableArn());
             // The policy is written when the table is new, when the update edited or removed the block, or when the
             // block resolves to another document than the one attached last (a reference to a replaced resource).
             // A policy changed outside the stack survives an update that leaves the document as it was.
             boolean policyApplies = policyManaged
                     && (created || !ctx.isUpdate() || policyEdited(ctx.changes(TABLE, props))
-                    || desiredPolicy != null
-                    && !desiredPolicy.equals(r.getAttributes().get(APPLIED_POLICY_ATTR)));
+                    || !Objects.equals(desiredPolicy, r.getAttributes().get(APPLIED_POLICY_ATTR))
+                    && (desiredPolicy != null || globalTable));
+            if (inPlaceUpdate) {
+                DynamoDbCfnTableShape.requireIndexChangeAllowed(table, gsis, previousIndexes(ctx));
+            }
             if (inPlaceUpdate && TABLE.equals(r.getResourceType())) {
                 String priorPolicy = policyApplies
                         ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null)
                         : null;
-                snapshotBeforeUpdate(r, scope, tableName, table, currentTags, currentTtl, kinesisManaged,
-                        policyApplies, priorPolicy);
+                snapshotBeforeUpdate(r, scope, tableName, table, currentTags, currentTtl, currentPitr, kinesisManaged,
+                        policyApplies, priorPolicy, streamPolicyManaged ? streamPolicySnapshot(r, scope, table) : null);
             }
 
             reconcileTags(scope, table.getTableArn(), currentTags,
                     parseCfnTags(props != null ? props.get("Tags") : null, engine));
-
-            if (protectionManaged && table.isDeletionProtectionEnabled() != desiredProtection) {
-                table = dynamoDb.tables().setDeletionProtection(scope, tableName, desiredProtection);
-            }
 
             // A stack that never declared a policy leaves the table's alone; removing a block the previous
             // template declared detaches the policy it attached.
@@ -369,6 +418,21 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 recordAppliedPolicy(r, desiredPolicy);
             }
 
+            if (inPlaceUpdate) {
+                Set<String> previousIndexes = previousIndexes(ctx);
+                Kind billingMode = ctx.changes(TABLE, props).kindOf("BillingMode");
+                table = tableShape.moveTo(scope, tableName, table, new DynamoDbCfnTableShape.Shape(
+                        billingMode == null || billingMode == Kind.UNCHANGED ? null : onDemand,
+                        tableThroughput.capacity(), attrDefs, gsis), previousIndexes::contains);
+                Kind encryption = ctx.changes(TABLE, props).kindOf("SSESpecification");
+                if (encryption != null && encryption != Kind.UNCHANGED) {
+                    boolean enabled = sseSpec != null
+                            && "true".equalsIgnoreCase(ctx.resolveOptional(sseSpec, "SSEEnabled"));
+                    table = setEncryption(scope, tableName, table, enabled,
+                            enabled ? ctx.resolveOptional(sseSpec, "SSEType") : null,
+                            enabled ? ctx.resolveOptional(sseSpec, "KMSMasterKeyId") : null);
+                }
+            }
             if (inPlaceUpdate && plainTable) {
                 JsonNode priorProperties = ctx.isUpdate() ? ctx.priorProperties() : null;
                 Map<String, ThroughputSpec> changedIndexes = new LinkedHashMap<>();
@@ -376,6 +440,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         withChangedWarm(spec, priorIndex(priorProperties, indexName, ctx), ctx)));
                 table = reconcileThroughput(scope, tableName, table,
                         withChangedWarm(tableThroughput, priorProperties, ctx), changedIndexes);
+            }
+            if (settings != null) {
+                table = tableSettings.apply(scope, tableName, table, settings);
             }
 
             // A template that declares StreamSpecification wants a stream. Unlike the DynamoDB API,
@@ -386,7 +453,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // Removing the block on an update is the inverse request: the stream is reconciled off,
             // or a table updated out of streaming would keep emitting records to whatever still holds
             // its ARN.
-            JsonNode streamSpec = props != null ? props.path("StreamSpecification") : null;
+            JsonNode streamSpec = props != null ? props.path(STREAM_SPECIFICATION) : null;
             if (streamSpec != null && streamSpec.isObject()) {
                 String viewType = streamSpec.has("StreamViewType")
                         ? engine.resolve(streamSpec.get("StreamViewType"))
@@ -395,11 +462,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             } else if (table.isStreamEnabled()) {
                 table = dynamoDb.tables().disableStream(scope, tableName);
             }
+            if (streamPolicyManaged) {
+                reconcileStreamPolicy(r, scope, tableName, table, desiredStreamPolicy, created || !ctx.isUpdate(), ctx);
+            }
 
             // TimeToLiveSpecification is reconciled like the stream: declaring it enabled turns TTL on
             // for the attribute, and Enabled false or a block removed on an update turns it off.
             if (ttlManaged && currentTtl != null) {
                 reconcileTimeToLive(scope, tableName, currentTtl, desiredTtl);
+            }
+            if (pitrManaged && currentPitr != null) {
+                reconcilePointInTimeRecovery(scope, tableName, currentPitr, desiredPitr);
             }
 
             if (kinesisManaged) {
@@ -414,6 +487,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             if (GLOBAL_TABLE.equals(r.getResourceType())) {
                 r.getAttributes().put("TableId", table.getTableId());
                 reconcileGlobalTableReplicas(tableName, props, ctx);
+                reportUnattachedReplicaPolicies(tableName, props, ctx);
+            }
+            if (protectionManaged) {
+                reconcileDeletionProtection(scope, tableName, table, desiredProtection);
             }
             // Only a live stream has an ARN worth handing to Fn::GetAtt. Publishing one unconditionally
             // resolved to nothing on a streamless table; publishing the retained ARN of a stream that
@@ -435,6 +512,52 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
             throw failure;
         }
+    }
+
+    /** The global secondary indexes the previous template declared; an index made outside the stack stays. */
+    private static Set<String> previousIndexes(ProvisionContext ctx) {
+        return members(ctx.priorProperties(), "GlobalSecondaryIndexes", "IndexName", ctx.priorEngine()).keySet();
+    }
+
+    private static boolean changesKeys(JsonNode props, ProvisionContext ctx) {
+        JsonNode prior = ctx.priorProperties();
+        if (prior == null) {
+            return false;
+        }
+        Map<String, JsonNode> typesBefore = members(prior, "AttributeDefinitions", "AttributeName", ctx.priorEngine());
+        Map<String, JsonNode> types = members(props, "AttributeDefinitions", "AttributeName", ctx.engine());
+        return !members(prior, "KeySchema", "AttributeName", ctx.priorEngine())
+                        .equals(members(props, "KeySchema", "AttributeName", ctx.engine()))
+                || !members(prior, "LocalSecondaryIndexes", "IndexName", ctx.priorEngine())
+                        .equals(members(props, "LocalSecondaryIndexes", "IndexName", ctx.engine()))
+                || types.entrySet().stream().anyMatch(type -> typesBefore.containsKey(type.getKey())
+                        && !typesBefore.get(type.getKey()).equals(type.getValue()));
+    }
+
+    /** The resolved members of a list property by their name. */
+    private static Map<String, JsonNode> members(JsonNode props, String property, String name,
+                                                 CloudFormationTemplateEngine engine) {
+        Map<String, JsonNode> members = new LinkedHashMap<>();
+        JsonNode list = props == null ? null : engine.resolveNode(props.get(property));
+        if (list != null && list.isArray()) {
+            list.forEach(member -> members.put(engine.resolve(member.get(name)), member));
+        }
+        return members;
+    }
+
+    /** CreateTable's encryption settings as an update gives them. A table that is not encrypted by them is left alone. */
+    private TableDefinition setEncryption(Scope scope, String tableName, TableDefinition table, boolean enabled,
+                                          String type, String key) {
+        if (enabled) {
+            return dynamoDb.tables().enableServerSideEncryption(scope, tableName, type, key);
+        }
+        if (!table.isSseEnabled()) {
+            return table;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("TableName", tableName);
+        request.putObject("SSESpecification").put("Enabled", false);
+        callDynamoDb(scope, "UpdateTable", request);
+        return dynamoDb.tables().describeTable(scope, tableName);
     }
 
     /**
@@ -610,6 +733,23 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    private void callDynamoDb(Scope scope, String action, ObjectNode request) {
+        try {
+            operations.execute(new Call(scope, Api.DYNAMODB, action, request)).successBody();
+        } catch (RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new IllegalStateException("DynamoDB " + action + " failed", failure);
+        }
+    }
+
+    private void reconcileDeletionProtection(Scope scope, String tableName, TableDefinition table, boolean enabled) {
+        if (table.isDeletionProtectionEnabled() != enabled) {
+            callDynamoDb(scope, "UpdateTable", MAPPER.createObjectNode()
+                    .put("TableName", tableName).put("DeletionProtectionEnabled", enabled));
+        }
+    }
+
     private static void publishStreamArn(StackResource r, TableDefinition table) {
         if (table.isStreamEnabled() && table.getStreamArn() != null) {
             r.getAttributes().put("StreamArn", table.getStreamArn());
@@ -688,6 +828,72 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         return engine.resolveJsonAttributeStrict(document);
     }
 
+    /** The policy document a stream specification's {@code ResourcePolicy} declares, or null when it declares none. */
+    private static String declaredStreamPolicy(JsonNode streamSpec, CloudFormationTemplateEngine engine) {
+        return streamSpec != null && streamSpec.isObject() ? declaredResourcePolicy(streamSpec, engine) : null;
+    }
+
+    /**
+     * The entry of a global table's {@code Replicas} for the stack's Region, the replica this table is, as the template
+     * spells it, so its policy document resolves strictly; null when the template lists none. An entry the template
+     * chooses with an intrinsic the stack hands over as written ({@code Fn::Select}, {@code Fn::FindInMap}) is the
+     * entry it chooses, its members still as written.
+     */
+    private static JsonNode localReplica(JsonNode props, ProvisionContext ctx) {
+        CloudFormationTemplateEngine engine = ctx.engine();
+        JsonNode declared = props != null ? engine.resolvePropertyShape(props.get("Replicas")) : null;
+        JsonNode replicas = declared == null || declared.isArray() ? declared : engine.resolveNode(declared);
+        if (replicas == null || !replicas.isArray()) {
+            return null;
+        }
+        for (JsonNode entry : replicas) {
+            JsonNode replica = engine.resolvePropertyShape(entry);
+            if (replica != null && ctx.region().equals(engine.resolve(replica.path("Region")))) {
+                return replica;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Says, as a stack event and in the log, which policies of a global table's other replicas, and of their streams,
+     * are not attached: a replica in another Region has no table of its own here, only a place in this table's replica
+     * list, so a Deny in either protects nothing.
+     */
+    private static void reportUnattachedReplicaPolicies(String tableName, JsonNode props, ProvisionContext ctx) {
+        JsonNode replicas = props != null ? ctx.engine().resolveNode(props.get("Replicas")) : null;
+        if (replicas == null || !replicas.isArray()) {
+            return;
+        }
+        List<String> unattached = new ArrayList<>();
+        for (JsonNode replica : replicas) {
+            String region = ctx.engine().resolve(replica.path("Region"));
+            if (ctx.region().equals(region)) {
+                continue;
+            }
+            if (replica.hasNonNull(RESOURCE_POLICY)) {
+                unattached.add("the ResourcePolicy of the replica in " + region);
+            }
+            if (replica.path("ReplicaStreamSpecification").hasNonNull(RESOURCE_POLICY)) {
+                unattached.add("the stream ResourcePolicy of the replica in " + region);
+            }
+        }
+        reportNotAttached(tableName, unattached, "Floci keeps a replica in another Region in this table's replica"
+                + " list, with no table of its own", ctx);
+    }
+
+    /** Says, as a stack event and in the log, which of the table's declared policies are not attached, and why. */
+    private static void reportNotAttached(String tableName, List<String> unattached, String why,
+                                          ProvisionContext ctx) {
+        if (unattached.isEmpty()) {
+            return;
+        }
+        String reason = String.join(", ", unattached) + " not attached: " + why;
+        LOG.warnv("DynamoDB table {0}: {1}", tableName, reason);
+        ProvisionContext.report(ctx.progress(), tableName, ctx.isUpdate() ? "UPDATE_IN_PROGRESS" : "CREATE_IN_PROGRESS",
+                reason);
+    }
+
     private static void recordAppliedPolicy(StackResource r, String policy) {
         if (policy == null) {
             r.getAttributes().remove(APPLIED_POLICY_ATTR);
@@ -701,12 +907,124 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         return kind != null && kind != PropertyChanges.Kind.UNCHANGED;
     }
 
+    /**
+     * Attaches the declared stream policy to the table's stream, or detaches the one this resource attached there when
+     * the template no longer declares one. It is written when the table is new, when the stream is not the one it was
+     * last attached to, or when the declaration resolves to another document than the one attached last, so a policy
+     * changed outside the stack survives an update that leaves the document as it was. A stream switched off keeps its
+     * policy, as on AWS, and a policy declared for a table with no stream is reported as not attached.
+     */
+    private void reconcileStreamPolicy(StackResource r, Scope scope, String tableName, TableDefinition table,
+                                       String desired, boolean fresh, ProvisionContext ctx) {
+        String streamArn = table.isStreamEnabled() ? table.getStreamArn() : null;
+        if (streamArn == null) {
+            if (desired != null) {
+                reportNotAttached(tableName, List.of("the stream ResourcePolicy"), "the table has no stream", ctx);
+            }
+            return;
+        }
+        boolean sameStream = streamArn.equals(r.getAttributes().get(APPLIED_STREAM_POLICY_ARN_ATTR));
+        if (!fresh && sameStream && Objects.equals(desired, r.getAttributes().get(APPLIED_STREAM_POLICY_ATTR))) {
+            return;
+        }
+        putStreamPolicy(scope, streamArn, desired, sameStream);
+        recordAppliedStreamPolicy(r, desired, streamArn);
+    }
+
+    /** Attaches {@code policy} to the stream, or detaches the stream's when it is null and {@code detach} holds. */
+    private void putStreamPolicy(Scope scope, String streamArn, String policy, boolean detach) {
+        if (policy != null) {
+            dynamoDb.tables().putStreamResourcePolicy(scope, streamArn, policy);
+        } else if (detach && dynamoDb.tables().streamResourcePolicy(scope, streamArn).isPresent()) {
+            dynamoDb.tables().deleteStreamResourcePolicy(scope, streamArn);
+        }
+    }
+
+    private static void recordAppliedStreamPolicy(StackResource r, String policy, String streamArn) {
+        if (policy == null) {
+            r.getAttributes().remove(APPLIED_STREAM_POLICY_ATTR);
+            r.getAttributes().remove(APPLIED_STREAM_POLICY_ARN_ATTR);
+        } else {
+            r.getAttributes().put(APPLIED_STREAM_POLICY_ATTR, policy);
+            r.getAttributes().put(APPLIED_STREAM_POLICY_ARN_ATTR, streamArn);
+        }
+    }
+
+    /**
+     * The stream the table has before an update, its policy, and the policy this resource attached last, so
+     * {@link #rollbackUpdate} can put the stream's policy back.
+     */
+    private ObjectNode streamPolicySnapshot(StackResource r, Scope scope, TableDefinition table) {
+        String streamArn = table.isStreamEnabled() ? table.getStreamArn() : null;
+        return MAPPER.createObjectNode()
+                .put("streamArn", streamArn)
+                .put("policy", streamArn != null
+                        ? dynamoDb.tables().streamResourcePolicy(scope, streamArn).orElse(null) : null)
+                .put("applied", r.getAttributes().get(APPLIED_STREAM_POLICY_ATTR))
+                .put("appliedArn", r.getAttributes().get(APPLIED_STREAM_POLICY_ARN_ATTR));
+    }
+
+    /**
+     * Puts back the stream policy a failed update changed. The stream the update found gets the policy it had back; a
+     * stream the rollback had to start again, as the update switched the stream off, gets the policy this resource had
+     * attached, so a Deny the previous template declared still holds.
+     */
+    private void restoreStreamPolicy(StackResource r, Scope scope, TableDefinition table, JsonNode prior) {
+        String applied = prior.path("applied").stringValue(null);
+        String streamArn = table.isStreamEnabled() ? table.getStreamArn() : null;
+        if (streamArn == null || streamArn.equals(prior.path("streamArn").stringValue(null))) {
+            if (streamArn != null) {
+                putStreamPolicy(scope, streamArn, prior.path("policy").stringValue(null), true);
+            }
+            recordAppliedStreamPolicy(r, applied, prior.path("appliedArn").stringValue(null));
+        } else {
+            putStreamPolicy(scope, streamArn, applied, false);
+            recordAppliedStreamPolicy(r, applied, streamArn);
+        }
+    }
+
     /** Attaches {@code desired}, or detaches the table's policy when it is null; a table without one is left alone. */
     private void reconcileResourcePolicy(Scope scope, String tableName, String desired) {
         if (desired != null) {
             dynamoDb.tables().putResourcePolicy(scope, tableName, desired);
         } else if (dynamoDb.tables().resourcePolicy(scope, tableName).isPresent()) {
             dynamoDb.tables().deleteResourcePolicy(scope, tableName);
+        }
+    }
+
+    /**
+     * The declared PointInTimeRecoverySpecification: whether recovery is on, and the period in days while it is.
+     */
+    private static PointInTimeRecovery declaredPointInTimeRecovery(JsonNode spec, CloudFormationTemplateEngine engine) {
+        String enabledText = spec.has("PointInTimeRecoveryEnabled")
+                ? engine.resolve(spec.get("PointInTimeRecoveryEnabled")) : null;
+        if (enabledText != null && !"true".equalsIgnoreCase(enabledText) && !"false".equalsIgnoreCase(enabledText)) {
+            throw new AwsException("InvalidRequest", "Model validation failed (#/PointInTimeRecoverySpecification"
+                    + "/PointInTimeRecoveryEnabled: expected type: Boolean, found: String)", 400);
+        }
+        boolean enabled = Boolean.parseBoolean(enabledText);
+        String periodText = spec.has("RecoveryPeriodInDays") ? engine.resolve(spec.get("RecoveryPeriodInDays")) : null;
+        Integer period = null;
+        if (periodText != null && !periodText.isBlank()) {
+            try {
+                period = Integer.valueOf(periodText.trim());
+            } catch (NumberFormatException e) {
+                throw new AwsException("ValidationError", "Value of property RecoveryPeriodInDays must be an integer.",
+                        400);
+            }
+        }
+        return new PointInTimeRecovery(enabled, enabled ? period : null);
+    }
+
+    /** Calls UpdateContinuousBackups only when the table's recovery setting differs from the desired one. */
+    private void reconcilePointInTimeRecovery(Scope scope, String tableName, PointInTimeRecovery current,
+                                              PointInTimeRecovery desired) {
+        boolean same = desired.enabled() == current.enabled()
+                && (!desired.enabled() || desired.recoveryPeriodInDays() == null
+                || desired.recoveryPeriodInDays().equals(current.recoveryPeriodInDays()));
+        if (!same) {
+            dynamoDb.tables().updatePointInTimeRecovery(scope, tableName, desired.enabled(),
+                    desired.recoveryPeriodInDays());
         }
     }
 
@@ -838,26 +1156,35 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Keeps the tags, stream setting, TTL setting, active Kinesis streaming destinations and the
      * capacity of the table and its indexes the table has before an in-place update changes them, with
-     * the account and region that address it, and its resource policy when the update writes it, so {@link #rollbackUpdate} can put them back. Warm
+     * the account and region that address it, its resource policy when the update writes it, and its stream's policy
+     * when the stack manages it, so {@link #rollbackUpdate} can put them back. Warm
      * throughput is not kept, as it cannot be lowered.
      */
     private static void snapshotBeforeUpdate(StackResource r, Scope scope, String tableName, TableDefinition table,
-                                             Map<String, String> tags, TimeToLive ttl, boolean kinesisManaged,
-                                             boolean policyApplies, String resourcePolicy) {
+                                             Map<String, String> tags, TimeToLive ttl, PointInTimeRecovery pitr,
+                                             boolean kinesisManaged,
+                                             boolean policyApplies, String resourcePolicy,
+                                             ObjectNode streamPolicy) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("accountId", scope.accountId());
         snapshot.put("region", scope.region());
         snapshot.put("tableName", tableName);
         ObjectNode tagsNode = snapshot.putObject("tags");
         tags.forEach(tagsNode::put);
-        snapshot.put(DELETION_PROTECTION, table.isDeletionProtectionEnabled());
         snapshot.put("streamEnabled", table.isStreamEnabled());
         snapshot.put("streamViewType", table.getStreamViewType());
         snapshot.put("ttlEnabled", ttl.enabled());
         snapshot.put("ttlAttributeName", ttl.attributeName());
+        snapshot.put("pitrEnabled", pitr.enabled());
+        if (pitr.recoveryPeriodInDays() != null) {
+            snapshot.put("pitrRecoveryPeriodInDays", pitr.recoveryPeriodInDays());
+        }
         if (policyApplies) {
             snapshot.put(RESOURCE_POLICY, resourcePolicy);
             snapshot.put(APPLIED_POLICY_ATTR, r.getAttributes().get(APPLIED_POLICY_ATTR));
+        }
+        if (streamPolicy != null) {
+            snapshot.set(STREAM_POLICY_SNAPSHOT, streamPolicy);
         }
         if (!PAY_PER_REQUEST.equals(table.getBillingMode()) && table.getProvisionedThroughput() != null) {
             snapshot.set("tableCapacity", capacityNode(table.getProvisionedThroughput()));
@@ -866,6 +1193,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 indexCapacities.set(gsi.getIndexName(), capacityNode(gsi.getProvisionedThroughput()));
             }
         }
+        snapshot.put("deletionProtectionEnabled", table.isDeletionProtectionEnabled());
+        snapshot.set("shape", DynamoDbCfnTableShape.snapshot(table));
+        snapshot.set("settings", DynamoDbCfnTableSettings.snapshot(table));
+        snapshot.putObject("encryption").put("enabled", table.isSseEnabled()).put("type", table.getSseType())
+                .put("key", table.getKmsMasterKeyArn());
         if (kinesisManaged) {
             ArrayNode destinations = snapshot.putArray("kinesisDestinations");
             for (KinesisDestinationSpec destination : activeKinesisDestinations(table)) {
@@ -924,9 +1256,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back the tags, capacity, stream setting, TTL setting, resource policy and Kinesis streaming destinations an
-     * in-place table update changed. All of them go back or none is claimed: restoring one alone would report a
-     * rollback while the others stayed changed. A snapshot without destinations leaves them as they
+     * Puts back the tags, indexes, billing mode, encryption, capacity, stream setting, TTL setting, resource policy,
+     * stream policy and Kinesis streaming destinations an in-place table update changed. All of them go back or none is
+     * claimed: restoring one alone would
+     * report a rollback while the others stayed changed. A snapshot without destinations leaves them as they
      * are. Only an in-place {@code AWS::DynamoDB::Table} update takes the snapshot; a replacing update is
      * undone by its recorded replacement and a global table reports that rollback is not implemented. The
      * snapshot is spent only once the restore succeeded: a restore that throws leaves it in place for the
@@ -954,6 +1287,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         reconcileTags(scope, table.getTableArn(),
                 dynamoDb.tables().listTagsOfResource(scope, table.getTableArn()), tags);
 
+        if (snapshot.has("shape")) {
+            table = tableShape.moveTo(scope, tableName, table, DynamoDbCfnTableShape.fromSnapshot(snapshot.get("shape")),
+                    index -> true);
+            JsonNode encryption = snapshot.path("encryption");
+            boolean enabled = encryption.path("enabled").asBoolean(false);
+            String key = CfnRollback.snapshotText(encryption, "key");
+            if (enabled != table.isSseEnabled() || enabled && !Objects.equals(key, table.getKmsMasterKeyArn())) {
+                table = setEncryption(scope, tableName, table, enabled, CfnRollback.snapshotText(encryption, "type"), key);
+            }
+        }
         if (snapshot.has("tableCapacity")) {
             Map<String, ThroughputSpec> priorIndexes = new LinkedHashMap<>();
             snapshot.path("indexCapacities").properties().forEach(index -> priorIndexes.put(index.getKey(),
@@ -961,12 +1304,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             table = reconcileThroughput(scope, tableName, table,
                     new ThroughputSpec(capacityUnits(snapshot.get("tableCapacity")), null), priorIndexes);
         }
-
-        if (snapshot.has(DELETION_PROTECTION)) {
-            boolean priorProtection = JsonNodes.asBoolean(snapshot.path(DELETION_PROTECTION), false);
-            if (priorProtection != table.isDeletionProtectionEnabled()) {
-                table = dynamoDb.tables().setDeletionProtection(scope, tableName, priorProtection);
-            }
+        if (snapshot.has("settings") && dynamoDb.tables().keepsTableSettings()) {
+            table = tableSettings.apply(scope, tableName, table,
+                    DynamoDbCfnTableSettings.fromSnapshot(snapshot.get("settings")));
         }
 
         if (JsonNodes.asBoolean(snapshot.path("streamEnabled"), false)) {
@@ -980,6 +1320,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         TimeToLive currentTtl = dynamoDb.tables().timeToLive(scope, tableName);
         requireTimeToLiveChangeAllowed(currentTtl, priorTtl);
         reconcileTimeToLive(scope, tableName, currentTtl, priorTtl);
+        if (snapshot.has("pitrEnabled")) {
+            Integer priorPeriod = snapshot.hasNonNull("pitrRecoveryPeriodInDays")
+                    ? snapshot.path("pitrRecoveryPeriodInDays").asInt() : null;
+            reconcilePointInTimeRecovery(scope, tableName, dynamoDb.tables().pointInTimeRecovery(scope, tableName),
+                    new PointInTimeRecovery(JsonNodes.asBoolean(snapshot.path("pitrEnabled"), false), priorPeriod));
+        }
+
+        if (snapshot.has(STREAM_POLICY_SNAPSHOT)) {
+            restoreStreamPolicy(resource, scope, table, snapshot.get(STREAM_POLICY_SNAPSHOT));
+        }
 
         if (snapshot.has(RESOURCE_POLICY)) {
             String priorPolicy = snapshot.path(RESOURCE_POLICY).stringValue(null);
@@ -1000,6 +1350,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             table = reconcileKinesisDestinations(scope, tableName, table, priorDestinations, false);
         }
 
+        if (snapshot.has("deletionProtectionEnabled")) {
+            reconcileDeletionProtection(scope, tableName, table,
+                    snapshot.path("deletionProtectionEnabled").asBoolean());
+        }
         publishStreamArn(resource, table);
         resource.getAttributes().remove(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
         return true;

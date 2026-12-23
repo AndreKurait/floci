@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.integration.PostgresRedshiftTypes.MappedColumn;
@@ -122,7 +123,7 @@ public class RdsIntegrationSource {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(integration.getSourceArn());
         String resource = arn.resource();
         String identifier = resource.substring(resource.indexOf(':') + 1);
-        if (resource.startsWith("cluster:")) {
+        if (resource.startsWith(RdsResourceType.DB_CLUSTER.prefix())) {
             DbCluster cluster = rdsService.ensureClusterBackend(identifier, arn.region());
             return requireRunning(cluster.getContainerId(), cluster.getMasterUsername(), integration);
         }

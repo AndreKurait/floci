@@ -1,6 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -16,6 +17,7 @@ import jakarta.inject.Named;
 import org.jboss.logging.Logger;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -44,14 +46,17 @@ public class PypiserverSidecarManager implements ContainerTeardown {
     private final PerKeyContainerPool pool;
     private final SidecarRepositoryLease lease;
     private final RunLabelledContainers runContainers;
+    private final BackendNetworks backendNetworks;
 
     @Inject
     public PypiserverSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                     EmulatorConfig config, @Named("codeartifact") RunLabelledContainers runContainers) {
+                                     EmulatorConfig config, @Named("codeartifact") RunLabelledContainers runContainers,
+                                    BackendNetworks backendNetworks) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.runContainers = runContainers;
+        this.backendNetworks = backendNetworks;
         this.pool = new PerKeyContainerPool(lifecycleManager, HEALTH_PATH);
         this.lease = new SidecarRepositoryLease("pypiserver", pool);
     }
@@ -64,7 +69,7 @@ public class PypiserverSidecarManager implements ContainerTeardown {
      * address to leak into.
      */
     public String ensureReady(String pypiRepositoryId, String publicUrl) {
-        return pool.ensureReady(pypiRepositoryId, () -> startContainer(pypiRepositoryId));
+        return lease.ensureReady(pypiRepositoryId, () -> startContainer(pypiRepositoryId));
     }
 
     /** Stops and removes the container for one pypi repository, if one was ever started. */
@@ -97,6 +102,10 @@ public class PypiserverSidecarManager implements ContainerTeardown {
     }
 
     private PerKeyContainerPool.StartedContainer startContainer(String pypiRepositoryId) {
+        Optional<Integer> memoryMb = config.services().codeartifact().pypiContainerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().codeartifact().pypiContainerCpuUnits();
+        requirePositiveLimit(memoryMb, "pypi-container-memory-mb");
+        requirePositiveLimit(cpuUnits, "pypi-container-cpu-units");
         String image = config.services().codeartifact().pypiImage();
         runContainers.removeLeftovers();
         String containerName = ContainerStorageHelper.dockerName(config, "floci-pypiserver-" + pypiRepositoryId
@@ -106,12 +115,12 @@ public class PypiserverSidecarManager implements ContainerTeardown {
         // the Bearer check in CodeArtifactPypiController is the only thing standing between a
         // client and the backing storage. Publishing this to every interface would let anyone who
         // can reach the host bypass that check entirely, the same reasoning as Verdaccio's binding.
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("codeartifact", pypiRepositoryId, null, null))
                 .withLabels(runContainers.labels())
-                .withLoopbackPortBinding(PYPISERVER_PORT, 0)
-                .withDockerNetwork(config.docker().network())
+                .withLabels(BackendNetworks.memberLabels("codeartifact"))
+                .withNetworkMode(backendNetworks.network("codeartifact", config.services().codeartifact().dockerNetwork()))
                 .withEmbeddedDns()
                 .withLogRotation()
                 // The image's entrypoint execs pypi-server, which installs no SIGTERM handler. As
@@ -164,8 +173,16 @@ public class PypiserverSidecarManager implements ContainerTeardown {
                         // multi-GB transfer.
                         "--backend", "simple-dir",
                         "--server", "gunicorn",
-                        PACKAGES_DIR))
-                .build();
+                        PACKAGES_DIR));
+        // Floci running natively reaches it on the host's loopback; in a container, on CodeArtifact's backend network.
+        if (backendNetworks.exposesOnlyToItsNetwork()) {
+            specBuilder.withExposedPort(PYPISERVER_PORT);
+        } else {
+            specBuilder.withLoopbackPortBinding(PYPISERVER_PORT, 0);
+        }
+        memoryMb.ifPresent(specBuilder::withMemoryMb);
+        cpuUnits.ifPresent(specBuilder::withCpuUnits);
+        ContainerSpec spec = specBuilder.build();
         String containerId = lifecycleManager.create(spec);
         try {
             ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
@@ -174,8 +191,14 @@ public class PypiserverSidecarManager implements ContainerTeardown {
             LOG.infov("pypiserver sidecar for pypi repository {0} is ready at {1}", pypiRepositoryId, url);
             return new PerKeyContainerPool.StartedContainer(containerId, url);
         } catch (RuntimeException e) {
-            lifecycleManager.stopAndRemove(containerId, null);
+            pool.removeFailedStart(pypiRepositoryId, containerId, e);
             throw e;
+        }
+    }
+
+    private static void requirePositiveLimit(Optional<Integer> limit, String property) {
+        if (limit.isPresent() && limit.get() <= 0) {
+            throw new IllegalArgumentException("floci.services.codeartifact." + property + " must be positive");
         }
     }
 

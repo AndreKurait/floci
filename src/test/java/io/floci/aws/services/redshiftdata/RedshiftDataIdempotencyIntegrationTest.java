@@ -60,7 +60,7 @@ class RedshiftDataIdempotencyIntegrationTest {
             statement.execute("CREATE TABLE mutations (id INT)");
         }
         when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(jdbcUrl));
-        when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
+        when(resolver.resolve(any(), any(), any(), any())).thenAnswer(invocation -> {
             String arn = AwsArnUtils.Arn.of("redshift", invocation.getArgument(1), regions.getAccountId(), "cluster:wh").toString();
             return new RedshiftDataResourceResolver.DatabaseTarget(arn, "localhost", 5439, "dev", "admin", "password");
         });
@@ -140,7 +140,8 @@ class RedshiftDataIdempotencyIntegrationTest {
     }
 
     private void finished(String id) {
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(10))
+                .untilAsserted(() ->
                 assertEquals(StatusString.FINISHED, data.describeStatement(r -> r.id(id)).status()));
     }
 }

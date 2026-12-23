@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
@@ -22,6 +23,7 @@ import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -32,26 +34,44 @@ import java.util.Set;
 public class SqsJsonHandler {
 
     private final SqsService sqsService;
+    private final SqsKeyAuthorizer keyAuthorizer;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public SqsJsonHandler(SqsService sqsService, ObjectMapper objectMapper) {
+    public SqsJsonHandler(SqsService sqsService, SqsKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper) {
         this.sqsService = sqsService;
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
         this.objectMapper = objectMapper;
     }
 
-    public Response handle(String action, JsonNode request, String region) throws Exception {
+    /**
+     * Handles a request an integration makes as {@code roleArn}, such as an API Gateway integration's credentials or
+     * a task's execution role, whose use of a queue's KMS key is checked for the role.
+     */
+    public Response handleAsRole(String action, JsonNode request, String region, String roleArn) throws Exception {
+        return handle(action, request, region, Caller.role(roleArn));
+    }
+
+    /**
+     * @param authorization the caller's credential as {@code IamEnforcementFilter.requestAuthorization} reads it,
+     *                      whose use of a queue's KMS key is checked
+     */
+    public Response handle(String action, JsonNode request, String region, String authorization) throws Exception {
+        return handle(action, request, region, Caller.signer(authorization));
+    }
+
+    private Response handle(String action, JsonNode request, String region, Caller caller) throws Exception {
         return switch (action) {
             case "CreateQueue" -> handleCreateQueue(request, region);
             case "DeleteQueue" -> handleDeleteQueue(request, region);
             case "ListQueues" -> handleListQueues(request, region);
             case "GetQueueUrl" -> handleGetQueueUrl(request, region);
             case "GetQueueAttributes" -> handleGetQueueAttributes(request, region);
-            case "SendMessage" -> handleSendMessage(request, region);
-            case "ReceiveMessage" -> handleReceiveMessage(request, region);
+            case "SendMessage" -> handleSendMessage(request, region, caller);
+            case "ReceiveMessage" -> handleReceiveMessage(request, region, caller);
             case "DeleteMessage" -> handleDeleteMessage(request, region);
             case "DeleteMessageBatch" -> handleDeleteMessageBatch(request, region);
-            case "SendMessageBatch" -> handleSendMessageBatch(request, region);
+            case "SendMessageBatch" -> handleSendMessageBatch(request, region, caller);
             case "ChangeMessageVisibility" -> handleChangeMessageVisibility(request, region);
             case "ChangeMessageVisibilityBatch" -> handleChangeMessageVisibilityBatch(request, region);
             case "SetQueueAttributes" -> handleSetQueueAttributes(request, region);
@@ -69,6 +89,18 @@ public class SqsJsonHandler {
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                     .build();
         };
+    }
+
+    private void requireProducerKey(Caller caller, String queueUrl, String region) {
+        keyAuthorizer.requireProducer(caller, queueUrl, region);
+    }
+
+    private void requireConsumerKey(Caller caller, String queueUrl, String region) {
+        keyAuthorizer.requireConsumer(caller, queueUrl, region);
+    }
+
+    private void requireReceivedKeys(Caller caller, String queueUrl, String region, List<Message> received) {
+        keyAuthorizer.requireReceived(caller, queueUrl, region, received);
     }
 
     private Response handleAddPermission(JsonNode request, String region) {
@@ -267,7 +299,7 @@ public class SqsJsonHandler {
         return attributes;
     }
 
-    private Response handleSendMessage(JsonNode request, String region) {
+    private Response handleSendMessage(JsonNode request, String region, Caller caller) {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         sqsService.requireQueue(queueUrl, region);
         if (hasListValues(request)) {
@@ -287,6 +319,7 @@ public class SqsJsonHandler {
                     messageAttributes.put(entry.getKey(), messageAttribute(entry.getKey(), entry.getValue())));
         }
 
+        requireProducerKey(caller, queueUrl, region);
         Message msg = sqsService.sendMessage(queueUrl, messageBody, delaySeconds,
                 messageGroupId, messageDeduplicationId, messageAttributes, systemAttributes(request),
                 sqsService.resolveCallerSenderId(queueUrl), region);
@@ -315,7 +348,7 @@ public class SqsJsonHandler {
         return JsonNodes.asInt(node, 0);
     }
 
-    private Response handleReceiveMessage(JsonNode request, String region) {
+    private Response handleReceiveMessage(JsonNode request, String region, Caller caller) {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         Integer requestedMax = getOptionalIntField(request, "MaxNumberOfMessages");
         int maxMessages = requestedMax == null ? 1 : requestedMax;
@@ -327,8 +360,10 @@ public class SqsJsonHandler {
         requestedAttrs.addAll(jsonNodeToList(request.path("MessageSystemAttributeNames")));
         Set<String> requestedMessageAttrs = new LinkedHashSet<>(jsonNodeToList(request.path("MessageAttributeNames")));
 
+        requireConsumerKey(caller, queueUrl, region);
         List<Message> messages = sqsService.receiveMessage(queueUrl, maxMessages,
                 visibilityTimeout, waitTimeSeconds, region);
+        requireReceivedKeys(caller, queueUrl, region, messages);
         String defaultSenderId = sqsService.senderIdFor(queueUrl);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -423,7 +458,7 @@ public class SqsJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleSendMessageBatch(JsonNode request, String region) {
+    private Response handleSendMessageBatch(JsonNode request, String region, Caller caller) {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         JsonNode entries = requireBatchEntries(request);
         sqsService.requireQueue(queueUrl, region);
@@ -433,6 +468,7 @@ public class SqsJsonHandler {
             }
         }
         sqsService.validateBatchEntryCount("SendMessageBatchRequestEntry", entries.size());
+        requireProducerKey(caller, queueUrl, region);
 
         ArrayNode successful = objectMapper.createArrayNode();
         ArrayNode failed = objectMapper.createArrayNode();

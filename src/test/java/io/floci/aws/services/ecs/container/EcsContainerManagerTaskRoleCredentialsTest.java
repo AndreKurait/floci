@@ -69,6 +69,7 @@ class EcsContainerManagerTaskRoleCredentialsTest {
     private EcsTaskRoleCredentials taskRoleCredentials;
     private EcsCredentialsProxy credentialsProxy;
     private EcsTaskLinkLocalAddresses linkLocalAddresses;
+    private LaunchedContainerAwsEnv awsEnv;
     private EcsContainerManager manager;
 
     @BeforeEach
@@ -89,8 +90,8 @@ class EcsContainerManagerTaskRoleCredentialsTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(true);
 
-        LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(anyString(), any())).thenReturn(List.of(
+        awsEnv = mock(LaunchedContainerAwsEnv.class);
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), any())).thenReturn(List.of(
                 "AWS_REGION=us-east-1",
                 "AWS_ACCESS_KEY_ID=test",
                 "AWS_SECRET_ACCESS_KEY=test",
@@ -161,6 +162,45 @@ class EcsContainerManagerTaskRoleCredentialsTest {
         ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
         verify(builder).withEnv(env.capture());
         assertTrue(env.getValue().contains("AWS_ACCESS_KEY_ID=test"), env.getValue().toString());
+    }
+
+    // Catches: a task whose role the container credentials endpoint vends being told its containers get no AWS
+    // credentials, as the log line would then say.
+    @Test
+    void tellsTheLauncherATasksRoleIsVended() {
+        manager.startTask(task(), taskDef(ROLE_ARN, "app"), null, "us-east-1");
+
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("ECS").inAccount("000000000000").withRoleVended(true));
+    }
+
+    @Test
+    void tellsTheLauncherATaskWithNoRoleHasNoneVended() {
+        manager.startTask(task(), taskDef(null, "app"), null, "us-east-1");
+
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("ECS").inAccount("000000000000"));
+    }
+
+    @Test
+    void pointsATaskWithRoleCredentialsAtItsMetadataOnTheEndpointAddress() {
+        manager.startTask(task(), taskDef(ROLE_ARN, "app"), null, "us-east-1");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        verify(builder).withEnv(env.capture());
+        List<String> containerEnv = env.getValue();
+        // The address the credentials come from, which a VPC-routed task reaches when Floci's own port is not routed.
+        assertTrue(containerEnv.stream().anyMatch(e -> e.matches(
+                "ECS_CONTAINER_METADATA_URI=http://169\\.254\\.170\\.2/v3/[0-9a-f]{32}")), containerEnv.toString());
+        assertTrue(containerEnv.stream().anyMatch(e -> e.matches(
+                "ECS_CONTAINER_METADATA_URI_V4=http://169\\.254\\.170\\.2/v4/[0-9a-f]{32}")), containerEnv.toString());
+        String v3 = containerEnv.stream().filter(e -> e.startsWith("ECS_CONTAINER_METADATA_URI=")).findFirst()
+                .orElseThrow();
+        String v4 = containerEnv.stream().filter(e -> e.startsWith("ECS_CONTAINER_METADATA_URI_V4=")).findFirst()
+                .orElseThrow();
+        assertEquals(v3.substring(v3.lastIndexOf('/')), v4.substring(v4.lastIndexOf('/')),
+                "both versions name the same container");
     }
 
     @Test
@@ -424,7 +464,7 @@ class EcsContainerManagerTaskRoleCredentialsTest {
 
     private LaunchedContainerAwsEnv baselineAwsEnv() {
         LaunchedContainerAwsEnv env = mock(LaunchedContainerAwsEnv.class);
-        when(env.sdkBaselineEnv(anyString(), any())).thenReturn(List.of("AWS_ACCESS_KEY_ID=test"));
+        when(env.sdkBaselineEnv(anyString(), any(), any())).thenReturn(List.of("AWS_ACCESS_KEY_ID=test"));
         return env;
     }
 

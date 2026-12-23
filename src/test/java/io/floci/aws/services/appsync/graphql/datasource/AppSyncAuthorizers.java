@@ -1,0 +1,43 @@
+package io.floci.aws.services.appsync.graphql.datasource;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ResourceArnBuilder;
+import io.floci.aws.services.iam.ResourcePolicyProvider;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ScpProvider;
+import io.floci.aws.testing.StoredResourceKeys;
+import jakarta.enterprise.inject.Instance;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/** The AppSync data source authorizer, with the role checks a real server gives it and the stores a test names. */
+final class AppSyncAuthorizers {
+
+    private AppSyncAuthorizers() {
+    }
+
+    @SuppressWarnings("unchecked")
+    static AppSyncDataSourceAuthorizer authorizer(IamService iam, RegionResolver regions, ObjectMapper mapper,
+                                                  EmulatorConfig config, StoredResourceArns... stores) {
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
+        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(ignored -> List.<ResourcePolicyProvider>of().iterator());
+        Instance<ScpProvider> scps = mock(Instance.class);
+        when(scps.isResolvable()).thenReturn(false);
+        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator, providers, scps,
+                new ResourceArnBuilder(), StoredResourceKeys.resolver("000000000000", "us-east-1", stores),
+                new PassedRoleLookups(iam, List.of()));
+        return new AppSyncDataSourceAuthorizer(iam, new AssumeRolePolicyEvaluator(mapper, evaluator), access,
+                regions, mapper, config);
+    }
+}

@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -58,6 +59,7 @@ import static org.mockito.Mockito.when;
 class EcsContainerManagerProtectedTaskRoleTest {
 
     private static final String NETWORK = "floci-net";
+    private static final String PROXY_ADDRESS = "172.18.0.3";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/task-role";
     private static final String RELATIVE_URI = "/v2/credentials/abc";
     private static final String OTHER_TASK = "arn:aws:ecs:us-east-1:000000000000:task/test-cluster/next";
@@ -90,7 +92,7 @@ class EcsContainerManagerProtectedTaskRoleTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of());
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);
         when(ecrRegistryManager.rewriteImageUri(anyString())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -108,11 +110,13 @@ class EcsContainerManagerProtectedTaskRoleTest {
 
         firewallManager = mock(SecurityGroupFirewallManager.class);
         when(firewallManager.enabled()).thenReturn(true);
-        when(firewallManager.createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(firewallManager.createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), eq(List.of())))
                 .thenReturn(new SecurityGroupFirewallManager.Namespace("helper-id", "172.18.0.9"));
         taskRoleCredentials = mock(EcsTaskRoleCredentials.class);
         when(taskRoleCredentials.issue(any(), any(), any(), any())).thenReturn(Optional.of(RELATIVE_URI));
         credentialsProxy = mock(EcsCredentialsProxy.class);
+        when(credentialsProxy.addressOn(NETWORK)).thenReturn(Optional.of(PROXY_ADDRESS));
         linkLocalAddresses = new EcsTaskLinkLocalAddresses();
 
         manager = new EcsContainerManager(
@@ -130,7 +134,7 @@ class EcsContainerManagerProtectedTaskRoleTest {
 
         verify(credentialsProxy).ensureProxyOn(NETWORK);
         verify(firewallManager).createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
-                eq(List.of("169.254.170.1")), any());
+                any(), anyBoolean(), eq(List.of("169.254.170.1")), eq(List.of()));
         // A container joined to the helper has no network endpoint of its own to give an address to.
         verify(builder, never()).withLinkLocalIp(anyString());
         @SuppressWarnings("unchecked")
@@ -143,11 +147,40 @@ class EcsContainerManagerProtectedTaskRoleTest {
     }
 
     @Test
+    void theProtectedHelperRoutesTheEndpointToTheProxysAddressOnTheNetwork() {
+        manager.startTask(awsvpcTask(), taskDef(ROLE_ARN, container("app", 0)), List.of(), "us-east-1");
+
+        // Before any workload joins: an internal network drops link-local traffic on its bridge.
+        verify(firewallManager).runNamespaceSetup("helper-id", SecurityGroupFirewallManager.LOCALHOST_ON_IPV4
+                + " || exit 1\n" + EcsCredentialsEndpointRouting.commands(PROXY_ADDRESS),
+                "keep localhost on 127.0.0.1 and route the ECS credentials endpoint");
+    }
+
+    @Test
+    void aTaskWhoseEndpointCannotBeRoutedDoesNotStart() {
+        doThrow(new IllegalStateException("nft failed")).when(firewallManager)
+                .runNamespaceSetup(any(), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> manager.startTask(awsvpcTask(),
+                taskDef(ROLE_ARN, container("app", 0)), List.of(), "us-east-1"));
+
+        verify(lifecycleManager).removeIfExists("helper-id");
+    }
+
+    @Test
+    void aProtectedTaskWithNoRoleRoutesNoEndpoint() {
+        manager.startTask(awsvpcTask(), taskDef(null, container("app", 0)), List.of(), "us-east-1");
+
+        verify(firewallManager).runNamespaceSetup("helper-id", SecurityGroupFirewallManager.LOCALHOST_ON_IPV4,
+                "keep localhost on 127.0.0.1");
+    }
+
+    @Test
     void aProtectedTaskWithNoRoleGivesItsHelperNoAddress() {
         manager.startTask(awsvpcTask(), taskDef(null, container("app", 0)), List.of(), "us-east-1");
 
         verify(firewallManager).createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
-                eq(List.of()), any());
+                any(), anyBoolean(), eq(List.of()), eq(List.of()));
         verify(taskRoleCredentials, never()).issue(any(), any(), any(), any());
     }
 
@@ -159,7 +192,8 @@ class EcsContainerManagerProtectedTaskRoleTest {
         assertThrows(IllegalStateException.class, () -> manager.startTask(awsvpcTask(),
                 taskDef(ROLE_ARN, container("app", 0)), List.of(), "us-east-1"));
 
-        verify(firewallManager, never()).createNamespace(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(firewallManager, never()).createNamespace(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), any());
         verify(taskRoleCredentials).revoke(TASK_ARN);
     }
 
@@ -186,7 +220,7 @@ class EcsContainerManagerProtectedTaskRoleTest {
         assertThrows(IllegalStateException.class, () -> manager.stopTaskAndCollectExitCodes(handle));
 
         assertTrue(handle.isNamespaceHelperPending(), "the handle keeps the helper's removal to retry");
-        verify(firewallManager, never()).unregister(anyString());
+        verify(firewallManager).unregister("eni-1");
         verify(taskRoleCredentials).revoke(TASK_ARN);
         assertEquals("169.254.170.3", linkLocalAddresses.allocate(NETWORK, OTHER_TASK),
                 "169.254.170.1 is still the helper's, and .2 is the endpoint's own");
@@ -201,7 +235,8 @@ class EcsContainerManagerProtectedTaskRoleTest {
 
     @Test
     void aNamespaceThatCannotBeBuiltFreesItsAddressOnceTheHelperIsGone() {
-        when(firewallManager.createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(firewallManager.createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), eq(List.of())))
                 .thenThrow(new IllegalStateException("cannot prepare the protected namespace"));
 
         assertThrows(IllegalStateException.class, () -> manager.startTask(awsvpcTask(),
@@ -216,7 +251,8 @@ class EcsContainerManagerProtectedTaskRoleTest {
 
     @Test
     void aHelperAFailedStartLeftBehindKeepsItsAddressAndItsCleanup() {
-        when(firewallManager.createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(firewallManager.createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), eq(List.of())))
                 .thenThrow(new IllegalStateException("inspect failed after the helper started"));
         doThrow(new IllegalStateException("helper busy")).when(firewallManager).removeProtectedNamespaceStrict("abc123");
 

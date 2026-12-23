@@ -71,7 +71,7 @@ public class TransferService {
                                Map<String, String> tags) {
         String serverId = generateServerId();
         region = currentRegion();
-        String arn = regionResolver.buildArn("transfer", region, "server/" + serverId);
+        String arn = regionResolver.buildArn("transfer", region, TransferResourceType.SERVER.prefix() + serverId);
 
         Server server = new Server();
         server.setServerId(serverId);
@@ -93,7 +93,7 @@ public class TransferService {
             syncVpcEndpoint(server, false);
             putServer(server);
             if (tags != null && !tags.isEmpty()) {
-                putTags("server/" + serverId, tags);
+                putTags(TransferResourceType.SERVER.prefix() + serverId, tags);
             }
         } catch (RuntimeException failure) {
             try {
@@ -370,7 +370,7 @@ public class TransferService {
         }
 
         region = currentRegion();
-        String arn = regionResolver.buildArn("transfer", region, "user/" + serverId + "/" + userName);
+        String arn = regionResolver.buildArn("transfer", region, TransferResourceType.USER.prefix() + serverId + "/" + userName);
         User user = new User();
         user.setUserName(userName);
         user.setArn(arn);
@@ -384,7 +384,7 @@ public class TransferService {
         putUser(user);
 
         if (tags != null && !tags.isEmpty()) {
-            putTags("user/" + key, tags);
+            putTags(TransferResourceType.USER.prefix() + key, tags);
         }
 
         return user;
@@ -499,31 +499,53 @@ public class TransferService {
      * whole set.
      */
     public Map<String, String> heldTags(String arn) {
+        return readHeldTags(arn).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
+    /**
+     * Whether this service holds the server or user the ARN names, tagged or not, found as {@link #heldTags} finds it;
+     * empty for an ARN of another account, of any other kind (a connector) or in another form, which it does not read.
+     */
+    public Optional<Boolean> holds(String arn) {
+        if (readHeldTags(arn).isPresent()) {
+            return Optional.of(true);
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.isArnFor(arn, "transfer") ? AwsArnUtils.parse(arn) : null;
+        if (parsed == null || !parsed.accountId().equals(currentAccount())) {
+            return Optional.empty();
+        }
+        String[] parts = parsed.resource().split("/");
+        boolean read = parsed.resource().startsWith(TransferResourceType.SERVER.prefix()) && parts.length == 2
+                || parsed.resource().startsWith(TransferResourceType.USER.prefix()) && parts.length == 3;
+        return read ? Optional.of(false) : Optional.empty();
+    }
+
+    private Optional<Map<String, String>> readHeldTags(String arn) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
         } catch (IllegalArgumentException expected) {
             // Not an ARN: it names no server or user.
-            return Map.of();
+            return Optional.empty();
         }
         String account = parsed.accountId();
         if (!"transfer".equals(parsed.service()) || !account.equals(currentAccount())) {
-            return Map.of();
+            return Optional.empty();
         }
         String resource = parsed.resource();
-        Optional<Map<String, String>> tags = Optional.empty();
-        if (resource.startsWith("server/")) {
-            String key = resource.substring("server/".length());
-            tags = serverStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
+        if (resource.startsWith(TransferResourceType.SERVER.prefix())) {
+            String key = resource.substring(TransferResourceType.SERVER.prefix().length());
+            return serverStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
                             server -> arn.equals(server.getArn()))
-                    .map(Server::getTags);
-        } else if (resource.startsWith("user/")) {
-            String key = resource.substring("user/".length());
-            tags = userStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
-                            user -> arn.equals(user.getArn()))
-                    .map(User::getTags);
+                    .map(server -> server.getTags() == null ? Map.of() : server.getTags());
         }
-        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+        if (resource.startsWith(TransferResourceType.USER.prefix())) {
+            String key = resource.substring(TransferResourceType.USER.prefix().length());
+            return userStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
+                            user -> arn.equals(user.getArn()))
+                    .map(user -> user.getTags() == null ? Map.of() : user.getTags());
+        }
+        return Optional.empty();
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -548,10 +570,10 @@ public class TransferService {
             throw new AwsException("ResourceNotFoundException", "Resource " + arn + " does not exist.", 404);
         }
         String resource = parsed.resource();
-        if (resource.startsWith("server/")) {
-            getServer(resource.substring("server/".length()));
-        } else if (resource.startsWith("user/")) {
-            String[] parts = resource.substring("user/".length()).split("/", 2);
+        if (resource.startsWith(TransferResourceType.SERVER.prefix())) {
+            getServer(resource.substring(TransferResourceType.SERVER.prefix().length()));
+        } else if (resource.startsWith(TransferResourceType.USER.prefix())) {
+            String[] parts = resource.substring(TransferResourceType.USER.prefix().length()).split("/", 2);
             if (parts.length != 2) {
                 throw new AwsException("ResourceNotFoundException", "Resource " + arn + " does not exist.", 404);
             }
@@ -564,14 +586,14 @@ public class TransferService {
 
     private void syncTagsToResource(String arn, Map<String, String> tags) {
         String key = arnToTagKey(arn);
-        if (key.startsWith("server/")) {
-            String serverId = key.substring("server/".length());
+        if (key.startsWith(TransferResourceType.SERVER.prefix())) {
+            String serverId = key.substring(TransferResourceType.SERVER.prefix().length());
             serverStore.getForAccount(currentAccount(), scopedKey(currentRegion(), serverId)).ifPresent(s -> {
                 s.setTags(tags);
                 putServer(s);
             });
-        } else if (key.startsWith("user/")) {
-            String userKey = key.substring("user/".length());
+        } else if (key.startsWith(TransferResourceType.USER.prefix())) {
+            String userKey = key.substring(TransferResourceType.USER.prefix().length());
             userStore.getForAccount(currentAccount(), scopedKey(currentRegion(), userKey)).ifPresent(u -> {
                 u.setTags(tags);
                 putUser(u);
@@ -645,7 +667,7 @@ public class TransferService {
 
     private static boolean userMatchesServer(User user, String serverId) {
         try {
-            return AwsArnUtils.parse(user.getArn()).resource().equals("user/" + serverId + "/" + user.getUserName());
+            return AwsArnUtils.parse(user.getArn()).resource().equals(TransferResourceType.USER.prefix() + serverId + "/" + user.getUserName());
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -666,10 +688,10 @@ public class TransferService {
 
     private Optional<Map<String, String>> resourceTags(String arn) {
         String resource = AwsArnUtils.parse(arn).resource();
-        if (resource.startsWith("server/")) {
-            return Optional.ofNullable(getServer(resource.substring("server/".length())).getTags());
+        if (resource.startsWith(TransferResourceType.SERVER.prefix())) {
+            return Optional.ofNullable(getServer(resource.substring(TransferResourceType.SERVER.prefix().length())).getTags());
         }
-        String[] parts = resource.substring("user/".length()).split("/", 2);
+        String[] parts = resource.substring(TransferResourceType.USER.prefix().length()).split("/", 2);
         return Optional.ofNullable(getUser(parts[0], parts[1]).getTags());
     }
 
@@ -680,8 +702,8 @@ public class TransferService {
     private void deleteServerRecord(Server server) {
         String serverId = server.getServerId();
         serverStore.deleteForAccount(currentAccount(), scopedKey(regionOf(server), serverId));
-        tagStore.deleteForAccount(currentAccount(), scopedKey(regionOf(server), "server/" + serverId));
-        tagStore.deleteForAccount(currentAccount(), "server/" + serverId);
+        tagStore.deleteForAccount(currentAccount(), scopedKey(regionOf(server), TransferResourceType.SERVER.prefix() + serverId));
+        tagStore.deleteForAccount(currentAccount(), TransferResourceType.SERVER.prefix() + serverId);
     }
 
     private void putUser(User user) {
@@ -693,9 +715,9 @@ public class TransferService {
         String[] resource = userResourceParts(user);
         String key = userKey(resource[0], resource[1]);
         userStore.deleteForAccount(currentAccount(), scopedKey(regionOf(user), key));
-        tagStore.deleteForAccount(currentAccount(), scopedKey(regionOf(user), "user/" + key));
+        tagStore.deleteForAccount(currentAccount(), scopedKey(regionOf(user), TransferResourceType.USER.prefix() + key));
         userStore.deleteForAccount(currentAccount(), key);
-        tagStore.deleteForAccount(currentAccount(), "user/" + key);
+        tagStore.deleteForAccount(currentAccount(), TransferResourceType.USER.prefix() + key);
     }
 
     private void putTags(String key, Map<String, String> tags) {
@@ -756,8 +778,8 @@ public class TransferService {
     private static String[] userResourceParts(User user) {
         try {
             String resource = AwsArnUtils.parse(user.getArn()).resource();
-            String[] parts = resource.startsWith("user/")
-                    ? resource.substring("user/".length()).split("/", 2)
+            String[] parts = resource.startsWith(TransferResourceType.USER.prefix())
+                    ? resource.substring(TransferResourceType.USER.prefix().length()).split("/", 2)
                     : new String[0];
             if (parts.length == 2) {
                 return parts;

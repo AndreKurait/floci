@@ -32,6 +32,7 @@ class S3ReplicationIntegrationTest {
     @Test
     @Order(1)
     void createBucket() {
+        createVersionedBucket("replication-dest");
         given()
         .when()
             .put("/" + BUCKET)
@@ -173,6 +174,7 @@ class S3ReplicationIntegrationTest {
             .put("/" + WEST_BUCKET)
         .then()
             .statusCode(200);
+        enableVersioning(WEST_BUCKET);
 
         given()
             .body(REPLICATION_XML)
@@ -211,5 +213,27 @@ class S3ReplicationIntegrationTest {
         .then()
             .statusCode(404)
             .body(containsString("NoSuchBucket"));
+    }
+
+    private static void createVersionedBucket(String bucket) {
+        given()
+        .when()
+            .put("/" + bucket)
+        .then()
+            .statusCode(200);
+        enableVersioning(bucket);
+    }
+
+    private static void enableVersioning(String bucket) {
+        given()
+            .body("""
+                    <VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                        <Status>Enabled</Status>
+                    </VersioningConfiguration>
+                    """)
+        .when()
+            .put("/" + bucket + "?versioning")
+        .then()
+            .statusCode(200);
     }
 }

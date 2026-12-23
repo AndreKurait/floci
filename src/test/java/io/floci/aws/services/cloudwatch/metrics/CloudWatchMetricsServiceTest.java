@@ -23,8 +23,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -47,6 +49,49 @@ class CloudWatchMetricsServiceTest {
                 new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000")
         );
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void initialAlarmStateUsesTheServiceClock(boolean composite) {
+        Instant now = Instant.parse("2026-01-01T00:00:00Z");
+        service = new CloudWatchMetricsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), null,
+                Clock.fixed(now, ZoneOffset.UTC));
+        Alarm alarm = putClockAlarm(composite, "created");
+        assertAll(() -> assertEquals(now.getEpochSecond(), alarm.getStateUpdatedTimestamp()),
+                () -> assertEquals(now.getEpochSecond(), alarm.getStateTransitionedTimestamp()),
+                () -> assertEquals(now.getEpochSecond(), alarm.getAlarmConfigurationUpdatedTimestamp()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void alarmConfigurationUpdatePreservesEarlierStateTimestamps(boolean composite) {
+        Instant now = Instant.parse("2026-01-01T00:00:00Z");
+        service = new CloudWatchMetricsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), null,
+                Clock.fixed(now, ZoneOffset.UTC));
+        Alarm original = putClockAlarm(composite, "updated-clock");
+        original.setStateUpdatedTimestamp(now.minusSeconds(60).getEpochSecond());
+        original.setStateTransitionedTimestamp(now.minusSeconds(120).getEpochSecond());
+        Alarm replacement = putClockAlarm(composite, "updated-clock");
+        assertAll(() -> assertEquals(original.getStateUpdatedTimestamp(), replacement.getStateUpdatedTimestamp()),
+                () -> assertEquals(original.getStateTransitionedTimestamp(), replacement.getStateTransitionedTimestamp()),
+                () -> assertEquals(now.getEpochSecond(), replacement.getAlarmConfigurationUpdatedTimestamp()));
+    }
+
+    private Alarm putClockAlarm(boolean composite, String name) {
+        if (composite) {
+            CompositeAlarm alarm = new CompositeAlarm();
+            alarm.setAlarmName(name);
+            alarm.setAlarmRule("FALSE");
+            service.putCompositeAlarm(alarm, REGION);
+            return alarm;
+        }
+        MetricAlarm alarm = new MetricAlarm();
+        alarm.setAlarmName(name);
+        service.putMetricAlarm(alarm, REGION);
+        return alarm;
     }
 
     @Test
@@ -1105,5 +1150,28 @@ class CloudWatchMetricsServiceTest {
                     + "; " + range, refused.getMessage());
         }
         assertTrue(service.describeAlarms(List.of("a"), null, REGION).isEmpty());
+    }
+
+    @Test
+    void listMetricsMatchesEachDimensionFilterAgainstAWholeDimension() {
+        MetricDatum three = datum("Latency", 1);
+        three.setDimensions(List.of(new Dimension("A", "one"), new Dimension("B", "two"),
+                new Dimension("C", "three")));
+        service.putMetricData(NAMESPACE, List.of(
+                datumWithDimension("Latency", 1, "InstanceId", "i-10"), three), REGION);
+
+        // A value that is only a prefix of the stored value is a different dimension.
+        assertEquals(0, service.listMetrics(NAMESPACE, "Latency",
+                List.of(new Dimension("InstanceId", "i-1")), REGION).size());
+        assertEquals(1, service.listMetrics(NAMESPACE, "Latency",
+                List.of(new Dimension("InstanceId", "i-10")), REGION).size());
+        // Filters need not name every dimension of the metric, nor neighbouring ones.
+        assertEquals(1, service.listMetrics(NAMESPACE, "Latency",
+                List.of(new Dimension("A", "one"), new Dimension("C", "three")), REGION).size());
+        // A filter without a value matches any metric that has the dimension.
+        assertEquals(1, service.listMetrics(NAMESPACE, "Latency",
+                List.of(new Dimension("B", null)), REGION).size());
+        assertEquals(0, service.listMetrics(NAMESPACE, "Latency",
+                List.of(new Dimension("A", "one"), new Dimension("C", "other")), REGION).size());
     }
 }

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
+import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -50,16 +51,28 @@ public class MemoryDbHandler {
 
     private final MemoryDbService service;
     private final ObjectMapper objectMapper;
+    private final MemoryDbParameterGroupHandler parameterGroups;
 
     @Inject
-    public MemoryDbHandler(MemoryDbService service, ObjectMapper objectMapper) {
+    public MemoryDbHandler(MemoryDbService service, ObjectMapper objectMapper,
+                           MemoryDbParameterGroupHandler parameterGroups) {
         this.service = service;
         this.objectMapper = objectMapper;
+        this.parameterGroups = parameterGroups;
+    }
+
+    public MemoryDbHandler(MemoryDbService service, ObjectMapper objectMapper) {
+        this(service, objectMapper, null);
     }
 
     public Response handle(String action, JsonNode request, String region) {
         LOG.debugv("MemoryDB action: {0}", action);
         try {
+            if (parameterGroups != null && MemoryDbParameterGroupTarget.claims("memorydb:" + action, request)) {
+                // Checked against the same shapes as every other operation served here.
+                SHAPES.checkKnown(action, request);
+                return parameterGroups.handle(action, request, region);
+            }
             Supplier<Response> served = switch (action) {
                 case "CreateCluster" -> () -> handleCreateCluster(request, region);
                 case "DescribeClusters" -> () -> handleDescribeClusters(request, region);
@@ -71,6 +84,10 @@ public class MemoryDbHandler {
                 case "CreateACL" -> () -> handleCreateAcl(request, region);
                 case "DescribeACLs" -> () -> handleDescribeAcls(request, region);
                 case "DeleteACL" -> () -> handleDeleteAcl(request, region);
+                case "CreateSubnetGroup" -> () -> handleCreateSubnetGroup(request, region);
+                case "DescribeSubnetGroups" -> () -> handleDescribeSubnetGroups(request, region);
+                case "UpdateSubnetGroup" -> () -> handleUpdateSubnetGroup(request, region);
+                case "DeleteSubnetGroup" -> () -> handleDeleteSubnetGroup(request, region);
                 case "ListTags" -> () -> handleListTags(request);
                 case "TagResource" -> () -> handleTagResource(request);
                 case "UntagResource" -> () -> handleUntagResource(request);
@@ -108,6 +125,7 @@ public class MemoryDbHandler {
         spec.setEngine(text(request, "Engine"));
         spec.setEngineVersion(text(request, "EngineVersion"));
         spec.setAclName(text(request, "ACLName"));
+        spec.setSubnetGroupName(text(request, "SubnetGroupName"));
         spec.setTlsEnabled(JsonBooleanCoercion.checked(request.path("TLSEnabled")));
         spec.setTags(parseTags(request.path("Tags")));
         Cluster created = service.createCluster(spec, region);
@@ -235,6 +253,41 @@ public class MemoryDbHandler {
         return Response.ok(response).build();
     }
 
+    private Response handleCreateSubnetGroup(JsonNode request, String region) {
+        return subnetGroupResponse(service.createSubnetGroup(text(request, "SubnetGroupName"),
+                text(request, "Description"), parseStringList(request.path("SubnetIds")),
+                parseTags(request.path("Tags")), region));
+    }
+
+    private Response handleDescribeSubnetGroups(JsonNode request, String region) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode arr = response.putArray("SubnetGroups");
+        Paging paging = paging(request);
+        String name = text(request, "SubnetGroupName");
+        PaginatedResult<SubnetGroup> page = page("DescribeSubnetGroups", region, name, paging,
+                service.describeSubnetGroups(name, region), SubnetGroup::getName);
+        for (SubnetGroup group : page.items()) {
+            arr.add(subnetGroupNode(group));
+        }
+        putNextToken(response, page);
+        return Response.ok(response).build();
+    }
+
+    private Response handleUpdateSubnetGroup(JsonNode request, String region) {
+        return subnetGroupResponse(service.updateSubnetGroup(text(request, "SubnetGroupName"),
+                text(request, "Description"), parseStringList(request.path("SubnetIds")), region));
+    }
+
+    private Response handleDeleteSubnetGroup(JsonNode request, String region) {
+        return subnetGroupResponse(service.deleteSubnetGroup(text(request, "SubnetGroupName"), region));
+    }
+
+    private Response subnetGroupResponse(SubnetGroup group) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("SubnetGroup", subnetGroupNode(group));
+        return Response.ok(response).build();
+    }
+
     private Response handleListTags(JsonNode request) {
         Map<String, String> tags = service.listTags(text(request, "ResourceArn"));
         return Response.ok(tagListResponse(tags)).build();
@@ -267,6 +320,9 @@ public class MemoryDbHandler {
         node.put("Engine", cluster.getEngine());
         node.put("EngineVersion", cluster.getEngineVersion());
         node.put("ACLName", cluster.getAclName());
+        if (cluster.getSubnetGroupName() != null) {
+            node.put("SubnetGroupName", cluster.getSubnetGroupName());
+        }
         node.put("TLSEnabled", cluster.isTlsEnabled());
         node.put("ARN", cluster.getArn());
         if (cluster.getClusterEndpoint() != null) {
@@ -314,6 +370,23 @@ public class MemoryDbHandler {
         if (acl.getArn() != null) {
             node.put("ARN", acl.getArn());
         }
+        return node;
+    }
+
+    private ObjectNode subnetGroupNode(SubnetGroup group) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("Name", group.getName());
+        if (group.getDescription() != null) {
+            node.put("Description", group.getDescription());
+        }
+        node.put("VpcId", group.getVpcId());
+        ArrayNode subnets = node.putArray("Subnets");
+        group.getSubnetAvailabilityZones().forEach((id, zone) -> {
+            ObjectNode subnet = subnets.addObject();
+            subnet.put("Identifier", id);
+            subnet.putObject("AvailabilityZone").put("Name", zone);
+        });
+        node.put("ARN", group.getArn());
         return node;
     }
 

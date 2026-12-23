@@ -2,9 +2,11 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
@@ -16,10 +18,12 @@ import org.mockito.ArgumentCaptor;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -306,6 +310,30 @@ class RuleSchedulerTest {
     }
 
     @SuppressWarnings("unchecked")
+    @Test
+    void aScheduledEventCarriesTheTimeOfTheSchedulerClock() throws Exception {
+        Vertx vertx = mock(Vertx.class);
+        ArgumentCaptor<Handler<Long>> fire = timerHandlerCaptor();
+        when(vertx.setTimer(anyLong(), fire.capture())).thenReturn(1L, 2L);
+        AtomicReference<String> delivered = new AtomicReference<>();
+        EventBridgeInvoker invoker = new EventBridgeInvoker(null, null, null, allowing(RedshiftTargetAuthorizer.class),
+                JacksonConfig.jsonMapper(), testConfig()) {
+            @Override
+            public void invokeTarget(Target target, String eventJson, String region, String ruleArn) {
+                delivered.set(eventJson);
+            }
+        };
+        Rule rule = enabledRule();
+        RuleScheduler scheduler = newScheduler(vertx, invoker);
+        scheduler.startScheduler(RULE_ARN, EVERY_MINUTE_CRON, () -> toScheduleData(rule));
+
+        fire.getValue().handle(1L);
+
+        assertEquals(JUST_BEFORE_MINUTE_BOUNDARY.truncatedTo(ChronoUnit.SECONDS).toString(),
+                JsonNodes.asText(JacksonConfig.jsonMapper().readTree(delivered.get()).path("time")));
+    }
+
+    @SuppressWarnings("unchecked")
     private static ArgumentCaptor<Handler<Long>> timerHandlerCaptor() {
         return ArgumentCaptor.forClass(Handler.class);
     }
@@ -337,7 +365,8 @@ class RuleSchedulerTest {
     }
 
     private static RuleScheduler newScheduler(Vertx vertx, EventBridgeInvoker invoker, Clock clock) {
-        TargetDispatcher dispatcher = new TargetDispatcher(invoker, null, "http://localhost:4566", Clock.systemUTC(), null);
+        TargetDispatcher dispatcher = new TargetDispatcher(invoker, EventBridgeTargetAccess.withoutIam(testConfig()), null,
+                "http://localhost:4566", Clock.systemUTC(), null);
         return new RuleScheduler(vertx, testConfig(), JacksonConfig.jsonMapper(), dispatcher, clock);
     }
 
@@ -352,7 +381,7 @@ class RuleSchedulerTest {
         private final AtomicReference<String> eventJson = new AtomicReference<>();
 
         StoppingInvoker(Runnable onDelivery) {
-            super(null, null, null, JacksonConfig.jsonMapper(), testConfig());
+            super(null, null, null, allowing(RedshiftTargetAuthorizer.class), JacksonConfig.jsonMapper(), testConfig());
             this.onDelivery = onDelivery;
         }
 

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
@@ -39,16 +40,7 @@ public class LambdaLayerService {
 
     private static final Logger LOG = Logger.getLogger(LambdaLayerService.class);
 
-    /**
-     * Arn constraint GetLayerVersionByArn enforces. Taken from the live service's own
-     * ValidationException rather than the API reference, which publishes a laxer pattern and
-     * omits the AWS-managed {@code awslayer} form entirely.
-     */
-    private static final String LAYER_VERSION_ARN_PATTERN =
-            "((arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}"
-                    + ":\\d{12}:layer:[a-zA-Z0-9-_]+:[0-9]+)"
-                    + "|(arn:[a-zA-Z0-9-]+:lambda:::awslayer:[a-zA-Z0-9-_]+))";
-    private static final Pattern LAYER_VERSION_ARN = Pattern.compile(LAYER_VERSION_ARN_PATTERN);
+    private static final Pattern LAYER_VERSION_ARN = Pattern.compile(LambdaArnUtils.LAYER_VERSION_ARN_PATTERN);
     private static final int MAX_LAYER_VERSION_ARN_LENGTH = 140;
     private static final int MAX_ITEMS_LIMIT = 50;
 
@@ -89,18 +81,21 @@ public class LambdaLayerService {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
+    private final LambdaPackageAccess packageAccess;
 
     @Inject
     public LambdaLayerService(LambdaLayerStore layerStore,
                               ZipExtractor zipExtractor,
                               EmulatorConfig config,
                               RegionResolver regionResolver,
-                              S3Service s3Service) {
+                              S3Service s3Service,
+                              LambdaPackageAccess packageAccess) {
         this.layerStore = layerStore;
         this.zipExtractor = zipExtractor;
         this.config = config;
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
+        this.packageAccess = packageAccess;
     }
 
     /** The caller's stored layer version a layer version ARN selects; empty for another ARN or no such version. */
@@ -113,10 +108,12 @@ public class LambdaLayerService {
     }
 
     /**
-     * Publishes a new layer version. Each call with the same layer name creates a new version.
+     * Publishes a new layer version. Each call with the same layer name creates a new version. {@code caller}, null
+     * only with IAM enforcement off, is who Lambda reads an archive in S3 as ({@link LambdaPackageAccess}).
      */
     @SuppressWarnings("unchecked")
-    public LambdaLayerVersion publishLayerVersion(String region, String layerName, Map<String, Object> request) {
+    public LambdaLayerVersion publishLayerVersion(String region, String layerName, Map<String, Object> request,
+                                                  Caller caller) {
         if (layerName == null || layerName.isBlank()) {
             throw new AwsException("InvalidParameterValueException", "LayerName is required", 400);
         }
@@ -140,7 +137,7 @@ public class LambdaLayerService {
                 ? (List<String>) request.get("CompatibleArchitectures") : null;
 
         // Resolve the zip content
-        try (DeploymentPackage zip = resolveLayerContent(content, layersRoot())) {
+        try (DeploymentPackage zip = resolveLayerContent(content, layersRoot(), region, caller)) {
             if (content.get("ZipFile") != null
                     && zip.size() > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
                 throw new AwsException("RequestEntityTooLargeException",
@@ -165,7 +162,7 @@ public class LambdaLayerService {
             String codeSha256 = zip.sha256();
 
             // Build the layer version
-            String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, "layer:" + layerName).toString();
+            String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.LAYER.prefix() + layerName).toString();
             String layerVersionArn = layerArn + ":" + nextVersion;
 
             LambdaLayerVersion layerVersion = new LambdaLayerVersion();
@@ -399,7 +396,7 @@ public class LambdaLayerService {
             throw SmithyValidationErrors.validationException(
                     "Value '" + layerVersionArn + "' at 'arn' failed to satisfy"
                             + " constraint: Member must satisfy regular expression pattern: "
-                            + LAYER_VERSION_ARN_PATTERN);
+                            + LambdaArnUtils.LAYER_VERSION_ARN_PATTERN);
         }
         // The live service rejects a layer from another partition outright, and with a different
         // error than an unresolvable ARN, so this precedes the lookup.
@@ -426,7 +423,7 @@ public class LambdaLayerService {
             return null;
         }
         String[] resourceParts = arn.resource().split(":");
-        if (resourceParts.length < 3 || !"layer".equals(resourceParts[0])) {
+        if (resourceParts.length < 3 || !LambdaResourceType.LAYER.stem().equals(resourceParts[0])) {
             return null;
         }
         if (isForeignLayerArn(arn)) {
@@ -522,7 +519,7 @@ public class LambdaLayerService {
             return null;
         }
         String[] resourceParts = arn.resource().split(":");
-        if (resourceParts.length < 3 || !"layer".equals(resourceParts[0])) {
+        if (resourceParts.length < 3 || !LambdaResourceType.LAYER.stem().equals(resourceParts[0])) {
             return null;
         }
         return arn;
@@ -533,7 +530,8 @@ public class LambdaLayerService {
                 || AwsArnUtils.isForeignAccount(arn, regionResolver.getAccountId());
     }
 
-    private DeploymentPackage resolveLayerContent(Map<String, Object> content, Path stagingDir) {
+    private DeploymentPackage resolveLayerContent(Map<String, Object> content, Path stagingDir, String region,
+                                                  Caller caller) {
         String zipFileBase64 = (String) content.get("ZipFile");
         if (zipFileBase64 != null) {
             return DeploymentPackage.of(Base64.getDecoder().decode(zipFileBase64));
@@ -545,13 +543,9 @@ public class LambdaLayerService {
             if (s3Service == null) {
                 throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
             }
-            String s3ObjectVersion = (String) content.get("S3ObjectVersion");
-            try {
-                return DeploymentPackage.read(s3Service.openObject(s3Bucket, s3Key, s3ObjectVersion), stagingDir);
-            } catch (Exception e) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Unable to fetch layer content from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
-            }
+            return packageAccess.read(caller, "layer content", s3Bucket, s3Key,
+                    (String) content.get("S3ObjectVersion"), region,
+                    object -> DeploymentPackage.read(object, stagingDir));
         }
 
         throw new AwsException("InvalidParameterValueException",

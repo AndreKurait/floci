@@ -69,7 +69,7 @@ class RedshiftDataTargetSubmitterServiceTest {
         verify(dataService).batchExecuteStatement(request.capture(), eq(REGION), eq(ROLE));
         assertEquals(WORKGROUP, request.getValue().path("WorkgroupName").asString());
         assertEquals(2, request.getValue().path("Sqls").size());
-        verify(dataService, never()).executeStatement(any(), any(), any());
+        verify(dataService, never()).executeStatement(any(), any(), any(String.class));
     }
 
     @Test
@@ -81,7 +81,7 @@ class RedshiftDataTargetSubmitterServiceTest {
                 ACCOUNT, REGION, AS_IS, permissions -> Optional.of("not trusted")));
 
         assertEquals("AccessDeniedException", denied.getErrorCode());
-        verify(dataService, never()).batchExecuteStatement(any(), any(), any());
+        verify(dataService, never()).batchExecuteStatement(any(), any(), any(String.class));
     }
 
     @Test
@@ -109,8 +109,8 @@ class RedshiftDataTargetSubmitterServiceTest {
         submitter.submit("arn:aws:redshift:us-east-1:000000000000:snapshot:s1", statement, ROLE, ACCOUNT, REGION,
                 AS_IS, permissions -> Optional.empty());
 
-        verify(dataService, never()).executeStatement(any(), any(), any());
-        verify(dataService, never()).batchExecuteStatement(any(), any(), any());
+        verify(dataService, never()).executeStatement(any(), any(), any(String.class));
+        verify(dataService, never()).batchExecuteStatement(any(), any(), any(String.class));
     }
 
     @Test
@@ -129,7 +129,7 @@ class RedshiftDataTargetSubmitterServiceTest {
         String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:db-AbCdEf";
         submitter.submit(CLUSTER, new RedshiftDataTargetSubmitter.Statement(
                 "dev", null, secret, null, List.of("SELECT 1"), null, null), ROLE, ACCOUNT, REGION, AS_IS, roleCheck);
-        assertEquals(List.of("redshift-data:BatchExecuteStatement", "secretsmanager:GetSecretValue"),
+        assertEquals(List.of("redshift-data:BatchExecuteStatement"),
                 asked.get().stream().map(Permission::action).toList());
 
         submitter.submit(WORKGROUP, new RedshiftDataTargetSubmitter.Statement(

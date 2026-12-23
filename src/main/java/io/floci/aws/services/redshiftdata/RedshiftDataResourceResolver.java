@@ -6,16 +6,20 @@ import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.proxy.CopyStatementParser;
 import io.floci.aws.services.redshift.spectrum.SpectrumSession;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -32,6 +36,8 @@ import java.util.Optional;
 class RedshiftDataResourceResolver {
 
     private static final Logger LOG = Logger.getLogger(RedshiftDataResourceResolver.class);
+    /** The error Secrets Manager answers a caller that may not read a secret, or use its key, with. */
+    private static final String ACCESS_DENIED = "AccessDeniedException";
 
     private final RedshiftService redshiftService;
     private final SecretsManagerService secretsManagerService;
@@ -41,15 +47,17 @@ class RedshiftDataResourceResolver {
     private final RedshiftServerlessService serverlessService;
     private final RedshiftIamDbUserResolver iamDbUserResolver;
     private final RequestContext requestContext;
+    private final SecretKeyAuthorizer secretKeys;
 
     RedshiftDataResourceResolver(RedshiftService redshiftService,
                                  SecretsManagerService secretsManagerService,
                                  ObjectMapper objectMapper,
                                  RedshiftCredentialBroker credentialBroker,
                                  RegionResolver regionResolver,
-                                 RedshiftServerlessService serverlessService) {
+                                 RedshiftServerlessService serverlessService,
+                                 SecretKeyAuthorizer secretKeys) {
         this(redshiftService, secretsManagerService, objectMapper, credentialBroker,
-                regionResolver, serverlessService, null, null);
+                regionResolver, serverlessService, null, null, secretKeys);
     }
 
     @Inject
@@ -60,7 +68,7 @@ class RedshiftDataResourceResolver {
                                  RegionResolver regionResolver,
                                  RedshiftServerlessService serverlessService,
                                  RedshiftIamDbUserResolver iamDbUserResolver,
-                                 RequestContext requestContext) {
+                                 RequestContext requestContext, SecretKeyAuthorizer secretKeys) {
         this.redshiftService = redshiftService;
         this.secretsManagerService = secretsManagerService;
         this.objectMapper = objectMapper;
@@ -69,35 +77,33 @@ class RedshiftDataResourceResolver {
         this.serverlessService = serverlessService;
         this.iamDbUserResolver = iamDbUserResolver;
         this.requestContext = requestContext;
+        this.secretKeys = secretKeys;
     }
 
     /** The ARN of the serverless workgroup a request names by its name or ARN, as {@link #resolve} reads it. */
     Optional<String> find(String type, List<String> names, String region) {
-        if (!"workgroup".equals(type) || names.size() != 1) {
+        if (!RedshiftServerlessResourceType.WORKGROUP.stem().equals(type) || names.size() != 1) {
             return Optional.empty();
         }
         return serverlessService.findWorkgroupByNameOrArn(names.getFirst(), region).map(Workgroup::getWorkgroupArn);
-    }
-
-    DatabaseTarget resolve(JsonNode request, String region) {
-        return resolve(request, region, null);
     }
 
     /**
      * The database a request reaches and who it runs there as. {@code principal} is the IAM identity an AWS
      * service runs the request as, the role of an EventBridge, Pipes or Scheduler target, and {@code null} for
      * a request the caller signed, which runs as the signing identity. Where AWS derives the database user from
-     * the IAM identity, that is the identity it is derived from.
+     * the IAM identity, that is the identity it is derived from. A secret the request names is read as
+     * {@code caller}, the signer or the role ({@link #secretCredentials}).
      */
-    DatabaseTarget resolve(JsonNode request, String region, String principal) {
+    DatabaseTarget resolve(JsonNode request, String region, String principal, Caller caller) {
         String database = requiredText(request, "Database");
         boolean needsProxy = needsProxy(request);
         if (hasText(request, "WorkgroupName")) {
-            return resolveWorkgroup(request, region, database, needsProxy, principal);
+            return resolveWorkgroup(request, region, database, needsProxy, principal, caller);
         }
 
         if (hasText(request, "SecretArn")) {
-            return resolveViaSecret(request, region, database, needsProxy);
+            return resolveViaSecret(request, region, database, needsProxy, caller);
         }
         return resolveCluster(request, region, database, needsProxy, principal);
     }
@@ -108,7 +114,7 @@ class RedshiftDataResourceResolver {
      * namespace admin, the same stand-in GetClusterCredentialsWithIAM uses for a cluster.
      */
     private DatabaseTarget resolveWorkgroup(JsonNode request, String region, String database, boolean needsProxy,
-                                            String principal) {
+                                            String principal, Caller caller) {
         if (hasText(request, "ClusterIdentifier")) {
             throw validation("ClusterIdentifier and WorkgroupName cannot both be specified.");
         }
@@ -135,7 +141,7 @@ class RedshiftDataResourceResolver {
                     iamUser, workgroup.workgroupName(), identity, backendKey);
         }
         String secretArn = JsonNodes.asText(request.get("SecretArn"));
-        DatabaseSecretCredentials creds = secretCredentials(secretArn, region);
+        DatabaseSecretCredentials creds = secretCredentials(secretArn, region, caller);
         String user = creds.username();
         if (isManagedAdminSecret(secretArn, workgroup.adminPasswordSecretArn(), region)) {
             user = workgroup.masterUsername();
@@ -166,12 +172,20 @@ class RedshiftDataResourceResolver {
         return resolvedSecret != null && managedSecretArn.equals(resolvedSecret.getArn());
     }
 
-    private DatabaseSecretCredentials secretCredentials(String secretArn, String region) {
+    /**
+     * The credentials the secret holds, read as {@code caller}: it needs {@code secretsmanager:GetSecretValue} on the
+     * secret, which the managed policy {@code AmazonRedshiftDataFullAccess} grants "for secrets tagged with the key
+     * RedshiftDataFullAccess", and {@code kms:Decrypt} on its key ({@link SecretKeyAuthorizer#getSecretValue}).
+     */
+    private DatabaseSecretCredentials secretCredentials(String secretArn, String region, Caller caller) {
         validateSecretRegion(secretArn, region);
         SecretVersion secret;
         try {
-            secret = secretsManagerService.getSecretValue(secretArn, null, null, region);
+            secret = secretKeys.getSecretValue(caller, secretArn, null, null, region);
         } catch (AwsException e) {
+            if (ACCESS_DENIED.equals(e.getErrorCode())) {
+                throw e;
+            }
             throw validation("SecretArn does not resolve to a local secret: " + secretArn);
         }
         return DatabaseSecretCredentials.parse(objectMapper, secret.getSecretString())
@@ -189,12 +203,13 @@ class RedshiftDataResourceResolver {
         }
     }
 
-    private DatabaseTarget resolveViaSecret(JsonNode request, String region, String database, boolean needsProxy) {
+    private DatabaseTarget resolveViaSecret(JsonNode request, String region, String database, boolean needsProxy,
+                                            Caller caller) {
         String secretArn = JsonNodes.asText(request.get("SecretArn"));
         validateSecretRegion(secretArn, region);
         String clusterId = requiredText(request, "ClusterIdentifier");
         Cluster cluster = cluster(clusterId);
-        DatabaseSecretCredentials creds = secretCredentials(secretArn, region);
+        DatabaseSecretCredentials creds = secretCredentials(secretArn, region, caller);
         return target(clusterArn(clusterId, region), cluster, database, creds.username(), creds.password(), needsProxy);
     }
 
@@ -293,7 +308,7 @@ class RedshiftDataResourceResolver {
 
     private String clusterArn(String clusterId, String region) {
         String r = (region == null || region.isBlank()) ? regionResolver.getDefaultRegion() : region;
-        return AwsArnUtils.Arn.of("redshift", r, regionResolver.getAccountId(), "cluster:" + clusterId).toString();
+        return AwsArnUtils.Arn.of("redshift", r, regionResolver.getAccountId(), RedshiftResourceType.CLUSTER.prefix() + clusterId).toString();
     }
 
     private static AwsException validation(String message) {

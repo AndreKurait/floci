@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.UserDataPipeline;
@@ -19,6 +20,7 @@ import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.CreateNodeGroupRequest;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.NodegroupStatus;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
@@ -27,6 +29,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -34,9 +37,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -56,6 +61,13 @@ class EksLaunchTemplateUserDataTest {
     private Ec2Service ec2Service;
     private EksClusterManager clusterManager;
 
+    @AfterEach
+    void shutdownService() {
+        if (eksService != null) {
+            eksService.shutdown();
+        }
+    }
+
     @BeforeEach
     void setUp() {
         StorageFactory storageFactory = new StorageFactory(null, null) {
@@ -73,7 +85,7 @@ class EksLaunchTemplateUserDataTest {
 
         eksService = new EksService(storageFactory, config, regionResolver, clusterManager, ec2Service,
                 new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
-                mock(EksPodIdentityAssociationService.class));
+                mock(EksPodIdentityAssociationService.class), mock(EksAddonService.class));
 
         CreateClusterRequest clusterReq = new CreateClusterRequest();
         clusterReq.setName(CLUSTER_NAME);
@@ -101,6 +113,58 @@ class EksLaunchTemplateUserDataTest {
         assertNotNull(health);
         List<?> issues = (List<?>) health.get("issues");
         assertTrue(issues.isEmpty());
+    }
+
+    @Test
+    void anUpdateTakesAnotherVersionOfTheNodeGroupsLaunchTemplateAloneAndRunsNoUserData() {
+        // Catches: an update that points a node group at another launch template, or at a Kubernetes version its
+        // cluster does not run, one that names a version beside the AMI of the group's own launch template, and one
+        // that runs a new version's user data on the node it does not replace.
+        String encoded = Base64.getEncoder().encodeToString("echo one".getBytes(StandardCharsets.UTF_8));
+        String ltId = createLaunchTemplate("lt-update", encoded);
+        String otherId = createLaunchTemplate("lt-other", encoded);
+        when(clusterManager.executeUserData(any(Cluster.class), any(), any()))
+                .thenReturn(UserDataPipeline.ExecutionResult.success(0L, "ok"));
+        CreateNodeGroupRequest req = nodeGroupRequest("ng-1");
+        req.setLaunchTemplate(Map.of("id", ltId, "version", "1"));
+        Nodegroup created = eksService.createNodeGroup(CLUSTER_NAME, req);
+        eksService.createNodeGroup(CLUSTER_NAME, nodeGroupRequest("ng-plain"));
+        LaunchTemplateData second = new LaunchTemplateData();
+        second.setImageId("ami-0123456789abcdef0");
+        second.setUserData(Base64.getEncoder().encodeToString("echo two".getBytes(StandardCharsets.UTF_8)));
+        ec2Service.createLaunchTemplateVersion(REGION, ltId, null, null, second);
+
+        for (Nodegroup refused : List.of(launchTemplate(Map.of("id", otherId)), launchTemplate(Map.of("id", "lt-none")),
+                version("1.12"))) {
+            assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                    () -> eksService.updateNodeGroup(CLUSTER_NAME, "ng-1", refused)).getErrorCode());
+        }
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class, () -> eksService.updateNodeGroup(
+                CLUSTER_NAME, "ng-plain", launchTemplate(Map.of("id", ltId)))).getErrorCode());
+        assertEquals(Map.of("id", ltId, "version", "1"),
+                eksService.describeNodeGroup(CLUSTER_NAME, "ng-1").getLaunchTemplate());
+
+        Map<String, Object> byName = Map.of("name", "lt-update", "version", "2");
+        eksService.updateNodeGroup(CLUSTER_NAME, "ng-1", launchTemplate(byName));
+        Nodegroup updated = eksService.describeNodeGroup(CLUSTER_NAME, "ng-1");
+        assertEquals(byName, updated.getLaunchTemplate());
+        assertEquals("ami-0123456789abcdef0", updated.getReleaseVersion());
+        assertEquals(created.getNodegroupArn(), updated.getNodegroupArn());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> eksService.updateNodeGroup(CLUSTER_NAME, "ng-1", version(created.getVersion()))).getErrorCode());
+        verify(clusterManager, times(1)).executeUserData(any(Cluster.class), any(), any());
+    }
+
+    private static Nodegroup launchTemplate(Map<String, Object> specification) {
+        Nodegroup changes = new Nodegroup();
+        changes.setLaunchTemplate(specification);
+        return changes;
+    }
+
+    private static Nodegroup version(String version) {
+        Nodegroup changes = new Nodegroup();
+        changes.setVersion(version);
+        return changes;
     }
 
     @Test
@@ -370,11 +434,9 @@ class EksLaunchTemplateUserDataTest {
             Thread second = new Thread(() -> secondResult.set(
                     eksService.createNodeGroup(CLUSTER_NAME, nodeGroupRequest("ng-2"))));
             second.start();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (!eksService.listNodeGroups(CLUSTER_NAME).contains("ng-2")
-                    && System.nanoTime() < deadline) {
-                Thread.sleep(10);
-            }
+            await("the second node group is recorded while the first still executes")
+                    .atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .until(() -> eksService.listNodeGroups(CLUSTER_NAME).contains("ng-2"));
             assertEquals(NodegroupStatus.CREATING,
                     eksService.describeNodeGroup(CLUSTER_NAME, "ng-2").getStatus());
 
@@ -532,8 +594,14 @@ class EksLaunchTemplateUserDataTest {
                     default -> defaultValue(method);
                 });
 
+        EmulatorConfig.IamServiceConfig iamConfig = proxy(EmulatorConfig.IamServiceConfig.class,
+                (p, method, args) -> defaultValue(method));
         EmulatorConfig.ServicesConfig services = proxy(EmulatorConfig.ServicesConfig.class,
-                (p, method, args) -> "eks".equals(method.getName()) ? eksConfig : defaultValue(method));
+                (p, method, args) -> switch (method.getName()) {
+                    case "eks" -> eksConfig;
+                    case "iam" -> iamConfig;
+                    default -> defaultValue(method);
+                });
 
         return proxy(EmulatorConfig.class, (p, method, args) -> switch (method.getName()) {
             case "defaultRegion" -> REGION;

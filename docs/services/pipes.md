@@ -23,11 +23,26 @@
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_PIPES_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_PIPES_KAFKA_REST_BRIDGE_DEFAULT_IMAGE` | `ghcr.io/aiven-open/karapace:6.2.4` | Docker image for the Karapace REST Proxy sidecar a Kafka-sourced pipe starts on demand |
+| `FLOCI_SERVICES_PIPES_KAFKA_REST_BRIDGE_DEFAULT_IMAGE` | `ghcr.io/aiven-open/karapace:6.2.4@sha256:005eda40272a09f34e60605ae40b1c205c0a5119164b8a090a51ad7f939f79f3` | Docker image for the Karapace REST Proxy sidecar a Kafka-sourced pipe starts on demand |
 | `FLOCI_SERVICES_PIPES_KAFKA_REST_BRIDGE_HOST_PORT_BASE` | `9500` | Start of the host port range allocated to Karapace sidecars |
 | `FLOCI_SERVICES_PIPES_KAFKA_REST_BRIDGE_HOST_PORT_MAX` | `9599` | End of the host port range allocated to Karapace sidecars |
 
-A pipe with a Kafka source (MSK or self-managed via `smk://`) starts a Karapace REST Proxy sidecar container on first use, one per distinct `bootstrap.servers` target shared across every pipe reading it, so Docker is required for those pipes even though it is not for the others.
+A pipe with a Kafka source (MSK or self-managed via `smk://`) starts a Karapace REST Proxy sidecar container on first use, one per distinct `bootstrap.servers` target shared across every pipe reading it, so Docker is required for those pipes even though it is not for the others. The bridge asks its callers for no credentials. One that fronts an MSK cluster is on MSK's [backend network](../configuration/docker.md#backend-networks) alone, where the cluster's broker is. One for a self-managed source is on `floci.docker.network`, where it reaches a broker you run.
+
+Known limits of Kafka sources:
+
+- **The bridge of a self-managed source is open to its network.** Every container on `floci.docker.network` can
+  call it, and pipes of all accounts and Regions that name the same brokers share it. With Floci on the host its
+  port is published on the host's loopback address only, whatever Floci's own port is published on, except with
+  Docker over SSH. AWS has no such endpoint. The bridge signs in to no broker, so it gives access only to brokers
+  that take clients without credentials.
+- **A self-managed source cannot have `Credentials`, `ServerRootCaCertificate` or `Vpc`.** Floci reads the brokers
+  without credentials or TLS, from its own network, so `CreatePipe` and `UpdatePipe` refuse these members with a
+  `ValidationException` that names each. A pipe that an earlier version stored with them keeps reading without them.
+- **An MSK source's `Credentials` count only for a cluster that takes no clients without credentials.** A pipe
+  that reads one names a SASL/SCRAM secret associated with the cluster, or none where the cluster has IAM access
+  control on, which then asks for the pipe's role; see [MSK](msk.md#client-authentication). For any other cluster
+  they are ignored, as Floci checks no client of those.
 
 ## Examples
 
@@ -310,3 +325,21 @@ target input.
   own text with no quotes added, so a serialized object reaches an event bus as that object. A
   placeholder inside a larger template renders a string with quotes where the template gives none:
   `{"id": <$.messageId>}` renders as `{"id": "m1"}`.
+
+## Encryption and Logging Settings
+
+`CreatePipe` and `UpdatePipe` take `KmsKeyIdentifier` and `LogConfiguration`. Floci validates and stores them and
+`DescribePipe` returns them. It neither encrypts a pipe's data nor writes the logs the configuration describes.
+
+- `KmsKeyIdentifier` is at most 2,048 characters of letters, digits, `_`, `-`, `/` and `:`. Floci does not look the
+  key up or check the caller's permissions on it. `UpdatePipe` with an empty `KmsKeyIdentifier` puts a pipe back on
+  the AWS owned key, so `DescribePipe` then omits it. One that is not given leaves the key as it was.
+- `LogConfiguration` needs a `Level` of `OFF`, `ERROR`, `INFO` or `TRACE`. `IncludeExecutionData` holds `ALL` only.
+  `CloudwatchLogsLogDestination` needs a `LogGroupArn` that is a log group ARN, `FirehoseLogDestination` a
+  `DeliveryStreamArn` that is a delivery stream ARN, and `S3LogDestination` a `BucketName` of 3 to 63 characters and a
+  12 digit `BucketOwner`, with an optional `OutputFormat` of `json`, `plain` or `w3c` and a `Prefix` of at most 256
+  characters. Anything else is a `ValidationException`. An `UpdatePipe` that gives a `LogConfiguration` replaces the
+  pipe's whole one, as on AWS; one that does not give it leaves it as it was.
+- An `AWS::Pipes::Pipe` that drops `KmsKeyIdentifier` from its template on a stack update sends the empty value that
+  returns the pipe to the AWS owned key. One that drops `LogConfiguration` leaves the pipe's as it is, since no AWS
+  page says how to remove it.

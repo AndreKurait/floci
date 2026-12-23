@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -196,10 +197,6 @@ class CloudFormationIotAuthorizerIntegrationTest {
         assertGone(name);
     }
 
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
-    }
-
     private static String rsaPublicKey() throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
         generator.initialize(2048);
@@ -226,7 +223,8 @@ class CloudFormationIotAuthorizerIntegrationTest {
     }
 
     private static String awaitStatus(String stack, String status) {
-        return await().atMost(Duration.ofSeconds(15)).until(
+        return await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(
                 () -> cfn(stack, "DescribeStacks", null).then().statusCode(200).extract().asString(),
                 body -> status.equals(XmlParser.extractFirst(body, "StackStatus", null)));
     }

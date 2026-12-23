@@ -9,6 +9,12 @@ public class WebsiteConfiguration {
     private String errorDocument;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private RedirectAllRequestsTo redirectAllRequestsTo;
+    /**
+     * The {@code <RoutingRules>} element as the template gave it: stored and returned as it is, and no request is
+     * routed by it.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String routingRulesXml;
 
     public WebsiteConfiguration() {}
 
@@ -26,6 +32,9 @@ public class WebsiteConfiguration {
 
     public String getErrorDocument() { return errorDocument; }
     public void setErrorDocument(String errorDocument) { this.errorDocument = errorDocument; }
+
+    public String getRoutingRulesXml() { return routingRulesXml; }
+    public void setRoutingRulesXml(String routingRulesXml) { this.routingRulesXml = routingRulesXml; }
 
     public RedirectAllRequestsTo getRedirectAllRequestsTo() { return redirectAllRequestsTo; }
     public void setRedirectAllRequestsTo(RedirectAllRequestsTo redirectAllRequestsTo) { this.redirectAllRequestsTo = redirectAllRequestsTo; }

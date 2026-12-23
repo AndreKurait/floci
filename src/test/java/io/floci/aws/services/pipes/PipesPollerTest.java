@@ -17,6 +17,7 @@ import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -132,6 +134,11 @@ class PipesPollerTest {
             return new ShardsPage(stream, listOtherShard
                     ? List.of(new Shard(SHARD_ID, null, null, null), new Shard(OTHER_SHARD_ID, null, null, null))
                     : List.of(new Shard(SHARD_ID, null, null, null)), null);
+        }
+
+        @Override
+        public String partitionKeyName(Stream stream) {
+            return "pk";
         }
 
         @Override
@@ -323,6 +330,122 @@ class PipesPollerTest {
         verify(targetInvoker).publishDeadLetter(eq(topic), contains("\"messageId\":\"m1\""), eq("us-east-1"));
         verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
         verify(sqsService).deleteMessage(anyString(), eq("rh1"), eq("us-east-1"));
+    }
+
+    @Test
+    void pollSqs_aQueueWhoseKeyThePipeRoleMayNotUseIsNotRead() {
+        Pipe pipe = new Pipe();
+        pipe.setName("sqs-unreadable");
+        pipe.setSource("arn:aws:sqs:us-east-1:000000000000:encrypted");
+        pipe.setTarget("arn:aws:lambda:us-east-1:000000000000:function:target");
+        when(targetInvoker.sourceKeyRefusal(eq(pipe), anyString(), eq("us-east-1")))
+                .thenReturn(Optional.of("the pipe role may not use the key"));
+
+        poller.pollSqs(pipe, "us-east-1");
+
+        verify(sqsService, never()).receiveMessage(anyString(), anyInt(), anyInt(), anyInt(), anyString());
+        verify(targetInvoker, never()).invoke(eq(pipe), anyString(), anyString());
+    }
+
+    @Test
+    void pollSqs_aMessageWhoseKeyThePipeRoleMayNotUseIsNotDelivered() {
+        Message message = new Message("{\"n\":1}");
+        message.setMessageId("m1");
+        message.setReceiptHandle("rh1");
+        Pipe pipe = sqsDeliveryPipe(message);
+        when(targetInvoker.receivedKeyRefusal(eq(pipe), anyString(), eq("us-east-1"), any()))
+                .thenReturn(Optional.of("the pipe role may not use the key"));
+
+        poller.pollSqs(pipe, "us-east-1");
+
+        verify(targetInvoker, never()).invoke(eq(pipe), anyString(), anyString());
+        verify(sqsService, never()).deleteMessage(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void warnSourceRefusal_theSameReasonIsLoggedOnceAndAChangedOneAgain() {
+        Pipe pipe = unreadablePipe();
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(PipesPoller.class, () -> {
+            assertTrue(poller.warnSourceRefusal(pipe, "first reason"));
+            assertFalse(poller.warnSourceRefusal(pipe, "first reason"));
+            assertTrue(poller.warnSourceRefusal(pipe, "second reason"));
+            assertFalse(poller.warnSourceRefusal(pipe, "second reason"));
+        }));
+
+        assertEquals(2, warnings.size());
+        assertTrue(warnings.get(0).endsWith("first reason"));
+        assertTrue(warnings.get(1).endsWith("second reason"));
+    }
+
+    @Test
+    void stopPolling_aPipeStartedAgainWarnsOfItsRefusalAgain() {
+        Pipe pipe = unreadablePipe();
+        assertTrue(poller.warnSourceRefusal(pipe, "the pipe role may not use the key"));
+
+        poller.stopPolling(pipe);
+
+        assertTrue(poller.warnSourceRefusal(pipe, "the pipe role may not use the key"));
+    }
+
+    @Test
+    void pollSqs_aPipeRefusedPollAfterPollWarnsOncePerReason() {
+        Pipe pipe = unreadablePipe();
+        when(targetInvoker.sourceKeyRefusal(eq(pipe), anyString(), eq("us-east-1")))
+                .thenReturn(Optional.of("first reason"), Optional.of("first reason"), Optional.of("first reason"),
+                        Optional.of("second reason"), Optional.of("second reason"));
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(PipesPoller.class, () -> {
+            for (int poll = 0; poll < 5; poll++) {
+                poller.pollSqs(pipe, "us-east-1");
+            }
+        }));
+
+        assertEquals(2, warnings.size());
+        assertTrue(warnings.get(0).endsWith("first reason"));
+        assertTrue(warnings.get(1).endsWith("second reason"));
+    }
+
+    @Test
+    void pollSqs_aPipeRefusedAgainAfterAnEmptyReadablePollWarnsAgain() {
+        Pipe pipe = unreadablePipe();
+        when(targetInvoker.sourceKeyRefusal(eq(pipe), anyString(), eq("us-east-1")))
+                .thenReturn(Optional.of("the pipe role may not use the key"), Optional.empty(),
+                        Optional.of("the pipe role may not use the key"));
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(PipesPoller.class, () -> {
+            for (int poll = 0; poll < 3; poll++) {
+                poller.pollSqs(pipe, "us-east-1");
+            }
+        }));
+
+        assertEquals(2, warnings.size());
+    }
+
+    @Test
+    void pollSqs_aMessageRefusedPollAfterPollWarnsOnceWhileTheQueueKeepsReturningIt() {
+        Message message = new Message("{\"n\":1}");
+        message.setMessageId("m1");
+        message.setReceiptHandle("rh1");
+        Pipe pipe = sqsDeliveryPipe(message);
+        when(targetInvoker.receivedKeyRefusal(eq(pipe), anyString(), eq("us-east-1"), any()))
+                .thenReturn(Optional.of("the pipe role may not use the key"));
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(PipesPoller.class, () -> {
+            for (int poll = 0; poll < 3; poll++) {
+                poller.pollSqs(pipe, "us-east-1");
+            }
+        }));
+
+        assertEquals(1, warnings.size());
+    }
+
+    private static Pipe unreadablePipe() {
+        Pipe pipe = new Pipe();
+        pipe.setName("sqs-unreadable");
+        pipe.setSource("arn:aws:sqs:us-east-1:000000000000:encrypted");
+        pipe.setTarget("arn:aws:lambda:us-east-1:000000000000:function:target");
+        return pipe;
     }
 
     private Pipe sqsDeliveryPipe(Message message) {
@@ -634,6 +757,23 @@ class PipesPollerTest {
         assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
                 "the refused batch is dropped, as the Lambda event source mapping drops one, and the next record follows");
         verify(sqsService, times(1)).sendMessage(contains("pipe-dlq"), anyString(), isNull(), eq("us-east-1"));
+    }
+
+    @Test
+    void aBatchIsNotSentToADeadLetterQueueWhoseKeyThePipeRoleMayNotUse() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":0,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        failDeliveriesOf(pipe, "001");
+        when(targetInvoker.keyRefusal(pipe, DLQ_ARN)).thenReturn(Optional.of("the pipe role may not use the key"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        streams.shard.add(ddbRecord("002", "active"));
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
+                "the refused batch is dropped like one the queue refuses, and the next record follows");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -1679,7 +1819,7 @@ class PipesPollerTest {
                 "arn:aws:lambda:us-east-1:000000000000:function:orders-target",
                 "arn:aws:iam::000000000000:role/pipe-role", null, null, null,
                 MAPPER.readTree("{\"DynamoDBStreamParameters\":{\"StartingPosition\":\"TRIM_HORIZON\"}}"),
-                null, null, null, "us-east-1");
+                null, null, null, PipeSettings.NONE, "us-east-1");
     }
 
     private Pipe enrichedDynamoDbPipe(String target) throws Exception {

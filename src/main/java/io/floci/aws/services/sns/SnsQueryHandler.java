@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.sns.model.PlatformApplication;
 import io.floci.aws.services.sns.model.PlatformEndpoint;
 import io.floci.aws.services.sns.model.SmsSandboxPhoneNumber;
@@ -24,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 
 /**
@@ -37,13 +39,33 @@ public class SnsQueryHandler {
     private static final String BATCH_ENTRIES = "PublishBatchRequestEntries";
 
     private final SnsService snsService;
+    private final SnsKeyAuthorizer keyAuthorizer;
 
     @Inject
-    public SnsQueryHandler(SnsService snsService) {
+    public SnsQueryHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer) {
         this.snsService = snsService;
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
     }
 
-    public Response handle(String action, MultivaluedMap<String, String> params, String region) {
+    /**
+     * Handles a request an integration makes as {@code roleArn}, such as an API Gateway integration's credentials,
+     * whose use of a topic's KMS key is checked for the role.
+     */
+    public Response handleAsRole(String action, MultivaluedMap<String, String> params, String region,
+                                 String roleArn) {
+        return handle(action, params, region, Caller.role(roleArn));
+    }
+
+    /**
+     * @param authorization the caller's credential as {@code IamEnforcementFilter.requestAuthorization} reads it,
+     *                      whose use of a topic's KMS key is checked
+     */
+    public Response handle(String action, MultivaluedMap<String, String> params, String region,
+                           String authorization) {
+        return handle(action, params, region, Caller.signer(authorization));
+    }
+
+    private Response handle(String action, MultivaluedMap<String, String> params, String region, Caller caller) {
         LOG.debugv("SNS action: {0}", action);
 
         return switch (action) {
@@ -68,8 +90,8 @@ public class SnsQueryHandler {
             case "Unsubscribe" -> handleUnsubscribe(params, region);
             case "ListSubscriptions" -> handleListSubscriptions(params, region);
             case "ListSubscriptionsByTopic" -> handleListSubscriptionsByTopic(params, region);
-            case "Publish" -> handlePublish(params, region);
-            case "PublishBatch" -> handlePublishBatch(params, region);
+            case "Publish" -> handlePublish(params, region, caller);
+            case "PublishBatch" -> handlePublishBatch(params, region, caller);
             case "GetSubscriptionAttributes" -> handleGetSubscriptionAttributes(params, region);
             case "SetSubscriptionAttributes" -> handleSetSubscriptionAttributes(params, region);
             case "ConfirmSubscription" -> handleConfirmSubscription(params, region);
@@ -310,7 +332,10 @@ public class SnsQueryHandler {
         try {
             Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes);
 
-            String result = new XmlBuilder().elem("SubscriptionArn", sub.getSubscriptionArn()).build();
+            boolean pending = "true".equals(sub.getAttributes().get("PendingConfirmation"));
+            String arn = pending && !Boolean.parseBoolean(getParam(params, "ReturnSubscriptionArn"))
+                    ? "pending confirmation" : sub.getSubscriptionArn();
+            String result = new XmlBuilder().elem("SubscriptionArn", arn).build();
             return Response.ok(AwsQueryResponse.envelope("Subscribe", AwsNamespaces.SNS, result)).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -364,7 +389,11 @@ public class SnsQueryHandler {
         return Response.ok(AwsQueryResponse.envelope(action, AwsNamespaces.SNS, xml.build())).build();
     }
 
-    private Response handlePublish(MultivaluedMap<String, String> params, String region) {
+    private void requireProducerKey(Caller caller, String topicArn) {
+        keyAuthorizer.requireProducer(caller, topicArn);
+    }
+
+    private Response handlePublish(MultivaluedMap<String, String> params, String region, Caller caller) {
         String topicArn = getParam(params, "TopicArn");
         String targetArn = getParam(params, "TargetArn");
         String phoneNumber = getParam(params, "PhoneNumber");
@@ -382,6 +411,7 @@ public class SnsQueryHandler {
         }
 
         try {
+            requireProducerKey(caller, topicArn != null ? topicArn : targetArn);
             String messageId = snsService.publish(topicArn, targetArn, phoneNumber, message, subject,
                     messageStructure, attributes, messageGroupId, messageDeduplicationId, region);
 
@@ -516,7 +546,7 @@ public class SnsQueryHandler {
         }
     }
 
-    private Response handlePublishBatch(MultivaluedMap<String, String> params, String region) {
+    private Response handlePublishBatch(MultivaluedMap<String, String> params, String region, Caller caller) {
         String topicArn = getParam(params, "TopicArn");
         try {
             List<Map<String, Object>> entries = new ArrayList<>();
@@ -543,6 +573,7 @@ public class SnsQueryHandler {
             if (entries.isEmpty() && !params.containsKey(BATCH_ENTRIES)) {
                 entries = null;
             }
+            requireProducerKey(caller, topicArn);
             SnsService.BatchPublishResult result = snsService.publishBatch(topicArn, entries, region);
 
             XmlBuilder xml = new XmlBuilder().start("Successful");

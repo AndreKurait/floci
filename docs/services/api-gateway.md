@@ -5,6 +5,49 @@ Floci supports both API Gateway v1 (REST APIs) and API Gateway v2 (HTTP APIs).
 HTTP integrations preserve path encoding through custom domains and `execute-api` hosts as well
 as path-based endpoints. For example, `/files/a%25b` reaches an HTTP backend with `%25` intact.
 
+## REST Lambda integration permissions
+
+With IAM enforcement enabled, REST API `AWS` and `AWS_PROXY` Lambda integrations
+without configured credentials require a matching Lambda resource policy. The
+check uses the `apigateway` service principal, the exact function/version/alias
+ARN, and the API owner's `SourceAccount` and method `SourceArn`. For cross-region
+integrations, the source ARN uses the function's region, as documented by AWS.
+Removing a grant prevents subsequent integration invocations. An existing cached
+API response does not invoke Lambda again.
+
+Configured IAM roles must exist in the API owner's account, trust the `apigateway`
+service principal, and allow the qualified Lambda target through the shared IAM
+identity/resource-policy evaluator, permissions boundary and account SCPs.
+Cross-account targets require a resource-policy grant as well. Each invocation
+rechecks permissions and invokes the same captured target that was authorized.
+The role's full path and boundary attachment are retained during evaluation.
+Attached execution-role tags supply `aws:PrincipalTag/<key>` to target identity,
+resource, permissions-boundary and SCP policies. Later calls read the current tags,
+so tag changes and removal affect authorization. These role tags are not added to
+the service principal's trust context; session-tag overrides are not implemented.
+
+Trust and target-policy evaluation use the same server-clock instant for
+`aws:CurrentTime` and `aws:EpochTime`. Time-conditioned grants and denies are
+reevaluated on each invocation; this request time is not `aws:TokenIssueTime`.
+
+After trust succeeds, each evaluation resolves a temporary local role credential
+through IAM. Its session identity supplies `aws:userid` and its recorded issuance
+time supplies `aws:TokenIssueTime`. The authorization credential is revoked after
+evaluation; the Lambda workload retains its own execution-role credentials.
+
+Role checks do not synthesize service-specific trust `SourceArn` or `SourceAccount`
+conditions. Caller-passthrough credentials, HTTP/WebSocket integrations and Lambda
+authorizers remain separate paths. IAM enforcement disabled retains the existing
+permissive behavior.
+
+For REST Lambda integrations using the documented caller-passthrough credentials,
+a method explicitly configured as `NONE` can accept an unsigned request only when
+the function policy grants the API Gateway service principal access to the exact
+target and source ARN. A request with an invalid signature never falls back to
+that service grant. Verified callers retain their identity, boundary, session,
+resource-policy and SCP checks. `AWS_IAM` methods still require a valid signature.
+
+
 ## JWT issuer network policy
 
 HTTP API JWT authorizers fetch the configured issuer's OIDC discovery document and JWKS. Floci
@@ -190,13 +233,37 @@ Local generation limits are 1,048,576 schema characters, 4,096 visited schema no
 32 levels of nesting and 262,144 output characters. These are Floci limits, not
 AWS service quotas.
 
+### Test invocation
+
+`TestInvokeMethod` executes the current configuration of a REST API method with a
+`MOCK` integration before deployment. It uses the same request templates, response
+selection, response templates, headers, and request validators as the live MOCK
+pipeline. The response contains the executed status, body, headers, multi-value
+headers, a local execution log, and measured latency. An integration or validation
+failure is reported in that execution result; an unknown API, resource, or method
+is a management API error.
+
+The simulated body, headers, query string, path parameters, and stage variables
+come from the request payload. They do not replace management credentials or
+change a stored stage, deployment, API key, or cache. Methods with `NONE` or
+`AWS_IAM` authorization are supported; test invocation does not run viewer IAM or
+API-key checks. The live execute endpoint continues to enforce its existing
+viewer checks. Management requests use the authenticated account and region and
+require `apigateway:POST` on the method resource when IAM enforcement is enabled.
+
+The supported scope is MOCK execution. Other integration types, custom and Cognito
+authorizers, client certificates, and a header appearing in both `headers` and
+`multiValueHeaders` are explicitly refused. Local execution logs are returned in
+the response and are not delivered to CloudWatch Logs. This does not add backend
+invocation support or change live viewer execution.
+
 ### Supported Operations
 
 | Category | Operations |
 |---|---|
 | **APIs** | CreateRestApi, ImportRestApi, PutRestApi, GetRestApi, GetRestApis, UpdateRestApi, DeleteRestApi |
 | **Resources** | CreateResource, GetResource, GetResources, UpdateResource, DeleteResource |
-| **Methods** | PutMethod, GetMethod, UpdateMethod, DeleteMethod |
+| **Methods** | PutMethod, GetMethod, UpdateMethod, DeleteMethod, TestInvokeMethod |
 | **Method Responses** | PutMethodResponse, GetMethodResponse, DeleteMethodResponse |
 | **Integrations** | PutIntegration, GetIntegration, UpdateIntegration, DeleteIntegration |
 | **Integration Responses** | PutIntegrationResponse, GetIntegrationResponse, UpdateIntegrationResponse, DeleteIntegrationResponse |
@@ -210,14 +277,32 @@ AWS service quotas.
 | **Gateway Responses** | PutGatewayResponse, GetGatewayResponse, GetGatewayResponses, UpdateGatewayResponse, DeleteGatewayResponse |
 | **Models** | CreateModel, GetModel, GetModels, GetModelTemplate, UpdateModel, DeleteModel |
 | **Documentation Parts** | CreateDocumentationPart, GetDocumentationPart, GetDocumentationParts, UpdateDocumentationPart, DeleteDocumentationPart |
+| **Documentation Versions** | CreateDocumentationVersion, GetDocumentationVersion, GetDocumentationVersions, UpdateDocumentationVersion, DeleteDocumentationVersion |
 | **Domain Names** | CreateDomainName, GetDomainName, GetDomainNames, UpdateDomainName, DeleteDomainName |
 | **Base Path Mappings** | CreateBasePathMapping, GetBasePathMapping, GetBasePathMappings, UpdateBasePathMapping, DeleteBasePathMapping |
 | **Account** | GetAccount, UpdateAccount |
 | **Tags** | TagResource, UntagResource, GetTags (ListTagsForResource) |
 
+`ImportDocumentationParts` accepts a JSON OpenAPI 2.0 or 3.0 document containing
+`x-amazon-apigateway-documentation.documentationParts`. Its default `merge` mode preserves
+existing part IDs and property attributes omitted from the import; an incoming attribute
+replaces the corresponding whole attribute, including an object or array. `overwrite`
+replaces the documentation collection and properties. An empty array in overwrite mode
+clears the collection. API resources, methods, models and other API definitions in the
+OpenAPI document are not changed by this operation.
+
+The complete import is validated before a single storage commit. Invalid locations or
+properties, duplicate canonical locations within one import, and `failOnWarnings=true`
+with parser warnings leave the prior collection intact. Warnings come from the local
+OpenAPI parser; their wording is not an exact AWS diagnostic catalog. YAML and external
+reference resolution are not supported. The extension's `version` is snapshot metadata;
+importing it does not create a documentation version.
+
 `UpdateMethod` refuses an unknown or immutable patch path (`httpMethod`, `methodResponses`, `methodIntegration`) with `Invalid patch path <path>`, and an operation that cannot apply to a known path (such as `remove` on `/authorizationType` or `move` anywhere) with `Invalid patch operation specified. Must be 'add'|'remove'|'replace'`; either way nothing is applied. On the scalar members `add` acts as `replace`, but an `add` or `replace` with no value on `/authorizationType`, `/apiKeyRequired` or `/requestModels/<type>` is refused with `a <op> of <path> requires a value`, and an empty `/authorizationType` with `/authorizationType must not be empty`; and `remove` clears `authorizerId`, `operationName` and `requestValidatorId`. `CUSTOM` or `COGNITO_USER_POOLS` needs an `authorizerId` on the method or in the same patch, and removing the `authorizerId` of such a method is refused. `add` or `remove` on `/authorizationScopes/<scope>` (or on `/authorizationScopes` with the scope in `value`) changes one scope; `replace` on one scope is refused.
 
 `UpdateStage` applies a patch whole or not at all, as AWS does: an operation it refuses leaves the stage as it was, the operations before it included. A method setting's throttling limit that is not a number is refused with `Invalid throttling setting`, and a cache TTL that is not an integer, or is above 3600, with `Invalid time-to-live setting, must be an integer no greater than 3600`.
+
+A stage stores and returns a `clientCertificateId` and `canarySettings` (`percentTraffic` from 0 to 100, `deploymentId`, `stageVariableOverrides`, `useStageCache`), which `CreateStage` and `UpdateStage` accept. Floci has no client certificates, so the id is kept as given, and it does not split traffic to a canary: requests reach the stage's own deployment. A CloudFormation `AWS::ApiGateway::RestApi` applies `ApiKeySourceType`, `BinaryMediaTypes`, `DisableExecuteApiEndpoint`, `MinimumCompressionSize`, `Version` and `Tags` on create and update, and an `AWS::ApiGateway::Stage` applies `Variables`, `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion` and `Tags`. Once a stack has used `Tags`, an update leaves the resource with exactly the tags the template lists, and a stage's `Variables` the previous template declared and the new one drops are removed, while variables set outside the stack stay. A failed update puts the settings it changed back.
 
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
 discover API locations without documentation content yet.
@@ -229,6 +314,54 @@ An ARN with an account segment is rejected with `BadRequestException` and an ARN
 Tagged REST APIs, stages, API keys, usage plans and custom domain names are discoverable through the
 [Resource Groups Tagging API](resource-groups-tagging.md), whose `TagResources` and `UntagResources`
 write REST API, stage, API key, usage plan and custom domain name tags through to API Gateway.
+
+### Documentation Versions
+
+`CreateDocumentationVersion`, `GetDocumentationVersion`, `GetDocumentationVersions`,
+`UpdateDocumentationVersion` and `DeleteDocumentationVersion` manage immutable snapshots
+of an API's documentation parts. Creation returns `201`; deletion returns `202`. A version
+retains the captured locations and typed properties after live parts are edited, imported
+or deleted. Updating a version supports only `replace /description` and preserves its
+creation date and snapshot.
+
+Associate a snapshot through `CreateDocumentationVersion.stageName`,
+`CreateStage.documentationVersion`, or `UpdateStage` with `replace /documentationVersion`.
+The stage response includes its selected version. Stage patch operations `add`, `remove`
+and `copy` for this path are unsupported. Floci returns `ConflictException` when deleting
+a version still associated with a stage; this association conflict is a local compatibility
+policy. Deleting the stage removes the association. New CloudFormation documentation
+resources are outside this feature.
+
+Creation with `stageName` publishes the snapshot and association together. Refusal of the
+storage batch leaves neither a new snapshot nor a changed association. An old, unscoped
+stage may first move unchanged into the default account's storage partition; that
+representation change can survive a later refused publication. Reads and IAM checks do
+not perform this migration. Hybrid mode retains its asynchronous durability behavior.
+
+Version listing defaults to 25 items and accepts limits from 1 through 500. Floci sorts
+versions lexically and binds each pagination token to the caller, Region, API and supplied
+limit. Keep those arguments unchanged between pages. Tokens are valid only for the current
+server process; listing does not hold a snapshot across concurrent mutations.
+
+The five version operations use their native HTTP-verb IAM actions and canonical API
+Gateway resource paths. Documentation children inherit the current REST API tags for
+`aws:ResourceTag` conditions. This inheritance grants no `GetTags` support for documentation
+children. Policy evaluation and later publication are separate operations.
+
+A pinned stage's `GetExport` includes the captured
+`x-amazon-apigateway-documentation` extension in both Swagger and OpenAPI 3 exports,
+including default exports and explicit `extensions=documentation`. Importing those
+exported bytes with `ImportDocumentationParts` reproduces the captured parts without
+creating a documentation version. The deployment definition and documentation snapshot
+remain independently selected by the stage.
+
+The complete snapshot stays in the extension. Inline documentation is limited to named
+API, model and authorizer fields, literal resource and method locations, and literal
+response status codes already present in the export. Only supported descriptive fields
+with the expected top-level JSON kind and ordinary `x-` extensions are projected;
+operational `x-amazon-apigateway-` fields are preserved. Wildcard inheritance and request or
+response parameter/body projection are not implemented. This is not full OpenAPI schema
+validation of documentation properties.
 
 ### REST API Pagination
 
@@ -440,6 +573,13 @@ rewrites it to internally. Both
 placements AWS accepts are honoured: an `Authorization` header and a presigned query string
 (`X-Amz-Algorithm=AWS4-HMAC-SHA256`). The credential must be scoped to the `execute-api` service.
 
+REST `AWS_IAM` permission checks retain a request's trailing slash in the
+execution ARN. A request to `/items/` is evaluated against `.../GET/items/`,
+including identity policies, cross-account API resource grants, and explicit
+denies. Resource routing still matches the `/items` method. This correction is
+limited to REST `AWS_IAM`; custom-authorizer event ARNs and HTTP API permission
+paths retain their existing behavior.
+
 Temporary credentials must also present the session token they were issued with, as
 `X-Amz-Security-Token` (a header, or a query parameter on a presigned request). As on AWS, the
 token is read only from where the signature is, and an empty one counts as sent. The token is
@@ -490,6 +630,11 @@ handling; a hand-rolled signer must include it.
 > [Resource policies](#resource-policies), and on an HTTP API route or a WebSocket API's `$connect`
 > route by the caller's own policies, see [HTTP APIs under IAM enforcement](#http-apis-under-iam-enforcement)
 > and [WebSocket APIs under IAM authorization](#websocket-apis-under-iam-authorization).
+> The caller's identity policies, session policies, permissions boundaries and SCPs all apply before
+> any integration runs, HTTP proxy integrations included. A forwarded header does not override the
+> connection's `aws:SourceIp` or `aws:SecureTransport` under the default proxy configuration, and a
+> Lambda integration's own caller checks keep their separate service-call context. The verified
+> local `test` credential keeps account-root access, subject to SCPs.
 > `principalOrgId` and `cognitoIdentity` are always null -
 > Organizations membership and identity-pool federation are not modelled.
 
@@ -677,7 +822,6 @@ These management-plane operations have no handler in v1. Calls will return `404`
 - Authorizer testing: `TestInvokeAuthorizer`
 - Documentation versions (5 operations)
 - Client Certificates (5 operations)
-- `ImportDocumentationParts`
 
 The execute plane (actual proxied HTTP traffic via `/restapis/{id}/{stage}/_user_request_/…`)
 is implemented separately and is not counted as management-plane operations. A deployed REST
@@ -804,7 +948,7 @@ persisted deployments without a snapshot must be redeployed before export; Floci
 `BadRequestException` rather than exporting the live definition.
 
 This exports Floci's stored configuration, not the original uploaded document. Unsupported metadata,
-Postman extensions and full documentation exports are outside this operation's scope. Non-JSON models are rejected. Swagger supports only one body schema per
+Postman extensions and inline documentation beyond the supported projections described above are outside this operation's scope. Non-JSON models are rejected. Swagger supports only one body schema per
 operation, so methods using different request models per content type cannot be exported as Swagger;
 use `oas30` instead. Swagger response headers do not retain the method-response required flag.
 Integration responses must have distinct selection patterns to fit OpenAPI's response map. Duplicate
@@ -825,7 +969,7 @@ in that map, return `BadRequestException` rather than silently discarding or cha
 | `contentHandling` | `CONVERT_TO_TEXT` base64-encodes a binary request for mapping templates; `CONVERT_TO_BINARY` base64-decodes a text request before sending it |
 | `connectionType` / `connectionId` | `VPC_LINK` requires `connectionId` to name an existing, available VPC link; an unknown link yields `502` |
 | `cacheNamespace` / `cacheKeyParameters` | Form the response cache key (see below) |
-| `credentials` | Persisted and returned. With IAM enforcement on, an `AWS` or `AWS_PROXY` integration calls as this role: it must exist in the API's account and trust `apigateway.amazonaws.com`, or the call answers `500`. A Lambda integration's role must also be allowed `lambda:InvokeFunction`, by its own policies together with the function policy, or the call answers `500`; a call to another service is checked as described below. `arn:aws:iam::*:user/*` names the caller rather than a role, and a request carries a caller only once one was authenticated: on an `AWS_IAM` method whose signature was verified the call is not checked, and on any other method nothing stands behind the value, so the target's resource policy decides as it does for an integration with no `credentials` |
+| `credentials` | Persisted and returned. With IAM enforcement on, an `AWS` or `AWS_PROXY` integration calls as this role: it must exist in the API's account and trust `apigateway.amazonaws.com`, or the call answers `500`. A Lambda integration's role must also be allowed `lambda:InvokeFunction`, by its own policies together with the function policy, or the call answers `500`; a call to another service is checked as described below. `arn:aws:iam::*:user/*` names the caller rather than a role, and a request carries a caller only once one was authenticated: on an `AWS_IAM` method whose signature was verified the verified caller is retained for downstream checks; on any other method nothing stands behind the value, so the target's resource policy decides as it does for an integration with no `credentials` |
 
 Integration responses additionally accept `contentHandling`, applied as an output conversion after response templates.
 
@@ -861,9 +1005,31 @@ With IAM enforcement on, an `AWS_PROXY` or `AWS` Lambda integration with no `cre
 
 Set `binaryMediaTypes` on the RestApi to mark content types as binary. Entries are matched exactly, ignoring any charset parameter; `*/*` is the one wildcard entry, and it covers every content type. A subtype wildcard such as `image/*` is not expanded, matching AWS, which documents only `*/*` and otherwise names one exact media type at a time. A binary request body reaches an `AWS_PROXY` (Lambda) integration base64-encoded with `isBase64Encoded: true`; previously it was read as a UTF-8 string, which corrupted it. For non-proxy integrations, pair `binaryMediaTypes` with `contentHandling` as above.
 
+REST `AWS` integrations dispatch service requests in the Region named by the integration URI. The API, its stage and its execute-api permissions stay in the API's Region.
+
 ### Caching
 
-Response caching needs both switches AWS requires: `cacheClusterEnabled` on the stage and `caching/enabled` on the method (or the `*/*` wildcard) via `UpdateStage` patch operations. Each stage has its own entries, as each AWS stage has its own cache cluster. Within a stage, entries are keyed by the integration's `cacheNamespace` and the values of its `cacheKeyParameters`, and by nothing else: AWS lets separate resources share a `cacheNamespace` precisely so they can return the same cached data, so the method and request path are deliberately not part of the key. The namespace defaults to the resource id, which keeps resources that did not opt into sharing separate. Entries expire after `caching/ttlInSeconds` (default 300s), and only successful (`< 400`) responses are stored. A TTL of 0 turns that method's caching off, as on AWS. A stage saved by an older Floci with caching enabled and no TTL stored a TTL of 0, which Floci used to serve as 300: such a method stops caching until its TTL is set again with `UpdateStage` (`/<resource>/<method>/caching/ttlInSeconds`, or `/*/*/caching/ttlInSeconds`). Turning the cluster off, resizing it, or deleting the stage or its API empties the stage's entries: AWS resizes a cluster by replacing it, and "All existing cached data is deleted." `FlushStageCache` (`DELETE /restapis/{apiId}/stages/{stageName}/cache/data`) empties them too and returns `202`, whether the stage's cache cluster is on or not, as AWS does. There is no real cache cluster otherwise: `cacheClusterSize` has no effect on capacity.
+Response caching needs both switches AWS requires: `cacheClusterEnabled` on the stage and `caching/enabled` on the method (or the `*/*` wildcard) via `UpdateStage` patch operations. Each stage has its own entries, as each AWS stage has its own cache cluster. Within a stage, entries are keyed by the integration's `cacheNamespace` and the values of its `cacheKeyParameters`, and by nothing else: AWS lets separate resources share a `cacheNamespace` precisely so they can return the same cached data, so the method and request path are deliberately not part of the key. The namespace defaults to the resource id, which keeps resources that did not opt into sharing separate. Entries expire after `caching/ttlInSeconds` (default 300s), and only successful (`< 400`) responses are stored. A TTL of 0 turns that method's caching off, as on AWS. A stage saved by an older Floci with caching enabled and no TTL stored a TTL of 0, which Floci used to serve as 300: such a method stops caching until its TTL is set again with `UpdateStage` (`/<resource>/<method>/caching/ttlInSeconds`, or `/*/*/caching/ttlInSeconds`). Turning the cluster off, resizing it, or deleting the stage or its API empties the stage's entries: AWS resizes a cluster by replacing it, and "All existing cached data is deleted." `FlushStageCache` (`DELETE /restapis/{apiId}/stages/{stageName}/cache/data`) empties them too and returns `202`, whether the stage's cache cluster is on or not, as AWS does. Each stage's cache holds at most 1,000 entries, evicts the least recently used entry when full, and removes expired entries when storing a response. There is no real cache cluster otherwise: `cacheClusterSize` is recorded and reported but has no effect on capacity.
+
+### X-Ray Tracing
+
+A REST stage with `tracingEnabled` writes one segment to Floci's [X-Ray](xray.md#segments-floci-records) for each request it serves, so `BatchGetTraces`, `GetTraceSummaries` and `GetServiceGraph` return it. The segment is named `{apiName}/{stageName}`, has origin `AWS::ApiGateway::Stage`, and carries the API id, stage, request id, the request's method, URL, user agent and client address, and the response status (`fault` from 500, `error` from 400, `throttle` for 429). It joins the trace the request's `X-Amzn-Trace-Id` header names, with the caller's `Parent` as its parent; a request without the header starts a trace, and `Sampled=0` is not recorded. An `Active` Lambda function the request invokes continues the trace. The segment is stored in the API's account and Region, and `floci.services.xray.enabled=false` turns recording off. Subsegments for the integration and authorizer, and HTTP and WebSocket APIs, are not recorded.
+
+### CloudWatch metrics
+
+Floci publishes the `AWS/ApiGateway` metrics of the REST API stages that served a request to its CloudWatch once a minute, on the same schedule as the other generated metrics: each publication runs just after a minute boundary and is stamped with the minute that ended. Alarms, `GetMetricData`, `GetMetricStatistics` and `ListMetrics` see them with no `PutMetricData`.
+
+| Metric | Unit | Counts |
+|--------|------|--------|
+| `Count` | `Count` | Requests the stage served, whatever the answer |
+| `4XXError` | `Count` | Requests answered with a 4xx status, including a gateway refusal such as a missing key or a denied authorizer |
+| `5XXError` | `Count` | Requests answered with a 5xx status |
+| `Latency` | `Milliseconds` | Time from the request's arrival to its answer |
+| `IntegrationLatency` | `Milliseconds` | Time the integration took, for a request that reached one; a request refused before it, or served from the stage cache, has none |
+| `CacheHitCount` | `Count` | Requests of a method with caching on that the stage cache answered |
+| `CacheMissCount` | `Count` | Requests of a method with caching on that the integration answered |
+
+Each is published on `ApiName`; on `ApiName` and `Stage`; and, for a request whose method has `metricsEnabled` on (`/<resource>/<method>/metrics/enabled`, or `/*/*/metrics/enabled` for the stage), on `ApiName`, `Method`, `Resource` and `Stage`, where `Resource` is the matched resource's path, for example `/users/{id}`. `ApiName` is the API's name without characters outside ASCII, or its id when none remain. A stage with no request in the minute publishes nothing, so an alarm sees missing data for it. `FLOCI_SERVICES_APIGATEWAY_CLOUDWATCH_METRICS_ENABLED=false` switches the publisher off, and the published stage also appears under `AWS::ApiGateway::Stage` for CloudWatch OTel enrichment. HTTP and WebSocket APIs publish no metrics, and neither do `DataProcessed` or `ThrottledCount`.
 
 ### VPC Links
 
@@ -1124,6 +1290,7 @@ domains are not emulated). Invoke URLs use the partition's DNS suffix
 | `FLOCI_SERVICES_APIGATEWAY_VTL_MAX_LOOPS` | `10000` | Maximum `#foreach` iterations a VTL mapping template may execute |
 | `FLOCI_SERVICES_APIGATEWAY_VTL_MAX_OUTPUT_CHARS` | `1048576` | Maximum characters a VTL mapping template may render |
 | `FLOCI_SERVICES_APIGATEWAY_VTL_TIMEOUT_MILLIS` | `5000` | Maximum wall-clock time a VTL mapping template may spend evaluating |
+| `FLOCI_SERVICES_APIGATEWAY_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/ApiGateway` metrics of the REST API stages that served a request to CloudWatch once a minute, see [CloudWatch metrics](#cloudwatch-metrics) |
 
 VTL (Velocity Template Language) mapping templates render inside a reflection-restricted sandbox
 (`SecureUberspector`, with `Class`, `ClassLoader`, `Runtime`, `ProcessBuilder`, `System`, `Thread`,
@@ -1202,9 +1369,6 @@ same domain, as it is on `localhost` and the configured `FLOCI_HOSTNAME`:
 ```bash
 curl http://{apiId}.execute-api.{region}.localhost.floci.io:4566/{stageName}/{path}
 ```
-
-APIs created or updated with `disableExecuteApiEndpoint` reject requests to
-this default hostname with `404 Not Found`, matching AWS HTTP API behavior.
 
 HTTP API route selection prefers an exact method-and-path key. Otherwise, a
 matching non-greedy path outranks a greedy `{proxy+}` path; among comparable
@@ -1391,6 +1555,29 @@ the connection's transport address, so a caller-supplied `X-Forwarded-For` heade
 override it. An empty `Condition`
 object places no condition on its statement, as in IAM.
 
+HTTP API Lambda proxy events and both REQUEST authorizer payload formats report that
+same connection address in their `sourceIp` field. Forwarded headers remain headers;
+they do not replace the client address in the event context.
+
+### Disabling the default endpoint
+
+A REST, HTTP or WebSocket API with `disableExecuteApiEndpoint` set refuses a call to its default
+execute-api endpoint with `403 {"message":"Forbidden"}`, as AWS does: "Clients can still connect to
+your default endpoint, but they will receive a 403 Forbidden status code" (API Gateway developer
+guide, "Disable the default endpoint for REST APIs"). Floci's default endpoint has two addresses
+and both refuse: the `{apiId}.execute-api.*` host, and the path-style address of a stage
+(`/execute-api/{apiId}/{stage}/...`, `/restapis/{apiId}/{stage}/_user_request_/...`, and
+`/ws/{apiId}/{stage}` for a WebSocket upgrade). A call made through a custom domain mapped to the
+API is not a call to the default endpoint and is served. This covers the `@connections` API of a
+WebSocket API as well.
+
+AWS applies the setting when any stage is updated, such as deploying to it. Floci applies it as soon
+as the API is updated, so the next call is already refused or served.
+
+On this emulator the path-style address is the only way into an API when no custom domain maps to
+it, so disabling the default endpoint of such an API leaves it unreachable. That is the setting
+doing what it says; map a custom domain to the API first if clients still need to call it.
+
 ### HTTP API private integrations
 
 An `HTTP_PROXY` integration with `connectionType: VPC_LINK` reaches a private backend through a v2
@@ -1504,6 +1691,7 @@ ws://localhost:4566/ws/{apiId}/{stageName}
 | Lambda REQUEST authorizer on `$connect` | ✅ |
 | IAM authorization (`AWS_IAM`) on `$connect` | ✅ |
 | Identity source validation (header/querystring) | ✅ |
+| API key (`apiKeyRequired`) on `$connect` | ✅ |
 | `@connections` POST (send message to client) | ✅ |
 | `@connections` GET (get connection info) | ✅ |
 | `@connections` DELETE (disconnect client) | ✅ |
@@ -1556,6 +1744,7 @@ checked for `execute-api:ManageConnections`; see
 - **Mapping templates**: in a request template of an `AWS` or `HTTP` integration, `$input` is the message as the client sent it (base64 for a binary frame, empty on `$connect` and `$disconnect`). In a response template it is the integration's reply. In both, `$context` holds the route's request context: `connectionId`, `routeKey`, `eventType`, `apiId`, `stage`, `requestId` and `extendedRequestId` (one id, as AWS gives both), `messageId` (a new one for each message, on a message route only), `connectedAt`, `requestTime`, `requestTimeEpoch`, `domainName`, `identity.sourceIp` and `identity.userAgent`. `$context.authorizer` holds what the `$connect` authorizer returned, on every route of the connection.
 - **Source address**: `$context.identity.sourceIp`, an event's `requestContext.identity.sourceIp`, the `identity.sourceIp` that `GetConnection` (`GET @connections/{connectionId}`) returns and the `aws:SourceIp` a Lambda authorizer's policy is evaluated with are the address of the connection the upgrade arrived on. With [TLS](../configuration/tls.md) on, it is the client Floci's TLS proxy accepted, not the proxy's own loopback connection. The handler reads no forwarding header itself, so a client's `X-Forwarded-For` doesn't change it; only behind a proxy that Quarkus's own proxy settings trust (Floci configures none) does Quarkus give the connection the address that proxy forwards, and the client Floci's TLS proxy accepted still comes first.
 - **Lambda authorizers**: a `$connect` route with `authorizationType` `CUSTOM` and an `authorizerId` naming a `REQUEST` authorizer invokes that authorizer's Lambda function, and the connection proceeds only when the policy it returns allows. What it returns, its `principalId` and its `context` with each value as a string (`5` reads `"5"`), is kept for the connection, as AWS keeps it: every event of the connection gives it as `requestContext.authorizer`, and the `$connect` event adds `integrationLatency`, the function's time in milliseconds. With IAM enforcement on, that invoke is checked as an integration is, as the `credentials` row above describes: without `authorizerCredentialsArn` the function policy alone decides, so it has to allow `apigateway.amazonaws.com` to call `lambda:InvokeFunction`; with one the call is made as that role, which has to exist in the API's account, trust `apigateway.amazonaws.com` and be allowed the invocation, whatever the function policy grants. `arn:aws:iam::*:user/*`, the caller's identity, names no role an authorizer can call as, since the caller of `$connect` has none yet, so an authorizer with it is decided by the function policy alone. Either way a statement naming an `aws:SourceArn` is matched against the authorizer's own ARN (`arn:aws:execute-api:<region>:<account>:<api-id>/authorizers/<authorizer-id>`), which is the ARN the guide has callers grant a Lambda authorizer, and not the `$connect` ARN the event reports as its `methodArn`; the policy the authorizer returns is still evaluated against that `$connect` ARN. `<region>` is the function's Region when the authorizer URI names one, and the API's otherwise. A refused invoke fails the authorizer, which answers `500` and refuses the upgrade, and the function is not invoked. See [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement).
+- **API keys**: a `$connect` route with `apiKeyRequired` connects only a client that gives an enabled API key of a usage plan covering the API's stage, and answers any other with `403`. The key is read from the `x-api-key` header, or is the `usageIdentifierKey` the Lambda authorizer returned when the API's `apiKeySelectionExpression` is `$context.authorizer.usageIdentifierKey`. AWS supports no other value. It is checked when the client connects, as AWS performs authorization "only at connection time": `apiKeyRequired` on another route is stored and refuses no message. The plan's throttle and quota do not meter WebSocket connections.
 - **Lambda integrations**: an `AWS_PROXY` or `AWS` route whose URI names a Lambda function invokes it, with `${stageVariables.<name>}` resolved in the URI. With IAM enforcement on, an integration without `credentialsArn` needs the function policy to allow `apigateway.amazonaws.com` to call `lambda:InvokeFunction`, with the route's execute-api ARN (`arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<route-key>`, where `<route-key>` is `$connect`, `$disconnect` or the matched route key) as `aws:SourceArn` when the statement names one. `<region>` is the function's Region when the URI's function ARN names one, and the API's otherwise. One with `credentialsArn` invokes as that role, which must exist in the API's account, trust `apigateway.amazonaws.com` and be allowed `lambda:InvokeFunction` by its own policies together with the function policy; `${stageVariables.<name>}` in the role ARN is resolved from the stage, and the role's policies see that Region as `aws:RequestedRegion`. `arn:aws:iam::*:user/*`, the caller's identity, names no role an integration can call as, since no AWS principal signs a WebSocket frame, so an integration with it is decided by the function policy alone. A refused call fails the route, which answers `Internal server error`, and a refusal on `$connect` refuses the upgrade; either way the function is not invoked. See [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement).
 - **AWS service integrations**: an `AWS` integration whose URI names another service calls it with its rendered request template, as a REST API's AWS integration does, in the URI's Region.
   - A `path/` URI carries no action, so the template renders a form-encoded query request, such as `Action=SendMessage&MessageBody=$util.urlEncode($input.body)`. It is supported for SQS and SNS. For SQS, `arn:aws:apigateway:<region>:sqs:path/<account>/<queue>` selects the queue by the URI's Region and account, unless the template sets `QueueUrl`.
@@ -1564,7 +1753,7 @@ checked for `execute-api:ManageConnections`; see
   - The response template's `$input` is the service's reply: XML for a query request, JSON otherwise.
   - A call that fails, such as one IAM refuses, fails the route: a message route answers `Internal server error` and `$connect` refuses the upgrade. The failure is logged once, with the route and the connection.
   - A service's answer of `400` or more is logged and goes through the response template its status selects, as an `HTTP` integration's does, so a two-way route can shape the error; on `$connect` it refuses the upgrade.
-  - With IAM enforcement on, an integration without `credentialsArn` needs the target's resource policy, such as a queue or topic policy, to allow `apigateway.amazonaws.com`, with the route's execute-api ARN as `aws:SourceArn`. One with `credentialsArn` calls as that role, which must exist in the API's account, trust `apigateway.amazonaws.com` and be allowed the action by its own policies together with the resource policy; `${stageVariables.<name>}` in the role ARN is resolved from the stage, and the role's policies see the service's Region as `aws:RequestedRegion`. Either way, the checks are the ones the same request made directly needs, in the service's IAM namespace (`cloudwatch` for the `monitoring` endpoint): the action on the resources it acts on, such as the topic `TopicArn` names for `Publish` or the queue `QueueName` names for `GetQueueUrl`, `iam:PassRole` on a role it passes, such as a `PutTargets` target's `RoleArn`, the tagging action for tags a create carries, such as `sns:TagResource` for `CreateTopic` (either `logs:TagResource` or `logs:TagLogGroup` will do for a `CreateLogGroup`), and each action AWS needs beside the operation's own for what the request sets, such as `secretsmanager:ReplicateSecretToRegions` for a `CreateSecret` naming `AddReplicaRegions`. Each is evaluated with the condition keys the request and its resource give a direct request, such as a subscription's `sns:Protocol`, an item's `dynamodb:LeadingKeys` and the topic's tags as `aws:ResourceTag/<key>`, and a `PutEvents` is checked once for each entry, with that entry's `events:source`. An operation AWS checks by its parts is checked as each part's action, as a direct request is: each item of a DynamoDB `TransactWriteItems` or `TransactGetItems` as the action of its kind on its own table, with that item's keys such as `dynamodb:LeadingKeys`, each PartiQL statement as the action of its verb, and a KMS `ReEncrypt` as `kms:ReEncryptFrom` on its source key and `kms:ReEncryptTo` on its destination key. One the IAM tables do not read is refused. A refused call fails the route with `Internal server error`. A query request is read from its form as a direct one is, its numbered list members (`Tags.member.N.Key`) and map entries (`Attributes.entry.N.key`) among them. `arn:aws:iam::*:user/*`, the caller's identity, names no role an integration can call as, since no AWS principal signs a WebSocket frame, so an integration with it is decided by the resource policy alone.
+  - With IAM enforcement on, an integration without `credentialsArn` needs the target's resource policy, such as a queue or topic policy, to allow `apigateway.amazonaws.com`, with the route's execute-api ARN as `aws:SourceArn`. One with `credentialsArn` calls as that role, which must exist in the API's account, trust `apigateway.amazonaws.com` and be allowed the action by its own policies together with the resource policy; `${stageVariables.<name>}` in the role ARN is resolved from the stage, and the role's policies see the service's Region as `aws:RequestedRegion`. Either way, the checks are the ones the same request made directly needs, in the service's IAM namespace (`cloudwatch` for the `monitoring` endpoint): the action on the resources it acts on, such as the topic `TopicArn` names for `Publish` or the queue `QueueName` names for `GetQueueUrl`, `iam:PassRole` on a role it passes, such as a `PutTargets` target's `RoleArn`, the tagging action for tags a create carries, such as `sns:TagResource` for `CreateTopic` (either `logs:TagResource` or `logs:TagLogGroup` will do for a `CreateLogGroup`), and each action AWS needs beside the operation's own for what the request sets, such as `secretsmanager:ReplicateSecretToRegions` for a `CreateSecret` naming `AddReplicaRegions`. Each is evaluated with the condition keys the request and its resource give a direct request, such as a subscription's `sns:Protocol`, an item's `dynamodb:LeadingKeys` and the topic's tags as `aws:ResourceTag/<key>`, and a `PutEvents` is checked once for each entry, with that entry's `events:source`. An operation AWS checks by its parts is checked as each part's action, as a direct request is: each item of a DynamoDB `TransactWriteItems` or `TransactGetItems` as the action of its kind on its own table, with that item's keys such as `dynamodb:LeadingKeys`, each PartiQL statement as the action of its verb, and a KMS `ReEncrypt` as `kms:ReEncryptFrom` on its source key and `kms:ReEncryptTo` on its destination key. One the IAM tables do not read is refused. A refused call fails the route with `Internal server error`. A query request is read from its form as a direct one is, its numbered list members (`Tags.member.N.Key`) and map entries (`Attributes.entry.N.key`) among them. With `arn:aws:iam::*:user/*`, the caller's identity, an unsigned connection uses the resource policy alone. A signed `$connect` retains its verified caller identity for subsequent messages, so an integration with caller passthrough also checks that caller's authorization.
 - **Request parameters**: AWS service, `HTTP` and `HTTP_PROXY` integrations apply their `requestParameters` the REST API way, as AWS does. `integration.request.header.<name>` sets a request header and `integration.request.querystring.<name>` a query string parameter, from a static `'value'`, `context.<name>` (the route's request context, as `$context` reads it, on `$connect` and `$disconnect` too), `stageVariables.<name>`, `route.request.header.<name>` (matched regardless of case) or `route.request.querystring.<name>` (the handshake's, so on `$connect` only), or `route.request.body.<JSONPath>` (the message). Any other source, and one that resolves to nothing, leaves the parameter unset (and on `HTTP_PROXY`, a `context.*` header mapping that resolves to nothing strips any client-supplied header of the same name). An `HTTP_PROXY` integration sends an empty body on `$connect` and `$disconnect`, the raw WebSocket message payload on message routes, forwards upgrade query parameters and non-hop-by-hop headers on `$connect`, and propagates backend `4xx`/`5xx` rejection status codes and `2xx` upgrade response headers. An `HTTP` integration sends its request template's output as the body, and forwards nothing from the handshake. A Lambda `AWS` or `AWS_PROXY` integration stores `requestParameters` without applying them.
 - **Route responses**: a message route sends its integration's reply back to the client when it has a route response, such as the `$default` one Terraform's `aws_apigatewayv2_route_response` adds, with or without a `routeResponseSelectionExpression`, as AWS does. A route with neither is one-way. A route with only the expression is answered too, where AWS sends nothing until the route has a route response.
 - **Idle timeout**: 10 minutes (matching AWS default). Not configurable per-API.
@@ -1671,3 +1860,209 @@ aws apigatewayv2 create-stage \
 # Disconnect a client
 # curl -X DELETE http://localhost:4566/execute-api/$WS_API_ID/prod/@connections/$CONNECTION_ID
 ```
+
+REST Lambda authorizers retain `authorizerCredentials` through management, OpenAPI import/export and CloudFormation provisioning. The credential patch path supports `replace`; a null replacement clears the configured role. Omitted credential updates preserve the stored value. Credential retention does not itself enforce invocation permissions or assume the configured role.
+
+HTTP API import and reimport check `iam:PassRole` for assigned AWS integration and REQUEST
+Lambda authorizer execution roles when IAM enforcement is enabled. The check uses the same
+normalized OpenAPI plan as the importer, including YAML and ANY-method operations, before
+creating or replacing API resources. Caller credentials, omitted or null credentials, HTTP
+integration credentials and JWT authorizer fields do not pass an execution role. This check
+does not add OpenAPI reference resolution or AWS-variable substitution beyond the existing importer.
+
+REST Lambda authorizers without `authorizerCredentials` check the Lambda resource
+policy when IAM enforcement is enabled. TOKEN and REQUEST authorizers use the API
+owner, the `execute-api` ARN `<api-id>/authorizers/<authorizer-id>` in the function's
+Region, and the exact qualified Lambda target. Missing permission returns an authorizer configuration
+error before invoking Lambda. Cached authorizer results do not invoke Lambda; a
+cache miss or stage cache flush makes the next invocation check permission again.
+Configured REST Lambda authorizer roles are checked when IAM enforcement is enabled.
+The role must belong to the API owner, trust API Gateway, and permit invocation of
+the qualified target through identity/resource policies, permissions boundaries
+and SCPs. Cached authorizer results do not invoke Lambda; the next invocation after
+cache expiry or flush checks current permissions. Missing credentials continue to
+use Lambda resource-based permissions.
+
+This local role evaluation does not issue STS credentials or establish all
+service-specific trust condition keys. Integration caller-passthrough credentials
+are not an authorizer credential mode. Live AWS or native-image parity remains
+outside this support.
+
+WebSocket REQUEST authorizers without `authorizerCredentialsArn` check the Lambda
+resource policy when IAM enforcement is enabled. The check uses the API account,
+the `execute-api` ARN `<api-id>/authorizers/<authorizer-id>` in the function's Region,
+and the exact qualified Lambda target. Missing permission returns the existing authorizer
+configuration error before invocation. Configured authorizer roles retain their
+separate execution path; this check does not implement role assumption.
+
+HTTP API Lambda REQUEST authorizers without `authorizerCredentialsArn` check the
+Lambda resource policy when IAM enforcement is enabled. The permission uses the API
+owner, the source ARN `<api-id>/authorizers/<authorizer-id>` in the function's Region,
+and the exact qualified Lambda target. Missing permission returns HTTP 500 before invocation;
+missing identity still returns HTTP 401 first. Configured authorizer roles retain
+their separate execution path. This check does not implement role assumption.
+
+WebSocket Lambda integrations (`AWS` and `AWS_PROXY`) without credentials check Lambda resource permissions when IAM enforcement is enabled. Grants must allow API Gateway for the qualified function and source API, stage, and selected route. Configured-role and caller-passthrough credentials retain their separate invocation behavior.
+
+HTTP API AWS/AWS_PROXY Lambda integrations without `credentialsArn` check Lambda
+resource policies when IAM enforcement is enabled. The check uses the API owner,
+stage, HTTP method and request path, the Lambda function region, and the exact
+qualified target passed to invocation. Missing permission returns HTTP 500 before
+invocation. Configured roles and caller passthrough retain their separate paths;
+this check does not implement role assumption.
+
+### REST Lambda caller passthrough
+
+For REST `AWS` and `AWS_PROXY` Lambda integrations, the documented IAM caller sentinel
+(`arn:<partition>:iam::*:user/*`) forwards a verified SigV4 identity into Lambda permission
+evaluation when IAM enforcement is enabled. The caller's current identity and session policies,
+permissions boundary, SCPs and the target's resource policy are evaluated for the exact qualified
+function. Cross-account calls require both identity and resource grants. No execution role is
+assumed for this mode, and an anonymous or invalid signature cannot supply a caller identity.
+The API owner still determines the integration configuration; the caller can belong to a different
+account. Cached responses do not invoke Lambda again.
+
+The verified local `test` credential represents account root and still obeys resource-policy and SCP denials.
+IAM-disabled behavior and the historical bare `*` credential spelling retain their local bypass;
+bare `*` is not the documented AWS sentinel. This check is distinct from `execute-api:Invoke`
+route authorization. Issued session identities are read from IAM, not synthesized; full forwarded
+request condition context, other service integrations and HTTP/WebSocket caller modes remain
+outside this implementation.
+
+When IAM enforcement is enabled, HTTP API Lambda integrations with an execution role
+require API Gateway role trust and invocation permission through the shared identity,
+resource-policy, permissions-boundary and SCP evaluators. Cross-account targets also
+require a resource-policy grant. Authorization and invocation use one qualified target.
+The partition-aware `arn:aws:iam::*:user/*` credentials sentinel forwards the verified
+caller's invocation permissions. Signature verification binds the request path, query
+and body; identity, resource policies, session policies, permissions boundaries and
+SCPs use the shared IAM evaluator. Missing or invalid caller credentials return HTTP
+500 before invocation when IAM enforcement is enabled. The historical bare `*`
+compatibility spelling is preserved separately. Full forwarded condition context and
+issuance of execution-role STS sessions remain outside this behavior.
+
+HTTP API REQUEST Lambda authorizers with configured execution roles check API-owner role trust and Lambda invocation permissions when IAM enforcement is enabled. Role identity policies, resource policies, permissions boundaries and SCPs are evaluated against the same qualified target used for invocation. Absent credentials retain service-principal resource-policy authorization. Authorizer credentials support role ARNs, not the integration caller-credentials sentinel. Actual execution-role STS session issuance and full condition-context forwarding are not modeled by this check.
+
+WebSocket REQUEST Lambda authorizers with configured credentials check the API owner's IAM role trust and Lambda invocation permissions when IAM enforcement is enabled. The role must trust API Gateway; shared identity/resource policy, permissions boundary and SCP evaluation applies to the same qualified function invoked. Foreign-account targets also require a resource grant. Missing credentials retain Lambda resource-policy authorization. Full service trust condition context and actual issued execution-role STS sessions are not modeled by this check.
+
+WebSocket Lambda integrations with a configured execution role check API Gateway service trust and the role's identity, resource, permissions-boundary and SCP policies when IAM enforcement is enabled. The API owner account and partition constrain the role; qualified targets are resolved once before authorization and invocation. The caller-credentials sentinel and legacy bare-star compatibility path remain separate from role enforcement. Issued execution-role STS sessions and full condition-context forwarding are not modeled by this check.
+
+WebSocket Lambda integrations using the documented `arn:<partition>:iam::*:user/*` caller credential require a verified SigV4 handshake identity when IAM enforcement is enabled. The private connection identity is retained for message and disconnect invocations, but permissions are evaluated again for every invocation against current caller/session, identity, resource, boundary and SCP policies. Signature headers and caller metadata are not read from message payloads. The legacy bare `*` credential remains a local compatibility bypass. This forwarding check does not enforce `execute-api:Invoke` route permissions or issue execution-role STS sessions.
+
+WebSocket `$connect` routes configured with `AWS_IAM` require a verified SigV4 handshake and `execute-api:Invoke` on the API owner, region, stage and `$connect` route when IAM enforcement is enabled. Authorization runs before the upgrade, including when no integration is configured. It uses current caller/session policies, permissions boundaries and SCPs. New connections observe revocation; route authorization is performed at connection time. This is separate from the Lambda caller-permission check on each message or disconnect invocation. IAM-disabled local connections and non-IAM routes retain their existing behavior. REST route authorization, full forwarded condition context and issued execution-role STS sessions remain separate work.
+
+
+### REST IAM route authorization
+
+With IAM enforcement enabled, REST methods configured with `AWS_IAM` require both a verified
+SigV4 caller and authorization for `execute-api:Invoke` on the API owner, region, stage, concrete
+HTTP method and requested resource path. The shared IAM evaluator combines identity, session,
+permissions-boundary, SCP and stored REST resource policies. Cross-account access requires both
+identity and resource grants. Explicit denials take precedence. Lambda integration permissions
+remain a separate check against the same qualified function that is invoked.
+
+Stored policy resources using `execute-api:/stage/METHOD/path` are expanded for evaluation against
+the owning API without changing stored readback. AWS expands this shorthand when saving the policy.
+This uses the existing live API policy storage; deployment-snapshot policy activation is not modeled
+here. Resource-policy workflows for unsigned, CUSTOM and Cognito routes, full inbound condition
+context and actual service execution-role STS sessions remain separate work. IAM-disabled routes
+retain signature validation without requiring policy grants.
+
+When IAM enforcement is enabled, REST methods using `NONE` require an explicit anonymous grant from an attached resource policy. Cognito user-pool methods authenticate the token first, then require that resource-policy grant. Missing policies retain existing access; an explicit deny or an attached policy without a matching allow rejects the request before backend dispatch. Source-IP conditions use the connection address, not `X-Forwarded-For`. These checks evaluate the current stored policy, not a deployment snapshot. CUSTOM authorizer/resource-policy combination, complete inbound condition context and actual service execution-role sessions remain separate limitations.
+
+REST `CUSTOM` authorizers combine their validated policy with the API resource policy when IAM enforcement is enabled. An explicit resource-policy deny stops the request before the authorizer is called. After authorizer evaluation, either policy can grant access, while an explicit deny from either policy wins. The API policy is evaluated for every request, including authorizer cache hits; flushing the authorizer cache still invalidates its cached policy. Custom `principalId` strings do not establish a verified IAM identity. The current transport source-IP and secure-transport conditions are supported; complete inbound condition context and deployment-snapshot policy activation remain separate limitations.
+
+REST resource-policy checks preserve the request's trailing slash in the method ARN.
+Policies can distinguish `/items` from `/items/`, including public and Cognito methods,
+the check before a custom authorizer runs, and authorizer cache hits.
+
+REST `AWS_IAM` route policy evaluation supplies `aws:SourceIp` from the connection and
+`aws:SecureTransport` from the request URI scheme to the shared identity, resource, session,
+boundary and SCP evaluators. Forwarded IP/protocol headers do not supply these values under
+the default server configuration. The downstream Lambda caller-permission check remains a
+separate service call and does not inherit these inbound transport keys. Other inbound
+condition keys and transport-context propagation for HTTP/WebSocket routes remain separate work.
+
+WebSocket `AWS_IAM` connection authorization evaluates `aws:SourceIp` and
+`aws:SecureTransport` from the upgrade connection through the shared caller policy
+evaluator. Forwarded headers do not replace these connection facts. This applies
+to connection authorization, separately from downstream integration permissions.
+
+Caller policy evaluation supplies `aws:CurrentTime` and `aws:EpochTime` from the
+server clock. The same instant is used for caller session expiry and time-based
+identity, session, boundary, SCP and resource-policy conditions. REST anonymous
+and custom-authorizer resource-policy checks also receive these time keys.
+These values do not come from client-supplied date headers.
+
+REST resource-policy evaluation for callers without verified AWS credentials leaves
+`aws:PrincipalIsAWSService` absent. `Bool` matching `false` does not match an
+absent key; `Null` and `BoolIfExists` retain their IAM condition semantics.
+A Cognito token or custom authorizer principal does not become an AWS credential.
+
+### WebSocket connection management permissions
+
+With IAM enforcement enabled, GET, POST and DELETE requests to `@connections`
+require a verified SigV4 caller and `execute-api:ManageConnections` permission.
+The resource is the API owner's `api-id/stage/METHOD/@connections` ARN, without
+an individual connection ID. Identity policies, session policies, permissions
+boundaries and SCPs use the shared caller evaluator. Policy changes apply to
+every request, and a permitted endpoint cannot access another API or stage's
+connection. IAM-disabled local connection management remains unsigned.
+
+Policy denial returns 403 `ForbiddenException` before connection lookup; an
+authorized request for another API's, stage's or region's connection returns 410.
+POST retains its 128 KiB payload limit after authorization, including when the
+connection is absent.
+
+### CloudFormation V2 authorizer update rollback
+
+CloudFormation in-place updates to standalone V2 authorizers snapshot their complete
+configuration before mutation. Failure during the update or in a later stack
+resource restores the previous authorizer ID, credentials and settings. Failed
+restoration keeps the snapshot for rollback retry; successful stack updates clear
+it. Deployment activation, concurrent transaction isolation and process-crash
+recovery remain outside this rollback support.
+
+### CloudFormation V2 settings
+
+`AWS::ApiGatewayV2::Api`, `AWS::ApiGatewayV2::Stage`, `AWS::ApiGatewayV2::Route`, `AWS::ApiGatewayV2::Deployment`,
+`AWS::ApiGatewayV2::Integration` and `AWS::ApiGatewayV2::Authorizer` take every property of the resource. A failed stack update puts the resource back as it was, tags included, and an API's `Body` routes with it.
+`AccessLogSettings`, `DefaultRouteSettings`, `RouteSettings` and `ClientCertificateId` are stored and returned, but a
+v2 stage writes no access or execution log, throttles no request and sends no client certificate. A route's
+`RequestModels` and `RequestParameters` are stored too, and no message is validated against them, whatever an API's
+`DisableSchemaValidation` says. `IpAddressType` is stored and does not change the addresses an API is reached at. An authorizer's
+`IdentityValidationExpression` is stored and returned, and used for nothing, [as in AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigatewayv2-authorizer.html).
+
+An API's `Target`, `CredentialsArn` and `RouteKey` are its quick create, as in `CreateApi`: an integration, a route
+(`$default` without a `RouteKey`) and an auto-deployed `$default` stage, each returned with `apiGatewayManaged` set.
+`UpdateApi` and a stack update change that integration and route, and a stack update that adds a `Target` creates
+them. [A target cannot be removed](https://docs.aws.amazon.com/apigatewayv2/latest/api-reference/apis-apiid.html), so
+a template that drops it keeps them. With IAM enforcement on, the identity running the stack needs `iam:PassRole` on
+`CredentialsArn`, as the caller of `CreateApi` does.
+
+### CloudFormation V2 child replacement
+
+CloudFormation replaces standalone V2 authorizers, integrations, routes, stages and
+deployments when their `ApiId` changes. Replacement cleanup tracks the owning API
+alongside each child ID, including stages with the same name on different APIs.
+`Ref` continues to return the child ID or stage name. A later stack failure restores
+the previous child; `UpdateReplacePolicy: Retain` keeps a displaced child. Stage
+name changes also replace the stage. Cleanup uses the recorded `ApiId`.
+
+Older persisted children without `ApiId` recover ownership from the previous stack
+template, saved parameters and resource identities before update or deletion.
+Recovered metadata is saved before a child changes, and failed updates retain the
+previous stack tags. Policy-retained resources and resources explicitly retained by
+`DeleteStack` need no ownership recovery. Unresolved historical ownership fails
+without scanning other APIs or guessing from live exports, dynamic references or
+current SSM values. Stored-record reload support does not establish process-crash
+atomicity.
+
+CloudFormation replaces an `AWS::ApiGatewayV2::Api` when `ProtocolType` changes.
+Referenced children move to the new API through their recorded parent identities.
+The old API remains available until the update commits, and
+`UpdateReplacePolicy: Retain` preserves it. Rollback restores the old API identity
+and Body ownership metadata, deleting the replacement through the shared retryable
+cleanup lifecycle. Ordinary API name updates remain in place. These lifecycle
+checks use local SDK and service tests; they do not establish deployment activation
+or live AWS parity.

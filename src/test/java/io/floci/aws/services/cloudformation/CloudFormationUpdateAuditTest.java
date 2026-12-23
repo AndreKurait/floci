@@ -1,0 +1,403 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
+import io.quarkus.test.junit.TestProfile;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Output;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.cloudformation.model.StackResource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * An update reaches the services: a resource created with new properties, and one that an update changed to them, leave
+ * the services the same state. A property that a provisioner reads on a create and forgets on an update shows as a
+ * difference, while the stack says UPDATE_COMPLETE.
+ *
+ * <p>Each case in {@code update-audit/cases.json} has a type and two property sets that AWS changes into each other in
+ * place. The test goes both ways, so it also sees a property the update drops, except for a {@code oneWay} case, which
+ * cannot be changed back. It reads what the services hold from their persistent storage, and so knows nothing about any
+ * type. {@code @{Name}} in a case is an output of {@code common-stack.json}, and {@code {S}} the name of the case's own
+ * stack.
+ *
+ * <p>A new resource type needs a case. {@code types-without-a-case.txt} names the ones that have none yet.
+ * {@code known-differences.tsv} has the differences that stay: a case, {@code ab}, {@code ba} or {@code both}, the start
+ * of a field, and the reason. AWS has most of them, too. A reason that begins with "gap:" is still to be repaired, and
+ * one with "open:" needs a look at real AWS first. Both files only shrink.
+ */
+@QuarkusTest
+@TestProfile(CloudFormationUpdateAuditTest.Profile.class)
+class CloudFormationUpdateAuditTest {
+
+    private static final Path RESOURCES = Path.of("src/test/resources/cloudformation/update-audit");
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String ACCOUNT = "000000000000";
+
+    /** Files that describe a stack, a point in time or a whole account, not the resource. */
+    private static final Pattern OTHER_FILES = Pattern.compile("cloudformation|cloudtrail-event|resourceexplorer2|"
+            + "cloudwatch-metric|config-|tagging|billing|health|route53-changes|cwlogs-streams|cwalarms|sqs-messages|"
+            + "cloudmap-operations|codedeploy-deployment-configs|scheduler-groups|scheduler-schedule-runs");
+    /** Fields that differ between any two resources, or tell only when and how often one was changed. */
+    private static final Pattern OTHER_FIELDS = Pattern.compile("(?i)associationid|iam-policies\\.attachmentcount|"
+            + "ssm-parameters\\.version|revision|lastmodified|lastupdate|updated|modified|created|createdat|creationdate|"
+            + "starttime|timestamp|etag|sequence|nonce|expiration|codesha|versionid|clienttoken|clientrequesttoken|"
+            + "settledat|launchtime|attachtime|history|macaddress|privatednsname|resourcerecordsetcount|servicescount|"
+            + "taskscount|backingkeys|signingsecret|requesttags|delegationnameservers|route53-records\\[]\\.records|"
+            + "certificatebody|privatekey|acm-certificates\\.serial|resourcerecord|availableipaddresscount|"
+            + "lastcompleteddeployment|lastsettleddeployment|versionnumber|hostedzoneid|zones\\.id|rootresourceid|"
+            + "loggingtime|lastfiredat|lastaccesseddate|apigateway-\\w+\\.id|cachenamespace|runningcount|pendingcount|"
+            + "proxyport|rds-instances\\.endpoint\\.port");
+    /** Generated values, replaced one after the other. */
+    private static final Map<Pattern, String> GENERATED = new LinkedHashMap<>();
+
+    static {
+        GENERATED.put(Pattern.compile("\\d{4}-\\d\\d-\\d\\dT[\\d:.]+(Z|[+-]\\d\\d:?\\d\\d)?"), "<time>");
+        GENERATED.put(Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), "<uuid>");
+        GENERATED.put(Pattern.compile("\\b(vpc|subnet|sg|sgr|eni|rtb|rtbassoc|igw|nat|eipalloc|eipassoc|vpce|vpce-svc|lt|pl|acl|"
+                + "fl|i|vol|ami|asg|key)-[0-9a-f]{8,}\\b"), "<id>");
+        GENERATED.put(Pattern.compile("\\b[0-9a-f]{16,}\\b"), "<hex>");
+        GENERATED.put(Pattern.compile("\\b(AROA|AIDA|ANPA|AIPA|AKIA|ASCA)[A-Z0-9]{12,}\\b"), "<iam id>");
+        GENERATED.put(Pattern.compile("\\bdb-[0-9A-F]{24}\\b"), "<id>");
+        GENERATED.put(Pattern.compile("\\b1[6-9]\\d{8}(\\d{3})?(\\.\\d+)?\\b"), "<time>");
+        GENERATED.put(Pattern.compile("(?<=-)[0-9a-f]{8,12}\\b"), "<random>");
+        GENERATED.put(Pattern.compile("\\b10\\.\\d+\\.\\d+\\.\\d+\\b(?!/)"), "<address>");
+    }
+
+    /** One record of a service's file: its fields, each with how often it has that value. */
+    private record Held(Map<String, Integer> fields) {
+
+        int inCommonWith(Held other) {
+            return fields.entrySet().stream()
+                    .mapToInt(field -> Math.min(field.getValue(), other.fields.getOrDefault(field.getKey(), 0))).sum();
+        }
+    }
+
+    private record StoredFile(String text, Map<String, String> records) { }
+
+    /** A line of known-differences.tsv. */
+    private record Known(String name, String direction, String field, String reason) {
+
+        static Known of(String line) {
+            String[] parts = line.split("\t");
+            assertEquals(4, parts.length, "Expected case, direction, field and reason in known-differences.tsv: " + line);
+            return new Known(parts[0], parts[1], parts[2], parts[3]);
+        }
+
+        boolean covers(String difference) {
+            String[] parts = difference.split("\t");
+            return name.equals(parts[0]) && ("both".equals(direction) || direction.equals(parts[1]))
+                    && parts[2].startsWith(field);
+        }
+    }
+
+    @ConfigProperty(name = "floci.storage.persistent-path")
+    String storage;
+
+    private final Map<Path, StoredFile> files = new HashMap<>();
+    private CloudFormationClient cloudFormation;
+
+    public static class Profile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            return Map.of("floci.storage.mode", "persistent", "floci.services.rds.mock", "true",
+                    "floci.storage.persistent-path", "target/update-audit-" + UUID.randomUUID());
+        }
+    }
+
+    @Test
+    void anUpdateLeavesTheServicesWhatACreateDoes() throws IOException {
+        Set<String> found = new TreeSet<>();
+        List<String> report = new ArrayList<>();
+        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            cloudFormation = client;
+            // Its repository also starts the image registry, which lists what earlier tests left in it, before a case.
+            Stack common = CfnStackWaits.createStack(client, "update-audit-common",
+                    Files.readString(RESOURCES.resolve("common-stack.json")), "CREATE_COMPLETE");
+            String cases = Files.readString(RESOURCES.resolve("cases.json"));
+            for (Output output : common.outputs()) {
+                cases = cases.replace("@{" + output.outputKey() + "}", output.outputValue());
+            }
+            for (Map.Entry<String, JsonNode> named : MAPPER.readTree(cases).properties()) {
+                JsonNode one = named.getValue();
+                compare(named.getKey(), one, "ab", one.get("a"), one.get("b"), found, report);
+                if (!one.has("oneWay")) {
+                    compare(named.getKey(), one, "ba", one.get("b"), one.get("a"), found, report);
+                }
+            }
+        }
+        List<Known> known = Files.readAllLines(RESOURCES.resolve("known-differences.tsv")).stream().map(Known::of).toList();
+        assertEquals(List.of(), report.stream()
+                        .filter(line -> known.stream().noneMatch(one -> one.covers(line.split("\n")[0]))).toList(),
+                "An update left another state than a create, or a case could not be deployed. < is in the created resource, "
+                        + "> in the updated one.");
+        assertEquals(List.of(), known.stream().filter(one -> found.stream().noneMatch(one::covers)).toList(),
+                "These differences are gone, so their rows in known-differences.tsv go, too");
+    }
+
+    @Test
+    void everyResourceTypeHasACaseOrIsListed() throws IOException {
+        Set<String> types = new TreeSet<>();
+        for (String line : Files.readAllLines(Path.of("src/test/resources/cloudformation/supported-resource-types.tsv"))) {
+            types.add(line.split("\t")[0]);
+        }
+        MAPPER.readTree(Files.readString(RESOURCES.resolve("cases.json")))
+                .forEach(one -> types.remove(one.get("type").asString()));
+        assertEquals(new TreeSet<>(Files.readAllLines(RESOURCES.resolve("types-without-a-case.txt"))), types,
+                "A new resource type needs a case in update-audit/cases.json; one that got a case leaves the list");
+    }
+
+    /** Compares a resource created from {@code second} with one created from {@code first} and updated to it. */
+    private void compare(String name, JsonNode one, String direction, JsonNode first, JsonNode second, Set<String> found,
+                         List<String> report) throws IOException {
+        String created = ("c" + name + direction).toLowerCase();
+        String updated = ("u" + name + direction).toLowerCase();
+        List<String> differences = new ArrayList<>();
+        try {
+            Map<String, String> before = stored();
+            CfnStackWaits.createStack(cloudFormation, created, template(one, second, created), "CREATE_COMPLETE");
+            Map<String, String> between = stored();
+            Map<String, List<Held>> wanted = held(before, between, created);
+            CfnStackWaits.createStack(cloudFormation, updated, template(one, first, updated), "CREATE_COMPLETE");
+            CfnStackWaits.updateStack(cloudFormation, updated, template(one, second, updated), "UPDATE_COMPLETE");
+            differences.addAll(differences(wanted, held(between, stored(), updated)));
+        } catch (RuntimeException | AssertionError failure) {
+            differences.add("not deployed\t" + failure);
+        }
+        for (String difference : new TreeSet<>(differences)) {
+            String[] parts = difference.split("\t", 2);
+            String key = String.join("\t", name, direction, parts[0]);
+            found.add(key);
+            report.add(key + "\n    " + parts[1]);
+        }
+    }
+
+    private static String template(JsonNode one, JsonNode properties, String stack) {
+        ObjectNode template = MAPPER.createObjectNode();
+        ObjectNode resources = template.putObject("Resources");
+        one.path("extra").properties().forEach(extra -> resources.set(extra.getKey(), extra.getValue()));
+        ObjectNode resource = resources.putObject("R").put("Type", one.get("type").asString());
+        ObjectNode all = resource.putObject("Properties");
+        one.path("fixed").properties().forEach(fixed -> all.set(fixed.getKey(), fixed.getValue()));
+        properties.properties().forEach(property -> all.set(property.getKey(), property.getValue()));
+        return template.toString().replace("{S}", stack);
+    }
+
+    /** Everything the services hold: "file key" to the record's JSON. */
+    private Map<String, String> stored() throws IOException {
+        Map<String, String> stored = new HashMap<>();
+        List<Path> paths = new ArrayList<>();
+        Path folder = Path.of(storage);
+        Files.walkFileTree(folder, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+                if (path.toString().endsWith(".json")) {
+                    paths.add(path);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path path, IOException gone) {
+                return FileVisitResult.CONTINUE; // a temporary file that has its final name by now
+            }
+        });
+        for (Path path : paths) {
+            String name = folder.relativize(path).toString().replaceFirst("\\.json$", "");
+            if (OTHER_FILES.matcher(name).find()) {
+                continue;
+            }
+            StoredFile file = read(path);
+            if (file != null) {
+                file.records().forEach((key, value) -> stored.put(name + " " + key, value));
+            }
+        }
+        return stored;
+    }
+
+    private StoredFile read(Path path) throws IOException {
+        String text;
+        try {
+            text = Files.readString(path);
+        } catch (NoSuchFileException e) {
+            return null;
+        }
+        StoredFile known = files.get(path);
+        if (known != null && known.text().equals(text)) {
+            return known;
+        }
+        Map<String, String> records = new HashMap<>();
+        JsonNode content = MAPPER.readTree(text);
+        if (content.isObject()) {
+            content.properties().forEach(entry -> records.put(entry.getKey(), entry.getValue().toString()));
+        } else if (content.isArray()) {
+            for (int i = 0; i < content.size(); i++) {
+                records.put(String.valueOf(i), content.get(i).toString());
+            }
+        }
+        StoredFile file = new StoredFile(text, records);
+        files.put(path, file);
+        return file;
+    }
+
+    /** The records this stack made or changed, by file. Of one that was there before, only what the stack changed in it. */
+    private Map<String, List<Held>> held(Map<String, String> before, Map<String, String> after, String stack) {
+        Map<String, String> names = new TreeMap<>(Comparator.comparing(String::length).reversed()
+                .thenComparing(Comparator.naturalOrder()));
+        for (StackResource resource : cloudFormation.describeStackResources(request -> request.stackName(stack))
+                .stackResources()) {
+            String id = resource.physicalResourceId();
+            for (String part : List.of(id, id.substring(id.lastIndexOf('/') + 1), id.substring(id.lastIndexOf(':') + 1),
+                    id.substring(id.lastIndexOf('|') + 1))) {
+                if (part.length() > (part.chars().allMatch(Character::isDigit) ? 5 : 3) && !ACCOUNT.equals(part)) {
+                    // A policy or a permission can have the id of the resource it belongs to.
+                    names.merge(part, "<" + resource.logicalResourceId() + ">",
+                            (one, other) -> one.compareTo(other) < 0 ? one : other);
+                }
+            }
+        }
+        UnaryOperator<String> plain = value -> plain(value, stack, names);
+        Map<String, List<Held>> held = new TreeMap<>();
+        after.forEach((key, text) -> {
+            String old = before.get(key);
+            if (text.equals(old)) {
+                return;
+            }
+            String file = key.substring(0, key.indexOf(' '));
+            Map<String, Integer> fields = new TreeMap<>();
+            fields(MAPPER.readTree(text), file, plain, (path, value) -> {
+                if (!OTHER_FIELDS.matcher(path).find()) {
+                    fields.merge(path + " = " + value, 1, Integer::sum);
+                }
+            });
+            if (old != null) {
+                fields(MAPPER.readTree(old), file, plain, (path, value) ->
+                        fields.computeIfPresent(path + " = " + value, (field, count) -> count > 1 ? count - 1 : null));
+            }
+            if (!fields.isEmpty()) {
+                held.computeIfAbsent(file, ignored -> new ArrayList<>()).add(new Held(fields));
+            }
+        });
+        return held;
+    }
+
+    private static String plain(String text, String stack, Map<String, String> names) {
+        String plain = text;
+        for (Map.Entry<String, String> name : names.entrySet()) {
+            plain = plain.replace(name.getKey(), name.getValue());
+        }
+        plain = plain.replace(stack, "<S>");
+        for (Map.Entry<Pattern, String> generated : GENERATED.entrySet()) {
+            plain = generated.getKey().matcher(plain).replaceAll(generated.getValue());
+        }
+        return plain;
+    }
+
+    /**
+     * Every value in {@code node} with its path, generated values and points in time replaced. A document that a string
+     * holds is taken apart, too.
+     */
+    private static void fields(JsonNode node, String path, UnaryOperator<String> plain, BiConsumer<String, String> field) {
+        if (node.isObject() && !node.isEmpty()) {
+            node.properties().forEach(member ->
+                    fields(member.getValue(), path + "." + plain.apply(member.getKey()), plain, field));
+        } else if (node.isArray() && !node.isEmpty()) {
+            node.forEach(member -> fields(member, path + "[]", plain, field));
+        } else if (node.isNumber() && (between(node, 1.6e9, 2e9) || between(node, 1.6e12, 2e12))) {
+            field.accept(path, "<time>");
+        } else if (node.isString()) {
+            JsonNode document = document(node.asString());
+            if (document != null) {
+                fields(document, path, plain, field);
+            } else {
+                field.accept(path, plain.apply(node.asString()));
+            }
+        } else {
+            field.accept(path, node.toString());
+        }
+    }
+
+    private static boolean between(JsonNode number, double low, double high) {
+        return number.asDouble() > low && number.asDouble() < high;
+    }
+
+    /** The JSON object or array that {@code text} is, or null. */
+    private static JsonNode document(String text) {
+        if (!text.startsWith("{") && !text.startsWith("[")) {
+            return null;
+        }
+        try {
+            JsonNode document = MAPPER.readTree(text);
+            return document.isContainer() && !document.isEmpty() ? document : null;
+        } catch (JacksonException notJson) {
+            return null;
+        }
+    }
+
+    /** Each difference as "path TAB text". The two most similar records of a file are taken for the same one. */
+    private static List<String> differences(Map<String, List<Held>> wanted, Map<String, List<Held>> got) {
+        List<String> differences = new ArrayList<>();
+        Set<String> names = new TreeSet<>(wanted.keySet());
+        names.addAll(got.keySet());
+        for (String file : names) {
+            List<Held> left = new ArrayList<>(wanted.getOrDefault(file, List.of()));
+            List<Held> right = new ArrayList<>(got.getOrDefault(file, List.of()));
+            while (!left.isEmpty() && !right.isEmpty()) {
+                Held one = left.getFirst();
+                Held other = right.getFirst();
+                for (Held a : left) {
+                    for (Held b : right) {
+                        if (a.inCommonWith(b) > one.inCommonWith(other)) {
+                            one = a;
+                            other = b;
+                        }
+                    }
+                }
+                left.remove(one);
+                right.remove(other);
+                Set<String> fields = new TreeSet<>(one.fields().keySet());
+                fields.addAll(other.fields().keySet());
+                for (String field : fields) {
+                    int difference = one.fields().getOrDefault(field, 0) - other.fields().getOrDefault(field, 0);
+                    if (difference != 0) {
+                        differences.add(field.substring(0, field.indexOf(" = ")) + "\t" + (difference > 0 ? "< " : "> ") + field);
+                    }
+                }
+            }
+            left.forEach(record -> differences.add(file + "\t<< one more record: " + record.fields().keySet()));
+            right.forEach(record -> differences.add(file + "\t>> one more record: " + record.fields().keySet()));
+        }
+        return differences;
+    }
+}

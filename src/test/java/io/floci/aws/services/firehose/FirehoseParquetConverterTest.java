@@ -83,7 +83,8 @@ class FirehoseParquetConverterTest {
         duckClient = mock(FlociDuckClient.class);
         s3Service = mock(S3Service.class);
         converter = new FirehoseParquetConverter(glueService, duckClient, s3Service, mapper,
-                new RegionResolver("us-east-1", "000000000000"), STAGING);
+                new RegionResolver("us-east-1", "000000000000"), STAGING,
+                mock(FirehoseDeliveryAccess.class));
         // The staged Parquet the sidecar would have written, read back at delivery.
         when(s3Service.getObject(eq(STAGING), anyString())).thenReturn(
                 new S3Object(STAGING, "staged.parquet", STAGED_PARQUET, "application/octet-stream"));

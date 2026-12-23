@@ -3,13 +3,17 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.NetworksUnreadable;
+import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.core.docker.ContainerDetector;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
+import jakarta.enterprise.inject.Instance;
 import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.Test;
 
+import java.net.InetAddress;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +21,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -66,6 +71,56 @@ class Ec2MetadataBindAddressesTest {
         assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
         assertNull(addresses.membershipSource());
         verifyNoInteractions(networks);
+    }
+
+    /** Before IMDS listens there, not only once another listener of Floci's happens to have put it on that side. */
+    @Test
+    void nativelyTheDockerBridgeAddressAdmitsOnlyDockerNetworksFromTheFirstConnection() throws Exception {
+        when(detector.isRunningInContainer()).thenReturn(false);
+        when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
+        HostListenerAddresses admission = new HostListenerAddresses(config, () -> "127.0.0.1", detector, bridge,
+                address -> false, Map::of, () -> List.of("172.17.0.0/16"));
+        InetAddress docker0 = InetAddress.getByName("172.17.0.1");
+        InetAddress stranger = InetAddress.getByName("192.0.2.9");
+        assertTrue(admission.admits(docker0, stranger), "nothing guards it yet");
+        Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
+        addresses.hostListeners = admission;
+
+        assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
+
+        assertFalse(admission.admits(docker0, stranger));
+        assertTrue(admission.admits(docker0, InetAddress.getByName("172.17.0.5")));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void nativelyTheEc2ControlNetworksGatewayIsAddedOnceTheNetworkIsMade() {
+        when(detector.isRunningInContainer()).thenReturn(false);
+        when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
+        Ec2ControlNetwork control = mock(Ec2ControlNetwork.class);
+        when(control.gateway()).thenReturn(Optional.empty(), Optional.of("172.31.0.1"));
+        Instance<Ec2ControlNetwork> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(control);
+        Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
+        addresses.controlNetwork = instance;
+
+        assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
+        assertEquals(List.of("127.0.0.1", "172.17.0.1", "172.31.0.1"), addresses.resolve());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void inAContainerTheEc2ControlNetworkIsNotListenedOn() {
+        when(detector.isRunningInContainer()).thenReturn(true);
+        when(networks.resolveListenerAddresses()).thenReturn(Map.of("floci-net", "172.18.0.2"));
+        Ec2ControlNetwork control = mock(Ec2ControlNetwork.class);
+        Instance<Ec2ControlNetwork> instance = mock(Instance.class);
+        Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
+        addresses.controlNetwork = instance;
+
+        assertEquals(List.of("127.0.0.1", "172.18.0.2"), addresses.resolve());
+        verifyNoInteractions(instance, control);
     }
 
     @Test
@@ -129,7 +184,7 @@ class Ec2MetadataBindAddressesTest {
     @Test
     void inAContainerTheDockerHostOverrideIsNotBound() {
         when(detector.isRunningInContainer()).thenReturn(true);
-        when(networks.resolveContainerAddresses()).thenReturn(Map.of("compose_default", "172.18.0.5"));
+        when(networks.resolveListenerAddresses()).thenReturn(Map.of("compose_default", "172.18.0.5"));
         when(config.docker().hostOverride()).thenReturn(Optional.of("192.0.2.20"));
         when(config.security().allowUnsafeNetworkExposure()).thenReturn(true);
 
@@ -142,7 +197,7 @@ class Ec2MetadataBindAddressesTest {
         Map<String, String> joined = new LinkedHashMap<>();
         joined.put("compose_default", "172.18.0.5");
         joined.put("floci-vpc-0a1b", "10.200.0.2");
-        when(networks.resolveContainerAddresses()).thenReturn(joined);
+        when(networks.resolveListenerAddresses()).thenReturn(joined);
 
         Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
 
@@ -162,7 +217,7 @@ class Ec2MetadataBindAddressesTest {
     void inAContainerAFailedNetworkReadStillGivesTheApiHost() {
         when(detector.isRunningInContainer()).thenReturn(true);
         IllegalStateException unreachable = new IllegalStateException("Docker is unreachable");
-        when(networks.resolveContainerAddresses()).thenThrow(unreachable);
+        when(networks.resolveListenerAddresses()).thenThrow(unreachable);
 
         NetworksUnreadable failed = assertThrows(
                 NetworksUnreadable.class, addresses("[::1]")::resolve);

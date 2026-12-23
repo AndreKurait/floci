@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -19,10 +18,10 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
     private static final String ROLE_ID = "__FlociServiceLinkedRoleId:";
     private static final String PRIOR_DESCRIPTION = "__FlociPriorRoleDescription";
 
-    private final IamService iam;
+    private final CfnIam iam;
 
     @Inject
-    public IamServiceLinkedRoleCfnProvisioner(IamService iam) {
+    public IamServiceLinkedRoleCfnProvisioner(CfnIam iam) {
         this.iam = iam;
     }
 

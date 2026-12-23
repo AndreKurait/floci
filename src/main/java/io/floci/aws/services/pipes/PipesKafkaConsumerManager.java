@@ -9,6 +9,7 @@ import io.floci.aws.core.common.kafka.KafkaRecordDto;
 import io.floci.aws.core.common.kafka.KafkaRestClient;
 import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.services.msk.MskService;
+import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.pipes.model.Pipe;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -20,6 +21,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -37,14 +39,16 @@ public class PipesKafkaConsumerManager {
     private static final String DEFAULT_STARTING_POSITION = "LATEST";
 
     private final MskService mskService;
+    private final PipesMskAccess mskAccess;
     private final KarapaceManager karapaceManager;
     private final KafkaRestClient restClient;
     private final ConcurrentHashMap<String, KafkaConsumerHandle> consumers = new ConcurrentHashMap<>();
 
     @Inject
-    public PipesKafkaConsumerManager(MskService mskService, KarapaceManager karapaceManager,
+    public PipesKafkaConsumerManager(MskService mskService, PipesMskAccess mskAccess, KarapaceManager karapaceManager,
                                       KafkaRestClient restClient) {
         this.mskService = mskService;
+        this.mskAccess = mskAccess;
         this.karapaceManager = karapaceManager;
         this.restClient = restClient;
     }
@@ -104,9 +108,23 @@ public class PipesKafkaConsumerManager {
             return String.join(",", servers);
         }
         if (isManagedSource(pipe)) {
-            return mskService.getBootstrapBrokers(pipe.getSource());
+            String brokers = mskService.getBootstrapBrokers(pipe.getSource());
+            return brokers != null ? brokers : mskService.getBootstrapBrokersSaslIam(pipe.getSource());
         }
         throw new AwsException("ValidationException", "Unsupported Kafka source: " + pipe.getSource(), 400);
+    }
+
+    /**
+     * The listener an MSK source's broker has for its REST proxy; empty for any other source, or without a broker.
+     * That listener asks for no credentials, so a pipe the cluster would turn away is refused first.
+     */
+    private Optional<String> mskBroker(Pipe pipe, String topicName, String groupId) {
+        if (!isManagedSource(pipe)) {
+            return Optional.empty();
+        }
+        MskCluster cluster = mskService.describeCluster(pipe.getSource());
+        mskAccess.require(pipe, cluster, kafkaParameters(pipe), topicName, groupId);
+        return mskService.internalBootstrap(cluster);
     }
 
     String resolveTopicName(Pipe pipe) {
@@ -134,7 +152,8 @@ public class PipesKafkaConsumerManager {
         String groupId = resolveConsumerGroupId(pipe);
         String offsetReset = resolveOffsetReset(kafkaParameters(pipe));
 
-        URI restBaseUri = karapaceManager.ensureStarted(bootstrapServers);
+        URI restBaseUri = mskBroker(pipe, topicName, groupId).map(karapaceManager::ensureStartedForMsk)
+                .orElseGet(() -> karapaceManager.ensureStarted(bootstrapServers));
         KafkaConsumerHandle consumer = restClient.createConsumer(restBaseUri, groupId, offsetReset);
         try {
             restClient.subscribe(consumer, List.of(topicName));

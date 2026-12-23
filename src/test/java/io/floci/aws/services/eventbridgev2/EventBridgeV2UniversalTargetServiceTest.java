@@ -60,7 +60,8 @@ class EventBridgeV2UniversalTargetServiceTest {
         Clock clock = Clock.fixed(Instant.parse("2026-10-28T12:00:00.123Z"), ZoneOffset.UTC);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
+                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class),
+                mock(WebhookSecretAccess.class), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
                 mock(KmsService.class));
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),

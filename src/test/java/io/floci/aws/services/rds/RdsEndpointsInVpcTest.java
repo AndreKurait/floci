@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcRelayFixture;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -25,6 +26,7 @@ import io.floci.aws.services.rds.model.DbProxyTargetGroup;
 import io.floci.aws.services.rds.model.ReadReplicaRequest;
 import io.floci.aws.services.rds.proxy.RdsProxyBinding;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.InMemoryStorage;
@@ -40,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1674,6 +1677,62 @@ class RdsEndpointsInVpcTest {
                 config, store, clusters, new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), null, null, null, proxies, proxyTargetGroups,
                 new InMemoryStorage<>(), null, null, null, addresses);
+    }
+
+    // Catches: a private instance, cluster or DB proxy whose relay admits every VPC, or one judged by another's VPC.
+    @Test
+    void aRelayIsReachedInItsResourcesVpcUnlessThatIsPublic() {
+        Function<String, VpcResource> vpcOf = relayVpcs();
+        DbInstance instance = create("app", "postgres", 5432);
+        DbCluster cluster = createCluster("orders", 6000);
+        String instanceRelay = "rds-resource:" + instance.getDbInstanceArn();
+        String clusterRelay = "rds-resource:" + cluster.getDbClusterArn();
+
+        instance.setPubliclyAccessible(false);
+        assertEquals(NamedVpcs.named(ACCOUNT, REGION, "vpc-default", SUBNET_A, SUBNET_B), vpcOf.apply(instanceRelay));
+        instance.setPubliclyAccessible(true);
+        assertNull(vpcOf.apply(instanceRelay));
+
+        assertEquals(NamedVpcs.named(ACCOUNT, REGION, cluster.getVpcId(),
+                cluster.getSubnetAvailabilityZones().keySet().toArray(String[]::new)), vpcOf.apply(clusterRelay));
+        DbInstance writer = createMember("orders-1", "orders", null);
+        writer.setPubliclyAccessible(true);
+        assertNull(vpcOf.apply(clusterRelay), "a cluster endpoint leads to its public writer");
+        writer.setPubliclyAccessible(false);
+        assertEquals("vpc-default", vpcOf.apply(clusterRelay).places().getFirst().vpc().vpcId());
+
+        for (String gone : List.of("rds-resource:arn:aws:rds:us-east-1:" + ACCOUNT + ":db:gone",
+                "rds-resource:arn:aws:rds:us-east-1:" + ACCOUNT + ":cluster:gone",
+                "db-proxy:arn:aws:rds:us-east-1:" + ACCOUNT + ":db-proxy:prx-gone", "rds-resource:app")) {
+            assertEquals(VpcResource.UNKNOWN, vpcOf.apply(gone), gone);
+        }
+    }
+
+    // Catches: a DB proxy's endpoint in another VPC refusing that VPC, whose clients share the proxy's port.
+    @Test
+    void aDbProxyIsReachedInItsOwnVpcAndEachOfItsEndpoints() {
+        Function<String, VpcResource> vpcOf = relayVpcs();
+        DbProxy proxy = createProxy("app-proxy", "POSTGRESQL");
+        createProxy("other-proxy", "POSTGRESQL");
+        VpcResource own = NamedVpcs.named(ACCOUNT, REGION, "vpc-default", SUBNET_A, SUBNET_B);
+        assertEquals(own, vpcOf.apply("db-proxy:" + proxy.getDbProxyArn()));
+
+        rdsService.createDbProxyEndpoint(REGION, "app-proxy", "reader", List.of(SUBNET_E, SUBNET_F), null,
+                "READ_ONLY", null, Map.of());
+
+        assertEquals(own.and(NamedVpcs.named(ACCOUNT, REGION, "vpc-other", SUBNET_E, SUBNET_F)),
+                vpcOf.apply("db-proxy:" + proxy.getDbProxyArn()));
+        assertEquals(own, vpcOf.apply("db-proxy:" + rdsService.getDbProxy("other-proxy", REGION).getDbProxyArn()));
+    }
+
+    /** What the service tells the relays of each one's VPC. */
+    @SuppressWarnings("unchecked")
+    private Function<String, VpcResource> relayVpcs() {
+        rdsService.vpcResources = new NamedVpcs();
+        rdsService.registerRelayPolicies();
+        ArgumentCaptor<Function<String, VpcResource>> vpcs = ArgumentCaptor.forClass(Function.class);
+        verify(proxyManager).resourceVpcs(vpcs.capture());
+        return vpcs.getValue();
     }
 
     /** What a Floci process starts with: no relay served and no name known. */

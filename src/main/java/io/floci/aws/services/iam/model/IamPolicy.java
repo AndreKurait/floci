@@ -18,7 +18,7 @@ public class IamPolicy {
     private String path;
     private String arn;
     private String description;
-    private String defaultVersionId = "v1";
+    private volatile String defaultVersionId = "v1";
     private int attachmentCount = 0;
     /**
      * High-water mark for issued version numbers, so a deleted version's id is never reissued.
@@ -34,7 +34,7 @@ public class IamPolicy {
     private Instant updateDate;
     private Map<String, String> tags = new ConcurrentHashMap<>();
     // versionId -> PolicyVersion (ordered for consistent listing)
-    private Map<String, PolicyVersion> versions = Collections.synchronizedMap(new LinkedHashMap<>());
+    private volatile Map<String, PolicyVersion> versions = Collections.synchronizedMap(new LinkedHashMap<>());
 
     public IamPolicy() {}
 
@@ -73,8 +73,29 @@ public class IamPolicy {
     }
 
     public String getDefaultDocument() {
-        PolicyVersion v = versions.get(defaultVersionId);
+        PolicyVersion v = defaultVersion();
         return v != null ? v.getDocument() : null;
+    }
+
+    /**
+     * The version the default id names. The id is read before the versions: a write publishes the new versions
+     * before the new id, so an id that was read is always in the versions read after it, and a write that is
+     * undone puts the id back before the versions, so an id that the versions no longer hold has already been
+     * replaced. A read that finds none reads again unless neither the id nor the versions changed since it took
+     * them. The id alone cannot tell: when an undone write is made again it comes back to the value the read
+     * took, after the read has taken the undo's versions. The versions can: every {@link #setVersions} installs
+     * a new map, so a map that was replaced never comes back. A read answers null only when the stored policy
+     * really has no such version.
+     */
+    public PolicyVersion defaultVersion() {
+        while (true) {
+            String id = getDefaultVersionId();
+            Map<String, PolicyVersion> held = getVersions();
+            PolicyVersion version = held.get(id);
+            if (version != null || id == null || (id.equals(getDefaultVersionId()) && held == getVersions())) {
+                return version;
+            }
+        }
     }
 
     public String getPolicyId() { return policyId; }
@@ -113,6 +134,10 @@ public class IamPolicy {
     }
 
     public Map<String, PolicyVersion> getVersions() { return versions; }
+    /**
+     * Installs a copy of {@code versions} as a new map, never one installed before, which {@link #defaultVersion}
+     * relies on to tell that the versions changed under a read.
+     */
     public void setVersions(Map<String, PolicyVersion> versions) {
         this.versions = Collections.synchronizedMap(new LinkedHashMap<>(versions));
     }

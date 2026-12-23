@@ -65,6 +65,7 @@ class TlsProxyPeerLifecycleTest {
         when(vertx.createNetClient()).thenReturn(netClient);
         when(netClient.connect(4510, "127.0.0.1")).thenReturn(connected.future());
         when(front.remoteAddress()).thenReturn(original);
+        when(front.localAddress()).thenReturn(SocketAddress.inetSocketAddress(4567, "127.0.0.1"));
         when(back.localAddress()).thenReturn(client);
         when(back.remoteAddress()).thenReturn(server);
         when(back.write(any(Buffer.class))).thenAnswer(invocation -> {

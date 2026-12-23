@@ -16,12 +16,14 @@ import io.floci.aws.services.apigateway.model.MethodResponse;
 import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
+import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -32,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -39,10 +42,13 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -76,7 +82,107 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertEquals(Set.of("RestApiId", "RootResourceId"), r.getAttributes().keySet());
         assertEquals("api-1", r.getAttributes().get("RestApiId"));
         assertEquals("root-1", r.getAttributes().get("RootResourceId"));
-        verify(api, never()).putRestApi(anyString(), anyString(), anyString(), anyString());
+        verify(api, never()).putRestApi(anyString(), anyString(), anyString(), anyString(), anyBoolean());
+    }
+
+    @Test
+    void restApiCreateAppliesItsDeclaredPolicyAfterItsDocument() throws Exception {
+        // Red before the provisioner read Policy: the API kept no resource policy, so API Gateway
+        // refused every IAM-authorized caller from another account.
+        when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
+        when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
+        String policy = """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "execute-api:Invoke",
+                 "Principal": {"AWS": ["arn:aws:iam::111122223333:root"]}, "Resource": "execute-api:/*"}]}
+                """;
+        ProvisionContext ctx = policyCtx(null);
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props(
+                "{\"Name\": \"shop\", \"Body\": {\"openapi\": \"3.0.1\", \"paths\": {}}, \"Policy\": " + policy + "}"),
+                ctx);
+
+        InOrder order = inOrder(api);
+        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
+        order.verify(api).updateRestApi("us-east-1", "api-1",
+                List.of(op("replace", "/policy", mapper.readTree(policy).toString())));
+    }
+
+    @Test
+    void restApiUpdateAppliesItsDeclaredPolicyAndItsRollbackPutsThePreviousOneBack() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setPolicy("{\"Statement\":[]}");
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+        provisioner.provision(r, props("""
+                {"Name": "shop", "Policy": "{\\"Statement\\":[{\\"Effect\\":\\"Allow\\"}]}"}
+                """), policyCtx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1",
+                List.of(op("replace", "/policy", "{\"Statement\":[{\"Effect\":\"Allow\"}]}")));
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/policy", "{\"Statement\":[]}")));
+    }
+
+    @Test
+    void restApiWithoutAPolicyNeverWritesOne() throws Exception {
+        // Passes with or without the change: an undeclared Policy leaves the API's own.
+        existingApi(restApi("api-1", "shop", null, "REGIONAL"));
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+        provisioner.provision(r, props("{\"Name\": \"shop\"}"), policyCtx("api-1"));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<List<Map<String, String>>> patches = ArgumentCaptor.forClass(List.class);
+        verify(api, times(2)).updateRestApi(eq("us-east-1"), eq("api-1"), patches.capture());
+        assertTrue(patches.getAllValues().stream().flatMap(List::stream)
+                .noneMatch(operation -> "/policy".equals(operation.get("path"))));
+    }
+
+    @Test
+    void restApiUpdateThatDropsItsPolicyClearsItAndItsRollbackPutsThePreviousOneBack() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setPolicy("{\"Statement\":[]}");
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+
+        provisioner.provision(r, props("{\"Name\": \"shop\"}"),
+                ctx("api-1", props("{\"Name\": \"shop\", \"Policy\": {\"Statement\": []}}")));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(op("replace", "/policy", "")));
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/policy", "{\"Statement\":[]}")));
+    }
+
+    @Test
+    void restApiUpdateClearsAPolicyItDropsBeforeItsDocumentCanSetItsOwn() throws Exception {
+        existingApi(restApi("api-1", "shop", null, "REGIONAL"));
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+
+        provisioner.provision(r, props("{\"Name\": \"shop\", \"Body\": {\"openapi\": \"3.0.1\", \"paths\": {}}}"),
+                ctx("api-1", props("{\"Name\": \"shop\", \"Policy\": {\"Statement\": []}}")));
+
+        InOrder order = inOrder(api);
+        order.verify(api).updateRestApi("us-east-1", "api-1", List.of(op("replace", "/policy", "")));
+        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
+    }
+
+    @Test
+    void restApiUpdateLeavesAPolicyNoTemplateDeclared() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setPolicy("{\"Statement\":[]}");
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+
+        provisioner.provision(r, props("{\"Name\": \"shop\"}"), ctx("api-1", props("{\"Name\": \"shop\"}")));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<List<Map<String, String>>> patches = ArgumentCaptor.forClass(List.class);
+        verify(api, times(2)).updateRestApi(eq("us-east-1"), eq("api-1"), patches.capture());
+        assertTrue(patches.getAllValues().stream().flatMap(List::stream)
+                .noneMatch(operation -> "/policy".equals(operation.get("path"))));
     }
 
     @Test
@@ -84,7 +190,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
         AwsException rejected = new AwsException("BadRequestException", "Invalid OpenAPI input", 400);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString())).thenThrow(rejected);
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false))).thenThrow(rejected);
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
 
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
@@ -110,7 +216,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx()));
 
         assertSame(rejected, failure);
-        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString());
+        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
         verify(api).deleteRestApi("us-east-1", "api-1");
     }
 
@@ -119,7 +225,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
         AwsException rejected = new AwsException("BadRequestException", "Invalid OpenAPI input", 400);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString())).thenThrow(rejected);
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false))).thenThrow(rejected);
         AwsException cleanupFailure = new AwsException("TooManyRequestsException", "Too Many Requests", 429);
         doThrow(cleanupFailure).doNothing().when(api).deleteRestApi("us-east-1", "api-1");
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
@@ -212,7 +318,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         provisioner.provision(r, props("""
                 {"Name": "shop", "Body": {"openapi": "3.0.1", "info": {"title": "shop"}, "paths": {}}}
                 """), ctx("api-1"));
-        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString());
+        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
 
         // PutRestApi replaced the API's resources, methods and models, which the snapshot does not hold.
         assertFalse(provisioner.rollbackUpdate(r));
@@ -221,7 +327,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     @Test
     void restApiUpdateWhoseBodyIsRejectedPutsThePatchBack() throws Exception {
         existingApi(restApi("api-1", "shop", "v1", "REGIONAL"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
 
@@ -233,6 +339,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 op("replace", "/name", "shop"), op("replace", "/description", "v2")));
         verify(api).updateRestApi("us-east-1", "api-1", List.of(
                 op("replace", "/name", "shop"), op("replace", "/description", "v1")));
+        verify(api, never()).deleteRestApi(anyString(), anyString());
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         // The stack still holds the API it kept.
         verify(api, never()).deleteRestApi(anyString(), anyString());
@@ -242,7 +349,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiUpdateReportsARollbackFailureWhenItsPatchCannotBePutBack() throws Exception {
         RestApi existing = restApi("api-1", "shop", "v1", "REGIONAL");
         existingApi(existing);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         AwsException restoreFailure = new AwsException("TooManyRequestsException", "Too Many Requests", 429);
         when(api.updateRestApi(eq("us-east-1"), eq("api-1"), any())).thenReturn(existing).thenThrow(restoreFailure);
@@ -288,7 +395,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiRetriedRollbackPutsBackThePatchWhoseFirstRestoreFailed() throws Exception {
         RestApi existing = restApi("api-1", "shop", "v1", "REGIONAL");
         existingApi(existing);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         when(api.updateRestApi(eq("us-east-1"), eq("api-1"), any())).thenReturn(existing)
                 .thenThrow(new AwsException("TooManyRequestsException", "Too Many Requests", 429))
@@ -310,7 +417,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     @Test
     void restApiFailedUpdateWhoseOwnUndoCompletedLeavesNoSnapshotForARetry() throws Exception {
         existingApi(restApi("api-1", "shop", "v1", "REGIONAL"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         StackResource attempted = resource("AWS::ApiGateway::RestApi", "Api");
         assertThrows(AwsException.class, () -> provisioner.provision(attempted, props("""
@@ -362,7 +469,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 .thenThrow(new AwsException("NotFoundException", "Invalid API id specified", 404));
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-2", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-2")).thenReturn(Optional.of("root-2"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
 
@@ -399,7 +506,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 .thenThrow(new AwsException("NotFoundException", "Invalid API id specified", 404));
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-2", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-2")).thenReturn(Optional.of("root-2"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         doThrow(new AwsException("TooManyRequestsException", "Too Many Requests", 429))
                 .when(api).deleteRestApi("us-east-1", "api-2");
@@ -414,6 +521,188 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertTrue(r.getAttributes().getOrDefault(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "").contains("api-2"));
         // Listed for the next cleanup, which the resource the engine restores inherits.
         assertTrue(r.getAttributes().getOrDefault(CfnRollback.REPLACEMENT_CLEANUP_ATTR, "").contains("\"api-2\""));
+    }
+
+    @Test
+    void restApiCreatePassesItsSettingsBinaryMediaTypesAndTags() throws Exception {
+        // Red before the provisioner read these properties: the API came up with the default API key
+        // source, no compression, no binary media types and no tags.
+        when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
+        when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "ApiKeySourceType": "AUTHORIZER", "MinimumCompressionSize": 1024,
+                 "Version": "2024-01", "DisableExecuteApiEndpoint": true,
+                 "BinaryMediaTypes": ["image/png", "application/octet-stream"],
+                 "Tags": [{"Key": "team", "Value": "edge"}]}
+                """), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createRestApi(eq("us-east-1"), request.capture());
+        assertEquals("AUTHORIZER", request.getValue().get("apiKeySource"));
+        assertEquals(1024, request.getValue().get("minimumCompressionSize"));
+        assertEquals("2024-01", request.getValue().get("version"));
+        assertEquals(true, request.getValue().get("disableExecuteApiEndpoint"));
+        assertEquals(List.of("image/png", "application/octet-stream"), request.getValue().get("binaryMediaTypes"));
+        assertEquals(Map.of("team", "edge"), request.getValue().get("tags"));
+        verify(api, never()).tagResource(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void restApiCreateWithoutThoseSettingsSendsNoneOfThem() throws Exception {
+        when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
+        when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createRestApi(eq("us-east-1"), request.capture());
+        assertEquals(Set.of("name", "description"), request.getValue().keySet());
+    }
+
+    @Test
+    void restApiUpdateAppliesItsSettingsAndTurnsBinaryMediaTypesIntoAddsAndRemoves() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setBinaryMediaTypes(List.of("image/png", "text/x~y"));
+        existingApi(existing);
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "ApiKeySourceType": "AUTHORIZER", "MinimumCompressionSize": 10,
+                 "Version": "v2", "DisableExecuteApiEndpoint": "true",
+                 "BinaryMediaTypes": ["image/png", "application/octet-stream"]}
+                """), ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/apiKeySource", "AUTHORIZER"), op("replace", "/minimumCompressionSize", "10"),
+                op("replace", "/version", "v2"), op("replace", "/disableExecuteApiEndpoint", "true"),
+                Map.of("op", "add", "path", "/binaryMediaTypes/application~1octet-stream"),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/text~1x~0y")));
+    }
+
+    @Test
+    void restApiUpdateLeavesTheSettingsAndTagsItDoesNotDeclare() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setApiKeySource("AUTHORIZER");
+        existing.setBinaryMediaTypes(List.of("image/png"));
+        existing.setDisableExecuteApiEndpoint(true);
+        existing.setVersion("v1");
+        existingApi(existing);
+
+        // Nothing declared and nothing declared before: not one of them is touched.
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"),
+                ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null)));
+        verify(api, never()).untagResource(anyString(), anyString(), any());
+        verify(api, never()).tagResource(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void restApiUpdateThatDropsItsMinimumCompressionSizeTurnsCompressionOff() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setMinimumCompressionSize(10);
+        existingApi(existing);
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"),
+                ctx("api-1", props("{\"Name\": \"shop\", \"MinimumCompressionSize\": 10}")));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/minimumCompressionSize", null)));
+    }
+
+    @Test
+    void restApiUpdateWithAnEmptyBinaryMediaTypesListRemovesTheTypes() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setBinaryMediaTypes(List.of("image/png"));
+        existingApi(existing);
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"),
+                props("{\"Name\": \"shop\", \"BinaryMediaTypes\": []}"), ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/image~1png")));
+    }
+
+    @Test
+    void restApiUpdateDrivesItsTagsToTheTemplatesAndItsRollbackPutsThePreviousOnesBack() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setTags(new HashMap<>(Map.of("team", "edge", "old", "x")));
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+
+        provisioner.provision(r, props("""
+                {"Name": "shop", "Tags": [{"Key": "team", "Value": "core"}, {"Key": "new", "Value": "y"}]}
+                """), ctx("api-1"));
+
+        verify(api).untagResource("us-east-1", "api-1", List.of("old"));
+        verify(api).tagResource("us-east-1", "api-1", Map.of("team", "core", "new", "y"));
+
+        RestApi live = restApi("api-1", "shop", null, "REGIONAL");
+        live.setTags(new HashMap<>(Map.of("team", "core", "new", "y")));
+        when(api.getRestApi("us-east-1", "api-1")).thenReturn(live);
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).untagResource("us-east-1", "api-1", List.of("new"));
+        verify(api).tagResource("us-east-1", "api-1", Map.of("team", "edge", "old", "x"));
+    }
+
+    @Test
+    void restApiRollbackPutsBackTheSettingsTheUpdateChanged() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setMinimumCompressionSize(10);
+        existing.setBinaryMediaTypes(List.of("image/png"));
+        existing.setVersion("v1");
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+        provisioner.provision(r, props("""
+                {"Name": "shop", "ApiKeySourceType": "AUTHORIZER", "MinimumCompressionSize": 20, "Version": "v2",
+                 "DisableExecuteApiEndpoint": true, "BinaryMediaTypes": ["text/plain"]}
+                """), ctx("api-1"));
+        RestApi live = restApi("api-1", "shop", null, "REGIONAL");
+        live.setApiKeySource("AUTHORIZER");
+        live.setMinimumCompressionSize(20);
+        live.setVersion("v2");
+        live.setDisableExecuteApiEndpoint(true);
+        live.setBinaryMediaTypes(List.of("text/plain"));
+        when(api.getRestApi("us-east-1", "api-1")).thenReturn(live);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/apiKeySource", "HEADER"), op("replace", "/minimumCompressionSize", "10"),
+                op("replace", "/version", "v1"), op("replace", "/disableExecuteApiEndpoint", "false"),
+                Map.of("op", "add", "path", "/binaryMediaTypes/image~1png"),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/text~1plain")));
+    }
+
+    @Test
+    void restApiUpdateOfABodyKeepsItsModeAndFailOnWarningsAndReappliesItsSettingsAfterTheImport() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existingApi(existing);
+        // The import's extensions replaced the types the template declares.
+        RestApi imported = restApi("api-1", "shop", null, "REGIONAL");
+        imported.setBinaryMediaTypes(List.of("image/jpeg"));
+        when(api.getRestApi("us-east-1", "api-1")).thenReturn(existing).thenReturn(imported);
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "Mode": "merge", "FailOnWarnings": true, "MinimumCompressionSize": 10,
+                 "BinaryMediaTypes": ["image/png"], "Body": {"openapi": "3.0.1", "paths": {}}}
+                """), ctx("api-1"));
+
+        InOrder order = inOrder(api);
+        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("merge"), anyString(), eq(true));
+        order.verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/minimumCompressionSize", "10"),
+                Map.of("op", "add", "path", "/binaryMediaTypes/image~1png"),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/image~1jpeg")));
     }
 
     @Test
@@ -561,6 +850,39 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void methodPassesItsAuthorizationScopesToTheMethodItPuts() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET",
+                 "AuthorizationType": "COGNITO_USER_POOLS", "AuthorizerId": "auth-1",
+                 "AuthorizationScopes": ["orders/read", "orders/write"]}
+                """), ctx());
+
+        assertEquals(List.of("orders/read", "orders/write"), putMethodRequest().get("authorizationScopes"));
+    }
+
+    @Test
+    void methodUpdateWithoutScopesPutsAnEmptyListSoDroppedScopesAreCleared() throws Exception {
+        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET",
+                 "AuthorizationType": "COGNITO_USER_POOLS", "AuthorizerId": "auth-1"}
+                """), ctx("a1b2c3-d4e5f6-GET"));
+
+        assertEquals(List.of(), putMethodRequest().get("authorizationScopes"));
+    }
+
+    private Map<String, Object> putMethodRequest() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), request.capture());
+        return request.getValue();
+    }
+
+    @Test
     void failedMethodRestoreCarriesItsSnapshotForRollbackRetry() throws Exception {
         when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
         AwsException rejected = new AwsException("BadRequestException", "integration rejected", 400);
@@ -611,6 +933,24 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void authorizerForwardsCredentials() throws Exception {
+        Authorizer authorizer = new Authorizer();
+        authorizer.setId("auth-credentials");
+        when(api.createAuthorizer(eq("us-east-1"), eq("api-1"), anyMap())).thenReturn(authorizer);
+        StackResource r = resource("AWS::ApiGateway::Authorizer", "Auth");
+        provisioner.provision(r, props("""
+                {"RestApiId":"api-1","Name":"token","Type":"TOKEN",
+                 "AuthorizerCredentials":"arn:aws:iam::000000000000:role/authorizer"}
+                """), ctx());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createAuthorizer(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals("arn:aws:iam::000000000000:role/authorizer", request.getValue().get("authorizerCredentials"));
+        assertEquals("auth-credentials", r.getPhysicalId());
+        assertEquals("auth-credentials", r.getAttributes().get("AuthorizerId"));
+    }
+
+    @Test
     void authorizerPublishesAuthorizerId() throws Exception {
         Authorizer authorizer = new Authorizer();
         authorizer.setId("auth-1");
@@ -647,6 +987,57 @@ class ApiGatewayRestApiCfnProvisionerTest {
         verify(api).createAuthorizer(eq("us-east-1"), eq("api-1"), request.capture());
         assertEquals(List.of("arn:aws:cognito-idp:us-east-1:000000000000:userpool/us-east-1_abc"),
                 request.getValue().get("providerARNs"));
+    }
+
+    @Test
+    void authorizerForwardsItsIdentityValidationExpressionAndAuthType() throws Exception {
+        Authorizer authorizer = new Authorizer();
+        authorizer.setId("auth-1");
+        when(api.createAuthorizer(eq("us-east-1"), eq("api-1"), anyMap())).thenReturn(authorizer);
+
+        StackResource r = resource("AWS::ApiGateway::Authorizer", "Auth");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "token", "Type": "TOKEN",
+                 "IdentitySource": "method.request.header.Authorization",
+                 "IdentityValidationExpression": "^Bearer .*", "AuthType": "custom"}
+                """), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createAuthorizer(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals("^Bearer .*", request.getValue().get("identityValidationExpression"));
+        assertEquals("custom", request.getValue().get("authType"));
+    }
+
+    @Test
+    void authorizerUpdatePatchesItsIdentityValidationExpressionAndAuthType() throws Exception {
+        Authorizer live = new Authorizer();
+        live.setId("auth-1");
+        live.setName("token");
+        live.setType("TOKEN");
+        live.setIdentitySource("method.request.header.Authorization");
+        live.setAuthorizerResultTtlInSeconds("300");
+        live.setIdentityValidationExpression("^Old .*");
+        live.setAuthType("old");
+        when(api.getAuthorizer("us-east-1", "api-1", "auth-1")).thenReturn(live);
+
+        StackResource r = resource("AWS::ApiGateway::Authorizer", "Auth");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "token", "Type": "TOKEN",
+                 "IdentitySource": "method.request.header.Authorization",
+                 "IdentityValidationExpression": "^Bearer .*"}
+                """), ctx("auth-1", props("""
+                {"RestApiId": "api-1", "Name": "token", "Type": "TOKEN",
+                 "IdentitySource": "method.request.header.Authorization",
+                 "IdentityValidationExpression": "^Old .*", "AuthType": "old"}
+                """)));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Map<String, String>>> ops = ArgumentCaptor.forClass(List.class);
+        verify(api).updateAuthorizer(eq("us-east-1"), eq("api-1"), eq("auth-1"), ops.capture());
+        assertTrue(ops.getValue().contains(
+                Map.of("op", "replace", "path", "/identityValidationExpression", "value", "^Bearer .*")));
+        assertTrue(ops.getValue().contains(Map.of("op", "remove", "path", "/authType")));
     }
 
     @Test
@@ -809,6 +1200,51 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 Map.of("op", "replace", "path", "/schema", "value", "{\"type\":\"string\"}")), ops.getValue());
         verify(api, never()).createModel(anyString(), anyString(), anyMap());
         assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void modelDescriptionTheUpdateDropsIsRemoved() throws Exception {
+        when(api.getModel("us-east-1", "api-1", "Item")).thenReturn(new Model());
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json"}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "old"}
+                """)));
+
+        verify(api).clearModelDescription("us-east-1", "api-1", "Item");
+    }
+
+    @Test
+    void modelDescriptionNobodyDeclaredSurvivesAnUpdate() throws Exception {
+        when(api.getModel("us-east-1", "api-1", "Item")).thenReturn(new Model());
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json"}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json"}
+                """)));
+
+        verify(api, never()).clearModelDescription(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void modelDescriptionTheUpdateKeepsDeclaringIsPatchedNotCleared() throws Exception {
+        when(api.getModel("us-east-1", "api-1", "Item")).thenReturn(new Model());
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "new"}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "old"}
+                """)));
+
+        verify(api, never()).clearModelDescription(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -1022,6 +1458,58 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void deploymentCanarySettingsMakeTheDeploymentACanaryOnTheExistingStage() throws Exception {
+        // Red before the provisioner read the property: the deployment replaced the stage's own.
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-2", null, 0L));
+
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "StageName": "prod",
+                 "DeploymentCanarySettings": {"PercentTraffic": 12.5, "UseStageCache": "false",
+                                              "StageVariableOverrides": {"a": "x"}}}
+                """), stageCtx(null, null));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createDeployment(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals("prod", request.getValue().get("stageName"));
+        assertEquals(Map.of("percentTraffic", 12.5, "useStageCache", false,
+                "stageVariableOverrides", Map.of("a", "x")), request.getValue().get("canarySettings"));
+        assertEquals("dep-2", r.getPhysicalId());
+        verify(api, never()).createStage(any(), any(), anyMap());
+    }
+
+    @Test
+    void deploymentCanarySettingsWithoutAStageNameChangeNothing() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-2", null, 0L));
+
+        provisioner.provision(resource("AWS::ApiGateway::Deployment", "Dep"), props("""
+                {"RestApiId": "api-1", "DeploymentCanarySettings": {"PercentTraffic": 12.5}}
+                """), stageCtx(null, null));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createDeployment(eq("us-east-1"), eq("api-1"), request.capture());
+        assertFalse(request.getValue().containsKey("stageName"));
+        assertFalse(request.getValue().containsKey("canarySettings"));
+        verify(api, never()).createStage(any(), any(), anyMap());
+    }
+
+    @Test
+    void deploymentCanarySettingsRefuseAShareThatIsNotANumber() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ApiGateway::Deployment", "Dep"), props("""
+                        {"RestApiId": "api-1", "StageName": "prod",
+                         "DeploymentCanarySettings": {"PercentTraffic": "many"}}
+                        """), stageCtx(null, null)));
+        assertEquals("Value of property DeploymentCanarySettings.PercentTraffic must be a number.",
+                refused.getMessage());
+        verify(api, never()).createDeployment(any(), any(), anyMap());
+    }
+
+    @Test
     void stageUsesTheStageNameAsPhysicalId() throws Exception {
         StackResource r = resource("AWS::ApiGateway::Stage", "Stage");
         provisioner.provision(r, props("""
@@ -1030,6 +1518,147 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         assertEquals("prod", r.getPhysicalId());
         verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+    }
+
+    @Test
+    void stageCreatePassesItsVariablesCacheCanaryCertificateDocumentationVersionAndTags() throws Exception {
+        // Red before the provisioner read these properties: the stage came up with none of them.
+        provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Variables": {"a": "1", "n": 2}, "CacheClusterEnabled": "true", "CacheClusterSize": "1.6",
+                 "ClientCertificateId": "cert-1", "DocumentationVersion": "v1",
+                 "CanarySetting": {"PercentTraffic": 12.5, "DeploymentId": "dep-2", "UseStageCache": false,
+                                   "StageVariableOverrides": {"a": "x"}},
+                 "Tags": [{"Key": "team", "Value": "edge"}]}
+                """), stageCtx(null, null));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals(Map.of("a", "1", "n", "2"), request.getValue().get("variables"));
+        assertEquals(true, request.getValue().get("cacheClusterEnabled"));
+        assertEquals("1.6", request.getValue().get("cacheClusterSize"));
+        assertEquals("cert-1", request.getValue().get("clientCertificateId"));
+        assertEquals("v1", request.getValue().get("documentationVersion"));
+        assertEquals(Map.of("percentTraffic", 12.5, "deploymentId", "dep-2", "useStageCache", false,
+                "stageVariableOverrides", Map.of("a", "x")), request.getValue().get("canarySettings"));
+        assertEquals(Map.of("team", "edge"), request.getValue().get("tags"));
+    }
+
+    @Test
+    void stageCreateWithoutThoseSettingsSendsNoneOfThem() throws Exception {
+        provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1"}
+                """), stageCtx(null, null));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals(Set.of("stageName", "deploymentId", "description"), request.getValue().keySet());
+    }
+
+    @Test
+    void stageCreateRefusesACanaryShareThatIsNotANumberAndAVariableThatIsNotAString() throws Exception {
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"),
+                props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "CanarySetting": {"PercentTraffic": "many"}}
+                """), stageCtx(null, null)));
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"),
+                props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Variables": {"a": ["x"]}}
+                """), stageCtx(null, null)));
+        verify(api, never()).createStage(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void stageUpdateWritesWhatItDeclaresRemovesVariablesThePriorTemplateDeclaredAndDrivesTagsToTheTemplates()
+            throws Exception {
+        existingStage(Map.of("team", "old", "stale", "x"));
+
+        provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Variables": {"a": "2", "b": "3"}, "CacheClusterEnabled": true, "CacheClusterSize": "6.1",
+                 "ClientCertificateId": "cert-2", "DocumentationVersion": "v2",
+                 "CanarySetting": {"PercentTraffic": 5},
+                 "Tags": [{"Key": "team", "Value": "new"}, {"Key": "fresh", "Value": "y"}]}
+                """), stageCtx("prod", props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Variables": {"a": "1", "gone": "1"}}
+                """)));
+
+        Map<String, String> expected = new HashMap<>();
+        expected.put("/deploymentId", "dep-1");
+        expected.put("/variables/a", "2");
+        expected.put("/variables/b", "3");
+        expected.put("/variables/gone", null);
+        expected.put("/cacheClusterEnabled", "true");
+        expected.put("/cacheClusterSize", "6.1");
+        expected.put("/clientCertificateId", "cert-2");
+        expected.put("/documentationVersion", "v2");
+        expected.put("/canarySettings", "{\"percentTraffic\":5.0}");
+        verify(api).updateStageForStack("us-east-1", "api-1", "prod", expected, Map.of());
+        verify(api).untagStage("us-east-1", "api-1", "prod", List.of("stale"));
+        verify(api).tagStage("us-east-1", "api-1", "prod", Map.of("team", "new", "fresh", "y"));
+    }
+
+    @Test
+    void stageUpdateThatDropsItsSettingsRemovesPriorVariablesAndStaleTagsAndKeepsTheRest() throws Exception {
+        existingStage(Map.of("team", "old", "stale", "x"));
+
+        provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1"}
+                """), stageCtx("prod", props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Variables": {"a": "1", "gone": "1"}, "CacheClusterEnabled": true, "CacheClusterSize": "6.1",
+                 "ClientCertificateId": "cert-2", "DocumentationVersion": "v2",
+                 "CanarySetting": {"PercentTraffic": 5}, "Tags": [{"Key": "team", "Value": "old"}]}
+                """)));
+
+        Map<String, String> expected = new HashMap<>();
+        expected.put("/deploymentId", "dep-1");
+        expected.put("/variables/a", null);
+        expected.put("/variables/gone", null);
+        verify(api).updateStageForStack("us-east-1", "api-1", "prod", expected, Map.of());
+        verify(api).untagStage(eq("us-east-1"), eq("api-1"), eq("prod"), argThat(keys ->
+                keys.size() == 2 && keys.containsAll(List.of("team", "stale"))));
+        verify(api, never()).tagStage(anyString(), anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void stageUpdateLeavesTheVariablesAndTagsNeitherTemplateDeclares() throws Exception {
+        existingStage(Map.of());
+
+        provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1"}
+                """), stageCtx("prod", props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1"}
+                """)));
+
+        Map<String, String> expected = new HashMap<>();
+        expected.put("/deploymentId", "dep-1");
+        verify(api).updateStageForStack("us-east-1", "api-1", "prod", expected, Map.of());
+        verify(api, never()).untagStage(anyString(), anyString(), anyString(), any());
+        verify(api, never()).tagStage(anyString(), anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void stageRollbackPutsTheTagsBack() throws Exception {
+        existingStage(Map.of("team", "old", "stale", "x"));
+        StackResource r = resource("AWS::ApiGateway::Stage", "Stage");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Tags": [{"Key": "team", "Value": "new"}, {"Key": "fresh", "Value": "y"}]}
+                """), stageCtx("prod", null));
+        when(api.getStageTags("us-east-1", "api-1", "prod"))
+                .thenReturn(new HashMap<>(Map.of("team", "new", "fresh", "y")));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).restoreStage(eq("us-east-1"), eq("api-1"), eq("prod"), anyMap());
+        verify(api).untagStage("us-east-1", "api-1", "prod", List.of("fresh"));
+        verify(api).tagStage("us-east-1", "api-1", "prod", Map.of("team", "old", "stale", "x"));
     }
 
     @Test
@@ -1072,6 +1701,19 @@ class ApiGatewayRestApiCfnProvisionerTest {
         return ctx(null);
     }
 
+    /** {@link #ctx(String)} whose engine also resolves a JSON-valued property, as the real engine does. */
+    private ProvisionContext policyCtx(String priorPhysicalId) {
+        ProvisionContext ctx = ctx(priorPhysicalId);
+        when(ctx.engine().resolveJsonAttribute(any())).thenAnswer(inv -> {
+            JsonNode node = inv.getArgument(0);
+            if (node == null || node.isMissingNode() || node.isNull()) {
+                return null;
+            }
+            return node.isString() ? JsonNodes.asText(node) : node.toString();
+        });
+        return ctx;
+    }
+
     private static MethodConfig priorMethod() {
         MethodConfig method = new MethodConfig();
         method.setHttpMethod("GET");
@@ -1086,6 +1728,23 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 Map.of(), Map.of("application/json", "old-body")));
         method.setMethodIntegration(integration);
         return method;
+    }
+
+    /** {@link #ctx(String, JsonNode)} whose engine also reads object properties and their members as the real engine does. */
+    private ProvisionContext stageCtx(String priorPhysicalId, JsonNode priorProperties) {
+        ProvisionContext ctx = ctx(priorPhysicalId, priorProperties);
+        when(ctx.engine().resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(ctx.engine().resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
+        return ctx;
+    }
+
+    /** Stubs the stage prod on api-1 as an in-place update finds it, holding {@code tags}. */
+    private void existingStage(Map<String, String> tags) {
+        Stage live = new Stage();
+        live.setStageName("prod");
+        live.setDeploymentId("dep-1");
+        live.setTags(new HashMap<>(tags));
+        when(api.getStage("us-east-1", "api-1", "prod")).thenReturn(live);
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
@@ -1128,7 +1787,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx("api-1")));
 
         assertSame(reapplyFailure, failure);
-        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString());
+        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
         return r;
     }
 
@@ -1195,13 +1854,5 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
     private JsonNode props(String json) throws Exception {
         return mapper.readTree(json);
-    }
-
-    private static StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
     }
 }

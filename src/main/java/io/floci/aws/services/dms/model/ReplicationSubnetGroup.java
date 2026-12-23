@@ -20,7 +20,7 @@ public class ReplicationSubnetGroup {
     private List<String> subnetIds = new ArrayList<>();
     private Map<String, String> subnetAvailabilityZones = new LinkedHashMap<>();
     private List<String> supportedNetworkTypes = new ArrayList<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public ReplicationSubnetGroup() {
     }

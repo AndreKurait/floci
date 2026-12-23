@@ -23,7 +23,7 @@ import java.util.Map;
 public class DmsResource {
 
     private ObjectNode attributes = JsonNodeFactory.instance.objectNode();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private String password;
 
     public DmsResource() {

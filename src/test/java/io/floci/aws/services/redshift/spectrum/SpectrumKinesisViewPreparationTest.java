@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
@@ -59,7 +60,7 @@ class SpectrumKinesisViewPreparationTest {
         when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList())).thenReturn(Optional.empty());
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)), kinesis,
-                authorizer, new RegionResolver("us-east-1", ACCOUNT), Clock.systemUTC());
+                authorizer, mock(KinesisKeyAuthorizer.class), new RegionResolver("us-east-1", ACCOUNT), Clock.systemUTC());
         KinesisStream stream = new KinesisStream("events", "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/events");
         stream.setShards(List.of(new KinesisShard("shardId-000000000000", "0", "9", "1")));
         when(kinesis.describeStreamForAccount(ACCOUNT, "events", "us-east-1")).thenReturn(stream);

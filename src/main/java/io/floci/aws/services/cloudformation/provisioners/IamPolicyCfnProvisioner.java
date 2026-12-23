@@ -2,9 +2,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -44,11 +44,11 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     private static final String INLINE_CLEANUP_USER_TARGETS_ATTR = "__FlociInlineCleanupUserTargets";
     private static final String INLINE_CLEANUP_GROUP_TARGETS_ATTR = "__FlociInlineCleanupGroupTargets";
 
-    private final IamService iamService;
+    private final CfnIam iam;
 
     @Inject
-    public IamPolicyCfnProvisioner(IamService iamService) {
-        this.iamService = iamService;
+    public IamPolicyCfnProvisioner(CfnIam iam) {
+        this.iam = iam;
     }
 
     @Override
@@ -151,11 +151,11 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         }
         String policyName = resource.getPhysicalId();
         detachInline(resource.getAttributes().get("InlineRoleTargets"),
-                name -> iamService.deleteRolePolicy(name, policyName));
+                name -> iam.deleteRolePolicy(name, policyName));
         detachInline(resource.getAttributes().get("InlineUserTargets"),
-                name -> iamService.deleteUserPolicy(name, policyName));
+                name -> iam.deleteUserPolicy(name, policyName));
         detachInline(resource.getAttributes().get("InlineGroupTargets"),
-                name -> iamService.deleteGroupPolicy(name, policyName));
+                name -> iam.deleteGroupPolicy(name, policyName));
     }
 
     private static boolean hasPrincipals(JsonNode props, String propName) {
@@ -176,17 +176,17 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     private InlinePolicyAccess policyAccess(String kind, String name) {
         return switch (kind) {
             case "Role" -> new InlinePolicyAccess(kind, name,
-                    (principal, document) -> iamService.putRolePolicy(principal, name, document),
-                    (principal, document) -> iamService.putRolePolicyWithRollback(principal, name, document),
-                    principal -> iamService.deleteRolePolicyWithRollback(principal, name));
+                    (principal, document) -> iam.putRolePolicy(principal, name, document),
+                    (principal, document) -> iam.putRolePolicyWithRollback(principal, name, document),
+                    principal -> iam.deleteRolePolicyWithRollback(principal, name));
             case "User" -> new InlinePolicyAccess(kind, name,
-                    (principal, document) -> iamService.putUserPolicy(principal, name, document),
-                    (principal, document) -> iamService.putUserPolicyWithRollback(principal, name, document),
-                    principal -> iamService.deleteUserPolicyWithRollback(principal, name));
+                    (principal, document) -> iam.putUserPolicy(principal, name, document),
+                    (principal, document) -> iam.putUserPolicyWithRollback(principal, name, document),
+                    principal -> iam.deleteUserPolicyWithRollback(principal, name));
             case "Group" -> new InlinePolicyAccess(kind, name,
-                    (principal, document) -> iamService.putGroupPolicy(principal, name, document),
-                    (principal, document) -> iamService.putGroupPolicyWithRollback(principal, name, document),
-                    principal -> iamService.deleteGroupPolicyWithRollback(principal, name));
+                    (principal, document) -> iam.putGroupPolicy(principal, name, document),
+                    (principal, document) -> iam.putGroupPolicyWithRollback(principal, name, document),
+                    principal -> iam.deleteGroupPolicyWithRollback(principal, name));
             default -> throw new IllegalArgumentException(kind);
         };
     }
@@ -297,11 +297,11 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         detachInline(resource.getAttributes().get(INLINE_CLEANUP_ROLE_TARGETS_ATTR),
-                principal -> iamService.deleteRolePolicy(principal, policyName));
+                principal -> iam.deleteRolePolicy(principal, policyName));
         detachInline(resource.getAttributes().get(INLINE_CLEANUP_USER_TARGETS_ATTR),
-                principal -> iamService.deleteUserPolicy(principal, policyName));
+                principal -> iam.deleteUserPolicy(principal, policyName));
         detachInline(resource.getAttributes().get(INLINE_CLEANUP_GROUP_TARGETS_ATTR),
-                principal -> iamService.deleteGroupPolicy(principal, policyName));
+                principal -> iam.deleteGroupPolicy(principal, policyName));
         resource.getAttributes().remove(INLINE_CLEANUP_POLICY_NAME_ATTR);
         resource.getAttributes().remove(INLINE_CLEANUP_ROLE_TARGETS_ATTR);
         resource.getAttributes().remove(INLINE_CLEANUP_USER_TARGETS_ATTR);
@@ -346,7 +346,7 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     private boolean isIamManagedPolicyArn(String physicalId) {
         return AwsArnUtils.isArn(physicalId)
                 && physicalId.contains(":iam::")
-                && physicalId.contains(":policy/");
+                && physicalId.contains(":" + IamResourceType.POLICY.prefix());
     }
 
     // ── Legacy managed-policy representation (pre-inline upgrade path) ───────────
@@ -355,9 +355,9 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         String policyArn = resource.getPhysicalId();
         List<String> detachedRoles = new ArrayList<>();
         try {
-            for (String roleName : IamManagedPolicyDeletes.roleTargets(iamService, resource)) {
+            for (String roleName : IamManagedPolicyDeletes.roleTargets(iam, resource)) {
                 try {
-                    iamService.detachRolePolicy(roleName, policyArn);
+                    iam.detachRolePolicy(roleName, policyArn);
                     detachedRoles.add(roleName);
                 } catch (AwsException e) {
                     if (!"NoSuchEntity".equals(e.getErrorCode())) {
@@ -365,19 +365,19 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
                     }
                 }
             }
-            IamManagedPolicyDeletes.deletePolicyTolerating(iamService, policyArn);
+            IamManagedPolicyDeletes.deletePolicyTolerating(iam, policyArn);
         } catch (RuntimeException failure) {
             Collections.reverse(detachedRoles);
             for (String roleName : detachedRoles) {
                 CfnRollback.attemptIamCleanup(failure,
                         "reattach legacy policy " + policyArn + " to role " + roleName,
-                        () -> iamService.attachRolePolicy(roleName, policyArn));
+                        () -> iam.attachRolePolicy(roleName, policyArn));
             }
             throw failure;
         }
     }
 
     private void deleteLegacyManagedPolicy(StackResource resource) {
-        IamManagedPolicyDeletes.detachAndDeletePolicy(iamService, resource);
+        IamManagedPolicyDeletes.detachAndDeletePolicy(iam, resource);
     }
 }

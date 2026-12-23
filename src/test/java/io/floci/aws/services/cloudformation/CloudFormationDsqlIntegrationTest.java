@@ -6,6 +6,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -136,6 +137,53 @@ class CloudFormationDsqlIntegrationTest {
                 .formParam("Action", "DeleteStack").formParam("StackName", stack)
                 .when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    /**
+     * MetricGroups and RecoveryPeriodInDays reach the cluster on create and on update. A template that no longer
+     * declares the recovery period sets it to 0 (documented), and one that no longer declares the metric groups
+     * leaves them as they were.
+     */
+    @Test
+    void theMetricGroupsAndTheRecoveryPeriodReachTheCluster() {
+        String stack = "dsql-recovery";
+        createStack(stack, updatable("""
+                {"DeletionProtectionEnabled": false, "RecoveryPeriodInDays": 14,
+                 "MetricGroups": [{"MetricGroup": "STATEMENT_STATISTICS"}]}""", false));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        String identifier = outputs(stack).get("Ref");
+        dsql().get("/cluster/" + identifier).then().statusCode(200)
+                .body("recoveryDetails.recoveryPeriodInDays", equalTo(14))
+                .body("metricGroups.metricGroup", equalTo(List.of("STATEMENT_STATISTICS")));
+
+        updateStack(stack, updatable("""
+                {"DeletionProtectionEnabled": false, "RecoveryPeriodInDays": 21, "MetricGroups": []}""", false));
+        dsql().get("/cluster/" + identifier).then().statusCode(200)
+                .body("recoveryDetails.recoveryPeriodInDays", equalTo(21))
+                .body("metricGroups", nullValue());
+
+        updateStack(stack, updatable("""
+                {"DeletionProtectionEnabled": false, "MetricGroups": [{"MetricGroup": "STATEMENT_STATISTICS"}]}""",
+                false));
+        updateStack(stack, updatable("{\"DeletionProtectionEnabled\": false}", false));
+        dsql().get("/cluster/" + identifier).then().statusCode(200)
+                .body("recoveryDetails.recoveryPeriodInDays", equalTo(0))
+                .body("metricGroups.metricGroup", equalTo(List.of("STATEMENT_STATISTICS")));
+
+        given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteStack").formParam("StackName", stack)
+                .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    /** A recovery period DSQL has no value for fails the resource and creates no cluster. */
+    @Test
+    void aRecoveryPeriodBeyondThirtyFiveDaysFailsTheResource() {
+        createStack("dsql-long-recovery", TEMPLATE.formatted("""
+                {"DeletionProtectionEnabled": false, "RecoveryPeriodInDays": 36}"""));
+
+        assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal("dsql-long-recovery").status());
+        assertThat(CfnStackWaits.failedResourceReason("dsql-long-recovery"), containsString("ecoveryPeriodInDays"));
     }
 
     /** Measured: the schema's types are checked before the cluster is created. */

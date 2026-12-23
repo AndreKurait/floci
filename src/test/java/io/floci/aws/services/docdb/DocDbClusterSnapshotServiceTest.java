@@ -152,6 +152,8 @@ class DocDbClusterSnapshotServiceTest {
         verify(containerManager).stop(argThat(handle -> "container-restored".equals(handle.getContainerId())));
     }
 
+
+
     @Test
     void aFailedRestoreLeavesAReplacementClusterWithTheSameIdentifierAlone() {
         source(DocDbClusterSettings.defaults());

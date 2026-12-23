@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.CapacityReservation;
 import io.floci.aws.services.resourcegroups.model.ResourceGroup;
@@ -101,7 +102,7 @@ public class ResourceGroupsService implements Resettable {
             throw bad("A resource group with this name already exists.");
         }
         ResourceGroup group = new ResourceGroup(name,
-                AwsArnUtils.Arn.of("resource-groups", region, account, "group/" + name).toString(),
+                AwsArnUtils.Arn.of("resource-groups", region, account, ResourceGroupsResourceType.GROUP.prefix() + name).toString(),
                 description, tags, configuration, List.of(), UUID.randomUUID().toString(), resourceQuery);
         groups.putForAccount(account, key, group);
         return group;
@@ -138,10 +139,11 @@ public class ResourceGroupsService implements Resettable {
             maximum = Integer.parseInt(maxResults);
         }
         JsonNode filters = request.get("Filters");
-        // A token carries the filters it was issued for, so a page asked for with other filters is refused
-        // rather than answered from the middle of a different listing.
-        String scope = Integer.toHexString(
-                (filters == null || filters.isNull() || filters.isEmpty() ? "" : filters.toString()).hashCode());
+        // A token carries the account, the Region and the filters it was issued for, so a page asked for from
+        // another account or Region, or with other filters, is refused rather than answered from the middle of a
+        // different listing.
+        String scope = Integer.toHexString((account + "/" + region + "/"
+                + (filters == null || filters.isNull() || filters.isEmpty() ? "" : filters.toString())).hashCode());
         String after = nextToken == null || nextToken.isEmpty() ? null : groupAfter(nextToken, scope);
         String prefix = region + "::";
         List<ResourceGroup> matching = groups.scanForAccount(account, key -> key.startsWith(prefix)).stream()
@@ -256,20 +258,20 @@ public class ResourceGroupsService implements Resettable {
     private String reservationFailure(String region, String account, String resource) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
         if (!arn.partition().equals(AwsRegions.partitionFor(region)) || !arn.service().equals("ec2")
-                || !arn.resource().startsWith("capacity-reservation/")) {
+                || !arn.resource().startsWith(Ec2ResourceType.CAPACITY_RESERVATION.prefix())) {
             return "ResourceArnValidationException";
         }
         if (!arn.region().equals(region)) {
             return "ValidationException";
         }
         if (!arn.accountId().equals(account)
-                || !arn.resource().matches("capacity-reservation/cr-[0-9a-f]{17}")) {
+                || !arn.resource().matches(Ec2ResourceType.CAPACITY_RESERVATION.prefix() + "cr-[0-9a-f]{17}")) {
             return "ResourceGroupsValidationException";
         }
         List<CapacityReservation> found;
         try {
             found = ec2.describeCapacityReservations(region,
-                    List.of(arn.resource().substring("capacity-reservation/".length())), Map.of());
+                    List.of(arn.resource().substring(Ec2ResourceType.CAPACITY_RESERVATION.prefix().length())), Map.of());
         } catch (AwsException error) {
             if ("InvalidCapacityReservationId.NotFound".equals(error.getErrorCode())) {
                 return "ResourceGroupsValidationException";
@@ -284,11 +286,27 @@ public class ResourceGroupsService implements Resettable {
     }
 
     public Map<String, Object> list(String region, String account, JsonNode request) {
+        return list(region, account, request, () -> { });
+    }
+
+    /**
+     * As above, running {@code beforeATagQueryIsAnswered} before a tag query reads the resources its tags match, and
+     * never for a capacity pool, whose membership is stored: the caller's permission to read tagged resources is
+     * checked there, and a refusal it throws leaves the tags unread.
+     */
+    public Map<String, Object> list(String region, String account, JsonNode request,
+                                    Runnable beforeATagQueryIsAnswered) {
         ResourceGroupsRequestShapes.check("ListGroupResources", request);
         ResourceGroup group = selected(region, account, request);
-        // A tag query reads the resources of every service, so it is answered before this service's monitor is held.
-        List<String> members = group.resourceQuery() == null ? group.members()
-                : taggedResources.apply(region, tagQuery(group.resourceQuery().get("Query")).tagFilters());
+        List<String> members;
+        if (group.resourceQuery() == null) {
+            members = group.members();
+        } else {
+            beforeATagQueryIsAnswered.run();
+            // A tag query reads the resources of every service, so it is answered before this service's monitor is
+            // held.
+            members = taggedResources.apply(region, tagQuery(group.resourceQuery().get("Query")).tagFilters());
+        }
         synchronized (this) {
             return page(group, members, request);
         }
@@ -358,15 +376,15 @@ public class ResourceGroupsService implements Resettable {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(selected);
             if (!arn.partition().equals(AwsRegions.partitionFor(region)) || !arn.service().equals("resource-groups")
                     || !arn.region().equals(region) || !arn.accountId().equals(account)
-                    || !arn.resource().startsWith("group/")) {
+                    || !arn.resource().startsWith(ResourceGroupsResourceType.GROUP.prefix())) {
                 throw bad("The group ARN must belong to the calling account and region.");
             }
-            name = arn.resource().substring("group/".length());
+            name = arn.resource().substring(ResourceGroupsResourceType.GROUP.prefix().length());
         }
         validName(name);
         ResourceGroup group = groups.getForAccount(account, key(region, name))
                 .orElseThrow(() -> new AwsException("NotFoundException", "The resource group was not found.", 404));
-        String expected = AwsArnUtils.Arn.of("resource-groups", region, account, "group/" + name).toString();
+        String expected = AwsArnUtils.Arn.of("resource-groups", region, account, ResourceGroupsResourceType.GROUP.prefix() + name).toString();
         if (!group.arn().equals(expected)) {
             throw new AwsException("InternalServerErrorException", "Stored group identity is inconsistent.", 500);
         }
@@ -528,11 +546,11 @@ public class ResourceGroupsService implements Resettable {
      */
     Map<String, String> groupTagsInAccount(String account, String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("group/")) {
+        if (!parsed.resource().startsWith(ResourceGroupsResourceType.GROUP.prefix())) {
             return Map.of();
         }
         return AccountAwareStorageBackend.readInAccount(groups, account,
-                        key(parsed.region(), parsed.resource().substring("group/".length())))
+                        key(parsed.region(), parsed.resource().substring(ResourceGroupsResourceType.GROUP.prefix().length())))
                 .filter(group -> arn.equals(group.arn()))
                 .map(ResourceGroup::tags).orElse(Map.of());
     }

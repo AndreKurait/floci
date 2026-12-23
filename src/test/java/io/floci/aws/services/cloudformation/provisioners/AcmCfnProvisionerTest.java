@@ -6,13 +6,19 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
+import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.acm.model.ResourceRecord;
 import io.floci.aws.services.acm.model.ValidationMethod;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53.model.ResourceRecordSet;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -47,7 +53,13 @@ class AcmCfnProvisionerTest {
     private static final String NEW_ARN = "arn:aws:acm:us-east-1:000000000000:certificate/99999999-2222-3333-4444-555555555555";
 
     private final AcmService acm = mock(AcmService.class);
-    private final AcmCfnProvisioner provisioner = new AcmCfnProvisioner(acm);
+
+    /** What ACM answers for a certificate it cannot find. */
+    private static AwsException certificateNotFound() {
+        return new AwsException("ResourceNotFoundException", "Could not find certificate " + ARN + ".", 400);
+    }
+    private final Route53Service route53 = mock(Route53Service.class);
+    private final AcmCfnProvisioner provisioner = new AcmCfnProvisioner(acm, route53);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
@@ -61,6 +73,7 @@ class AcmCfnProvisionerTest {
             return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         // resolveStringList delegates to the real engine method; for the literal arrays these
         // tests use it just walks the array and calls resolve(...) per element, stubbed above.
         when(engine.resolveStringList(any())).thenCallRealMethod();
@@ -297,7 +310,7 @@ class AcmCfnProvisionerTest {
     @Test
     void updateWhoseOptionsChangeFailsPropagatesWithoutReplacingTheCertificate() {
         when(acm.describeCertificate(ARN, REGION)).thenReturn(storedCertificate("ENABLED", "DISABLED"));
-        doThrow(new AwsException("ResourceNotFoundException", "gone", 404))
+        doThrow(certificateNotFound())
                 .when(acm).updateCertificateOptions(any(), any(), any());
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -520,7 +533,7 @@ class AcmCfnProvisionerTest {
     @Test
     void updateWhosePriorCertificateIsGoneRequestsANewOne() {
         when(acm.describeCertificate(ARN, REGION))
-                .thenThrow(new AwsException("ResourceNotFoundException", "gone", 404));
+                .thenThrow(certificateNotFound());
         stubRequestCertificate("api.example.com", certificate(ARN, "api.example.com"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -535,6 +548,126 @@ class AcmCfnProvisionerTest {
         assertEquals(ARN, r.getPhysicalId());
     }
 
+    private static final ResourceRecord VALIDATION_RECORD = new ResourceRecord(
+            "_0123456789abcdef0123456789abcdef.example.com.", "CNAME", "_fedcba9876543210.abcdef0123.acm-validations.aws.");
+
+    private static DomainValidation dnsValidation(String domain) {
+        return new DomainValidation(domain, domain, "SUCCESS", "DNS", VALIDATION_RECORD, null, null);
+    }
+
+    private ObjectNode zonedProps(String validationMethod, String... domainsAndZones) {
+        ObjectNode props = mapper.createObjectNode().put("DomainName", "example.com");
+        props.putArray("SubjectAlternativeNames").add("*.example.com");
+        if (validationMethod != null) {
+            props.put("ValidationMethod", validationMethod);
+        }
+        ArrayNode options = props.putArray("DomainValidationOptions");
+        for (int i = 0; i < domainsAndZones.length; i += 2) {
+            options.addObject().put("DomainName", domainsAndZones[i]).put("HostedZoneId", domainsAndZones[i + 1]);
+        }
+        return props;
+    }
+
+    private void stubIssuedCertificate() {
+        stubRequestCertificate("example.com", certificate(ARN, "example.com"));
+        Certificate described = certificate(ARN, "example.com");
+        described.setDomainValidationOptions(List.of(dnsValidation("example.com"), dnsValidation("*.example.com")));
+        when(acm.describeCertificate(ARN, REGION)).thenReturn(described);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void validationRecordIsWrittenOnceIntoTheZoneForADomainAndItsWildcard() {
+        stubIssuedCertificate();
+        StackResource r = resource();
+
+        provisioner.provision(r, zonedProps("DNS", "example.com", "Z111111QQQQQQQ", "*.example.com", "Z111111QQQQQQQ"), ctx());
+
+        verify(route53).getHostedZone("Z111111QQQQQQQ");
+        ArgumentCaptor<List<Map<String, Object>>> changes = ArgumentCaptor.forClass(List.class);
+        verify(route53).changeResourceRecordSets(eq("Z111111QQQQQQQ"), changes.capture(), any());
+        assertEquals(1, changes.getValue().size());
+        assertEquals("UPSERT", changes.getValue().get(0).get("action"));
+        ResourceRecordSet written = (ResourceRecordSet) changes.getValue().get(0).get("rrs");
+        assertEquals(VALIDATION_RECORD.name(), written.getName());
+        assertEquals("CNAME", written.getType());
+        assertEquals(1, written.getRecords().size());
+        assertEquals(VALIDATION_RECORD.value(), written.getRecords().get(0).getValue());
+        assertEquals(ARN, r.getPhysicalId());
+    }
+
+    @Test
+    void validationRecordGoesToTheZoneNamedForEachDomain() {
+        stubIssuedCertificate();
+
+        provisioner.provision(resource(), zonedProps(null, "example.com", "ZONEA", "*.example.com", "ZONEB"), ctx());
+
+        verify(route53).changeResourceRecordSets(eq("ZONEA"), any(), any());
+        verify(route53).changeResourceRecordSets(eq("ZONEB"), any(), any());
+    }
+
+    @Test
+    void aMissingOrForeignHostedZoneFailsTheResourceBeforeACertificateIsRequested() {
+        when(route53.getHostedZone("ZMISSING")).thenThrow(
+                new AwsException("NoSuchHostedZone", "No hosted zone found with ID: ZMISSING", 404));
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), zonedProps("DNS", "example.com", "ZMISSING"), ctx()));
+
+        assertEquals("NoSuchHostedZone", e.getErrorCode());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(route53, never()).changeResourceRecordSets(any(), any(), any());
+    }
+
+    @Test
+    void aHostedZoneIsRefusedForEmailValidation() {
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), zonedProps("EMAIL", "example.com", "Z1"), ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verifyNoInteractions(route53);
+    }
+
+    @Test
+    void aHostedZoneForADomainTheCertificateIsNotForIsRefused() {
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), zonedProps("DNS", "other.example.net", "Z1"), ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aFailedRecordWriteDeletesTheCertificateItRequested() {
+        stubIssuedCertificate();
+        when(route53.changeResourceRecordSets(any(), any(), any())).thenThrow(
+                new AwsException("InvalidChangeBatch", "RRSet is not permitted in zone", 400));
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), zonedProps("DNS", "example.com", "Z1"), ctx()));
+
+        verify(acm).deleteCertificate(ARN, REGION);
+    }
+
+    @Test
+    void withoutAHostedZoneNothingIsWrittenToRoute53() {
+        stubRequestCertificate("api.example.com", certificate(ARN, "api.example.com"));
+        ObjectNode props = mapper.createObjectNode().put("DomainName", "api.example.com");
+        props.putArray("DomainValidationOptions").addObject().put("DomainName", "api.example.com");
+
+        provisioner.provision(resource(), props, ctx());
+
+        verifyNoInteractions(route53);
+    }
+
+    @Test
+    void deleteLeavesTheValidationRecordInTheZone() {
+        provisioner.delete("AWS::CertificateManager::Certificate", ARN, REGION);
+
+        verifyNoInteractions(route53);
+    }
+
     @Test
     void deleteDelegatesToService() {
         provisioner.delete("AWS::CertificateManager::Certificate", ARN, REGION);
@@ -543,7 +676,7 @@ class AcmCfnProvisionerTest {
 
     @Test
     void deleteToleratesAnAlreadyDeletedCertificate() {
-        doThrow(new AwsException("ResourceNotFoundException", "gone", 404))
+        doThrow(certificateNotFound())
                 .when(acm).deleteCertificate(ARN, REGION);
 
         assertDoesNotThrow(() -> provisioner.delete("AWS::CertificateManager::Certificate", ARN, REGION));

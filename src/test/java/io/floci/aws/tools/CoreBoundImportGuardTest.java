@@ -217,7 +217,7 @@ class CoreBoundImportGuardTest {
     void scan_sharedDockerNetworkAndUnrelatedNames_areAllowed() {
         List<SourceScanner.Finding> findings = FIXTURE.scan("""
                 class A {
-                    Object n = config.services().dockerNetwork();
+                    Object n = config.docker().network();
                     Object m = lambdaServices().lambda();
                     ServiceConfigAccess access;
                     MyLambdaServiceConfigHolder holder;

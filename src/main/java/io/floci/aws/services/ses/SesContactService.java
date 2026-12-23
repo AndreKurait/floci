@@ -90,7 +90,7 @@ public class SesContactService implements SesTaggable {
         list.setDescription(description);
         list.setTopics(topics);
         list.setTags(tags);
-        Instant now = Instant.now();
+        Instant now = Instant.now(clock);
         list.setCreatedTimestamp(now);
         list.setLastUpdatedTimestamp(now);
         // AWS allows at most one contact list per account per region (verified against real AWS).
@@ -138,8 +138,9 @@ public class SesContactService implements SesTaggable {
         String key = contactListKey(region, name);
         synchronized (contactMutationLock) {
             ContactList list = contactListStore.get(key).orElseThrow(() -> tagTargetNotFound(name));
-            list.setTags(SesTags.merge(list.getTags(), newTags));
-            contactListStore.put(key, list);
+            List<Tag> previous = list.getTags();
+            list.setTags(SesTags.merge(previous, newTags));
+            SesTags.commit(() -> contactListStore.put(key, list), previous, list::setTags);
         }
         LOG.infov("Tagged SES contact list: {0} in region {1} (+{2} tags)", name, region, newTags.size());
     }
@@ -151,10 +152,11 @@ public class SesContactService implements SesTaggable {
             ContactList list = contactListStore.get(key).orElseThrow(() -> tagTargetNotFound(name));
             Set<String> toRemove = new HashSet<>(tagKeys);
             // Copy-on-write: the stored list may be immutable, and unlocked readers iterate it.
-            List<Tag> remaining = new ArrayList<>(list.getTags());
+            List<Tag> previous = list.getTags();
+            List<Tag> remaining = new ArrayList<>(previous);
             remaining.removeIf(t -> toRemove.contains(t.key()));
             list.setTags(remaining);
-            contactListStore.put(key, list);
+            SesTags.commit(() -> contactListStore.put(key, list), previous, list::setTags);
         }
         LOG.infov("Untagged SES contact list: {0} in region {1} (-{2} keys)", name, region, tagKeys.size());
     }
@@ -183,15 +185,20 @@ public class SesContactService implements SesTaggable {
                                          List<Topic> topics, String region) {
         validateContactListInput(name, description, topics);
         String key = contactListKey(region, name);
-        ContactList existing = contactListStore.get(key).orElseThrow(() -> contactListNotFound(name));
-        if (topics != null) {
-            existing.setTopics(topics);
+        ContactList existing;
+        // Read and write under the lock deletion takes, so an update cannot put back a list a
+        // concurrent delete has just removed.
+        synchronized (contactMutationLock) {
+            existing = contactListStore.get(key).orElseThrow(() -> contactListNotFound(name));
+            if (topics != null) {
+                existing.setTopics(topics);
+            }
+            if (descriptionPresent) {
+                existing.setDescription(description);
+            }
+            existing.setLastUpdatedTimestamp(Instant.now(clock));
+            contactListStore.put(key, existing);
         }
-        if (descriptionPresent) {
-            existing.setDescription(description);
-        }
-        existing.setLastUpdatedTimestamp(Instant.now());
-        contactListStore.put(key, existing);
         LOG.infov("Updated SES contact list: {0} in region {1}", name, region);
         return existing;
     }

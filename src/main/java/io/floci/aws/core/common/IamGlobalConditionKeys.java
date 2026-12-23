@@ -83,8 +83,9 @@ public final class IamGlobalConditionKeys {
 
     /**
      * What a key takes its value from, as the sentence of its entry in the guide says, by the name the generator gives
-     * it: the principal that made the request, the service principal calling on a resource's behalf, the temporary
-     * credentials the request was made with, the request itself, and the resource it acts on.
+     * it: the principal that made the request, the service principal calling on a resource's behalf, the services that
+     * made a call on the principal's behalf, the temporary credentials the request was made with, the request itself,
+     * and the resource it acts on.
      */
     public enum ValueSource {
         /** The ARN of the principal that made the request. */
@@ -113,6 +114,12 @@ public final class IamGlobalConditionKeys {
         SOURCE_ACCOUNT("sourceAccount"),
         /** The ARN of the resource a service principal calls on behalf of. */
         SOURCE_ARN("sourceArn"),
+        /** The service principal that made a call on the principal's behalf, with forward access sessions. */
+        CALLED_VIA("calledVia"),
+        /** The first service principal that made a call on the principal's behalf. */
+        CALLED_VIA_FIRST("calledViaFirst"),
+        /** The last service principal that made a call on the principal's behalf. */
+        CALLED_VIA_LAST("calledViaLast"),
         /** When the temporary credentials the request was made with were issued. */
         TOKEN_ISSUE_TIME("tokenIssueTime"),
         /** The seconds since the principal was authorized using MFA. */

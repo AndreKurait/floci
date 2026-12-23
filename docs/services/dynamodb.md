@@ -3,6 +3,16 @@
 **Protocol:** JSON 1.0 (`X-Amz-Target: DynamoDB_20120810.*`)
 **Endpoint:** `POST http://localhost:4566/`
 
+## Compressed requests
+
+DynamoDB JSON 1.0 requests accept `Content-Encoding: gzip` for modern operations and the supported
+legacy operations. Signature verification uses the compressed bytes. Floci then decompresses the
+body before IAM evaluates table resources and item keys.
+
+The decompressed body is limited to 16,000,000 bytes, matching the largest request accepted in a live
+AWS probe. Floci returns HTTP 413 for larger bodies and HTTP 400 for invalid gzip; that probe received
+HTTP 500 for these cases. DynamoDB Streams and other request formats retain their existing handling.
+
 ## ListTables authorization
 
 With IAM enforcement enabled, `ListTables` evaluates the regional table collection
@@ -24,6 +34,10 @@ tables like other services' requests. A request is checked on the table, index, 
 import or global table it names, by name or ARN. A table ARN is checked as given and as the caller's own
 table of that name, the one DynamoDB acts on.
 
+- A `Query`, `Scan`, `SearchVectors`, `DescribeContributorInsights` or `UpdateContributorInsights` naming an `IndexName`
+  is checked on that index, `table/<name>/index/<index>`, and not on its table, as the developer guide's
+  [policy for queries on a secondary index](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html#FGAC_DDB.Examples.QueryProjectedAttributes)
+  grants it. A grant on the table alone does not allow it, and one on the index alone does not allow reading the table.
 - `BatchGetItem` and `BatchWriteItem` are checked on every table their `RequestItems` keys.
 - Each item of a `TransactWriteItems` or `TransactGetItems` is checked on its own table as the action the
   developer guide's [transactions page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)
@@ -38,6 +52,43 @@ table of that name, the one DynamoDB acts on.
   [SELECT statement it evaluates](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-functions.exists.html),
   and the index of a statement with `?` placeholders is read before they are bound. A request naming nothing is
   checked as its own operation on `*`; a state machine's task naming nothing is left to DynamoDB to answer.
+
+### Tables encrypted with a KMS key {#kms-keys}
+
+`CreateTable`, `UpdateTable`, `ImportTable` and the restores store the ARN of the key their `KMSMasterKeyId` names, which
+`DescribeTable` returns; a key ID or an alias is read in the table's account and Region. A key that does not exist there,
+is disabled or pending deletion, or is not a symmetric encryption key is a `ValidationException`. While a table's key is
+disabled or pending deletion, no item of the table can be read or written and its key cannot be changed: each is an
+`AccessDeniedException` with KMS's message. Both hold with IAM enforcement on or off.
+
+With IAM enforcement enabled, the caller needs permissions on the key as the
+[developer guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.usagenotes.html) says:
+
+| Operation | The caller needs on the key |
+|---|---|
+| `CreateTable`, `UpdateTable`, `ImportTable`, `RestoreTableFromBackup`, `RestoreTableToPointInTime` choosing a customer managed key | `kms:Encrypt`, `kms:Decrypt`, `kms:ReEncryptFrom`, `kms:ReEncryptTo`, `kms:GenerateDataKey`, `kms:GenerateDataKeyWithoutPlaintext`, `kms:DescribeKey` and `kms:CreateGrant` |
+| The same choosing the AWS managed key | `kms:CreateGrant` |
+| Every read or write of items, by the item operations, batches, transactions or PartiQL, and `SearchVectors`, `StartBulkPutItems` and `ExportTableToPointInTime` | `kms:Decrypt` |
+
+- Each request has `kms:ViaService` `dynamodb.<Region>.amazonaws.com`, `aws:CalledVia` `dynamodb.amazonaws.com` and, but
+  for `kms:DescribeKey`, the encryption context keys `kms:EncryptionContext:aws:dynamodb:tableName` and
+  `kms:EncryptionContext:aws:dynamodb:subscriberId`, the table's name and its account. The `kms:CreateGrant` one has
+  `kms:GrantIsForAWSResource` `true`.
+- The AWS managed key's policy lets every principal of the account use it through DynamoDB, so a caller needs no policy
+  of its own for it, but a policy that denies the action still refuses it.
+- A restore without `SSESpecificationOverride` chooses its source's key for the new table. The source's key must be usable
+  with one too.
+- A Step Functions task, an API Gateway integration and an AppSync data source are checked as their role.
+- A table encrypted with a key DynamoDB owns, the default, needs no KMS permission.
+
+AWS keeps a table key it decrypted for a caller for five minutes; Floci checks every request, so a permission that is
+taken away stops the next one. AWS documents no error for a refused or unusable key except `StartBulkPutItems`'
+`AccessDeniedException`, which Floci answers for the others too.
+
+Not checked: `GetRecords` on a table's stream, and the writes of an IoT rule, whose role is not checked for the table
+either; CloudFormation stacks, which are not checked for the tables they create; and whether the caller may use the key
+a table is moved off, or a backup's when the restore gives another. With the [DynamoDB Local
+backend](#dynamodb-local-backend) only choosing a key is checked, as DynamoDB Local does not keep a table's encryption.
 
 ## Supported Actions
 
@@ -220,6 +271,18 @@ records behind, for example one that starts at `LATEST` before a large seed, rai
 the shard that replaced it has closed too, so a stream that rolls over lists at most two generations
 of shards while idle, and otherwise only the shards that still hold records.
 
+### Stream labels
+
+A stream's ARN ends with its label, the time it was enabled, so it differs from the one in production. For a template
+that names a stream by its literal ARN, such as a Lambda event source mapping, give the table's stream this label:
+
+```bash
+FLOCI_SERVICES_DYNAMODB_STREAM_LABELS=111111111111/eu-west-1/orders=2024-01-04T12:39:11.252
+```
+
+The first stream of the table gets it each time the table is created. A stream that is enabled again gets a new label,
+as on AWS. The setting applies to the native backend.
+
 ## Transaction conflicts
 
 By default, transactions that touch the same items wait for each other and then all go through,
@@ -262,7 +325,8 @@ Set `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER=false` to turn the shuffl
 ## Time to Live
 
 With TTL enabled, a sweep runs every 60 seconds and deletes the items whose TTL attribute holds an
-epoch time in the past. Each deletion writes a `REMOVE` record to the table's stream and is
+epoch time in the past, no more than five UTC calendar years old. Older timestamps, including zero,
+are ignored by the sweeper. Each deletion writes a `REMOVE` record to the table's stream and is
 forwarded to an active Kinesis streaming destination. Between sweeps, expired items remain visible
 to reads until they are physically deleted, as on AWS. Use a filter expression on the TTL attribute
 to exclude expired items from a Query or Scan result.
@@ -286,6 +350,77 @@ record:
 A Lambda event source mapping or an EventBridge pipe that should see only TTL deletions filters on
 it with the pattern
 `{"userIdentity": {"type": ["Service"], "principalId": ["dynamodb.amazonaws.com"]}}`.
+
+## Warm throughput
+
+The built-in backend reports warm throughput for tables and global secondary indexes
+with at least their current provisioned read/write capacity. A capacity increase
+raises that resource's persisted warm peak; a later decrease retains the peak.
+New on-demand resources start with 12,000 read units and 4,000 write units. Billing
+mode changes retain a higher recorded peak.
+
+`CreateTable`, `UpdateTable`, index creation and updates, and
+[Application Auto Scaling registration](applicationautoscaling.md#dynamodb-capacity-at-registration)
+share this behavior. Explicit prewarming requests are not implemented. A legacy
+stored table or index without peak fields uses its current capacity as a floor;
+peak history that was never stored cannot be recovered.
+
+Registration serializes capacity changes with table create, update and delete.
+If a storage operation reports failure before target replacement, it restores the
+selected capacity and decoded stored warm value and attempts to persist that
+restoration. The table and target stores do not share a transaction. Persistence
+errors hidden by a backend, compensation failures, intermediate reads and process
+loss retain their backend-specific limits.
+
+## Local secondary index reads
+
+A Query filter can use only attributes projected into the local secondary index,
+even with `ALL_ATTRIBUTES`. A Scan that selects `ALL_ATTRIBUTES` or requests an
+unprojected attribute evaluates its filter against the fetched full items.
+A projected-only Scan or `COUNT` evaluates its filter against the index projection.
+
+When a read fetches base items through a local secondary index, consumed capacity
+includes every evaluated base item before filtering. Filtering out one or all
+returned items does not remove that fetch cost. The original `INDEXES` response
+and the table's consumed-capacity metric use the same captured charge.
+
+## CloudWatch capacity metrics
+
+With the native backend and CloudWatch Metrics enabled, `PutItem`, `GetItem`,
+`DeleteItem`, `UpdateItem`, `Query`, `Scan`, `BatchWriteItem` and `BatchGetItem`
+publish their actual consumed capacity in `AWS/DynamoDB`, even when
+`ReturnConsumedCapacity` is omitted or `NONE`. Table and local secondary index
+usage share `TableName`; global secondary index usage has both `TableName` and
+`GlobalSecondaryIndexName`. Conditional write refusals publish their consumed
+write cost while preserving the ordinary error response.
+
+Read `ConsumedReadCapacityUnits` and `ConsumedWriteCapacityUnits` with `Sum` and
+a 60-second period. A fully observed idle minute has an actual zero sample.
+Provisioned tables and global secondary indexes publish
+`ProvisionedReadCapacityUnits` and `ProvisionedWriteCapacityUnits` at five-minute
+boundaries and when a changed capacity is observed. Fresh on-demand resources
+have no provisioned samples; switching to on-demand retains historical samples.
+
+Publication follows completed item operations and retains their captured account,
+Region, table identity and numeric cost. A later `BatchWriteItem` failure publishes
+only operations that returned before the failure. A failed `BatchGetItem` does
+not retain read usage accumulated before its failure. Metric-storage exceptions
+do not change an accepted item operation. Synchronous storage latency can still delay its
+response. The item and metric stores share no transaction.
+
+Retries are held in memory for up to one hour, with a maximum of 4,096 pending
+samples. Idle discovery tracks up to 10,000 resources and 100,000 resource/metric
+minutes; overload suppresses uncertain idle claims. Reset and shutdown discard
+publisher state, and process loss can lose pending metrics. Publication checks
+the current table identity and GSI membership, but does not serialize CloudWatch
+storage with a concurrent table or index deletion. Metric history older than
+15 days is removed. Five-minute gauges sample observed changes rather than
+reconstructing an exact time-weighted history.
+
+This covers the eight native item APIs. Transactions, PartiQL, TTL, imports,
+DynamoDB Local and vector-specific metrics are separate paths. It supplies metrics
+for local workloads. Matching predefined policies use those real metrics through
+[Application Auto Scaling target tracking](applicationautoscaling.md#native-dynamodb-target-tracking).
 
 ## DynamoDB Local backend
 
@@ -397,6 +532,7 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_STREAM_ITERATOR_EXPIRY_ENABLED` | `false` | Expire stream shard iterators 15 minutes after they are returned, as AWS does |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` | `false` | Keep stream records, and shards once closed, for 24 hours, as AWS does |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS` | `1000` | Most records each stream keeps across its shards; the oldest goes first. Must be at least `1` |
+| `FLOCI_SERVICES_DYNAMODB_STREAM_LABELS` | *(none)* | Labels for the first stream of single tables, as comma-separated `ACCOUNT/REGION/TABLE=LABEL` entries. Native backend only. See [Stream labels](#stream-labels) |
 | `FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED` | `false` | Reject requests that reach the items of a `TransactWriteItems` in flight, as AWS does, instead of making them wait. Native backend only. See [Transaction conflicts](#transaction-conflicts) |
 | `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER` | `true` | Return attributes and map keys in a random order where AWS does. Native backend only. See [Attribute order](#attribute-order) |
 | `FLOCI_SERVICES_DYNAMODB_BACKEND` | `native` | Engine behind the DynamoDB API: `native` or `local`, case-insensitive. Any other value fails startup. See [DynamoDB Local backend](#dynamodb-local-backend) |

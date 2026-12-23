@@ -155,13 +155,12 @@ class Ec2SecurityGroupRuleSourcesIntegrationTest {
 
     @Test
     void groupReferenceByNameResolvesToGroupId() {
-        String vpcId = createVpc();
         String sourceName = uniqueName("source-by-name");
-        String sourceId = createSecurityGroup(sourceName, vpcId);
-        String targetId = createSecurityGroup(uniqueName("target-by-name"), vpcId);
+        String sourceId = createDefaultVpcSecurityGroup(sourceName);
+        String targetId = createDefaultVpcSecurityGroup(uniqueName("target-by-name"));
 
-        // A default-VPC caller may name the source group instead of identifying it, and
-        // ReferencedGroupInfo has no group name, so the id has to be resolved on the way in.
+        // A group may be named instead of identified on ingress, and ReferencedGroupInfo has no group name,
+        // so the id has to be resolved on the way in. AWS looks the name up in the default VPC.
         given()
             .formParam("Action", "AuthorizeSecurityGroupIngress")
             .formParam("GroupId", targetId)
@@ -191,15 +190,14 @@ class Ec2SecurityGroupRuleSourcesIntegrationTest {
     }
 
     @Test
-    void groupNameResolvesWithinTheTargetVpcOnly() {
+    void groupNameResolvesInTheDefaultVpcOnly() {
         String otherVpcId = createVpc();
-        String targetVpcId = createVpc();
-        // Group names are unique per VPC, not per region, so the same name can exist in both. Only
-        // the one sharing the target group's VPC may be resolved.
+        // Group names are unique per VPC, not per region, so the same name can exist in both. AWS looks a name up in
+        // the default VPC alone, so a same-named group of another VPC is never chosen.
         String sharedName = uniqueName("shared-name");
         String decoyId = createSecurityGroup(sharedName, otherVpcId);
-        String wantedId = createSecurityGroup(sharedName, targetVpcId);
-        String targetId = createSecurityGroup(uniqueName("target-scoped"), targetVpcId);
+        String wantedId = createDefaultVpcSecurityGroup(sharedName);
+        String targetId = createDefaultVpcSecurityGroup(uniqueName("target-scoped"));
 
         given()
             .formParam("Action", "AuthorizeSecurityGroupIngress")
@@ -218,26 +216,71 @@ class Ec2SecurityGroupRuleSourcesIntegrationTest {
     }
 
     @Test
-    void unknownGroupNameLeavesTheReferenceWithoutAnId() {
-        String vpcId = createVpc();
-        String targetId = createSecurityGroup(uniqueName("target-unknown-name"), vpcId);
+    void anUnknownGroupNameIsRefusedNamingTheDefaultVpc() {
+        String targetId = createDefaultVpcSecurityGroup(uniqueName("target-unknown-name"));
+        String defaultVpcId = describedVpcId(targetId);
+        String missing = uniqueName("no-such-group");
 
-        // Floci does not validate the source group's existence on authorize, so a name that matches
-        // nothing must still round-trip as a name rather than fabricating an id or failing.
         given()
             .formParam("Action", "AuthorizeSecurityGroupIngress")
             .formParam("GroupId", targetId)
             .formParam("IpPermissions.1.IpProtocol", "tcp")
             .formParam("IpPermissions.1.FromPort", "9000")
             .formParam("IpPermissions.1.ToPort", "9000")
-            .formParam("IpPermissions.1.Groups.1.GroupName", uniqueName("no-such-group"))
+            .formParam("IpPermissions.1.Groups.1.GroupName", missing)
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
         .then()
-            .statusCode(200)
-            .body(containsString("<referencedGroupInfo><userId>" + ACCOUNT_ID + "</userId>"
-                    + "</referencedGroupInfo>"));
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidGroup.NotFound"))
+            .body("Response.Errors.Error.Message", equalTo("The security group '" + missing
+                    + "' does not exist in default VPC '" + defaultVpcId + "'"));
+    }
+
+    @Test
+    void aGroupOfACustomVpcIsNotFoundByNameEvenFromItsOwnVpc() {
+        String vpcId = createVpc();
+        String peerName = uniqueName("custom-peer");
+        createSecurityGroup(peerName, vpcId);
+        String targetId = createSecurityGroup(uniqueName("custom-target"), vpcId);
+
+        given()
+            .formParam("Action", "AuthorizeSecurityGroupIngress")
+            .formParam("GroupId", targetId)
+            .formParam("IpPermissions.1.IpProtocol", "tcp")
+            .formParam("IpPermissions.1.FromPort", "9001")
+            .formParam("IpPermissions.1.ToPort", "9001")
+            .formParam("IpPermissions.1.Groups.1.GroupName", peerName)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidGroup.NotFound"));
+    }
+
+    @Test
+    void egressRefusesAGroupNamedByName() {
+        String peerName = uniqueName("egress-peer");
+        createDefaultVpcSecurityGroup(peerName);
+        String targetId = createDefaultVpcSecurityGroup(uniqueName("egress-target"));
+
+        given()
+            .formParam("Action", EGRESS)
+            .formParam("GroupId", targetId)
+            .formParam("IpPermissions.1.IpProtocol", "tcp")
+            .formParam("IpPermissions.1.FromPort", "9002")
+            .formParam("IpPermissions.1.ToPort", "9002")
+            .formParam("IpPermissions.1.Groups.1.GroupName", peerName)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
+            .body("Response.Errors.Error.Message",
+                    equalTo("An IP permission for a VPC security group may only include a group ID, not a group name."));
     }
 
     @Test
@@ -437,31 +480,6 @@ class Ec2SecurityGroupRuleSourcesIntegrationTest {
         assertTrue(describeRules(groupId).contains(listRuleId));
     }
 
-    @Test
-    void revokingARuleForAnUnknownGroupNameRemovesThePair() {
-        String groupId = createSecurityGroup(uniqueName("revoke-unknown-name"), createVpc());
-        String missingName = uniqueName("no-such-group");
-        String ruleId = given()
-            .formParam("Action", "AuthorizeSecurityGroupIngress")
-            .formParam("GroupId", groupId)
-            .formParam("IpPermissions.1.IpProtocol", "tcp")
-            .formParam("IpPermissions.1.FromPort", "9100")
-            .formParam("IpPermissions.1.ToPort", "9100")
-            .formParam("IpPermissions.1.Groups.1.GroupName", missingName)
-            .header("Authorization", AUTH_HEADER)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().path("AuthorizeSecurityGroupIngressResponse.securityGroupRuleSet.item.securityGroupRuleId");
-
-        revokeByRuleId("RevokeSecurityGroupIngress", groupId, ruleId).then().statusCode(200);
-
-        String group = describeGroup(groupId);
-        assertFalse(group.contains(missingName), group);
-        assertFalse(group.contains("<fromPort>9100</fromPort>"), group);
-    }
-
     private Response revokeByRuleId(String action, String groupId, String ruleId) {
         return given()
             .formParam("Action", action)
@@ -492,6 +510,32 @@ class Ec2SecurityGroupRuleSourcesIntegrationTest {
     /** The suite shares one emulator and group names are unique per VPC, so never reuse one. */
     private String uniqueName(String prefix) {
         return prefix + "-" + System.nanoTime();
+    }
+
+    /** A group created without a VpcId, which AWS places in the Region's default VPC. */
+    private String createDefaultVpcSecurityGroup(String groupName) {
+        return given()
+            .formParam("Action", "CreateSecurityGroup")
+            .formParam("GroupName", groupName)
+            .formParam("GroupDescription", groupName)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().path("CreateSecurityGroupResponse.groupId");
+    }
+
+    private String describedVpcId(String groupId) {
+        return given()
+            .formParam("Action", "DescribeSecurityGroups")
+            .formParam("GroupId.1", groupId)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().path("DescribeSecurityGroupsResponse.securityGroupInfo.item.vpcId");
     }
 
     private String createSecurityGroup(String groupName, String vpcId) {

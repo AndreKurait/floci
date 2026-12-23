@@ -13,8 +13,7 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
-import java.util.UUID;
-
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -369,10 +368,6 @@ class StsMfaEnforcementIntegrationTest {
             request = request.formParam(params[i], params[i + 1]);
         }
         request.when().post("/").then().statusCode(200);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static String auth(String accessKeyId, String service) {

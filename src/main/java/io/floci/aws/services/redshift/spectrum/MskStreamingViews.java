@@ -18,6 +18,8 @@ import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.msk.KafkaReadPermissions;
+import io.floci.aws.services.msk.MskResourceType;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
@@ -39,6 +41,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -75,6 +78,7 @@ public class MskStreamingViews {
 
     private static final String REDSHIFT_PRINCIPAL = ServicePrincipals.of("redshift");
     private static final String BROKER_UNAVAILABLE = "58030";
+    private static final String IAM = "IAM";
     private static final String EARLIEST = "earliest";
     private static final String TIMESTAMP_CREATE_TIME = "C";
     private static final String TIMESTAMP_UNKNOWN = "U";
@@ -360,13 +364,23 @@ public class MskStreamingViews {
     private URI restBaseUri(String accountId, MskSchemaBinding schema) {
         MskCluster cluster = msk.getClusterForAccount(accountId, schema.clusterArn())
                 .orElseThrow(() -> clusterNotFound(schema, null));
-        String bootstrapBrokers = cluster.getBootstrapBrokers();
+        if (msk.requiresCredentials(cluster) && !(IAM.equals(schema.authentication()) && msk.takesIam(cluster))) {
+            throw new SpectrumSqlException(BROKER_UNAVAILABLE, "MSK cluster " + schema.clusterArn()
+                    + " takes no clients that sign in with AUTHENTICATION "
+                    + schema.authentication().toLowerCase(Locale.ROOT) + ". Its clients sign in with SASL/SCRAM, "
+                    + "which Amazon Redshift does not support, or IAM, so a view reads it only with AUTHENTICATION "
+                    + "iam and the cluster's IAM authentication on, or with its unauthenticated access on");
+        }
+        // One that takes only IAM clients may have no other address for its clients.
+        String bootstrapBrokers = cluster.getBootstrapBrokers() != null ? cluster.getBootstrapBrokers()
+                : cluster.getBootstrapBrokersSaslIam();
         if (cluster.getState() != ClusterState.ACTIVE || bootstrapBrokers == null || bootstrapBrokers.isBlank()) {
             throw new SpectrumSqlException(BROKER_UNAVAILABLE, "MSK cluster " + schema.clusterArn()
                     + " has no running broker (state " + cluster.getState() + ")");
         }
         try {
-            return karapace.ensureStarted(bootstrapBrokers);
+            return msk.internalBootstrap(cluster).map(karapace::ensureStartedForMsk)
+                    .orElseGet(() -> karapace.ensureStarted(bootstrapBrokers));
         } catch (RuntimeException e) {
             throw new SpectrumSqlException(BROKER_UNAVAILABLE, "The Kafka REST bridge for MSK cluster "
                     + schema.clusterArn() + " is unavailable: " + e.getMessage());
@@ -400,19 +414,8 @@ public class MskStreamingViews {
     private void requireAuthorized(MskViewBinding view, MskSchemaBinding schema, String group) {
         List<Permission> permissions = new ArrayList<>();
         permissions.add(new Permission("kafka:GetBootstrapBrokers", schema.clusterArn()));
-        if ("IAM".equals(schema.authentication())) {
-            AwsArnUtils.Arn cluster = clusterArn(schema);
-            // cluster/<name>/<uuid>, whose topics and groups are topic/<name>/<uuid>/<topic> and group/...
-            String clusterPath = cluster.resource().substring(cluster.resource().indexOf('/') + 1);
-            String topicArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    "topic/" + clusterPath + "/" + view.topicName()).toString();
-            String groupArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    "group/" + clusterPath + "/" + group).toString();
-            permissions.add(new Permission("kafka-cluster:Connect", schema.clusterArn()));
-            permissions.add(new Permission("kafka-cluster:DescribeTopic", topicArn));
-            permissions.add(new Permission("kafka-cluster:ReadData", topicArn));
-            permissions.add(new Permission("kafka-cluster:AlterGroup", groupArn));
-            permissions.add(new Permission("kafka-cluster:DescribeGroup", groupArn));
+        if (IAM.equals(schema.authentication())) {
+            permissions.addAll(KafkaReadPermissions.of(clusterArn(schema), view.topicName(), group));
         }
         Optional<String> refusal = authorizer.refusal(schema.iamRoleArn(), view.accountId(), REDSHIFT_PRINCIPAL,
                 null, permissions);
@@ -433,7 +436,7 @@ public class MskStreamingViews {
             throw clusterNotFound(schema, e);
         }
         String resource = arn.resource();
-        boolean namedCluster = resource.startsWith("cluster/") && resource.indexOf('/') != resource.lastIndexOf('/');
+        boolean namedCluster = resource.startsWith(MskResourceType.CLUSTER.prefix()) && resource.indexOf('/') != resource.lastIndexOf('/');
         if (!"kafka".equals(arn.service()) || arn.region().isBlank() || !namedCluster) {
             throw clusterNotFound(schema, null);
         }

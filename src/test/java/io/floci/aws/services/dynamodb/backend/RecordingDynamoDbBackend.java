@@ -178,6 +178,18 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName) {
+        record("pointInTimeRecovery", scope);
+        return new PointInTimeRecovery(false, null);
+    }
+
+    @Override
+    public void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                          Integer recoveryPeriodInDays) {
+        record("updatePointInTimeRecovery", scope);
+    }
+
+    @Override
     public Optional<String> resourcePolicy(Scope scope, String tableName) {
         record("resourcePolicy", scope);
         return Optional.empty();
@@ -191,6 +203,22 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     @Override
     public void deleteResourcePolicy(Scope scope, String tableName) {
         record("deleteResourcePolicy", scope);
+    }
+
+    @Override
+    public Optional<String> streamResourcePolicy(Scope scope, String streamArn) {
+        record("streamResourcePolicy", scope);
+        return Optional.empty();
+    }
+
+    @Override
+    public void putStreamResourcePolicy(Scope scope, String streamArn, String policy) {
+        record("putStreamResourcePolicy", scope);
+    }
+
+    @Override
+    public void deleteStreamResourcePolicy(Scope scope, String streamArn) {
+        record("deleteStreamResourcePolicy", scope);
     }
 
     @Override

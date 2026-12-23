@@ -8,6 +8,8 @@ import io.floci.aws.services.amazonmq.AmazonMqStartupHook;
 import io.floci.aws.services.amazonmq.container.RabbitMqManager;
 import io.floci.aws.services.appsync.graphql.AppSyncSchemaStartupHook;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsExportLifecycleHook;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsExportService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricKeyIndexStartupHook;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.codeartifact.CodeArtifactService;
@@ -20,6 +22,8 @@ import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendLifecycle;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2MetadataServerLifecycleHook;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2VpcNetworksStartupHook;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.EcsStartupHook;
@@ -88,6 +92,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsStartupHook;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbService;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbStartupHook;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerTeardown;
@@ -105,6 +110,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.event.ObservesAsync;
 import jakarta.enterprise.inject.Instance;
+import org.jboss.logging.Logger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -125,10 +131,13 @@ import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -155,6 +164,7 @@ class EmulatorLifecycleTest {
             "DynamoDB Streams poller",
             "Kinesis poller",
             "Redshift zero-ETL consumer",
+            "Logs export worker",
             "storage flush",
             "container teardown: beginShutdown",
             "container teardown: beginTeardown",
@@ -179,8 +189,17 @@ class EmulatorLifecycleTest {
             "DynamoDB backend",
             "storage shutdown");
 
+    /** The steps of {@link #SHUTDOWN_ORDER} that run side by side, phase by phase. */
+    private static final List<List<String>> SIDE_BY_SIDE = List.of(
+            SHUTDOWN_ORDER.subList(SHUTDOWN_ORDER.indexOf("ElastiCache container"),
+                    SHUTDOWN_ORDER.indexOf("ECR registry")),
+            List.of("ECR registry", "Floci UI"));
+
     @Mock private StorageFactory storageFactory;
     @Mock private ServiceRegistry serviceRegistry;
+    @Mock private CloudWatchLogsExportService logsExportService;
+    private CloudWatchLogsExportLifecycleHook logsExportHook;
+    private Ec2VpcNetworksStartupHook vpcNetworksHook;
     @Mock private EmulatorConfig config;
     @Mock private EmulatorConfig.StorageConfig storageConfig;
     @Mock private EmulatorConfig.ServicesConfig servicesConfig;
@@ -229,6 +248,7 @@ class EmulatorLifecycleTest {
     @Mock private DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller;
     @Mock private PipesService pipesService;
     @Mock private Ec2MetadataServer ec2MetadataServer;
+    @Mock private Ec2Service ec2Service;
     @Mock private EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer;
     @Mock private InitLifecycleState initLifecycleState;
     @Mock private PersistentPathValidator persistentPathValidator;
@@ -357,6 +377,8 @@ class EmulatorLifecycleTest {
         rdsIntegrationLoaderHook = new RdsIntegrationLoaderStartupHook(rdsIntegrationLoader);
         rdsIntegrationReplicatorHook = new RdsIntegrationReplicatorStartupHook(rdsIntegrationReplicator);
         cloudWatchMetricKeyIndexHook = new CloudWatchMetricKeyIndexStartupHook(cloudWatchMetricsService);
+        logsExportHook = new CloudWatchLogsExportLifecycleHook(logsExportService);
+        vpcNetworksHook = new Ec2VpcNetworksStartupHook(config, ec2Service);
         iamOrphanedSessionsHook = new IamOrphanedSessionsStartupHook(iamService);
         appSyncSchemaHook = new AppSyncSchemaStartupHook(schemaCreationWorker);
         stepFunctionsHook = new StepFunctionsStartupHook(stepFunctionsService);
@@ -388,6 +410,32 @@ class EmulatorLifecycleTest {
     }
 
     @Test
+    void recoversExportsAndVpcPlansAfterStorageBeforeOtherRecovery() {
+        stubStorageConfig();
+        when(ec2ServiceConfig.enabled()).thenReturn(true);
+        when(ec2ServiceConfig.mock()).thenReturn(false);
+        when(ec2MetadataServer.start()).thenReturn(CompletableFuture.completedFuture(null));
+        emulatorLifecycle.onStart(new StartupEvent());
+        InOrder order = Mockito.inOrder(storageFactory, cloudWatchMetricsService, logsExportService, ec2Service, iamService);
+        order.verify(storageFactory).loadAll();
+        order.verify(cloudWatchMetricsService).buildMetricKeyIndex();
+        order.verify(logsExportService).recoverAfterRestart();
+        order.verify(ec2Service).restoreVpcNetworks();
+        order.verify(iamService).sweepOrphanedLambdaExecutionRoleSessions();
+        verify(logsExportService).recoverAfterRestart();
+        verify(ec2Service).restoreVpcNetworks();
+    }
+
+    @Test
+    void stopsExportsBeforeStorageFlushAndFinalShutdown() {
+        emulatorLifecycle.onStop(new ShutdownEvent());
+        InOrder order = Mockito.inOrder(logsExportService, storageFactory);
+        order.verify(logsExportService).shutdown();
+        order.verify(storageFactory).flushAll();
+        order.verify(storageFactory).shutdownAll();
+    }
+
+    @Test
     void preparesContainerOwnersBeforeRetiringSharedCredentials() {
         ContainerTeardown first = Mockito.mock(ContainerTeardown.class);
         ContainerTeardown second = Mockito.mock(ContainerTeardown.class);
@@ -401,9 +449,14 @@ class EmulatorLifecycleTest {
         order.verify(first).beginTeardown();
         order.verify(second).beginTeardown();
         order.verify(ecsTaskRoleCredentialsServer).stop();
-        order.verify(first).stopManagedContainers();
-        order.verify(second).stopManagedContainers();
         order.verify(storageFactory).shutdownAll();
+        // Side by side, so each on its own.
+        for (ContainerTeardown teardown : List.of(first, second)) {
+            InOrder stop = Mockito.inOrder(teardown, storageFactory, ecsTaskRoleCredentialsServer);
+            stop.verify(ecsTaskRoleCredentialsServer).stop();
+            stop.verify(teardown).stopManagedContainers();
+            stop.verify(storageFactory).shutdownAll();
+        }
         verify(first).beginTeardown();
         verify(second).beginTeardown();
     }
@@ -427,7 +480,7 @@ class EmulatorLifecycleTest {
 
     /** The shutdown hooks of the services that register one, in the order they stop today. */
     private List<ShutdownHook> allShutdownHooks() {
-        return List.of(dynamodbStreamsPollerHook, kinesisPollerHook, redshiftZeroEtlHook, rdsHook,
+        return List.of(dynamodbStreamsPollerHook, kinesisPollerHook, redshiftZeroEtlHook, logsExportHook, rdsHook,
                 ec2MetadataServerHook, ecsTaskRoleCredentialsServerHook, elastiCacheProxyManager, rdsProxyManager, memoryDbProxyManager, neptuneProxyManager,
                 elastiCacheContainerManager, elastiCacheMemcachedContainerManager, rdsContainerManager,
                 memoryDbContainerManager, docDbContainerManager, neptuneContainerManager, rabbitMqManager,
@@ -457,6 +510,7 @@ class EmulatorLifecycleTest {
         Mockito.lenient().doAnswer(record(calls, "DynamoDB Streams poller")).when(dynamodbStreamsPoller).shutdown();
         Mockito.lenient().doAnswer(record(calls, "Kinesis poller")).when(kinesisPoller).shutdown();
         Mockito.lenient().doAnswer(record(calls, "Redshift zero-ETL consumer")).when(redshiftZeroEtlConsumer).shutdown();
+        Mockito.lenient().doAnswer(record(calls, "Logs export worker")).when(logsExportService).shutdown();
         Mockito.lenient().doAnswer(record(calls, "storage flush")).when(storageFactory).flushAll();
         Mockito.lenient().doAnswer(record(calls, "container teardown: beginShutdown")).when(teardown).beginShutdown();
         Mockito.lenient().doAnswer(record(calls, "container teardown: beginTeardown")).when(teardown).beginTeardown();
@@ -492,19 +546,108 @@ class EmulatorLifecycleTest {
         };
     }
 
+    /** {@code calls} with the steps of each side-by-side phase, which must be together, in their listed order. */
+    private static List<String> inFixedOrder(List<String> calls) {
+        List<String> ordered = new ArrayList<>(calls);
+        for (List<String> phase : SIDE_BY_SIDE) {
+            List<Integer> positions = phase.stream().map(calls::indexOf).filter(at -> at >= 0).toList();
+            List<String> together = ordered.subList(Collections.min(positions), Collections.max(positions) + 1);
+            assertTrue(phase.containsAll(together), () -> "Another step ran among " + phase + ": " + calls);
+            together.sort(Comparator.comparingInt(phase::indexOf));
+        }
+        return ordered;
+    }
+
+    @Test
+    void theContainersOfEveryServiceStopSideBySideAndAFailureStopsNoOther() {
+        recordShutdownSteps(Collections.synchronizedList(new ArrayList<>()));
+        SideBySideStops stops = new SideBySideStops(8);
+        doAnswer(stops).when(elastiCacheContainerManager).stopAll();
+        doAnswer(stops).when(elastiCacheMemcachedContainerManager).stopAll();
+        doAnswer(stops).when(memoryDbContainerManager).stopAll();
+        doAnswer(stops).when(docDbContainerManager).stopAll();
+        doAnswer(stops).when(neptuneContainerManager).stopAll();
+        doAnswer(stops).when(rabbitMqManager).stopAll();
+        doAnswer(stops).when(flinkContainerManager).stopAll();
+        doAnswer(stop -> {
+            stops.answer(stop);
+            throw new NoClassDefFoundError("container stop failed");
+        }).when(rdsContainerManager).stopAll();
+
+        List<String> messages = lifecycleLogMessages(() -> emulatorLifecycle.onStop(new ShutdownEvent()));
+
+        stops.assertBegunTogether();
+        assertEquals(List.of("Shutdown cleanup failed for RDS container; continuing with the remaining steps"),
+                messages.stream().filter(message -> message.contains("cleanup failed")).toList());
+        verify(storageFactory).shutdownAll();
+    }
+
     @Test
     void runsTheServicesShutdownHooksAndItsOwnStepsInTheirFixedOrder() {
-        List<String> calls = new ArrayList<>();
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
         recordShutdownSteps(calls);
 
         emulatorLifecycle.onStop(new ShutdownEvent());
 
-        assertEquals(SHUTDOWN_ORDER, calls);
+        assertEquals(SHUTDOWN_ORDER, inFixedOrder(calls));
+    }
+
+    /** Named as CDI names the proxy it hands out, which the log leaves out. */
+    private static final class SlowService_ClientProxy implements ContainerTeardown {
+        private final AtomicLong clock;
+
+        private SlowService_ClientProxy(AtomicLong clock) {
+            this.clock = clock;
+        }
+
+        @Override
+        public void beginTeardown() {
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(15_040));
+        }
+
+        @Override
+        public void stopManagedContainers() {
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(900));
+        }
+    }
+
+    @Test
+    void logsHowLongEachPhaseOfTheShutdownTookAndItsSlowSteps() {
+        AtomicLong clock = new AtomicLong();
+        emulatorLifecycle.shutdownTimes =
+                new ShutdownTimes(Logger.getLogger(EmulatorLifecycle.class), clock::get);
+        when(containerTeardowns.iterator())
+                .thenAnswer(ignored -> List.of(new SlowService_ClientProxy(clock)).iterator());
+        doAnswer(ignored -> clock.addAndGet(TimeUnit.SECONDS.toNanos(2))).when(elastiCacheProxyManager).stopAll();
+        doAnswer(ignored -> clock.addAndGet(TimeUnit.SECONDS.toNanos(3))).when(rdsProxyManager).stopAll();
+
+        List<String> messages = lifecycleLogMessages(() -> {
+            emulatorLifecycle.onPreShutdown(new ShutdownDelayInitiatedEvent());
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(300));
+            emulatorLifecycle.onStop(new ShutdownEvent());
+        });
+
+        assertEquals(List.of(
+                "=== AWS Local Emulator Shutting Down ===",
+                "Shutdown: shutdown hooks took 0.0 s",
+                "Shutdown: buffer drains and HTTP server took 0.3 s",
+                "Shutdown: stream consumers took 0.0 s",
+                "Shutdown: storage flush took 0.0 s",
+                "Shutdown: container teardown preparation took 15.0 s (SlowService 15.0 s)",
+                "Shutdown: servers took 0.0 s",
+                "Shutdown: sidecar proxies took 5.0 s (RDS proxy 3.0 s, ElastiCache proxy 2.0 s)",
+                "Shutdown: sidecar containers took 0.0 s",
+                "Shutdown: shared containers took 0.0 s",
+                "Shutdown: container teardown took 0.9 s",
+                "Shutdown: backends took 0.0 s",
+                "Shutdown: storage shutdown took 0.0 s",
+                "Shutdown took 21.2 s",
+                "=== AWS Local Emulator Stopped ==="), messages);
     }
 
     @Test
     void ordersTheShutdownHooksTheSameWhateverOrderCdiListsThemIn() {
-        List<String> calls = new ArrayList<>();
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
         recordShutdownSteps(calls);
         List<ShutdownHook> shuffled = new ArrayList<>(allShutdownHooks());
         Collections.shuffle(shuffled, new Random(42));
@@ -512,12 +655,12 @@ class EmulatorLifecycleTest {
 
         emulatorLifecycle.onStop(new ShutdownEvent());
 
-        assertEquals(SHUTDOWN_ORDER, calls);
+        assertEquals(SHUTDOWN_ORDER, inFixedOrder(calls));
     }
 
     @Test
     void aFailingShutdownHookIsLoggedAndTheRemainingStepsStillRun() {
-        List<String> calls = new ArrayList<>();
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
         recordShutdownSteps(calls);
         doThrow(new IllegalStateException("proxy failed")).when(rdsProxyManager).stopAll();
         doThrow(new IllegalStateException("registry failed")).when(ecrRegistryManager).shutdown();
@@ -526,7 +669,7 @@ class EmulatorLifecycleTest {
 
         List<String> expected = new ArrayList<>(SHUTDOWN_ORDER);
         expected.removeAll(List.of("RDS proxy", "ECR registry"));
-        assertEquals(expected, calls);
+        assertEquals(expected, inFixedOrder(calls));
         assertTrue(messages.contains("Shutdown cleanup failed for RDS proxy; continuing with the remaining steps"),
                 () -> "Missing the RDS proxy failure in " + messages);
         assertTrue(messages.contains("Shutdown cleanup failed for ECR registry; continuing with the remaining steps"),
@@ -535,7 +678,7 @@ class EmulatorLifecycleTest {
 
     @Test
     void aShutdownHookThatCannotBeCreatedIsSkippedAndTheRemainingStepsStillRun() {
-        List<String> calls = new ArrayList<>();
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
         recordShutdownSteps(calls);
         ShutdownHook broken = Mockito.mock(ShutdownHook.class);
         when(broken.shutdownOrder()).thenThrow(new IllegalStateException("bean creation failed"));
@@ -545,7 +688,7 @@ class EmulatorLifecycleTest {
 
         emulatorLifecycle.onStop(new ShutdownEvent());
 
-        assertEquals(SHUTDOWN_ORDER, calls);
+        assertEquals(SHUTDOWN_ORDER, inFixedOrder(calls));
         verify(broken, never()).onShutdown();
     }
 
@@ -607,7 +750,7 @@ class EmulatorLifecycleTest {
 
     /** The hooks that repair the loaded state, right after the storage load. */
     private List<StartupHook> stateRecoveryStartupHooks() {
-        return List.of(cloudWatchMetricKeyIndexHook, iamOrphanedSessionsHook, appSyncSchemaHook, stepFunctionsHook,
+        return List.of(cloudWatchMetricKeyIndexHook, logsExportHook, vpcNetworksHook, iamOrphanedSessionsHook, appSyncSchemaHook, stepFunctionsHook,
                 durableExecutionHook, s3VersionHistoryHook, s3KeyPathHook);
     }
 
@@ -904,6 +1047,24 @@ class EmulatorLifecycleTest {
         inOrder.verify(iamService).sweepOrphanedLambdaExecutionRoleSessions();
         inOrder.verify(iamService).sweepOrphanedEc2InstanceSessions();
         inOrder.verify(rdsService).restorePersistedRuntime();
+        verify(ec2Service, never()).restoreVpcNetworks();
+    }
+
+    @Test
+    void restoresNativeVpcPlansAfterStorageAndBeforeLoadBalancersAndTasks() {
+        stubStorageConfig();
+        when(ec2ServiceConfig.enabled()).thenReturn(true);
+        when(elbv2ServiceConfig.enabled()).thenReturn(true);
+        when(ecsServiceConfig.enabled()).thenReturn(true);
+        when(ec2MetadataServer.start()).thenReturn(CompletableFuture.completedFuture(null));
+
+        emulatorLifecycle.onStart(new StartupEvent());
+
+        InOrder order = Mockito.inOrder(storageFactory, ec2Service, elbV2Service, ecsService);
+        order.verify(storageFactory).loadAll();
+        order.verify(ec2Service).restoreVpcNetworks();
+        order.verify(elbV2Service).restorePersistedRuntime();
+        order.verify(ecsService).restorePersistedRuntime();
     }
 
     @Test
@@ -1032,7 +1193,7 @@ class EmulatorLifecycleTest {
     @ValueSource(strings = {"DynamoDB Streams poller", "Kinesis poller", "Redshift zero-ETL consumer",
         "RDS instance starts", "DynamoDB backend", "EC2 metadata server", "ECS task-role credentials server"})
     void aFailingBackendConsumerOrRdsShutdownHookIsLoggedAndTheRemainingStepsStillRun(String step) {
-        List<String> calls = new ArrayList<>();
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
         recordShutdownSteps(calls);
         failShutdownStep(step, new IllegalStateException(step + " failed"));
 
@@ -1040,7 +1201,7 @@ class EmulatorLifecycleTest {
 
         List<String> expected = new ArrayList<>(SHUTDOWN_ORDER);
         expected.remove(step);
-        assertEquals(expected, calls);
+        assertEquals(expected, inFixedOrder(calls));
         assertTrue(messages.contains("Shutdown cleanup failed for " + step + "; continuing with the remaining steps"),
                 () -> "Missing the " + step + " failure in " + messages);
     }
@@ -1865,14 +2026,18 @@ class EmulatorLifecycleTest {
         // shutdown can't be cut off by the SIGTERM grace window before data is persisted
         // (regression guard for issue #1521). shutdownAll() still runs last to stop the flush
         // schedulers and capture any shutdown-time writes.
-        InOrder inOrder = Mockito.inOrder(storageFactory, rdsService, rdsProxyManager, rdsContainerManager,
-                elastiCacheContainerManager);
-        inOrder.verify(storageFactory).flushAll();
-        inOrder.verify(rdsService).shutdownInstanceStarts();
-        inOrder.verify(rdsProxyManager).stopAll();
-        inOrder.verify(elastiCacheContainerManager).stopAll();
-        inOrder.verify(rdsContainerManager).stopAll();
-        inOrder.verify(storageFactory).shutdownAll();
+        InOrder rds = Mockito.inOrder(storageFactory, rdsService, rdsProxyManager, rdsContainerManager);
+        rds.verify(storageFactory).flushAll();
+        rds.verify(rdsService).shutdownInstanceStarts();
+        rds.verify(rdsProxyManager).stopAll();
+        rds.verify(rdsContainerManager).stopAll();
+        rds.verify(storageFactory).shutdownAll();
+        // Side by side with the RDS containers, so on its own.
+        InOrder elastiCache = Mockito.inOrder(storageFactory, rdsProxyManager, elastiCacheContainerManager);
+        elastiCache.verify(storageFactory).flushAll();
+        elastiCache.verify(rdsProxyManager).stopAll();
+        elastiCache.verify(elastiCacheContainerManager).stopAll();
+        elastiCache.verify(storageFactory).shutdownAll();
     }
 
     @Test

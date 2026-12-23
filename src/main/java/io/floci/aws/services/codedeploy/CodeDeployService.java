@@ -2,13 +2,19 @@ package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codedeploy.model.Application;
 import io.floci.aws.services.codedeploy.model.Deployment;
@@ -17,17 +23,22 @@ import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.codedeploy.model.OnPremisesInstance;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CreateTaskSetRequest;
 import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.TaskSet;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.lambda.LambdaArnUtils;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.ssm.SsmCommandService;
 import io.floci.core.storage.StorageBackedMap;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -41,8 +52,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -50,8 +63,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -63,43 +76,135 @@ public class CodeDeployService {
     // Lambda/ECS validation hooks must call PutLifecycleEventHookExecutionStatus within one hour.
     private static final Duration DEFAULT_HOOK_CALLBACK_TIMEOUT = Duration.ofHours(1);
     private static final Duration STOP_POLL_INTERVAL = Duration.ofMillis(200);
+    private static final Duration SSM_POLL_INTERVAL = Duration.ofMillis(500);
 
+    private final ServiceRoleCallAuthorizer roleAuthorizer;
     private final LambdaService lambdaService;
     private final EcsService ecsService;
     private final ElbV2Service elbV2Service;
     private final SsmCommandService ssmCommandService;
     private final Ec2Service ec2Service;
+    private final CodeDeployAgentDeployment agentDeployment;
+    private final CodeDeployLaunchHooks launchHooks;
     private final ObjectMapper mapper;
     private final ObjectMapper yamlMapper;
     private final RegionResolver regionResolver;
     private final StorageFactory storageFactory;
     private final Duration hookCallbackTimeout;
     private final Clock clock;
+    private final CodeDeployTimer timer;
 
-    @Inject
     public CodeDeployService(LambdaService lambdaService, EcsService ecsService,
                              ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
                              Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
-                             StorageFactory storageFactory) {
+                             StorageFactory storageFactory,
+                      ServiceRoleCallAuthorizer roleAuthorizer) {
         this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
-                regionResolver, storageFactory, DEFAULT_HOOK_CALLBACK_TIMEOUT, Clock.systemUTC());
+                regionResolver, storageFactory, DEFAULT_HOOK_CALLBACK_TIMEOUT, Clock.systemUTC(), roleAuthorizer);
     }
 
     CodeDeployService(LambdaService lambdaService, EcsService ecsService,
                       ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
                       Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
-                      StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock) {
+                      StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
+                      ServiceRoleCallAuthorizer roleAuthorizer) {
+        this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
+                regionResolver, storageFactory, hookCallbackTimeout, clock, null, roleAuthorizer);
+    }
+
+    public CodeDeployService(LambdaService lambdaService, EcsService ecsService,
+                             ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
+                             Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
+                             StorageFactory storageFactory, CodeDeployAgentDeployment agentDeployment,
+                      ServiceRoleCallAuthorizer roleAuthorizer) {
+        this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
+                regionResolver, storageFactory, DEFAULT_HOOK_CALLBACK_TIMEOUT, Clock.systemUTC(), agentDeployment, roleAuthorizer);
+    }
+
+    CodeDeployService(LambdaService lambdaService, EcsService ecsService,
+                      ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
+                      Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
+                      StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
+                      CodeDeployAgentDeployment agentDeployment,
+                      ServiceRoleCallAuthorizer roleAuthorizer) {
+        this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
+                regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment, null, roleAuthorizer);
+    }
+
+    @Inject
+    public CodeDeployService(LambdaService lambdaService, EcsService ecsService,
+                             ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
+                             Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
+                             StorageFactory storageFactory, CodeDeployAgentDeployment agentDeployment,
+                             CodeDeployLaunchHooks launchHooks,
+                      ServiceRoleCallAuthorizer roleAuthorizer) {
+        this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
+                regionResolver, storageFactory, DEFAULT_HOOK_CALLBACK_TIMEOUT, Clock.systemUTC(),
+                agentDeployment, launchHooks, roleAuthorizer);
+    }
+
+    CodeDeployService(LambdaService lambdaService, EcsService ecsService,
+                      ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
+                      Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
+                      StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
+                      CodeDeployAgentDeployment agentDeployment, CodeDeployLaunchHooks launchHooks,
+                      ServiceRoleCallAuthorizer roleAuthorizer) {
+        this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
+                regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment,
+                launchHooks, CodeDeployTimer.SYSTEM, roleAuthorizer);
+    }
+
+    CodeDeployService(LambdaService lambdaService, EcsService ecsService,
+                      ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
+                      Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
+                      StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
+                      CodeDeployAgentDeployment agentDeployment, CodeDeployLaunchHooks launchHooks,
+                      CodeDeployTimer timer,
+                      ServiceRoleCallAuthorizer roleAuthorizer) {
+        this.roleAuthorizer = roleAuthorizer;
+        this.launchHooks = launchHooks;
         this.lambdaService = lambdaService;
         this.ecsService = ecsService;
         this.elbV2Service = elbV2Service;
         this.ssmCommandService = ssmCommandService;
         this.ec2Service = ec2Service;
+        this.agentDeployment = agentDeployment;
         this.mapper = mapper;
         this.yamlMapper = JacksonConfig.yamlMapper();
         this.regionResolver = regionResolver;
         this.storageFactory = storageFactory;
         this.hookCallbackTimeout = hookCallbackTimeout;
         this.clock = clock;
+        this.timer = timer;
+    }
+
+    public CodeDeployService(LambdaService lambdaService, EcsService ecsService,
+                      ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
+                      Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
+                      StorageFactory storageFactory, CodeDeployAgentDeployment agentDeployment,
+                      ServiceRoleCallAuthorizer roleAuthorizer, CodeDeployLaunchHooks launchHooks) {
+        this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
+                regionResolver, storageFactory, agentDeployment, launchHooks, roleAuthorizer);
+    }
+
+    CodeDeployService(LambdaService lambdaService, EcsService ecsService,
+                      ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
+                      Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
+                      StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
+                      CodeDeployAgentDeployment agentDeployment, ServiceRoleCallAuthorizer roleAuthorizer,
+                      CodeDeployLaunchHooks launchHooks) {
+        this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
+                regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment, launchHooks, roleAuthorizer);
+    }
+
+    CodeDeployService(LambdaService lambdaService, EcsService ecsService,
+                      ElbV2Service elbV2Service, SsmCommandService ssmCommandService,
+                      Ec2Service ec2Service, ObjectMapper mapper, RegionResolver regionResolver,
+                      StorageFactory storageFactory, Duration hookCallbackTimeout, Clock clock,
+                      CodeDeployAgentDeployment agentDeployment, ServiceRoleCallAuthorizer roleAuthorizer,
+                      CodeDeployLaunchHooks launchHooks, CodeDeployTimer timer) {
+        this(lambdaService, ecsService, elbV2Service, ssmCommandService, ec2Service, mapper,
+                regionResolver, storageFactory, hookCallbackTimeout, clock, agentDeployment, launchHooks, timer, roleAuthorizer);
     }
 
     // ---- Durable (persisted) ----
@@ -111,22 +216,83 @@ public class CodeDeployService {
     private Map<String, Map<String, Application>> applications = new ConcurrentHashMap<>();
     // key: region -> appName -> groupName -> group
     private Map<String, Map<String, Map<String, DeploymentGroup>>> deploymentGroups = new ConcurrentHashMap<>();
+    private AccountAwareStorageBackend<Map<String, Map<String, DeploymentGroup>>> deploymentGroupsStore;
     // key: region -> configName -> config (pre-seeded with built-ins)
     private Map<String, Map<String, DeploymentConfig>> deploymentConfigs = new ConcurrentHashMap<>();
     // key: resourceArn -> tags
     private Map<String, Map<String, String>> tags = new ConcurrentHashMap<>();
     // key: region -> instanceName -> OnPremisesInstance
     private Map<String, Map<String, OnPremisesInstance>> onPremisesInstances = new ConcurrentHashMap<>();
+    private Map<String, SuccessfulAgentRevision> successfulAgentRevisions = new ConcurrentHashMap<>();
+
 
     // ---- Transient runtime state (in memory only) ----
-    // key: account:region -> deploymentId -> Deployment
-    private final ConcurrentHashMap<String, ConcurrentHashMap<String, Deployment>> deployments = new ConcurrentHashMap<>();
-    // key: account:region -> deploymentId -> targetId -> DeploymentTarget wrapper
-    private final ConcurrentHashMap<String, ConcurrentHashMap<String, ConcurrentHashMap<String, Map<String, Object>>>> deploymentTargets = new ConcurrentHashMap<>();
+    // key: account/region -> deploymentId -> Deployment
+    private final ConcurrentHashMap<RuntimeScope, ConcurrentHashMap<String, Deployment>> deployments =
+            new ConcurrentHashMap<>();
+    // key: account/region -> deploymentId -> targetId -> DeploymentTarget wrapper
+    private final ConcurrentHashMap<RuntimeScope,
+            ConcurrentHashMap<String, ConcurrentHashMap<String, Map<String, Object>>>> deploymentTargets =
+            new ConcurrentHashMap<>();
     // key: lifecycleEventHookExecutionId -> CompletableFuture<status>
     private final ConcurrentHashMap<String, CompletableFuture<String>> hookFutures = new ConcurrentHashMap<>();
     // key: deploymentId -> stop flag
     private final ConcurrentHashMap<String, AtomicBoolean> stopFlags = new ConcurrentHashMap<>();
+    private final StripedLocks agentGroupLocks = new StripedLocks(256);
+    private final ConcurrentHashMap<AgentGroupScope, String> activeAgentDeployments = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AgentDeploymentContext> agentDeploymentContexts = new ConcurrentHashMap<>();
+
+    private record RuntimeScope(String account, String region) {}
+    private record AgentGroupScope(String account, String region, String groupId) {
+        String historyKey() {
+            return account + ":" + region + ":" + groupId;
+        }
+    }
+
+    @RegisterForReflection
+    public record SuccessfulAgentRevision(String deploymentId, Map<String, Object> revision,
+                                           String fileExistsBehavior, String configName) {}
+
+    private record AgentDeploymentContext(AgentGroupScope scope, SuccessfulAgentRevision revision,
+                                          AgentRollbackPolicy policy, boolean rollback, AtomicBoolean stop,
+                                          AtomicBoolean rollbackRequested, boolean automatic) {}
+
+    private record AgentRollbackPolicy(boolean enabled, List<String> events) {
+        static AgentRollbackPolicy from(Map<String, Object> configuration) {
+            if (configuration == null) {
+                return new AgentRollbackPolicy(false, List.of());
+            }
+            Object enabled = configuration.getOrDefault("enabled", false);
+            Object events = configuration.getOrDefault("events", List.of());
+            if (!(enabled instanceof Boolean) || !(events instanceof List<?> values)
+                    || values.stream().anyMatch(value -> !(value instanceof String)
+                            || !Set.of("DEPLOYMENT_FAILURE", "DEPLOYMENT_STOP_ON_ALARM",
+                                    "DEPLOYMENT_STOP_ON_REQUEST").contains(value))) {
+                throw new AwsException("InvalidAutoRollbackConfigException",
+                        "Rollback configuration requires a boolean enabled and valid event names", 400);
+            }
+            List<String> names = values.stream().map(String.class::cast).toList();
+            if (Boolean.TRUE.equals(enabled) && names.stream().anyMatch(value -> !"DEPLOYMENT_FAILURE".equals(value))) {
+                throw new AwsException("UnsupportedOperationException",
+                        "S3 agent deployments support failure rollback; use StopDeployment for an explicit rollback. "
+                                + "Automatic alarm and request-stop triggers are not implemented", 400);
+            }
+            return new AgentRollbackPolicy((Boolean) enabled, names);
+        }
+
+        Map<String, Object> configuration() {
+            return Map.of("enabled", enabled, "events", events);
+        }
+    }
+
+    private record AutomaticTarget(String instanceId, boolean followup) {}
+
+    /** The service role of a deployment group and the group's ARN, which the role's trust policy sees as its source. */
+    private record GroupRole(String roleArn, String groupArn) {
+        String account() {
+            return AwsArnUtils.parse(groupArn).accountId();
+        }
+    }
 
     @PostConstruct
     void initializeStorage() {
@@ -135,14 +301,17 @@ public class CodeDeployService {
         }
         this.applications = storageBacked("codedeploy-applications.json",
                 new TypeReference<Map<String, Map<String, Application>>>() {});
-        this.deploymentGroups = storageBacked("codedeploy-deployment-groups.json",
+        this.deploymentGroupsStore = storageFactory.create("codedeploy", "codedeploy-deployment-groups.json",
                 new TypeReference<Map<String, Map<String, Map<String, DeploymentGroup>>>>() {});
+        this.deploymentGroups = new StorageBackedMap<>(deploymentGroupsStore);
         this.deploymentConfigs = storageBacked("codedeploy-deployment-configs.json",
                 new TypeReference<Map<String, Map<String, DeploymentConfig>>>() {});
         this.tags = storageBacked("codedeploy-tags.json",
                 new TypeReference<Map<String, Map<String, String>>>() {});
         this.onPremisesInstances = storageBacked("codedeploy-on-premises-instances.json",
                 new TypeReference<Map<String, Map<String, OnPremisesInstance>>>() {});
+        this.successfulAgentRevisions = storageBacked("codedeploy-agent-successes.json",
+                new TypeReference<Map<String, SuccessfulAgentRevision>>() {});
         normalizeRegionMaps(applications);
         normalizeDeploymentGroups();
         normalizeRegionMaps(deploymentConfigs);
@@ -178,13 +347,13 @@ public class CodeDeployService {
 
     /** Three-level normalization for deploymentGroups (region -> app -> group). */
     private void normalizeDeploymentGroups() {
-        for (Map.Entry<String, Map<String, Map<String, DeploymentGroup>>> regionEntry
-                : new ArrayList<>(deploymentGroups.entrySet())) {
+        for (AccountAwareStorageBackend.AccountEntry<Map<String, Map<String, DeploymentGroup>>> regionEntry
+                : deploymentGroupsStore.scanAllAccountEntries(region -> true)) {
             Map<String, Map<String, DeploymentGroup>> appMap = new ConcurrentHashMap<>();
-            for (Map.Entry<String, Map<String, DeploymentGroup>> appEntry : regionEntry.getValue().entrySet()) {
+            for (Map.Entry<String, Map<String, DeploymentGroup>> appEntry : regionEntry.value().entrySet()) {
                 appMap.put(appEntry.getKey(), new ConcurrentHashMap<>(appEntry.getValue()));
             }
-            deploymentGroups.put(regionEntry.getKey(), appMap);
+            deploymentGroupsStore.putForAccount(regionEntry.accountId(), regionEntry.key(), appMap);
         }
     }
 
@@ -239,6 +408,7 @@ public class CodeDeployService {
         int containerPort;
         String beforeInstall;
         String afterInstall;
+        String afterAllowTestTraffic;
         String beforeAllowTraffic;
         String afterAllowTraffic;
     }
@@ -424,13 +594,16 @@ public class CodeDeployService {
         // AWS: DeleteApplication on an unknown name succeeds (no not-found error in its model).
         applicationsFor(region).remove(name);
         persistRegion(applications, region);
-        tags.remove(applicationArn(region, name));
-        // As on AWS, the application's deployment groups go with it.
-        Map<String, DeploymentGroup> groups = deploymentGroupsFor(region).remove(name);
-        if (groups != null) {
-            groups.keySet().forEach(group -> tags.remove(deploymentGroupArn(region, name, group)));
+        Map<String, DeploymentGroup> removedGroups = deploymentGroupsFor(region).remove(name);
+        if (removedGroups != null) {
+            removedGroups.keySet().forEach(group -> tags.remove(deploymentGroupArn(region, name, group)));
+            removedGroups.values().forEach(group -> forgetAgentHistory(region, group.getDeploymentGroupId()));
+            if (launchHooks != null) {
+                removedGroups.values().forEach(group -> launchHooks.delete(region, group));
+            }
             persistRegion(deploymentGroups, region);
         }
+        tags.remove(applicationArn(region, name));
     }
 
     public List<String> listApplications(String region) {
@@ -467,30 +640,52 @@ public class CodeDeployService {
     public DeploymentGroup createDeploymentGroup(String region, String appName, String groupName,
                                                   String deploymentConfigName, String serviceRoleArn,
                                                   Map<String, Object> fields, List<Map<String, String>> tags) {
-        getApplication(region, appName);
+        Application application = getApplication(region, appName);
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
         Map<String, DeploymentGroup> groupStore = appGroups.computeIfAbsent(appName, a -> new ConcurrentHashMap<>());
-        if (groupStore.containsKey(groupName)) {
-            throw deploymentGroupAlreadyExists(groupName);
+        synchronized (groupStore) {
+            if (groupStore.containsKey(groupName)) {
+                throw deploymentGroupAlreadyExists(groupName);
+            }
+            if (deploymentConfigName != null) {
+                getDeploymentConfig(region, deploymentConfigName);
+            }
+            DeploymentGroup group = new DeploymentGroup();
+            group.setApplicationName(appName);
+            group.setDeploymentGroupId(UUID.randomUUID().toString());
+            group.setDeploymentGroupName(groupName);
+            group.setDeploymentConfigName(deploymentConfigName != null
+                    ? deploymentConfigName : "CodeDeployDefault.OneAtATime");
+            group.setServiceRoleArn(serviceRoleArn);
+            group.setComputePlatform(application.getComputePlatform());
+            applyGroupFields(group, fields);
+            String groupArn = deploymentGroupArn(region, appName, groupName);
+            Map<String, String> previousTags = copyGroupTags(groupArn);
+            if (launchHooks != null) {
+                launchHooks.configure(region, null, group);
+            }
+            groupStore.put(groupName, group);
+            try {
+                persistRegion(deploymentGroups, region);
+                if (tags != null && !tags.isEmpty()) {
+                    tagResource(groupArn, tags);
+                }
+            } catch (RuntimeException failure) {
+                groupStore.remove(groupName, group);
+                compensateGroupWrite(region, failure);
+                compensateGroupChange(failure, () -> restoreEntry(this.tags, groupArn, previousTags));
+                if (launchHooks != null) {
+                    compensateGroupChange(failure, () -> {
+                        List<Map<String, Object>> remaining = launchHooks.delete(region, group);
+                        if (!remaining.isEmpty()) {
+                            throw new IllegalStateException("Managed launch hooks could not be removed: " + remaining);
+                        }
+                    });
+                }
+                throw failure;
+            }
+            return group;
         }
-
-        if (deploymentConfigName != null) {
-            getDeploymentConfig(region, deploymentConfigName);
-        }
-
-        DeploymentGroup group = new DeploymentGroup();
-        group.setApplicationName(appName);
-        group.setDeploymentGroupId(UUID.randomUUID().toString());
-        group.setDeploymentGroupName(groupName);
-        group.setDeploymentConfigName(deploymentConfigName != null ? deploymentConfigName : "CodeDeployDefault.OneAtATime");
-        group.setServiceRoleArn(serviceRoleArn);
-        applyGroupFields(group, fields);
-        groupStore.put(groupName, group);
-        persistRegion(deploymentGroups, region);
-        if (tags != null && !tags.isEmpty()) {
-            tagResource(deploymentGroupArn(region, appName, groupName), tags);
-        }
-        return group;
     }
 
     public DeploymentGroup getDeploymentGroup(String region, String appName, String groupName) {
@@ -508,76 +703,245 @@ public class CodeDeployService {
                                                   String currentGroupName, String newGroupName,
                                                   String deploymentConfigName, String serviceRoleArn,
                                                   Map<String, Object> fields) {
-        DeploymentGroup group = getDeploymentGroup(region, appName, currentGroupName);
-        Map<String, DeploymentGroup> groupStore = deploymentGroupsFor(region)
-                .computeIfAbsent(appName, a -> new ConcurrentHashMap<>());
-
-        if (newGroupName != null && !newGroupName.equals(currentGroupName)
-                && groupStore.containsKey(newGroupName)) {
-            throw deploymentGroupAlreadyExists(newGroupName);
-        }
-
-        if (deploymentConfigName != null) {
-            getDeploymentConfig(region, deploymentConfigName);
-            group.setDeploymentConfigName(deploymentConfigName);
-        }
-        if (serviceRoleArn != null) { group.setServiceRoleArn(serviceRoleArn); }
-        applyGroupFields(group, fields);
-
-        if (newGroupName != null && !newGroupName.equals(currentGroupName)) {
-            String oldArn = deploymentGroupArn(region, appName, currentGroupName);
-            groupStore.remove(currentGroupName);
-            group.setDeploymentGroupName(newGroupName);
-            groupStore.put(newGroupName, group);
-            Map<String, String> groupTags = tags.remove(oldArn);
-            if (groupTags != null) {
-                tags.put(deploymentGroupArn(region, appName, newGroupName), groupTags);
-            }
-        }
-        persistRegion(deploymentGroups, region);
-        return group;
+        return updateDeploymentGroupWithHooks(region, appName, currentGroupName, newGroupName,
+                deploymentConfigName, serviceRoleArn, fields).group();
     }
 
-    /**
-     * Sets a deployment group's whole configuration, the way CloudFormation's update handler writes
-     * it: every optional setting {@code fields} leaves out is cleared, and an omitted deployment
-     * configuration goes back to the default. The group keeps its id, name and compute platform. The
-     * new configuration is built apart and swapped in, so a concurrent read never sees it half written.
-     */
-    public DeploymentGroup replaceDeploymentGroupSettings(String region, String appName, String groupName,
-                                                          String deploymentConfigName, String serviceRoleArn,
-                                                          Map<String, Object> fields) {
-        DeploymentGroup existing = getDeploymentGroup(region, appName, groupName);
-        DeploymentGroup group = new DeploymentGroup();
-        group.setApplicationName(existing.getApplicationName());
-        group.setDeploymentGroupId(existing.getDeploymentGroupId());
-        group.setDeploymentGroupName(existing.getDeploymentGroupName());
-        group.setComputePlatform(existing.getComputePlatform());
-        group.setDeploymentConfigName(deploymentConfigName != null ? deploymentConfigName : "CodeDeployDefault.OneAtATime");
-        group.setServiceRoleArn(serviceRoleArn);
-        applyGroupFields(group, fields);
-        Map<String, DeploymentGroup> groupStore = deploymentGroupsFor(region).get(appName);
-        if (groupStore == null || !groupStore.replace(groupName, existing, group)) {
-            throw deploymentGroupNotFound(groupName);
+    record UpdatedDeploymentGroup(DeploymentGroup group, List<Map<String, Object>> hooksNotCleanedUp) {}
+
+    UpdatedDeploymentGroup updateDeploymentGroupWithHooks(String region, String appName,
+                                                           String currentGroupName, String newGroupName,
+                                                           String deploymentConfigName, String serviceRoleArn,
+                                                           Map<String, Object> fields) {
+        return changeDeploymentGroupWithHooks(region, appName, currentGroupName, newGroupName,
+                deploymentConfigName, serviceRoleArn, fields, false);
+    }
+
+    private UpdatedDeploymentGroup changeDeploymentGroupWithHooks(String region, String appName,
+                                                                   String currentGroupName, String newGroupName,
+                                                                   String deploymentConfigName, String serviceRoleArn,
+                                                                   Map<String, Object> fields, boolean replaceSettings) {
+        DeploymentGroup previous = getDeploymentGroup(region, appName, currentGroupName);
+        if (!replaceSettings && deploymentConfigName != null) {
+            getDeploymentConfig(region, deploymentConfigName);
         }
-        persistRegion(deploymentGroups, region);
-        return group;
+        Map<String, DeploymentGroup> groupStore = deploymentGroupsFor(region)
+                .computeIfAbsent(appName, a -> new ConcurrentHashMap<>());
+        AgentGroupScope scope = new AgentGroupScope(regionResolver.getAccountId(), region, previous.getDeploymentGroupId());
+        synchronized (agentGroupLocks.lockFor(scope)) {
+            synchronized (groupStore) {
+                if (groupStore.get(currentGroupName) != previous) {
+                    throw deploymentGroupNotFound(currentGroupName);
+                }
+                String name = newGroupName == null ? currentGroupName : newGroupName;
+                if (!name.equals(currentGroupName) && groupStore.containsKey(name)) {
+                    throw deploymentGroupAlreadyExists(name);
+                }
+                DeploymentGroup group = replaceSettings ? new DeploymentGroup()
+                        : mapper.convertValue(previous, DeploymentGroup.class);
+                group.setApplicationName(previous.getApplicationName());
+                group.setDeploymentGroupId(previous.getDeploymentGroupId());
+                group.setComputePlatform(previous.getComputePlatform());
+                group.setDeploymentGroupName(name);
+                if (replaceSettings || deploymentConfigName != null) {
+                    group.setDeploymentConfigName(deploymentConfigName != null
+                            ? deploymentConfigName : "CodeDeployDefault.OneAtATime");
+                }
+                if (replaceSettings || serviceRoleArn != null) {
+                    group.setServiceRoleArn(serviceRoleArn);
+                }
+                applyGroupFields(group, fields);
+                String previousArn = deploymentGroupArn(region, appName, currentGroupName);
+                String updatedArn = deploymentGroupArn(region, appName, name);
+                Map<String, String> previousTags = copyGroupTags(previousArn);
+                Map<String, String> updatedTags = copyGroupTags(updatedArn);
+                List<Map<String, Object>> remaining = launchHooks == null
+                        ? List.of() : launchHooks.configure(region, previous, group);
+                if (!name.equals(currentGroupName)) {
+                    groupStore.remove(currentGroupName);
+                }
+                groupStore.put(name, group);
+                try {
+                    persistRegion(deploymentGroups, region);
+                    if (!name.equals(currentGroupName)) {
+                        Map<String, String> groupTags = tags.remove(previousArn);
+                        if (groupTags != null) {
+                            tags.put(updatedArn, groupTags);
+                        }
+                    }
+                } catch (RuntimeException failure) {
+                    groupStore.remove(name, group);
+                    groupStore.put(currentGroupName, previous);
+                    compensateGroupWrite(region, failure);
+                    if (!name.equals(currentGroupName)) {
+                        compensateGroupChange(failure, () -> restoreEntry(tags, previousArn, previousTags));
+                        compensateGroupChange(failure, () -> restoreEntry(tags, updatedArn, updatedTags));
+                    }
+                    if (launchHooks != null) {
+                        compensateGroupChange(failure, () -> {
+                            List<Map<String, Object>> unrecovered = launchHooks.configure(region, group,
+                                    mapper.convertValue(previous, DeploymentGroup.class));
+                            if (!unrecovered.isEmpty()) {
+                                throw new IllegalStateException("Managed launch hooks could not be removed: " + unrecovered);
+                            }
+                        });
+                    }
+                    throw failure;
+                }
+                return new UpdatedDeploymentGroup(group, remaining);
+            }
+        }
     }
 
     public void deleteDeploymentGroup(String region, String appName, String groupName) {
+        deleteDeploymentGroupWithHooks(region, appName, groupName);
+    }
+
+    private Map<String, String> copyGroupTags(String arn) {
+        Map<String, String> value = tags.get(arn);
+        return value == null ? null : new ConcurrentHashMap<>(value);
+    }
+
+    private <V> void restoreEntry(Map<String, V> store, String key, V previous) {
+        if (previous == null) {
+            store.remove(key);
+        } else {
+            store.put(key, previous);
+        }
+    }
+
+    private void compensateGroupWrite(String region, RuntimeException failure) {
+        compensateGroupChange(failure, () -> persistRegion(deploymentGroups, region));
+    }
+
+    private void compensateGroupChange(RuntimeException failure, Runnable compensation) {
+        try {
+            compensation.run();
+        } catch (RuntimeException compensationFailure) {
+            if (compensationFailure != failure) {
+                failure.addSuppressed(compensationFailure);
+            }
+            LOG.errorv(compensationFailure, "Unable to compensate a refused deployment group change");
+        }
+    }
+
+    /** Replaces the whole configuration while preserving managed hooks and write compensation. */
+    public DeploymentGroup replaceDeploymentGroupSettings(String region, String appName, String groupName,
+                                                          String deploymentConfigName, String serviceRoleArn,
+                                                          Map<String, Object> fields) {
+        return changeDeploymentGroupWithHooks(region, appName, groupName, null, deploymentConfigName,
+                serviceRoleArn, fields, true).group();
+    }
+
+    List<Map<String, Object>> deleteDeploymentGroupWithHooks(String region, String appName, String groupName) {
         // AWS: succeeds when the application is already gone too (delete is idempotent end to end).
         if (appName != null && !appName.isBlank() && !applicationsFor(region).containsKey(appName)) {
-            return;
+            return List.of();
         }
         getApplication(region, appName);
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
         Map<String, DeploymentGroup> groupStore = appGroups.get(appName);
+        DeploymentGroup group = groupStore == null ? null : groupStore.get(groupName);
         // AWS: DeleteDeploymentGroup on an unknown group succeeds (no not-found error in its model).
-        if (groupStore == null || groupStore.remove(groupName) == null) {
-            return;
+        if (group == null) {
+            return List.of();
         }
-        tags.remove(deploymentGroupArn(region, appName, groupName));
-        persistRegion(deploymentGroups, region);
+        AgentGroupScope scope = new AgentGroupScope(regionResolver.getAccountId(), region, group.getDeploymentGroupId());
+        synchronized (agentGroupLocks.lockFor(scope)) {
+            synchronized (groupStore) {
+                String groupArn = deploymentGroupArn(region, appName, groupName);
+                Map<String, String> previousTags = copyGroupTags(groupArn);
+                SuccessfulAgentRevision previousRevision = successfulAgentRevisions.get(scope.historyKey());
+                if (!groupStore.remove(groupName, group)) {
+                    if (!groupStore.containsKey(groupName)) {
+                        return List.of();
+                    }
+                    throw deploymentGroupNotFound(groupName);
+                }
+                try {
+                    persistRegion(deploymentGroups, region);
+                    successfulAgentRevisions.remove(scope.historyKey());
+                    tags.remove(groupArn);
+                } catch (RuntimeException failure) {
+                    groupStore.put(groupName, group);
+                    compensateGroupWrite(region, failure);
+                    compensateGroupChange(failure,
+                            () -> restoreEntry(successfulAgentRevisions, scope.historyKey(), previousRevision));
+                    compensateGroupChange(failure, () -> restoreEntry(tags, groupArn, previousTags));
+                    throw failure;
+                }
+                return launchHooks == null ? List.of() : launchHooks.delete(region, group);
+            }
+        }
+    }
+
+    private void forgetAgentHistory(String region, String groupId) {
+        AgentGroupScope scope = new AgentGroupScope(regionResolver.getAccountId(), region, groupId);
+        synchronized (agentGroupLocks.lockFor(scope)) {
+            successfulAgentRevisions.remove(scope.historyKey());
+        }
+    }
+
+    record AutoScalingGroupReference(String account, String region, String application, String groupId) {}
+    record AutoScalingLaunchView(DeploymentGroup group, SuccessfulAgentRevision revision, String foregroundDeployment) {}
+    record AutomaticDeployment(String deploymentId, String sourceDeploymentId) {}
+
+    List<AutoScalingGroupReference> autoScalingDeploymentGroups() {
+        if (deploymentGroupsStore == null) {
+            return List.of();
+        }
+        List<AutoScalingGroupReference> references = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<Map<String, Map<String, DeploymentGroup>>> entry
+                : deploymentGroupsStore.scanAllAccountEntries(region -> true)) {
+            entry.value().forEach((application, groups) -> groups.values().stream()
+                    .filter(group -> !CodeDeployLaunchHooks.groupNames(group).isEmpty())
+                    .forEach(group -> references.add(new AutoScalingGroupReference(
+                            entry.accountId(), entry.key(), application, group.getDeploymentGroupId()))));
+        }
+        return List.copyOf(references);
+    }
+
+    AutoScalingLaunchView autoScalingLaunchView(AutoScalingGroupReference reference) {
+        AgentGroupScope scope = autoScalingScope(reference);
+        synchronized (agentGroupLocks.lockFor(scope)) {
+            DeploymentGroup group = findAgentGroup(scope, reference.application());
+            return group == null ? null : new AutoScalingLaunchView(
+                    mapper.convertValue(group, DeploymentGroup.class),
+                    successfulAgentRevisions.get(scope.historyKey()), activeAgentDeployments.get(scope));
+        }
+    }
+
+    AutomaticDeployment startAutomaticDeployment(AutoScalingGroupReference reference, String scalingGroup,
+                                                  String instanceId, boolean followup) {
+        AgentGroupScope scope = autoScalingScope(reference);
+        synchronized (agentGroupLocks.lockFor(scope)) {
+            DeploymentGroup group = findAgentGroup(scope, reference.application());
+            if (group == null || !CodeDeployLaunchHooks.groupNames(group).contains(scalingGroup)) {
+                return null;
+            }
+            SuccessfulAgentRevision revision = successfulAgentRevisions.get(scope.historyKey());
+            if (revision == null || (followup && activeAgentDeployments.containsKey(scope))) {
+                return null;
+            }
+            String id = createServerDeployment(reference.region(), reference.application(), group.getDeploymentGroupName(),
+                    group, revision.configName(), revision.revision(),
+                    (followup ? "Update outdated Auto Scaling instance " : "Auto Scaling launch of ") + instanceId,
+                    revision.fileExistsBehavior(), Map.of("enabled", false, "events", List.of()), null,
+                    new AutomaticTarget(instanceId, followup));
+            return new AutomaticDeployment(id, revision.deploymentId());
+        }
+    }
+
+    private AgentGroupScope autoScalingScope(AutoScalingGroupReference reference) {
+        if (!reference.account().equals(regionResolver.getAccountId())) {
+            throw new IllegalStateException("Auto Scaling deployment must run in its owning account");
+        }
+        return new AgentGroupScope(reference.account(), reference.region(), reference.groupId());
+    }
+
+    private DeploymentGroup findAgentGroup(AgentGroupScope scope, String application) {
+        return deploymentGroupsFor(scope.region()).getOrDefault(application, Map.of()).values().stream()
+                .filter(group -> scope.groupId().equals(group.getDeploymentGroupId())).findFirst().orElse(null);
     }
 
     public List<String> listDeploymentGroups(String region, String appName) {
@@ -705,16 +1069,13 @@ public class CodeDeployService {
     // ---- Deployments ----
 
     private Map<String, Deployment> deploymentsFor(String region) {
-        return deployments.computeIfAbsent(deploymentScope(region), r -> new ConcurrentHashMap<>());
+        return deployments.computeIfAbsent(new RuntimeScope(regionResolver.getAccountId(), region),
+                ignored -> new ConcurrentHashMap<>());
     }
 
     private Map<String, ConcurrentHashMap<String, Map<String, Object>>> deploymentTargetsFor(String region) {
-        return deploymentTargets.computeIfAbsent(deploymentScope(region), r -> new ConcurrentHashMap<>());
-    }
-
-    /** Deployments live in memory, so they are keyed by the caller's account as well as the region. */
-    private String deploymentScope(String region) {
-        return regionResolver.getAccountId() + ":" + region;
+        return deploymentTargets.computeIfAbsent(new RuntimeScope(regionResolver.getAccountId(), region),
+                ignored -> new ConcurrentHashMap<>());
     }
 
     /**
@@ -732,6 +1093,19 @@ public class CodeDeployService {
 
     public String createDeployment(String region, String appName, String groupName,
                                    String configName, Map<String, Object> revision, String description) {
+        return createDeployment(region, appName, groupName, configName, revision, description, "DISALLOW");
+    }
+
+    public String createDeployment(String region, String appName, String groupName,
+                                   String configName, Map<String, Object> revision, String description,
+                                   String fileExistsBehavior) {
+        return createDeployment(region, appName, groupName, configName, revision, description,
+                fileExistsBehavior, null);
+    }
+
+    public String createDeployment(String region, String appName, String groupName,
+                                    String configName, Map<String, Object> revision, String description,
+                                    String fileExistsBehavior, Map<String, Object> autoRollbackConfiguration) {
         Application app = getApplication(region, appName);
         DeploymentGroup group = getDeploymentGroup(region, appName, groupName);
         // Compute platform is authoritative on the Application; the deployment group may also carry it
@@ -739,15 +1113,26 @@ public class CodeDeployService {
         if (computePlatform == null) {
             computePlatform = app.getComputePlatform();
         }
+        if (!"DISALLOW".equals(fileExistsBehavior)
+                && (!"Server".equals(computePlatform) || revision == null
+                    || !"S3".equals(revision.get("revisionType")))) {
+            throw new AwsException("InvalidFileExistsBehaviorException",
+                    "File behavior overrides require an S3 Server revision", 400);
+        }
+        if (autoRollbackConfiguration != null && (!"Server".equals(computePlatform) || revision == null
+                || !"S3".equals(revision.get("revisionType")))) {
+            throw new AwsException("UnsupportedOperationException",
+                    "Rollback overrides currently require an S3 Server revision", 400);
+        }
 
         if ("ECS".equals(computePlatform)) {
             return createEcsDeployment(region, appName, groupName, group, configName, revision, description);
         }
 
         if ("Server".equals(computePlatform)) {
-            return createServerDeployment(region, appName, groupName, group, configName, revision, description);
+            return createServerDeployment(region, appName, groupName, group, configName, revision, description,
+                    fileExistsBehavior, autoRollbackConfiguration, null);
         }
-
         AppSpecInfo appSpec = parseAppSpec(revision);
         String effectiveConfig = configName != null ? configName : group.getDeploymentConfigName();
 
@@ -769,7 +1154,7 @@ public class CodeDeployService {
 
         // Build initial target map
         String targetId = appSpec.functionName + ":" + appSpec.aliasName;
-        String targetArn = AwsArnUtils.Arn.of("lambda", region, regionResolver.getAccountId(), "function:" + appSpec.functionName + ":" + appSpec.aliasName).toString();
+        String targetArn = AwsArnUtils.Arn.of("lambda", region, regionResolver.getAccountId(), LambdaResourceType.FUNCTION.prefix() + appSpec.functionName + ":" + appSpec.aliasName).toString();
         Map<String, Object> lambdaTargetMap = new ConcurrentHashMap<>();
         lambdaTargetMap.put("deploymentId", deploymentId);
         lambdaTargetMap.put("targetId", targetId);
@@ -788,9 +1173,11 @@ public class CodeDeployService {
         AtomicBoolean stopFlag = new AtomicBoolean(false);
         stopFlags.put(deploymentId, stopFlag);
 
-        String finalEffectiveConfig = effectiveConfig;
+        GroupRole serviceRole = new GroupRole(group.getServiceRoleArn(),
+                deploymentGroupArn(region, appName, groupName));
         startDeploymentThread("codedeploy-" + deploymentId, region,
-                () -> runStateMachine(region, deployment, appSpec, lambdaTargetMap, stopFlag, finalEffectiveConfig));
+                () -> runStateMachine(region, deployment, appSpec, lambdaTargetMap, stopFlag,
+                        effectiveConfig, serviceRole));
 
         return deploymentId;
     }
@@ -801,6 +1188,10 @@ public class CodeDeployService {
             throw deploymentNotFound(deploymentId);
         }
         return d;
+    }
+
+    public List<String> listDeployments(String region, String appName, String groupName, List<String> statuses) {
+        return listDeployments(region, appName, groupName, statuses, null, null);
     }
 
     /** A null {@code createdFrom} or {@code createdTo} leaves that end of the creation time range open. */
@@ -828,10 +1219,28 @@ public class CodeDeployService {
     }
 
     public Map<String, String> stopDeployment(String region, String deploymentId) {
+        return stopDeployment(region, deploymentId, false);
+    }
+
+    public Map<String, String> stopDeployment(String region, String deploymentId, boolean autoRollbackEnabled) {
         Deployment d = getDeployment(region, deploymentId);
+        AgentDeploymentContext agent = agentDeploymentContexts.get(deploymentId);
+        if (agent != null) {
+            synchronized (agentGroupLocks.lockFor(agent.scope())) {
+                if (agentDeploymentContexts.get(deploymentId) == agent) {
+                    agent.rollbackRequested().set(autoRollbackEnabled);
+                    agent.stop().set(true);
+                    return Map.of("status", "Pending", "statusMessage", "Stop request submitted.");
+                }
+            }
+        }
         String status = d.getStatus();
         if ("Succeeded".equals(status) || "Failed".equals(status) || "Stopped".equals(status)) {
             return Map.of("status", "Succeeded", "statusMessage", "Deployment is already in a terminal state.");
+        }
+        if (autoRollbackEnabled) {
+            throw new AwsException("UnsupportedActionForDeploymentTypeException",
+                    "Explicit stop rollback currently requires an S3 Server deployment", 400);
         }
         AtomicBoolean flag = stopFlags.get(deploymentId);
         if (flag != null) {
@@ -860,6 +1269,21 @@ public class CodeDeployService {
             return List.of();
         }
         return new ArrayList<>(targets.keySet());
+    }
+
+    public Map<String, Object> getDeploymentTarget(String region, String deploymentId, String targetId) {
+        if (deploymentId == null || deploymentId.isBlank()) {
+            throw new AwsException("DeploymentIdRequiredException", "A deployment ID is required", 400);
+        }
+        if (targetId == null || targetId.isBlank()) {
+            throw new AwsException("DeploymentTargetIdRequiredException", "A deployment target ID is required", 400);
+        }
+        List<Map<String, Object>> targets = batchGetDeploymentTargets(region, deploymentId, List.of(targetId));
+        if (targets.isEmpty()) {
+            throw new AwsException("DeploymentTargetDoesNotExistException",
+                    "The target does not belong to this deployment", 400);
+        }
+        return targets.getFirst();
     }
 
     public List<Map<String, Object>> batchGetDeploymentTargets(String region, String deploymentId, List<String> targetIds) {
@@ -896,7 +1320,7 @@ public class CodeDeployService {
         OnPremisesInstance inst = new OnPremisesInstance();
         inst.setInstanceName(instanceName);
         inst.setInstanceArn(AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(),
-                "instance/" + instanceName + "_" + UUID.randomUUID()).toString());
+                CodeDeployResourceType.INSTANCE.resource(instanceName + "_" + UUID.randomUUID())).toString());
         inst.setIamSessionArn(iamSessionArn);
         inst.setIamUserArn(iamUserArn);
         inst.setRegisterTime(EpochSeconds.fromInstant(clock.instant()));
@@ -1009,9 +1433,27 @@ public class CodeDeployService {
 
     private String createServerDeployment(String region, String appName, String groupName,
                                           DeploymentGroup group, String configName,
-                                          Map<String, Object> revision, String description) {
-        ServerAppSpecInfo appSpec = parseServerAppSpec(revision);
+                                          Map<String, Object> revision, String description,
+                                          String fileExistsBehavior, Map<String, Object> rollbackOverride,
+                                          String rollbackTrigger) {
+        return createServerDeployment(region, appName, groupName, group, configName, revision, description,
+                fileExistsBehavior, rollbackOverride, rollbackTrigger, null);
+    }
+
+    private String createServerDeployment(String region, String appName, String groupName,
+                                          DeploymentGroup group, String configName,
+                                          Map<String, Object> revision, String description,
+                                          String fileExistsBehavior, Map<String, Object> rollbackOverride,
+                                          String rollbackTrigger, AutomaticTarget automatic) {
         String effectiveConfig = configName != null ? configName : group.getDeploymentConfigName();
+        boolean s3Revision = revision != null && "S3".equals(revision.get("revisionType"));
+        AgentRollbackPolicy policy = s3Revision ? AgentRollbackPolicy.from(rollbackOverride == null
+                ? group.getAutoRollbackConfiguration() : rollbackOverride) : null;
+        CodeDeployAgentDeployment.Prepared prepared = !s3Revision ? null : automatic == null
+                ? agentDeployment.prepare(region, group, effectiveConfig, revision, fileExistsBehavior)
+                : agentDeployment.prepareAutomatic(region, group, effectiveConfig, revision,
+                        fileExistsBehavior, automatic.instanceId());
+        ServerAppSpecInfo appSpec = s3Revision ? null : parseServerAppSpec(revision);
 
         String deploymentId = generateDeploymentId();
         double now = EpochSeconds.fromInstant(clock.instant());
@@ -1020,51 +1462,175 @@ public class CodeDeployService {
         deployment.setDeploymentId(deploymentId);
         deployment.setApplicationName(appName);
         deployment.setDeploymentGroupName(groupName);
-        deployment.setDeploymentConfigName(effectiveConfig);
+        deployment.setDeploymentConfigName(prepared == null ? effectiveConfig : prepared.config());
         deployment.setStatus("Queued");
-        deployment.setRevision(revision);
+        deployment.setRevision(s3Revision ? captureAgentRevision(revision) : revision);
         deployment.setCreateTime(now);
         deployment.setDescription(description);
-        deployment.setCreator("user");
+        deployment.setCreator(automatic != null ? automatic.followup() ? "CodeDeploy" : "autoScaling"
+                : rollbackTrigger == null ? "user" : "codeDeployRollback");
         deployment.setComputePlatform("Server");
-        deploymentsFor(region).put(deploymentId, deployment);
-
-        // Resolve target instances
-        List<String> instanceIds = resolveServerTargets(region, group);
-        if (instanceIds.isEmpty()) {
-            deployment.setStatus("Failed");
-            deployment.setCompleteTime(now);
-            deployment.setErrorInformation(Map.of("code", "NoInstancesReachable",
-                    "message", "No instances found for deployment group"));
-            return deploymentId;
+        if (s3Revision) {
+            deployment.setFileExistsBehavior(fileExistsBehavior);
+            deployment.setAutoRollbackConfiguration(policy.configuration());
+            if (rollbackTrigger != null) {
+                deployment.setRollbackInfo(Map.of("rollbackTriggeringDeploymentId", rollbackTrigger,
+                        "rollbackDeploymentId", deploymentId,
+                        "rollbackMessage", "Redeploying the last successful revision"));
+            }
         }
-
-        ConcurrentHashMap<String, Map<String, Object>> allTargets = new ConcurrentHashMap<>();
-        List<Map<String, Object>> instanceTargetMaps = new ArrayList<>();
-        for (String instanceId : instanceIds) {
-            Map<String, Object> instanceTargetMap = new ConcurrentHashMap<>();
-            instanceTargetMap.put("deploymentId", deploymentId);
-            instanceTargetMap.put("targetId", instanceId);
-            instanceTargetMap.put("targetArn", instanceId);
-            instanceTargetMap.put("status", "Pending");
-            instanceTargetMap.put("lastUpdatedAt", now);
-            instanceTargetMap.put("lifecycleEvents", new CopyOnWriteArrayList<>());
-
-            Map<String, Object> targetWrapper = new ConcurrentHashMap<>();
-            targetWrapper.put("deploymentTargetType", "InstanceTarget");
-            targetWrapper.put("instanceTarget", instanceTargetMap);
-            allTargets.put(instanceId, targetWrapper);
-            instanceTargetMaps.add(instanceTargetMap);
-        }
-        deploymentTargetsFor(region).put(deploymentId, allTargets);
-
         AtomicBoolean stopFlag = new AtomicBoolean(false);
-        stopFlags.put(deploymentId, stopFlag);
+        AgentDeploymentContext agent = prepared == null ? null : admitAgentDeployment(
+                prepared, deployment, policy, rollbackTrigger != null, stopFlag,
+                automatic != null, automatic == null || automatic.followup());
+        try {
+            // Resolve target instances
+            List<String> instanceIds = prepared == null ? resolveServerTargets(region, group) : prepared.instanceIds();
+            if (instanceIds.isEmpty()) {
+                deploymentsFor(region).put(deploymentId, deployment);
+                CodeDeployAgentDeployment.Outcome outcome = new CodeDeployAgentDeployment.Outcome(
+                        "Failed", "NoInstancesReachable", "No instances found for deployment group");
+                if (agent == null) {
+                    outcome.publish(deployment, clock);
+                } else {
+                    completeAgentDeployment(deployment, agent, outcome);
+                }
+                return deploymentId;
+            }
 
-        startDeploymentThread("codedeploy-server-" + deploymentId, region,
-                () -> runServerStateMachine(region, deployment, appSpec, instanceIds,
-                        instanceTargetMaps, stopFlag));
-        return deploymentId;
+            ConcurrentHashMap<String, Map<String, Object>> allTargets = new ConcurrentHashMap<>();
+            List<Map<String, Object>> instanceTargetMaps = new ArrayList<>();
+            for (String instanceId : instanceIds) {
+                Map<String, Object> instanceTargetMap = new ConcurrentHashMap<>();
+                instanceTargetMap.put("deploymentId", deploymentId);
+                instanceTargetMap.put("targetId", instanceId);
+                instanceTargetMap.put("targetArn", prepared == null ? instanceId : prepared.hosts().get(instanceId));
+                instanceTargetMap.put("status", "Pending");
+                instanceTargetMap.put("lastUpdatedAt", now);
+                instanceTargetMap.put("lifecycleEvents", new CopyOnWriteArrayList<>());
+
+                Map<String, Object> targetWrapper = new ConcurrentHashMap<>();
+                targetWrapper.put("deploymentTargetType", "InstanceTarget");
+                targetWrapper.put("instanceTarget", instanceTargetMap);
+                allTargets.put(instanceId, targetWrapper);
+                instanceTargetMaps.add(instanceTargetMap);
+            }
+            CodeDeployAgentCommands.Session session = prepared == null ? null : agentDeployment.open(prepared, deployment);
+            deploymentsFor(region).put(deploymentId, deployment);
+            deploymentTargetsFor(region).put(deploymentId, allTargets);
+
+            stopFlags.put(deploymentId, stopFlag);
+
+            startDeploymentThread("codedeploy-server-" + deploymentId, region,
+                    () -> {
+                        try {
+                            if (prepared != null) {
+                                agentDeployment.run(prepared, session, deployment, instanceTargetMaps, stopFlag,
+                                        outcome -> RequestScopes.runAs(prepared.account(), prepared.region(),
+                                                () -> completeAgentDeployment(deployment, agent, outcome)));
+                            } else {
+                                runServerStateMachine(region, deployment, appSpec, instanceIds, instanceTargetMaps, stopFlag);
+                            }
+                        } finally {
+                            stopFlags.remove(deploymentId);
+                        }
+                    });
+            return deploymentId;
+        } catch (RuntimeException | Error failure) {
+            if (agent != null) {
+                synchronized (agentGroupLocks.lockFor(agent.scope())) {
+                    agentDeploymentContexts.remove(deploymentId, agent);
+                    activeAgentDeployments.remove(agent.scope(), deploymentId);
+                }
+            }
+            throw failure;
+        }
+    }
+
+    private Map<String, Object> captureAgentRevision(Map<String, Object> revision) {
+        JsonNode source = mapper.valueToTree(revision).path("s3Location");
+        Map<String, Object> location = new LinkedHashMap<>();
+        for (String key : List.of("bucket", "key", "bundleType", "version", "eTag")) {
+            if (source.hasNonNull(key)) {
+                location.put(key, source.path(key).asText());
+            }
+        }
+        return Map.of("revisionType", "S3", "s3Location", Map.copyOf(location));
+    }
+
+    private AgentDeploymentContext admitAgentDeployment(CodeDeployAgentDeployment.Prepared prepared,
+                                                          Deployment deployment, AgentRollbackPolicy policy,
+                                                          boolean rollback, AtomicBoolean stop,
+                                                          boolean automatic, boolean reserveGroup) {
+        AgentGroupScope scope = new AgentGroupScope(prepared.account(), prepared.region(), prepared.groupId());
+        synchronized (agentGroupLocks.lockFor(scope)) {
+            if (reserveGroup && activeAgentDeployments.containsKey(scope)) {
+                throw new AwsException("DeploymentLimitExceededException",
+                        "An S3 agent deployment is already running in this deployment group", 400);
+            }
+            SuccessfulAgentRevision revision = new SuccessfulAgentRevision(deployment.getDeploymentId(),
+                    deployment.getRevision(), prepared.fileExistsBehavior(), prepared.config());
+            AgentDeploymentContext context = new AgentDeploymentContext(scope, revision, policy, rollback, stop,
+                    new AtomicBoolean(), automatic);
+            if (reserveGroup) {
+                activeAgentDeployments.put(scope, deployment.getDeploymentId());
+            }
+            agentDeploymentContexts.put(deployment.getDeploymentId(), context);
+            return context;
+        }
+    }
+
+    /** Called only after all old host and traffic workers have settled. */
+    private void completeAgentDeployment(Deployment deployment, AgentDeploymentContext context,
+                                          CodeDeployAgentDeployment.Outcome completed) {
+        AgentGroupScope scope = context.scope();
+        synchronized (agentGroupLocks.lockFor(scope)) {
+            if (agentDeploymentContexts.get(deployment.getDeploymentId()) != context) {
+                return;
+            }
+            CodeDeployAgentDeployment.Outcome outcome = context.stop().get()
+                    ? new CodeDeployAgentDeployment.Outcome("Stopped", null, null) : completed;
+            DeploymentGroup currentGroup = findAgentGroup(scope, deployment.getApplicationName());
+            boolean rollback = !context.automatic() && (("Stopped".equals(outcome.status()) && context.rollbackRequested().get())
+                    || (!context.rollback() && "Failed".equals(outcome.status()) && context.policy().enabled()
+                        && context.policy().events().contains("DEPLOYMENT_FAILURE")));
+            try {
+                if (!context.automatic() && "Succeeded".equals(outcome.status()) && currentGroup != null) {
+                    successfulAgentRevisions.put(scope.historyKey(), context.revision());
+                }
+                // Keep the group monitor across the handoff; no user deployment can interleave.
+                activeAgentDeployments.remove(scope, deployment.getDeploymentId());
+                if (rollback) {
+                    startAgentRollback(deployment, context, currentGroup);
+                }
+            } catch (RuntimeException failure) {
+                LOG.warnv("Deployment {0} rollback bookkeeping failed: {1}",
+                        deployment.getDeploymentId(), failure.getMessage());
+                deployment.setRollbackInfo(Map.of("rollbackMessage", "Rollback could not be started: "
+                        + failure.getMessage()));
+            } finally {
+                activeAgentDeployments.remove(scope, deployment.getDeploymentId());
+                agentDeploymentContexts.remove(deployment.getDeploymentId(), context);
+                outcome.publish(deployment, clock);
+            }
+        }
+    }
+
+    private void startAgentRollback(Deployment deployment, AgentDeploymentContext context, DeploymentGroup group) {
+        SuccessfulAgentRevision previous = successfulAgentRevisions.get(context.scope().historyKey());
+        if (group == null || previous == null) {
+            deployment.setRollbackInfo(Map.of("rollbackMessage", group == null
+                    ? "The original deployment group no longer exists"
+                    : "No successful S3 agent deployment is available for rollback"));
+            return;
+        }
+        String rollback = createServerDeployment(context.scope().region(), deployment.getApplicationName(),
+                group.getDeploymentGroupName(), group, previous.configName(), previous.revision(),
+                "Rollback of " + deployment.getDeploymentId(), previous.fileExistsBehavior(),
+                Map.of("enabled", false, "events", List.of()), deployment.getDeploymentId());
+        deployment.setRollbackInfo(Map.of("rollbackDeploymentId", rollback,
+                "rollbackTriggeringDeploymentId", deployment.getDeploymentId(),
+                "rollbackMessage", "Redeploying successful deployment " + previous.deploymentId()));
     }
 
     private void runServerStateMachine(String region, Deployment deployment,
@@ -1081,8 +1647,7 @@ public class CodeDeployService {
             for (int i = 0; i < instanceIds.size(); i++) {
                 if (stopFlag.get()) {
                     instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Skipped"));
-                    deployment.setStatus("Stopped");
-                    deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+                    end(deployment, "Stopped", null, null);
                     return;
                 }
                 String instanceId = instanceIds.get(i);
@@ -1094,28 +1659,22 @@ public class CodeDeployService {
             }
 
             if (anyFailed) {
-                deployment.setStatus("Failed");
-                deployment.setErrorInformation(Map.of("code", "HEALTH_CONSTRAINTS",
-                        "message", "The overall deployment failed because too many individual instances failed "
+                end(deployment, "Failed", "HEALTH_CONSTRAINTS",
+                        "The overall deployment failed because too many individual instances failed "
                                 + "deployment, too few healthy instances are available for deployment, or some "
-                                + "instances in your deployment group are experiencing problems."));
+                                + "instances in your deployment group are experiencing problems.");
             } else {
-                deployment.setStatus("Succeeded");
+                end(deployment, "Succeeded", null, null);
             }
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Skipped"));
-            deployment.setStatus("Stopped");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+            end(deployment, "Stopped", null, null);
         } catch (Exception e) {
             LOG.warnv("Server deployment {0} failed: {1}", deploymentId, e.getMessage());
             instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Failed"));
-            deployment.setStatus("Failed");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
-            deployment.setErrorInformation(Map.of("code", "DeploymentFailed",
-                    "message", e.getMessage() != null ? e.getMessage() : "Unknown error"));
+            end(deployment, "Failed", "DeploymentFailed", e.getMessage() != null ? e.getMessage() : "Unknown error");
         } finally {
             stopFlags.remove(deploymentId);
         }
@@ -1194,10 +1753,11 @@ public class CodeDeployService {
                         instanceId, "AWS-RunShellScript", Map.of("commands", List.of(script)),
                         timeout, region);
 
-                long deadline = clock.millis() + timeout * 1000L;
+                long started = timer.nanoTime();
+                long timeoutNanos = TimeUnit.SECONDS.toNanos(timeout);
                 String invocationStatus = "InProgress";
-                while (clock.millis() < deadline && "InProgress".equals(invocationStatus)) {
-                    Thread.sleep(500);
+                while (timer.nanoTime() - started < timeoutNanos && "InProgress".equals(invocationStatus)) {
+                    timer.sleepNanos(SSM_POLL_INTERVAL.toNanos());
                     invocationStatus = ssmCommandService.getCommandInvocationStatus(commandId, instanceId, region);
                 }
 
@@ -1455,6 +2015,9 @@ public class CodeDeployService {
                     if (hook.has("AfterInstall")) {
                         info.afterInstall = JsonNodes.asText(hook.get("AfterInstall"), null);
                     }
+                    if (hook.has("AfterAllowTestTraffic")) {
+                        info.afterAllowTestTraffic = hook.get("AfterAllowTestTraffic").asText(null);
+                    }
                     if (hook.has("BeforeAllowTraffic")) {
                         info.beforeAllowTraffic = JsonNodes.asText(hook.get("BeforeAllowTraffic"), null);
                     }
@@ -1494,26 +2057,35 @@ public class CodeDeployService {
         deployment.setDescription(description);
         deployment.setCreator("user");
         deployment.setComputePlatform("ECS");
-        deploymentsFor(region).put(deploymentId, deployment);
 
         // Determine ECS cluster/service from deployment group
-        String clusterName = "default";
-        String serviceName = null;
+        String clusterReference = null;
+        String serviceReference = null;
         List<Map<String, Object>> ecsSvcs = group.getEcsServices();
         if (ecsSvcs != null && !ecsSvcs.isEmpty()) {
             Map<String, Object> svc = ecsSvcs.get(0);
-            clusterName = (String) svc.getOrDefault("clusterName", "default");
-            serviceName = (String) svc.get("serviceName");
+            clusterReference = (String) svc.get("clusterName");
+            serviceReference = (String) svc.get("serviceName");
         }
-        if (serviceName == null) {
+        if (serviceReference == null) {
             throw new AwsException("InvalidDeploymentConfigException",
                     "ECS deployment group must specify ecsServices", 400);
         }
+        // The group names its cluster and service as a name, an ARN or, for the cluster, nothing: every check and every
+        // ECS call of the deployment acts on the service ECS finds for them, settled once here.
+        EcsService.ServiceTarget found = ecsService.findServiceTarget(clusterReference, serviceReference, region)
+                .orElse(null);
+        String clusterName = found != null ? found.clusterName()
+                : clusterReference == null || clusterReference.isBlank() ? "default" : clusterReference;
+        EcsService.ServiceTarget target = found != null ? found
+                : new EcsService.ServiceTarget(clusterName, ecsClusterArn(region, clusterName), serviceReference,
+                        ecsServiceArn(region, clusterName, serviceReference));
 
         // Determine blue/green TG ARNs from loadBalancerInfo
         String blueTgArn = null;
         String greenTgArn = null;
         List<String> listenerArns = new ArrayList<>();
+        List<String> testListenerArns = new ArrayList<>();
         Map<String, Object> lbInfo = group.getLoadBalancerInfo();
         if (lbInfo != null) {
             List<Map<String, Object>> pairList = (List<Map<String, Object>>) lbInfo.get("targetGroupPairInfoList");
@@ -1533,11 +2105,16 @@ public class CodeDeployService {
                     List<String> arns = (List<String>) prodRoute.get("listenerArns");
                     if (arns != null) { listenerArns.addAll(arns); }
                 }
+                Map<String, Object> testRoute = (Map<String, Object>) pair.get("testTrafficRoute");
+                if (testRoute != null) {
+                    List<String> arns = (List<String>) testRoute.get("listenerArns");
+                    if (arns != null) { testListenerArns.addAll(arns); }
+                }
             }
         }
 
-        String targetId = clusterName + ":" + serviceName;
-        String targetArn = AwsArnUtils.Arn.of("ecs", region, regionResolver.getAccountId(), "service/" + clusterName + "/" + serviceName).toString();
+        String targetId = target.clusterName() + ":" + target.serviceName();
+        String targetArn = target.serviceArn();
 
         Map<String, Object> ecsTargetMap = new ConcurrentHashMap<>();
         ecsTargetMap.put("deploymentId", deploymentId);
@@ -1553,34 +2130,36 @@ public class CodeDeployService {
         targetMap.put("ecsTarget", ecsTargetMap);
         ConcurrentHashMap<String, Map<String, Object>> ecsTargets = new ConcurrentHashMap<>();
         ecsTargets.put(targetId, targetMap);
+        deploymentsFor(region).put(deploymentId, deployment);
         deploymentTargetsFor(region).put(deploymentId, ecsTargets);
 
         AtomicBoolean stopFlag = new AtomicBoolean(false);
         stopFlags.put(deploymentId, stopFlag);
 
-        final String finalCluster = clusterName;
-        final String finalService = serviceName;
         final String finalBlueTgArn = blueTgArn;
         final String finalGreenTgArn = greenTgArn;
         final List<String> finalListenerArns = listenerArns;
+        GroupRole serviceRole = new GroupRole(group.getServiceRoleArn(),
+                deploymentGroupArn(region, appName, groupName));
         startDeploymentThread("codedeploy-ecs-" + deploymentId, region,
                 () -> runEcsStateMachine(region, deployment, appSpec, ecsTargetMap, stopFlag,
-                        effectiveConfig, finalCluster, finalService,
-                        finalBlueTgArn, finalGreenTgArn, finalListenerArns));
+                        effectiveConfig, serviceRole, target, found != null,
+                        finalBlueTgArn, finalGreenTgArn, finalListenerArns, List.copyOf(testListenerArns)));
 
         return deploymentId;
     }
 
     private void runEcsStateMachine(String region, Deployment deployment, EcsAppSpecInfo appSpec,
                                     Map<String, Object> ecsTargetMap, AtomicBoolean stopFlag,
-                                    String configName, String clusterName, String serviceName,
-                                    String blueTgArn, String greenTgArn,
-                                    List<String> listenerArns) {
+                                    String configName, GroupRole serviceRole, EcsService.ServiceTarget target,
+                                    boolean serviceFound, String blueTgArn, String greenTgArn,
+                                    List<String> listenerArns, List<String> testListenerArns) {
         String deploymentId = deployment.getDeploymentId();
         TaskSet greenTaskSet = null;
         TaskSet blueTaskSet = null;
         boolean promoted = false;
         boolean trafficShifted = false;
+        boolean testTrafficShifted = false;
         String productionTgArn = blueTgArn;
         String replacementTgArn = greenTgArn;
         try {
@@ -1590,21 +2169,28 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
-            EcsLoadBalancer serving = servingLoadBalancer(clusterName, serviceName, blueTgArn, greenTgArn, region);
+            if (!serviceFound && roleAuthorizer.enforcementEnabled()) {
+                throw new AwsException("ServiceNotFoundException",
+                        "The ECS service of the deployment group does not exist: " + target.serviceName(), 400);
+            }
+            requireRolePermission(serviceRole, "ecs:DescribeServices", target.serviceArn(), clusterKeys(target),
+                    "AmazonECS");
+            EcsLoadBalancer serving = servingLoadBalancer(target, blueTgArn, greenTgArn, region);
             if (serving != null && serving.getTargetGroupArn().equals(greenTgArn)) {
                 productionTgArn = greenTgArn;
                 replacementTgArn = blueTgArn;
             }
 
             // Find existing primary (blue) task set
-            List<TaskSet> existing = ecsService.describeTaskSets(clusterName, serviceName, null, region);
+            List<TaskSet> existing = ecsService.describeTaskSets(target.clusterName(), target.serviceName(), null,
+                    region);
             blueTaskSet = existing.stream()
                     .filter(ts -> "PRIMARY".equals(ts.getStatus()))
                     .findFirst()
                     .orElse(existing.isEmpty() ? null : existing.get(0));
 
             if (appSpec.beforeInstall != null) {
-                boolean ok = invokeHook(region, deployment, appSpec.beforeInstall,
+                boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.beforeInstall,
                         "BeforeInstall", ecsTargetMap, stopFlag);
                 if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
                 if (!ok) {
@@ -1619,10 +2205,11 @@ public class CodeDeployService {
             // Install: create green task set
             Map<String, Object> installEvent = addLifecycleEvent(ecsTargetMap, "Install");
             try {
+                String taskDefinition = requireTaskSetPermissions(region, serviceRole, target, appSpec.taskDefinition);
                 CreateTaskSetRequest createTaskSet = new CreateTaskSetRequest();
-                createTaskSet.setCluster(clusterName);
-                createTaskSet.setService(serviceName);
-                createTaskSet.setTaskDefinition(appSpec.taskDefinition);
+                createTaskSet.setCluster(target.clusterName());
+                createTaskSet.setService(target.serviceName());
+                createTaskSet.setTaskDefinition(taskDefinition);
                 createTaskSet.setScaleValue(100.0);
                 // ECS reports the deployment id as the task set's externalId, and CODE_DEPLOY as
                 // its startedBy, which is how a client tells a CodeDeploy set from an external one.
@@ -1640,19 +2227,21 @@ public class CodeDeployService {
                     createTaskSet.setLoadBalancers(List.of(greenTarget));
                 }
                 greenTaskSet = ecsService.createTaskSet(createTaskSet, region);
-                ecsService.startTaskSetTasks(clusterName, serviceName, greenTaskSet.getTaskSetArn(), region);
+                ecsService.startTaskSetTasks(target.clusterName(), target.serviceName(),
+                        greenTaskSet.getTaskSetArn(), region);
                 appendTaskSetInfo(ecsTargetMap, greenTaskSet, replacementTgArn, 0.0);
                 finishLifecycleEvent(installEvent, "Succeeded");
             } catch (Exception e) {
                 finishLifecycleEvent(installEvent, "Failed");
-                finishEcsFailed(deployment, ecsTargetMap, "InstallFailed", e.getMessage());
+                finishEcsFailed(deployment, ecsTargetMap, CodeDeployRoleErrors.failureCode(e, "InstallFailed"),
+                        e.getMessage());
                 return;
             }
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
             if (appSpec.afterInstall != null) {
-                boolean ok = invokeHook(region, deployment, appSpec.afterInstall,
+                boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.afterInstall,
                         "AfterInstall", ecsTargetMap, stopFlag);
                 if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
                 if (!ok) {
@@ -1664,8 +2253,41 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
+            if (!testListenerArns.isEmpty()) {
+                Map<String, Object> testEvent = addLifecycleEvent(ecsTargetMap, "TestTraffic");
+                try {
+                    if (productionTgArn == null || replacementTgArn == null) {
+                        throw new AwsException("InvalidDeploymentConfigException",
+                                "Test traffic requires both deployment target groups", 400);
+                    }
+                    testTrafficShifted = true;
+                    for (String listenerArn : testListenerArns) {
+                        shiftEcsListener(region, serviceRole, listenerArn, productionTgArn, replacementTgArn, 100);
+                    }
+                    finishLifecycleEvent(testEvent, "Succeeded");
+                } catch (Exception e) {
+                    finishLifecycleEvent(testEvent, "Failed");
+                    throw e;
+                }
+            }
+
+            if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+
+            if (appSpec.afterAllowTestTraffic != null) {
+                boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.afterAllowTestTraffic,
+                        "AfterAllowTestTraffic", ecsTargetMap, stopFlag);
+                if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+                if (!ok) {
+                    finishEcsFailed(deployment, ecsTargetMap, "HOOK_EXECUTION_FAILURE",
+                            "Hook function reported failure: AfterAllowTestTraffic");
+                    return;
+                }
+            }
+
+            if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+
             if (appSpec.beforeAllowTraffic != null) {
-                boolean ok = invokeHook(region, deployment, appSpec.beforeAllowTraffic,
+                boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.beforeAllowTraffic,
                         "BeforeAllowTraffic", ecsTargetMap, stopFlag);
                 if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
                 if (!ok) {
@@ -1677,7 +2299,7 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
-            if (greenTaskSet != null && !ecsService.taskSetRunsItsTasks(clusterName, serviceName,
+            if (greenTaskSet != null && !ecsService.taskSetRunsItsTasks(target.clusterName(), target.serviceName(),
                     greenTaskSet.getTaskSetArn(), region)) {
                 finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed",
                         "Replacement task set " + greenTaskSet.getId() + " no longer runs all of its tasks");
@@ -1687,7 +2309,7 @@ public class CodeDeployService {
             // AllowTraffic: shift ELB traffic blue → green
             if (!listenerArns.isEmpty() && productionTgArn != null && replacementTgArn != null) {
                 trafficShifted = true;
-                executeEcsAllowTraffic(region, deployment, configName, ecsTargetMap,
+                executeEcsAllowTraffic(region, deployment, configName, serviceRole, ecsTargetMap,
                         listenerArns, productionTgArn, replacementTgArn, stopFlag);
             } else {
                 Map<String, Object> allowEvent = addLifecycleEvent(ecsTargetMap, "AllowTraffic");
@@ -1697,7 +2319,7 @@ public class CodeDeployService {
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
             if (appSpec.afterAllowTraffic != null) {
-                boolean ok = invokeHook(region, deployment, appSpec.afterAllowTraffic,
+                boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.afterAllowTraffic,
                         "AfterAllowTraffic", ecsTargetMap, stopFlag);
                 if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
                 if (!ok) {
@@ -1709,7 +2331,9 @@ public class CodeDeployService {
 
             // Promote green as primary
             if (greenTaskSet != null) {
-                ecsService.updateServicePrimaryTaskSet(clusterName, serviceName,
+                requireRolePermission(serviceRole, "ecs:UpdateServicePrimaryTaskSet", target.serviceArn(),
+                        clusterKeys(target), "AmazonECS");
+                ecsService.updateServicePrimaryTaskSet(target.clusterName(), target.serviceName(),
                         greenTaskSet.getTaskSetArn(), region);
                 promoted = true;
             }
@@ -1718,7 +2342,13 @@ public class CodeDeployService {
             if (blueTaskSet != null) {
                 Map<String, Object> terminateEvent = addLifecycleEvent(ecsTargetMap, "TerminateBlueInstances");
                 try {
-                    ecsService.deleteTaskSet(clusterName, serviceName,
+                    requireTaskSetDeletePermission(serviceRole, target, blueTaskSet);
+                } catch (AwsException e) {
+                    finishLifecycleEvent(terminateEvent, "Failed");
+                    throw e;
+                }
+                try {
+                    ecsService.deleteTaskSet(target.clusterName(), target.serviceName(),
                             blueTaskSet.getTaskSetArn(), true, region);
                     finishLifecycleEvent(terminateEvent, "Succeeded");
                 } catch (Exception e) {
@@ -1728,40 +2358,46 @@ public class CodeDeployService {
             }
 
             updateEcsTargetStatus(ecsTargetMap, "Succeeded");
-            deployment.setStatus("Succeeded");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+            end(deployment, "Succeeded", null, null);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             finishEcsStopped(deployment, ecsTargetMap);
         } catch (Exception e) {
             LOG.warnv("ECS deployment {0} failed: {1}", deploymentId, e.getMessage());
-            finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed", e.getMessage());
+            finishEcsFailed(deployment, ecsTargetMap, CodeDeployRoleErrors.failureCode(e, "DeploymentFailed"),
+                    e.getMessage());
         } finally {
             if (trafficShifted && !promoted) {
-                restoreTraffic(region, listenerArns, replacementTgArn, productionTgArn);
+                restoreTraffic(region, serviceRole, listenerArns, replacementTgArn, productionTgArn);
+            }
+            if (testTrafficShifted && !promoted) {
+                restoreTraffic(region, serviceRole, testListenerArns, replacementTgArn, productionTgArn);
             }
             if (greenTaskSet != null && !promoted) {
-                discardTaskSet(clusterName, serviceName, greenTaskSet, region);
+                discardTaskSet(region, serviceRole, target, greenTaskSet);
             }
             stopFlags.remove(deploymentId);
         }
     }
 
-    private void discardTaskSet(String clusterName, String serviceName, TaskSet taskSet, String region) {
+    private void discardTaskSet(String region, GroupRole serviceRole, EcsService.ServiceTarget target,
+                                TaskSet taskSet) {
         try {
-            ecsService.deleteTaskSet(clusterName, serviceName, taskSet.getTaskSetArn(), true, region);
+            requireTaskSetDeletePermission(serviceRole, target, taskSet);
+            ecsService.deleteTaskSet(target.clusterName(), target.serviceName(), taskSet.getTaskSetArn(), true,
+                    region);
         } catch (Exception e) {
             LOG.warnv(e, "Could not delete the replacement task set {0}, its tasks keep running", taskSet.getId());
         }
     }
 
     /** Moves each listener back to the production target group, before the replacement tasks are stopped. */
-    private void restoreTraffic(String region, List<String> listenerArns, String replacementTgArn,
-                                String productionTgArn) {
+    private void restoreTraffic(String region, GroupRole serviceRole, List<String> listenerArns,
+                                String replacementTgArn, String productionTgArn) {
         for (String listenerArn : listenerArns) {
             try {
-                elbV2Service.shiftListenerForward(region, listenerArn, replacementTgArn, productionTgArn, 100);
+                shiftEcsListener(region, serviceRole, listenerArn, replacementTgArn, productionTgArn, 100);
             } catch (Exception e) {
                 LOG.warnv(e, "Could not move listener {0} back to target group {1}", listenerArn, productionTgArn);
             }
@@ -1773,9 +2409,9 @@ public class CodeDeployService {
      * group in production: the two swap roles with every deployment, so the pair's order says only which one
      * served before the first.
      */
-    private EcsLoadBalancer servingLoadBalancer(String clusterName, String serviceName, String firstTgArn,
+    private EcsLoadBalancer servingLoadBalancer(EcsService.ServiceTarget target, String firstTgArn,
                                                 String secondTgArn, String region) {
-        return ecsService.describeServices(clusterName, List.of(serviceName), region).stream()
+        return ecsService.describeServices(target.clusterName(), List.of(target.serviceName()), region).stream()
                 .filter(service -> service.getLoadBalancers() != null)
                 .flatMap(service -> service.getLoadBalancers().stream())
                 .filter(loadBalancer -> loadBalancer.getTargetGroupArn() != null
@@ -1786,8 +2422,8 @@ public class CodeDeployService {
     }
 
     private void executeEcsAllowTraffic(String region, Deployment deployment, String configName,
-                                        Map<String, Object> ecsTargetMap, List<String> listenerArns,
-                                        String blueTgArn, String greenTgArn,
+                                        GroupRole serviceRole, Map<String, Object> ecsTargetMap,
+                                        List<String> listenerArns, String blueTgArn, String greenTgArn,
                                         AtomicBoolean stopFlag) throws InterruptedException {
         TrafficRoutingInfo trc = getTrafficRoutingInfo(region, configName);
         Map<String, Object> event = addLifecycleEvent(ecsTargetMap, "AllowTraffic");
@@ -1795,16 +2431,16 @@ public class CodeDeployService {
             switch (trc.type) {
                 case "TimeBasedCanary" -> {
                     for (String listenerArn : listenerArns) {
-                        elbV2Service.shiftListenerForward(region, listenerArn,
+                        shiftEcsListener(region, serviceRole, listenerArn,
                                 blueTgArn, greenTgArn, trc.percentage);
                     }
                     long waitMs = Math.min(trc.intervalSeconds * 1000L, 5000L);
                     if (waitMs > 0 && !stopFlag.get()) {
-                        Thread.sleep(waitMs);
+                        waitUnlessStopped(TimeUnit.MILLISECONDS.toNanos(waitMs), stopFlag);
                     }
                     if (!stopFlag.get()) {
                         for (String listenerArn : listenerArns) {
-                            elbV2Service.shiftListenerForward(region, listenerArn,
+                            shiftEcsListener(region, serviceRole, listenerArn,
                                     blueTgArn, greenTgArn, 100);
                         }
                     }
@@ -1814,20 +2450,20 @@ public class CodeDeployService {
                     for (int step = 1; step <= steps && !stopFlag.get(); step++) {
                         int pct = Math.min(step * trc.percentage, 100);
                         for (String listenerArn : listenerArns) {
-                            elbV2Service.shiftListenerForward(region, listenerArn,
+                            shiftEcsListener(region, serviceRole, listenerArn,
                                     blueTgArn, greenTgArn, pct);
                         }
                         if (pct < 100) {
                             long waitMs = Math.min(trc.intervalSeconds * 1000L, 2000L);
                             if (waitMs > 0) {
-                                Thread.sleep(waitMs);
+                                waitUnlessStopped(TimeUnit.MILLISECONDS.toNanos(waitMs), stopFlag);
                             }
                         }
                     }
                 }
                 default -> {
                     for (String listenerArn : listenerArns) {
-                        elbV2Service.shiftListenerForward(region, listenerArn,
+                        shiftEcsListener(region, serviceRole, listenerArn,
                                 blueTgArn, greenTgArn, 100);
                     }
                 }
@@ -1868,16 +2504,13 @@ public class CodeDeployService {
 
     private void finishEcsStopped(Deployment deployment, Map<String, Object> ecsTargetMap) {
         updateEcsTargetStatus(ecsTargetMap, "Skipped");
-        deployment.setStatus("Stopped");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+        end(deployment, "Stopped", null, null);
     }
 
     private void finishEcsFailed(Deployment deployment, Map<String, Object> ecsTargetMap,
                                   String errorCode, String message) {
         updateEcsTargetStatus(ecsTargetMap, "Failed");
-        deployment.setStatus("Failed");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
-        deployment.setErrorInformation(Map.of("code", errorCode, "message", message != null ? message : ""));
+        end(deployment, "Failed", errorCode, message != null ? message : "");
     }
 
     @SuppressWarnings("unchecked")
@@ -1911,7 +2544,8 @@ public class CodeDeployService {
     }
 
     private void runStateMachine(String region, Deployment deployment, AppSpecInfo appSpec,
-                                  Map<String, Object> lambdaTargetMap, AtomicBoolean stopFlag, String configName) {
+                                  Map<String, Object> lambdaTargetMap, AtomicBoolean stopFlag, String configName,
+                                  GroupRole serviceRole) {
         String deploymentId = deployment.getDeploymentId();
         try {
             deployment.setStatus("InProgress");
@@ -1920,7 +2554,11 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
 
+            requireLambdaPermission(region, serviceRole, appSpec.functionName, appSpec.aliasName, "GetAlias");
+            lambdaService.getAlias(region, appSpec.functionName, appSpec.aliasName);
+
             if (appSpec.beforeAllowTraffic != null) {
+                requireLambdaPermission(region, serviceRole, appSpec.beforeAllowTraffic, null, "InvokeFunction");
                 boolean ok = invokeHook(region, deployment, appSpec.beforeAllowTraffic,
                         "BeforeAllowTraffic", lambdaTargetMap, stopFlag);
                 if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
@@ -1930,11 +2568,12 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
 
-            executeAllowTraffic(region, deployment, appSpec, configName, lambdaTargetMap, stopFlag);
+            executeAllowTraffic(region, deployment, appSpec, configName, lambdaTargetMap, stopFlag, serviceRole);
 
             if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
 
             if (appSpec.afterAllowTraffic != null) {
+                requireLambdaPermission(region, serviceRole, appSpec.afterAllowTraffic, null, "InvokeFunction");
                 boolean ok = invokeHook(region, deployment, appSpec.afterAllowTraffic,
                         "AfterAllowTraffic", lambdaTargetMap, stopFlag);
                 if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
@@ -1943,15 +2582,15 @@ public class CodeDeployService {
             }
 
             updateTargetStatus(lambdaTargetMap, "Succeeded");
-            deployment.setStatus("Succeeded");
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+            end(deployment, "Succeeded", null, null);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             finishStopped(deployment, lambdaTargetMap);
         } catch (Exception e) {
             LOG.warnv("Deployment {0} failed: {1}", deploymentId, e.getMessage());
-            finishFailed(deployment, lambdaTargetMap, "DeploymentFailed", e.getMessage());
+            finishFailed(deployment, lambdaTargetMap, CodeDeployRoleErrors.failureCode(e, "DeploymentFailed"),
+                    e.getMessage());
         } finally {
             stopFlags.remove(deploymentId);
         }
@@ -1959,7 +2598,7 @@ public class CodeDeployService {
 
     private void executeAllowTraffic(String region, Deployment deployment, AppSpecInfo appSpec,
                                       String configName, Map<String, Object> lambdaTargetMap,
-                                      AtomicBoolean stopFlag) throws InterruptedException {
+                                      AtomicBoolean stopFlag, GroupRole serviceRole) throws InterruptedException {
         TrafficRoutingInfo trc = getTrafficRoutingInfo(region, configName);
         Map<String, Object> event = addLifecycleEvent(lambdaTargetMap, "AllowTraffic");
 
@@ -1969,42 +2608,40 @@ public class CodeDeployService {
                     // Step 1: shift canaryPercentage to targetVersion
                     double canaryWeight = trc.percentage / 100.0;
                     Map<String, Double> routing = Map.of(appSpec.targetVersion, canaryWeight);
-                    lambdaService.updateAlias(region, appSpec.functionName, appSpec.aliasName,
-                            appSpec.currentVersion, null, routing);
+                    updateLambdaAlias(region, serviceRole, appSpec, appSpec.currentVersion, routing);
 
-                    // Wait the canary interval (capped at 5s for emulator speed)
-                    long waitMs = Math.min(trc.intervalSeconds * 1000L, 5000L);
-                    if (waitMs > 0 && !stopFlag.get()) {
-                        Thread.sleep(waitMs);
+                    if (!waitForTrafficInterval(trc.intervalSeconds, stopFlag)) {
+                        finishLifecycleEvent(event, "Skipped");
+                        return;
                     }
-                    if (stopFlag.get()) { return; }
 
                     // Step 2: flip 100% to targetVersion
-                    lambdaService.updateAlias(region, appSpec.functionName, appSpec.aliasName,
-                            appSpec.targetVersion, null, Map.of());
+                    updateLambdaAlias(region, serviceRole, appSpec, appSpec.targetVersion, Map.of());
                 }
                 case "TimeBasedLinear" -> {
                     int steps = (int) Math.ceil(100.0 / trc.percentage);
-                    for (int step = 1; step <= steps && !stopFlag.get(); step++) {
+                    for (int step = 1; step <= steps; step++) {
+                        if (stopFlag.get()) {
+                            finishLifecycleEvent(event, "Skipped");
+                            return;
+                        }
                         int pct = Math.min(step * trc.percentage, 100);
                         if (pct >= 100) {
-                            lambdaService.updateAlias(region, appSpec.functionName, appSpec.aliasName,
-                                    appSpec.targetVersion, null, Map.of());
+                            updateLambdaAlias(region, serviceRole, appSpec, appSpec.targetVersion, Map.of());
                         } else {
                             double weight = pct / 100.0;
-                            lambdaService.updateAlias(region, appSpec.functionName, appSpec.aliasName,
-                                    appSpec.currentVersion, null, Map.of(appSpec.targetVersion, weight));
-                            long waitMs = Math.min(trc.intervalSeconds * 1000L, 2000L);
-                            if (waitMs > 0) {
-                                Thread.sleep(waitMs);
+                            updateLambdaAlias(region, serviceRole, appSpec, appSpec.currentVersion,
+                                    Map.of(appSpec.targetVersion, weight));
+                            if (!waitForTrafficInterval(trc.intervalSeconds, stopFlag)) {
+                                finishLifecycleEvent(event, "Skipped");
+                                return;
                             }
                         }
                     }
                 }
                 default -> {
                     // AllAtOnce: flip immediately
-                    lambdaService.updateAlias(region, appSpec.functionName, appSpec.aliasName,
-                            appSpec.targetVersion, null, Map.of());
+                    updateLambdaAlias(region, serviceRole, appSpec, appSpec.targetVersion, Map.of());
                 }
             }
             finishLifecycleEvent(event, "Succeeded");
@@ -2014,9 +2651,192 @@ public class CodeDeployService {
         }
     }
 
+    private void updateLambdaAlias(String region, GroupRole serviceRole, AppSpecInfo appSpec, String version,
+                                    Map<String, Double> routing) {
+        requireLambdaPermission(region, serviceRole, appSpec.functionName, appSpec.aliasName, "UpdateAlias");
+        lambdaService.updateAlias(region, appSpec.functionName, appSpec.aliasName, version, null, routing);
+    }
+
+    private String lambdaFunctionArn(String region, String function, String qualifier) {
+        LambdaArnUtils.resolveWithRegion(region, function, qualifier);
+        String account = regionResolver.getAccountId();
+        String arn = LambdaArnUtils.functionArn(function, AwsRegions.partitionFor(region), region, account);
+        if (qualifier != null && LambdaArnUtils.resolve(function).qualifier() == null) {
+            arn += ":" + qualifier;
+        }
+        return arn;
+    }
+
+    private void requireLambdaPermission(String region, GroupRole serviceRole, String function, String qualifier,
+                                         String operation) {
+        requireRolePermission(serviceRole, "lambda:" + operation, lambdaFunctionArn(region, function, qualifier),
+                Map.of(), "AWSLambda");
+    }
+
+    /** The error for a service role that does not exist or that refused a call, which AWS reports apart. */
+    private AwsException rolePermissionRefused(String roleArn, String account, String action, String resourceArn,
+                                               String awsService) {
+        if (roleAuthorizer.roleMissing(roleArn, account)) {
+            LOG.warnv("The CodeDeploy service role {0} does not exist, so it may not perform {1} on {2}", roleArn,
+                    action, resourceArn);
+            return CodeDeployRoleErrors.missing(roleArn);
+        }
+        LOG.warnv("The CodeDeploy service role {0} may not perform {1} on {2}", roleArn, action, resourceArn);
+        return new AwsException(CodeDeployRoleErrors.PERMISSIONS, "The IAM role " + roleArn
+                + " does not give you permission to perform operations in the following AWS service: "
+                + awsService + ".", 403);
+    }
+
+    /**
+     * Evaluates {@code action} on {@code resourceArn} for the deployment group's service role, with the trust source
+     * AWS gives CodeDeploy's assume request (the deployment group's ARN and its account), the keys of the request in
+     * {@code requestKeys} and the tags of the resource.
+     */
+    private void requireRolePermission(GroupRole serviceRole, String action, String resourceArn,
+                                       Map<String, List<String>> requestKeys, String awsService) {
+        if (roleAuthorizer.authorizeWithResourceContext("codedeploy", serviceRole.roleArn(), action, resourceArn,
+                serviceRole.groupArn(), serviceRole.account(), requestKeys) != Decision.ALLOW) {
+            throw rolePermissionRefused(serviceRole.roleArn(), serviceRole.account(), action, resourceArn,
+                    awsService);
+        }
+    }
+
+    /**
+     * What AWS needs of the service role before the replacement task set is created: {@code ecs:CreateTaskSet}, and
+     * {@code iam:PassRole} of each role the task definition gives its tasks, to {@code ecs-tasks.amazonaws.com}
+     * ("Amazon ECS CodeDeploy IAM role", Amazon ECS developer guide). Returns the task definition resolved to its
+     * revision's ARN, so the task set runs the roles that were checked even if a newer revision is registered.
+     */
+    private String requireTaskSetPermissions(String region, GroupRole serviceRole, EcsService.ServiceTarget target,
+                                             String reference) {
+        Optional<String> resolved = ecsService.taskDefinitionArn(reference, region);
+        if (resolved.isEmpty() && roleAuthorizer.enforcementEnabled()) {
+            LOG.warnv("The task definition {0} cannot be resolved, so the roles it passes cannot be checked",
+                    reference);
+            throw rolePermissionRefused(serviceRole.roleArn(), serviceRole.account(), "iam:PassRole", reference,
+                    "AmazonECS");
+        }
+        Map<String, List<String>> requestKeys = serviceKeys(target);
+        resolved.ifPresent(arn -> requestKeys.put("ecs:task-definition", List.of(arn)));
+        requireRolePermission(serviceRole, "ecs:CreateTaskSet", taskSetsArn(region, target), requestKeys,
+                "AmazonECS");
+        String taskDefinition = resolved.orElse(reference);
+        for (String role : ecsService.taskDefinitionRoles(taskDefinition, region)) {
+            if (role != null && !role.isBlank()) {
+                requirePassRole(region, serviceRole, role);
+            }
+        }
+        return taskDefinition;
+    }
+
+    /**
+     * {@code iam:PassRole} of a task role or execution role, which a task definition may name by its short name: the
+     * role IAM holds under it, whatever its path, or else the one the name gives.
+     */
+    private void requirePassRole(String region, GroupRole serviceRole, String passedRole) {
+        String passedRoleArn = AwsArnUtils.looksLikeArn(passedRole) ? passedRole
+                : roleAuthorizer.heldRoleArn(regionResolver.getAccountId(), passedRole).orElseGet(() ->
+                        AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", regionResolver.getAccountId(),
+                                IamResourceType.ROLE.prefix() + (passedRole.startsWith("/")
+                                        ? passedRole.substring(1) : passedRole)).toString());
+        if (roleAuthorizer.authorizePassRole("codedeploy", serviceRole.roleArn(), passedRoleArn,
+                ServicePrincipals.of("ecs-tasks"), serviceRole.groupArn(), serviceRole.account()) != Decision.ALLOW) {
+            throw rolePermissionRefused(serviceRole.roleArn(), serviceRole.account(), "iam:PassRole", passedRoleArn,
+                    "AmazonECS");
+        }
+    }
+
+    private void requireTaskSetDeletePermission(GroupRole serviceRole, EcsService.ServiceTarget target,
+                                                TaskSet taskSet) {
+        requireRolePermission(serviceRole, "ecs:DeleteTaskSet", taskSet.getTaskSetArn(), serviceKeys(target),
+                "AmazonECS");
+    }
+
+    /** A listener's change to forward to the replacement target group, which needs {@code ModifyListener} on it. */
+    private void shiftEcsListener(String region, GroupRole serviceRole, String listenerArn, String fromTgArn,
+                                  String toTgArn, int percentage) {
+        requireRolePermission(serviceRole, "elasticloadbalancing:ModifyListener", listenerArn, Map.of(),
+                "AmazonElasticLoadBalancing");
+        elbV2Service.shiftListenerForward(region, listenerArn, fromTgArn, toTgArn, percentage);
+    }
+
+    private boolean invokeEcsHook(String region, GroupRole serviceRole, Deployment deployment,
+                                  String hookFunctionName, String lifecycleEventName,
+                                  Map<String, Object> ecsTargetMap, AtomicBoolean stopFlag)
+            throws InterruptedException {
+        return invokeHook(region, deployment, hookFunctionName, lifecycleEventName, ecsTargetMap, stopFlag,
+                () -> requireHookPermission(region, serviceRole, hookFunctionName));
+    }
+
+    /** {@code lambda:InvokeFunction} of a hook function, which the service role needs for an ECS deployment's hooks. */
+    private void requireHookPermission(String region, GroupRole serviceRole, String hookFunctionName) {
+        if (!roleAuthorizer.enforcementEnabled()) {
+            return;
+        }
+        requireRolePermission(serviceRole, "lambda:InvokeFunction", lambdaFunctionArn(region, hookFunctionName, null),
+                Map.of(), "AWSLambda");
+    }
+
+    private String ecsServiceArn(String region, String clusterName, String serviceName) {
+        return AwsArnUtils.Arn.of("ecs", region, regionResolver.getAccountId(),
+                EcsResourceType.SERVICE.prefix() + clusterName + "/" + serviceName).toString();
+    }
+
+    private String ecsClusterArn(String region, String clusterName) {
+        return AwsArnUtils.Arn.of("ecs", region, regionResolver.getAccountId(),
+                EcsResourceType.CLUSTER.prefix() + clusterName).toString();
+    }
+
+    /** Every task set of a service: the resource of {@code ecs:CreateTaskSet}, which names no task set yet. */
+    private String taskSetsArn(String region, EcsService.ServiceTarget target) {
+        return AwsArnUtils.Arn.of("ecs", region, regionResolver.getAccountId(),
+                EcsResourceType.TASK_SET.prefix() + target.clusterName() + "/" + target.serviceName() + "/*")
+                .toString();
+    }
+
+    /** The {@code ecs:cluster} key of a call on a service, as the ARN of the cluster ECS found. */
+    private static Map<String, List<String>> clusterKeys(EcsService.ServiceTarget target) {
+        Map<String, List<String>> keys = new HashMap<>();
+        keys.put("ecs:cluster", List.of(target.clusterArn()));
+        return keys;
+    }
+
+    /** The {@code ecs:cluster} and {@code ecs:service} keys of a call on a service's task sets. */
+    private static Map<String, List<String>> serviceKeys(EcsService.ServiceTarget target) {
+        Map<String, List<String>> keys = clusterKeys(target);
+        keys.put("ecs:service", List.of(target.serviceArn()));
+        return keys;
+    }
+
+    private boolean waitForTrafficInterval(int intervalSeconds, AtomicBoolean stopFlag)
+            throws InterruptedException {
+        return waitUnlessStopped(TimeUnit.SECONDS.toNanos(intervalSeconds), stopFlag);
+    }
+
+    /** Waits {@code duration} nanoseconds, looking at the stop flag every stop poll; false once it is set. */
+    private boolean waitUnlessStopped(long duration, AtomicBoolean stopFlag) throws InterruptedException {
+        long started = timer.nanoTime();
+        while (!stopFlag.get()) {
+            long remaining = duration - (timer.nanoTime() - started);
+            if (remaining <= 0) {
+                return true;
+            }
+            timer.sleepNanos(Math.min(remaining, STOP_POLL_INTERVAL.toNanos()));
+        }
+        return false;
+    }
+
     private boolean invokeHook(String region, Deployment deployment, String hookFunctionName,
                                 String lifecycleEventName, Map<String, Object> lambdaTargetMap,
                                 AtomicBoolean stopFlag) throws InterruptedException {
+        return invokeHook(region, deployment, hookFunctionName, lifecycleEventName, lambdaTargetMap, stopFlag,
+                () -> { });
+    }
+
+    /** As above, once {@code permission} has allowed the invocation; a refusal fails the lifecycle event with its code. */
+    private boolean invokeHook(String region, Deployment deployment, String hookFunctionName,
+                                String lifecycleEventName, Map<String, Object> lambdaTargetMap,
+                                AtomicBoolean stopFlag, Runnable permission) throws InterruptedException {
         String executionId = UUID.randomUUID().toString();
         CompletableFuture<String> future = new CompletableFuture<>();
         hookFutures.put(executionId, future);
@@ -2024,6 +2844,12 @@ public class CodeDeployService {
         Map<String, Object> event = addLifecycleEvent(lambdaTargetMap, lifecycleEventName);
 
         try {
+            try {
+                permission.run();
+            } catch (AwsException refused) {
+                finishLifecycleEvent(event, "Failed", refused.getErrorCode(), refused.getMessage());
+                throw refused;
+            }
             String payload = "{\"DeploymentId\":\"" + deployment.getDeploymentId()
                     + "\",\"LifecycleEventHookExecutionId\":\"" + executionId + "\"}";
 
@@ -2046,13 +2872,13 @@ public class CodeDeployService {
             }
 
             String status = null;
-            long deadlineNanos = System.nanoTime() + hookCallbackTimeout.toNanos();
+            long deadlineNanos = timer.nanoTime() + hookCallbackTimeout.toNanos();
             while (status == null) {
                 if (stopFlag.get()) {
                     finishLifecycleEvent(event, "Skipped");
                     return false;
                 }
-                long remainingNanos = deadlineNanos - System.nanoTime();
+                long remainingNanos = deadlineNanos - timer.nanoTime();
                 if (remainingNanos <= 0) {
                     LOG.warnv("Hook {0} for lifecycle event {1} did not call PutLifecycleEventHookExecutionStatus within {2}",
                             hookFunctionName, lifecycleEventName, hookCallbackTimeout);
@@ -2063,10 +2889,11 @@ public class CodeDeployService {
                     break;
                 }
                 long sliceNanos = Math.min(remainingNanos, STOP_POLL_INTERVAL.toNanos());
-                try {
-                    status = future.get(sliceNanos, TimeUnit.NANOSECONDS);
-                } catch (TimeoutException e) {
+                if (!timer.awaitDone(future, sliceNanos)) {
                     continue;
+                }
+                try {
+                    status = future.get();
                 } catch (ExecutionException e) {
                     throw new IllegalStateException(e);
                 }
@@ -2118,16 +2945,18 @@ public class CodeDeployService {
 
     private void finishStopped(Deployment deployment, Map<String, Object> lambdaTargetMap) {
         updateTargetStatus(lambdaTargetMap, "Skipped");
-        deployment.setStatus("Stopped");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+        end(deployment, "Stopped", null, null);
     }
 
     private void finishFailed(Deployment deployment, Map<String, Object> lambdaTargetMap,
                                String errorCode, String message) {
         updateTargetStatus(lambdaTargetMap, "Failed");
-        deployment.setStatus("Failed");
-        deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
-        deployment.setErrorInformation(Map.of("code", errorCode, "message", message != null ? message : ""));
+        end(deployment, "Failed", errorCode, message != null ? message : "");
+    }
+
+    /** A caller that sees the deployment's last status finds its error and its end time, too. */
+    private void end(Deployment deployment, String status, String errorCode, String message) {
+        new CodeDeployAgentDeployment.Outcome(status, errorCode, message).publish(deployment, clock);
     }
 
     private String generateDeploymentId() {
@@ -2167,11 +2996,15 @@ public class CodeDeployService {
     }
 
     public String applicationArn(String region, String name) {
-        return AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(), "application:" + name).toString();
+        return AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(), CodeDeployResourceType.APPLICATION.resource(name)).toString();
     }
 
     public String deploymentGroupArn(String region, String appName, String groupName) {
-        return AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(), "deploymentgroup:" + appName + "/" + groupName).toString();
+        return deploymentGroupArn(region, regionResolver.getAccountId(), appName, groupName);
+    }
+
+    static String deploymentGroupArn(String region, String account, String appName, String groupName) {
+        return AwsArnUtils.Arn.of("codedeploy", region, account, CodeDeployResourceType.DEPLOYMENT_GROUP.resource(appName + "/" + groupName)).toString();
     }
 
     @SuppressWarnings("unchecked")
@@ -2180,10 +3013,14 @@ public class CodeDeployService {
         Object ec2TagFilters = fields.get("ec2TagFilters");
         if (ec2TagFilters instanceof List<?> list) {
             group.setEc2TagFilters((List<Map<String, String>>) list);
+        } else if (fields.containsKey("ec2TagFilters") && ec2TagFilters == null) {
+            group.setEc2TagFilters(null);
         }
         Object onPremTagFilters = fields.get("onPremisesInstanceTagFilters");
         if (onPremTagFilters instanceof List<?> list) {
             group.setOnPremisesInstanceTagFilters((List<Map<String, String>>) list);
+        } else if (fields.containsKey("onPremisesInstanceTagFilters") && onPremTagFilters == null) {
+            group.setOnPremisesInstanceTagFilters(null);
         }
         Object asg = fields.get("autoScalingGroups");
         if (asg instanceof List<?> list) {
@@ -2191,6 +3028,8 @@ public class CodeDeployService {
             group.setAutoScalingGroups(list.stream()
                     .map(entry -> entry instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.<String, Object>of("name", String.valueOf(entry)))
                     .toList());
+        } else if (fields.containsKey("autoScalingGroups") && asg == null) {
+            group.setAutoScalingGroups(null);
         }
         setMapField(group, fields, "deploymentStyle", DeploymentGroup::setDeploymentStyle);
         setMapField(group, fields, "blueGreenDeploymentConfiguration", DeploymentGroup::setBlueGreenDeploymentConfiguration);
@@ -2202,10 +3041,14 @@ public class CodeDeployService {
         Object triggerConfigs = fields.get("triggerConfigurations");
         if (triggerConfigs instanceof List<?> list) {
             group.setTriggerConfigurations((List<Map<String, Object>>) list);
+        } else if (fields.containsKey("triggerConfigurations") && triggerConfigs == null) {
+            group.setTriggerConfigurations(null);
         }
         Object ecsServices = fields.get("ecsServices");
         if (ecsServices instanceof List<?> list) {
             group.setEcsServices((List<Map<String, Object>>) list);
+        } else if (fields.containsKey("ecsServices") && ecsServices == null) {
+            group.setEcsServices(null);
         }
         if (fields.containsKey("computePlatform")) {
             group.setComputePlatform((String) fields.get("computePlatform"));
@@ -2216,14 +3059,31 @@ public class CodeDeployService {
         if (fields.containsKey("terminationHookEnabled")) {
             group.setTerminationHookEnabled((Boolean) fields.get("terminationHookEnabled"));
         }
+        if (fields.get("deploymentQueue") instanceof Map<?, ?> queue) {
+            Object status = queue.get("status");
+            if (!"ENABLED".equals(status) && !"DISABLED".equals(status)) {
+                throw new AwsException("InvalidInputException",
+                        "deploymentQueue.status must be ENABLED or DISABLED", 400);
+            }
+        }
+        setMapField(group, fields, "deploymentQueue", DeploymentGroup::setDeploymentQueue);
     }
 
     @SuppressWarnings("unchecked")
     private void setMapField(DeploymentGroup group, Map<String, Object> fields, String key,
-                              java.util.function.BiConsumer<DeploymentGroup, Map<String, Object>> setter) {
+                             BiConsumer<DeploymentGroup, Map<String, Object>> setter) {
         Object val = fields.get(key);
         if (val instanceof Map<?, ?> m) {
             setter.accept(group, (Map<String, Object>) m);
+        } else if (fields.containsKey(key) && val == null) {
+            setter.accept(group, null);
         }
+    }
+
+public DeploymentGroup createDeploymentGroup(String region, String appName, String groupName,
+                                                  String deploymentConfigName, String serviceRoleArn,
+                                                  Map<String, Object> fields) {
+        return createDeploymentGroup(region, appName, groupName,
+                deploymentConfigName, serviceRoleArn, fields, List.of());
     }
 }

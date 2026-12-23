@@ -8,11 +8,17 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** What a stack update does with the {@code S3KeyPrefix} of an {@code AWS::CloudTrail::Trail}. */
+/**
+ * What a stack does with the {@code S3KeyPrefix}, the tags, the key and the log delivery of an
+ * {@code AWS::CloudTrail::Trail}.
+ */
 @QuarkusTest
 class CloudFormationCloudTrailTrailIntegrationTest {
 
@@ -98,6 +104,36 @@ class CloudFormationCloudTrailTrailIntegrationTest {
         Trail stored = trails.getTrail(REGION, name);
         assertEquals("bucket-a", stored.s3BucketName());
         assertEquals(topicBefore, stored.snsTopicArn());
+        CfnStackWaits.deleteStack(name, CFN_AUTH);
+    }
+
+    @Test
+    void tagsKeyAndLogDeliveryAreStoredChangedAndClearedByTheStack() {
+        String name = "cfn-trail-settings-" + Long.toString(System.nanoTime(), 36);
+        String logGroup = "arn:aws:logs:us-east-1:000000000000:log-group:trail-logs:*";
+        String role = "arn:aws:iam::000000000000:role/trail-to-logs";
+        String settings = ", \"KMSKeyId\": \"alias/trail-key\", \"CloudWatchLogsLogGroupArn\": \"" + logGroup
+                + "\", \"CloudWatchLogsRoleArn\": \"" + role
+                + "\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"a\"}, {\"Key\": \"env\", \"Value\": \"dev\"}]";
+        deploy("CreateStack", name, trailTemplate(name, "bucket-a", settings), "CREATE_COMPLETE");
+        Trail created = trails.getTrail(REGION, name);
+        assertEquals("alias/trail-key", created.kmsKeyId());
+        assertEquals(logGroup, created.cloudWatchLogsLogGroupArn());
+        assertEquals(role, created.cloudWatchLogsRoleArn());
+        assertEquals(Map.of("team", "a", "env", "dev"), trails.listTags(created.trailArn()));
+
+        deploy("UpdateStack", name, trailTemplate(name, "bucket-a", settings.replace("alias/trail-key", "alias/other-key")
+                .replace("\"dev\"", "\"prod\"")), "UPDATE_COMPLETE");
+        Trail changed = trails.getTrail(REGION, name);
+        assertEquals("alias/other-key", changed.kmsKeyId());
+        assertEquals(Map.of("team", "a", "env", "prod"), trails.listTags(changed.trailArn()));
+
+        deploy("UpdateStack", name, trailTemplate(name, "bucket-a", ""), "UPDATE_COMPLETE");
+        Trail cleared = trails.getTrail(REGION, name);
+        assertNull(cleared.kmsKeyId());
+        assertNull(cleared.cloudWatchLogsLogGroupArn());
+        assertNull(cleared.cloudWatchLogsRoleArn());
+        assertTrue(trails.listTags(cleared.trailArn()).isEmpty());
         CfnStackWaits.deleteStack(name, CFN_AUTH);
     }
 

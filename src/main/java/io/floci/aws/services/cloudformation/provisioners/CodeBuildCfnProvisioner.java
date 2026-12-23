@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codebuild.CodeBuildJsonHandler;
+import io.floci.aws.services.codebuild.CodeBuildResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -59,12 +60,14 @@ public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
             request.put("name", name);
         }
 
+        ctx.passRoles(r, props, Map.of("codebuild:CreateProject", request));
         JsonNode response = handle(update ? "UpdateProject" : "CreateProject",
                 request, ctx.region(), ctx.accountId());
 
         r.setPhysicalId(name);
         r.getAttributes().put("Arn",
-                JsonNodes.asText(response.path("project").path("arn"), AwsArnUtils.Arn.of("codebuild", ctx.region(), ctx.accountId(), "project/" + name).toString()));
+                JsonNodes.asText(response.path("project").path("arn"), AwsArnUtils.Arn.of("codebuild", ctx.region(), ctx.accountId(),
+                                CodeBuildResourceType.PROJECT.prefix() + name).toString()));
     }
 
     @Override

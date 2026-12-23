@@ -30,6 +30,7 @@ import java.io.OutputStream;
 import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -544,16 +545,17 @@ class FlociUiManagerTest {
                 JacksonConfig.jsonMapper());
 
         manager.ensureStartedAsync();
-        await().atMost(2, TimeUnit.SECONDS)
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(2, TimeUnit.SECONDS)
                 .untilAsserted(() -> verify(lifecycleManager, times(1)).adopt("abc123", List.of(4500), Optional.empty()));
 
         // The sidecar is gone (ABSENT) and unreachable (nothing listens on localhost:4500), so
         // status() must trigger a second async restart. That restart no longer re-adopts the dead
         // container, so the kick is observed by the start running a second time at all.
-        manager.status();
-
-        await().atMost(2, TimeUnit.SECONDS)
-                .untilAsserted(() -> verify(lifecycleManager, times(2)).findByName("floci-ui"));
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(2, TimeUnit.SECONDS)
+                .untilAsserted(() -> {
+                    manager.status();
+                    verify(lifecycleManager, times(2)).findByName("floci-ui");
+                });
     }
 
     @Test
@@ -721,7 +723,7 @@ class FlociUiManagerTest {
         when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
 
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any()))
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), any(), any()))
                 .thenReturn(List.of("AWS_ACCESS_KEY_ID=test"));
         FlociUiManager manager = new FlociUiManager(
                 mock(ContainerBuilder.class), lifecycleManager, logStreamer, containerDetector,
@@ -732,7 +734,8 @@ class FlociUiManagerTest {
 
         assertTrue(env.contains("AWS_ACCESS_KEY_ID=test"), env.toString());
         verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), "http://floci:4566",
-                Optional.of(new SessionCreds("test", "test", "test")));
+                Optional.of(new SessionCreds("test", "test", "test")), null,
+                LaunchedContainerAwsEnv.Launch.of("Floci UI"));
     }
 
     @Test
@@ -971,11 +974,11 @@ class FlociUiManagerTest {
         when(lifecycleManager.findByName("floci-ui")).thenReturn(Optional.of(existing));
         when(lifecycleManager.containerEnv("old-ui"))
                 .thenReturn(Optional.of(List.of("AWS_ENDPOINT_URL=http://custom:4566")));
-        when(lifecycleManager.stopAndConfirmRemoved("old-ui", null, 5, false)).thenReturn(true);
+        when(lifecycleManager.stopAndConfirmRemoved("old-ui", null, 5, true)).thenReturn(true);
 
         newStartedSidecar();
 
-        verify(lifecycleManager).stopAndConfirmRemoved("old-ui", null, 5, false);
+        verify(lifecycleManager).stopAndConfirmRemoved("old-ui", null, 5, true);
         verify(lifecycleManager, never()).adopt(anyString(), any(), any());
     }
 
@@ -997,7 +1000,7 @@ class FlociUiManagerTest {
         when(lifecycleManager.findByName("floci-ui")).thenReturn(Optional.of(existing));
         when(lifecycleManager.containerEnv("old-ui"))
                 .thenReturn(Optional.of(List.of("AWS_ENDPOINT_URL=http://custom:4566")));
-        when(lifecycleManager.stopAndConfirmRemoved("old-ui", null, 5, false)).thenReturn(false);
+        when(lifecycleManager.stopAndConfirmRemoved("old-ui", null, 5, true)).thenReturn(false);
         String image = "floci/floci-ui:latest";
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         when(containerBuilder.resolveImage(image)).thenReturn(image);

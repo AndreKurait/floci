@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testing.PartitionMatrix;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -48,7 +50,64 @@ class CfnResourceDispatcherTest {
     private final CloudFormationResourceRegistry registry = mock(CloudFormationResourceRegistry.class);
     private final CfnDynamicReferences dynamicReferences = mock(CfnDynamicReferences.class);
     private final CfnResourceDispatcher dispatcher =
-            new CfnResourceDispatcher(mapper, registry, dynamicReferences, null);
+            new CfnResourceDispatcher(mapper, registry, dynamicReferences, null, CfnResourceAccesses.unchecked());
+
+    @Test
+    void publicIdProjectionIsIndependentOfRefAndPreservesLifecycleIdentity() {
+        AtomicReference<String> deleted = new AtomicReference<>();
+        CfnResourceProvisioner owner = new CfnResourceProvisioner() {
+            @Override
+            public Set<String> resourceTypes() {
+                return Set.of(TYPE);
+            }
+
+            @Override
+            public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+            }
+
+            @Override
+            public String referenceValue(String physicalId) {
+                return "reference:" + physicalId;
+            }
+
+            @Override
+            public String publicPhysicalId(String physicalId) {
+                return "public:" + physicalId;
+            }
+
+            @Override
+            public void delete(String resourceType, String physicalId, String region) {
+                deleted.set(physicalId);
+            }
+        };
+        CfnResourceDispatcher routed = new CfnResourceDispatcher(mapper,
+                new CloudFormationResourceRegistry(List.of(owner)), dynamicReferences, null,
+                CfnResourceAccesses.unchecked());
+        StackResource resource = new StackResource();
+        resource.setResourceType(TYPE);
+        resource.setPhysicalId("application|profile|7");
+
+        assertEquals("public:application|profile|7", routed.publicPhysicalId(TYPE, resource.getPhysicalId()));
+        assertEquals("reference:application|profile|7", routed.referenceValue(TYPE, resource.getPhysicalId()));
+        assertNull(routed.publicPhysicalId(TYPE, null));
+        routed.delete(resource, "us-east-1");
+        assertEquals("application|profile|7", deleted.get());
+        assertEquals("application|profile|7", resource.getPhysicalId());
+    }
+
+    @Test
+    void publicIdsKeepDefaultCustomUnownedAndDisabledRepresentations() {
+        CfnResourceDispatcher routed = new CfnResourceDispatcher(mapper,
+                new CloudFormationResourceRegistry(List.of(serving(TYPE),
+                        serving("AWS::CloudFormation::CustomResource"))), dynamicReferences, null,
+                        CfnResourceAccesses.unchecked());
+        for (String type : Arrays.asList(TYPE, "AWS::Unknown::Thing", "Custom::Namer", null)) {
+            assertEquals("owner|resource", routed.publicPhysicalId(type, "owner|resource"));
+            assertNull(routed.publicPhysicalId(type, null));
+        }
+        DisabledServiceProvisioner disabled = new DisabledServiceProvisioner(TYPE);
+        assertEquals("owner|resource", disabledDispatcher(disabled).publicPhysicalId(TYPE, "owner|resource"));
+    }
 
     /**
      * A type the registry routes to the generic custom-resource handler is a custom resource: the
@@ -60,9 +119,10 @@ class CfnResourceDispatcherTest {
     void onlyTypesRoutedToTheCustomResourceHandlerAreCustomResources() {
         CfnResourceDispatcher routed = new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(
                 List.of(serving("AWS::CloudFormation::CustomResource"), serving("Custom::DynamoDBReplica"),
-                        serving(TYPE))), dynamicReferences, null);
+                        serving(TYPE))), dynamicReferences, null, CfnResourceAccesses.unchecked());
         CfnResourceDispatcher withoutHandler = new CfnResourceDispatcher(mapper,
-                new CloudFormationResourceRegistry(List.of(serving(TYPE))), dynamicReferences, null);
+                new CloudFormationResourceRegistry(List.of(serving(TYPE))), dynamicReferences, null,
+                CfnResourceAccesses.unchecked());
 
         assertTrue(routed.isCustomResourceType("AWS::CloudFormation::CustomResource"));
         assertTrue(routed.isCustomResourceType("Custom::Namer"));
@@ -85,7 +145,7 @@ class CfnResourceDispatcherTest {
                         real(LambdaAddressingCfnProvisioner.class), real(EcsCapacityCfnProvisioner.class),
                         real(WafV2CfnProvisioner.class), real(CodePipelineCfnProvisioner.class),
                         serving("AWS::CloudFormation::CustomResource"))),
-                dynamicReferences, null);
+                dynamicReferences, null, CfnResourceAccesses.unchecked());
 
         for (String type : List.of("AWS::S3::BucketPolicy", "AWS::SecretsManager::SecretTargetAttachment",
                 "AWS::Lambda::Url", "AWS::ECS::ClusterCapacityProviderAssociations")) {
@@ -157,6 +217,33 @@ class CfnResourceDispatcherTest {
                 "my-stack", "thing-prior", Map.of(), event -> { }, prior);
 
         assertEquals(prior, seenContext.get().priorProperties());
+    }
+
+    @Test
+    void provisionCombinesPreviousDeploymentAndUpdatePolicyContext() {
+        AtomicReference<ProvisionContext> seenContext = new AtomicReference<>();
+        when(registry.forType(TYPE)).thenReturn(Optional.of(provisioner((resource, ctx) -> seenContext.set(ctx))));
+        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        CloudFormationTemplateEngine priorEngine = mock(CloudFormationTemplateEngine.class);
+        JsonNode prior = mapper.createObjectNode().put("Removed", "value");
+        JsonNode properties = mapper.createObjectNode().put("Added", "new-value");
+        JsonNode policy = mapper.createObjectNode().put("AutoScalingRollingUpdate", true);
+        JsonNode priorPolicy = mapper.createObjectNode().put("AutoScalingRollingUpdate", false);
+        PropertyChanges changes = PropertyChanges.between(TYPE, true, prior, properties, null, null, false);
+
+        StackResource resource = dispatcher.provision("Thing", TYPE, properties, engine,
+                "us-east-1", "000000000000", "my-stack", "thing-prior", Map.of(), event -> { },
+                prior, changes, "boundary-arn", priorEngine, policy, priorPolicy);
+
+        assertEquals("CREATE_COMPLETE", resource.getStatus());
+        ProvisionContext context = seenContext.get();
+        assertSame(engine, context.engine());
+        assertSame(priorEngine, context.priorEngine());
+        assertSame(changes, context.changes());
+        assertSame(prior, context.priorProperties());
+        assertEquals("boundary-arn", context.delegatedRoleBoundaryArn());
+        assertSame(policy, context.updatePolicy());
+        assertSame(priorPolicy, context.priorUpdatePolicy());
     }
 
     @Test
@@ -261,7 +348,7 @@ class CfnResourceDispatcherTest {
     void aProvisionerWhoseServiceIsDisabledIsStubbedNotProvisioned() {
         DisabledServiceProvisioner disabled = new DisabledServiceProvisioner(TYPE);
         CfnResourceDispatcher routed = new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(
-                List.of(disabled)), dynamicReferences, null);
+                List.of(disabled)), dynamicReferences, null, CfnResourceAccesses.unchecked());
 
         StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), null,
                 "us-east-1", "000000000000", "my-stack");
@@ -275,7 +362,7 @@ class CfnResourceDispatcherTest {
     void deletingAResourceOfADisabledServiceReachesNoProvisioner() {
         DisabledServiceProvisioner disabled = new DisabledServiceProvisioner(TYPE);
         CfnResourceDispatcher routed = new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(
-                List.of(disabled)), dynamicReferences, null);
+                List.of(disabled)), dynamicReferences, null, CfnResourceAccesses.unchecked());
 
         routed.delete(TYPE, "thing-1", "us-east-1");
 
@@ -396,7 +483,8 @@ class CfnResourceDispatcherTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().cloudformation().allowStubUnsupportedResourceTypes()).thenReturn(false);
         CfnResourceDispatcher strict = new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(
-                List.of(new DisabledServiceProvisioner(TYPE))), dynamicReferences, config);
+                List.of(new DisabledServiceProvisioner(TYPE))), dynamicReferences, config,
+                CfnResourceAccesses.unchecked());
 
         StackResource resource = strict.provision("Thing", TYPE, mapper.createObjectNode(), null,
                 "us-east-1", "000000000000", "my-stack");
@@ -408,7 +496,7 @@ class CfnResourceDispatcherTest {
 
     private CfnResourceDispatcher disabledDispatcher(DisabledServiceProvisioner disabled) {
         return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(disabled)),
-                dynamicReferences, null);
+                dynamicReferences, null, CfnResourceAccesses.unchecked());
     }
 
     /** A provisioner whose service is disabled, recording whether it was ever asked to act. */
@@ -434,6 +522,11 @@ class CfnResourceDispatcherTest {
         @Override
         public String serviceEnabledFlag() {
             return "floci.services.thing.enabled";
+        }
+
+        @Override
+        public String publicPhysicalId(String physicalId) {
+            throw new AssertionError("A disabled owner must not project response IDs");
         }
 
         @Override

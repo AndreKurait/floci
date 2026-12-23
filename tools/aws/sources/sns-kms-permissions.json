@@ -1,0 +1,187 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html",
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-server-side-encryption.html",
+      "https://docs.aws.amazon.com/sns/latest/api/API_Publish.html",
+      "https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html"
+    ],
+    "fetcher": "tools/aws/fetch_sns_kms_permissions.py",
+    "retrieved": "2026-12-22",
+    "note": "What the pages say a publisher to an Amazon SNS topic encrypted with a customer managed key needs of AWS KMS, as they stand: what a publisher needs, the key policy statement and service principals of the AWS services publishing to it, how long a data key is reused, the requests an encrypted topic takes and the errors a refused request gets."
+  },
+  "producer": {
+    "sentence": "The publisher must have the kms:GenerateDataKey* and kms:Decrypt permissions for the AWS KMS key.",
+    "needed": [
+      "kms:GenerateDataKey*",
+      "kms:Decrypt"
+    ],
+    "example": {
+      "actions": [
+        "kms:GenerateDataKey*",
+        "kms:Decrypt"
+      ],
+      "alsoAllows": [
+        "sns:Publish"
+      ]
+    }
+  },
+  "eventSources": {
+    "sentence": "To allow the AWS service to have the kms:GenerateDataKey* and kms:Decrypt permissions, add the following statement to the KMS policy.",
+    "actions": [
+      "kms:GenerateDataKey*",
+      "kms:Decrypt"
+    ],
+    "sources": {
+      "AWS CodeCommit": [
+        "codecommit.amazonaws.com"
+      ],
+      "AWS Database Migration Service": [
+        "dms.amazonaws.com"
+      ],
+      "AWS Directory Service": [
+        "ds.amazonaws.com"
+      ],
+      "AWS Snowball Edge": [
+        "importexport.amazonaws.com"
+      ],
+      "AWS Systems Manager Incident Manager": [
+        "ssm-incidents.amazonaws.com",
+        "ssm-contacts.amazonaws.com"
+      ],
+      "Amazon CloudWatch": [
+        "cloudwatch.amazonaws.com"
+      ],
+      "Amazon CloudWatch Events": [
+        "events.amazonaws.com"
+      ],
+      "Amazon DynamoDB": [
+        "dynamodb.amazonaws.com"
+      ],
+      "Amazon Glacier": [
+        "glacier.amazonaws.com"
+      ],
+      "Amazon RDS": [
+        "events.rds.amazonaws.com"
+      ],
+      "Amazon Redshift": [
+        "redshift.amazonaws.com"
+      ],
+      "Amazon Simple Email Service": [
+        "ses.amazonaws.com"
+      ],
+      "Amazon Simple Storage Service": [
+        "s3.amazonaws.com"
+      ]
+    },
+    "roleSources": [
+      "Amazon EC2 Auto Scaling",
+      "Amazon Elastic Transcoder",
+      "AWS CodePipeline",
+      "AWS Config",
+      "AWS Elastic Beanstalk",
+      "AWS IoT",
+      "EC2 Image Builder"
+    ],
+    "eventBridgeWithout": {
+      "sentence": "Adding the aws:SourceAccount, aws:SourceArn, and aws:SourceOrgID to a AWS KMS policy is not supported for EventBridge-to-encrypted topics.",
+      "conditionKeys": [
+        "aws:SourceAccount",
+        "aws:SourceArn",
+        "aws:SourceOrgID"
+      ]
+    }
+  },
+  "reuse": {
+    "sentence": "D is the data key reuse period (in seconds—Amazon SNS reuses a data key for up to 5 minutes).",
+    "upToMinutes": 5,
+    "perPublishingPrincipal": "P is the number of publishing principals that send to the Amazon SNS topic."
+  },
+  "encryption": {
+    "signatureVersion4": "All requests to topics with SSE enabled must use HTTPS and Signature Version 4.",
+    "symmetricOnly": "Amazon SNS only supports symmetric encryption KMS keys.",
+    "sentAfter": "A message is encrypted only if it is sent after the encryption of a topic is enabled.",
+    "remains": "Any encrypted message remains encrypted even if the encryption of its topic is disabled.",
+    "managedKeyAlias": "alias/aws/sns"
+  },
+  "errors": {
+    "Publish": {
+      "KMSAccessDenied": {
+        "description": "The ciphertext references a key that doesn't exist or that you don't have access to.",
+        "httpStatus": 400
+      },
+      "KMSDisabled": {
+        "description": "The request was rejected because the specified AWS KMS key isn't enabled.",
+        "httpStatus": 400
+      },
+      "KMSInvalidState": {
+        "description": "The request was rejected because the state of the specified resource isn't valid for this request. For more information, see Key states of AWS KMS keys in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      },
+      "KMSNotFound": {
+        "description": "The request was rejected because the specified entity or resource can't be found.",
+        "httpStatus": 400
+      },
+      "KMSOptInRequired": {
+        "description": "The AWS access key ID needs a subscription for the service.",
+        "httpStatus": 403
+      },
+      "KMSThrottling": {
+        "description": "The request was denied due to request throttling. For more information about throttling, see Limits in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      }
+    },
+    "PublishBatch": {
+      "KMSAccessDenied": {
+        "description": "The ciphertext references a key that doesn't exist or that you don't have access to.",
+        "httpStatus": 400
+      },
+      "KMSDisabled": {
+        "description": "The request was rejected because the specified AWS KMS key isn't enabled.",
+        "httpStatus": 400
+      },
+      "KMSInvalidState": {
+        "description": "The request was rejected because the state of the specified resource isn't valid for this request. For more information, see Key states of AWS KMS keys in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      },
+      "KMSNotFound": {
+        "description": "The request was rejected because the specified entity or resource can't be found.",
+        "httpStatus": 400
+      },
+      "KMSOptInRequired": {
+        "description": "The AWS access key ID needs a subscription for the service.",
+        "httpStatus": 403
+      },
+      "KMSThrottling": {
+        "description": "The request was denied due to request throttling. For more information about throttling, see Limits in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      }
+    },
+    "guide": {
+      "KMSAccessDenied": {
+        "description": "The ciphertext references a key that doesn't exist or that you don't have access to.",
+        "httpStatus": 400
+      },
+      "KMSDisabled": {
+        "description": "The request was rejected because the specified KMS isn't enabled.",
+        "httpStatus": 400
+      },
+      "KMSInvalidState": {
+        "description": "The request was rejected because the state of the specified resource isn't valid for this request. For more information, see Key states of AWS KMS keys in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      },
+      "KMSNotFound": {
+        "description": "The request was rejected because the specified entity or resource can't be found.",
+        "httpStatus": 400
+      },
+      "KMSOptInRequired": {
+        "description": "The AWS access key ID needs a subscription for the service.",
+        "httpStatus": 403
+      },
+      "KMSThrottling": {
+        "description": "The request was denied due to request throttling. For more information about throttling, see Quotas in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      }
+    }
+  }
+}

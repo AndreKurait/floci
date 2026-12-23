@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
@@ -99,6 +100,76 @@ class Ec2NatGatewayRouteRetirementIntegrationTest {
         }
         deleteGateway(gateway);
         assertEquals("blackhole", route(table, DEFAULT_ROUTE).stateAsString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "create, missing", "replace, missing",
+            "create, deleted", "replace, deleted",
+            "create, other-account", "replace, other-account",
+            "create, other-region", "replace, other-region"
+    })
+    void routeMutationRejectsUnavailableNatTargetsWithoutChangingTheTable(String operation, String unavailable) {
+        String table = createRouteTable();
+        createRoute(table, DEFAULT_ROUTE, createGateway("private"));
+        String target = switch (unavailable) {
+            case "missing" -> "nat-fffffffffffffffff";
+            case "deleted" -> {
+                String deleted = createGateway("private");
+                deleteGateway(deleted);
+                yield deleted;
+            }
+            case "other-account" -> foreignGateway("444455556666", Region.US_EAST_1);
+            case "other-region" -> foreignGateway(ACCOUNT, Region.EU_WEST_1);
+            default -> throw new IllegalArgumentException(unavailable);
+        };
+        List<Route> before = routes(table);
+
+        Ec2Exception failure = assertThrows(Ec2Exception.class, () -> {
+            if ("create".equals(operation)) {
+                createRoute(table, "192.0.2.0/24", target);
+            } else {
+                client.replaceRoute(request -> request.routeTableId(table)
+                        .destinationCidrBlock(DEFAULT_ROUTE).natGatewayId(target));
+            }
+        });
+
+        assertEquals("NatGatewayNotFound", failure.awsErrorDetails().errorCode());
+        assertEquals(400, failure.statusCode());
+        assertEquals(before, routes(table), "A rejected target must leave every route unchanged");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "valid"})
+    void replaceDryRunDoesNotResolveNatTargetsOrMutateRoutes(String targetState) {
+        String table = createRouteTable();
+        String gateway = createGateway("private");
+        createRoute(table, DEFAULT_ROUTE, gateway);
+        String target = "missing".equals(targetState) ? "nat-fffffffffffffffff" : gateway;
+        List<Route> before = routes(table);
+
+        Ec2Exception failure = assertThrows(Ec2Exception.class,
+                () -> client.replaceRoute(request -> request.routeTableId(table)
+                        .destinationCidrBlock(DEFAULT_ROUTE).natGatewayId(target).dryRun(true)));
+
+        assertEquals("DryRunOperation", failure.awsErrorDetails().errorCode());
+        assertEquals(412, failure.statusCode());
+        assertEquals(before, routes(table), "DryRun must preserve every route");
+    }
+
+    /** A private NAT gateway in a network of another account or Region, which no route here can name. */
+    private String foreignGateway(String account, Region region) {
+        Ec2Client foreign = AwsTestClients.create(Ec2Client.builder(), account, region);
+        cleanup.register(foreign::close);
+        String foreignVpc = foreign.createVpc(request -> request.cidrBlock("10.134.0.0/16")).vpc().vpcId();
+        cleanup.register(() -> foreign.deleteVpc(request -> request.vpcId(foreignVpc)));
+        String foreignSubnet = foreign.createSubnet(request -> request.vpcId(foreignVpc).cidrBlock("10.134.1.0/24"))
+                .subnet().subnetId();
+        cleanup.register(() -> foreign.deleteSubnet(request -> request.subnetId(foreignSubnet)));
+        String gateway = foreign.createNatGateway(request -> request.subnetId(foreignSubnet)
+                .connectivityType("private")).natGateway().natGatewayId();
+        cleanup.register(() -> foreign.deleteNatGateway(request -> request.natGatewayId(gateway)));
+        return gateway;
     }
 
     private String createGateway(String connectivity) {

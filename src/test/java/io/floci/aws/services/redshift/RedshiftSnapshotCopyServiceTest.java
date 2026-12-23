@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -407,7 +408,8 @@ class RedshiftSnapshotCopyServiceTest {
         /** A service resolving every request to the given Region, over the same storage. */
         RedshiftService service(String region) {
             return new RedshiftService(factory, manager, config, new RegionResolver(region, ACCOUNT),
-                    mock(RedshiftProxyManager.class), mock(DockerHostResolver.class), new RedshiftCredentialBroker());
+                    mock(RedshiftProxyManager.class), mock(DockerHostResolver.class), new RedshiftCredentialBroker(),
+                    allowServiceCalls());
         }
     }
 }

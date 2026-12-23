@@ -4,9 +4,11 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.OpenSearchVpcEndpoint;
@@ -50,6 +52,10 @@ public class OpenSearchVpcEndpointService {
     private final OpenSearchService domains;
     private final RegionResolver regionResolver;
     private final Ec2Service ec2Service;
+
+    /** The VPCs of the domains and endpoints, for the domains' listeners; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
 
     @Inject
     public OpenSearchVpcEndpointService(StorageFactory storageFactory, OpenSearchService domains,
@@ -188,6 +194,34 @@ public class OpenSearchVpcEndpointService {
         return inRegion(region).stream()
                 .filter(endpoint -> domainArn.equals(endpoint.getDomainArn()))
                 .toList();
+    }
+
+    /**
+     * The VPCs the domain is reached in: a VPC domain's own and that of each VPC endpoint to it, whichever account
+     * made it. Null for a public domain, which any VPC reaches.
+     */
+    public VpcResource vpcOf(String domainArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domainArn);
+        // A connection has no request, and so no caller whose account the domain could be looked up in.
+        Domain domain = domains.findDomainForAccount(arn.accountId(), domainArn).orElse(null);
+        if (domain == null) {
+            return VpcResource.UNKNOWN;
+        }
+        if (domain.getVpcOptions() == null) {
+            return null;
+        }
+        VpcResource vpc = in(arn.accountId(), arn.region(), domain.getVpcOptions());
+        for (AccountAwareStorageBackend.AccountEntry<OpenSearchVpcEndpoint> endpoint
+                : endpoints.scanAllAccountEntries(key -> key.startsWith(arn.region() + "::"))) {
+            if (domainArn.equals(endpoint.value().getDomainArn())) {
+                vpc = vpc.and(in(endpoint.accountId(), arn.region(), endpoint.value().getVpcOptions()));
+            }
+        }
+        return vpc;
+    }
+
+    private VpcResource in(String accountId, String region, VpcOptions options) {
+        return vpcResources.in(accountId, region, options.getVpcId(), options.getSubnetIds());
     }
 
     /** The address a client reaches the endpoint's domain at, which in Floci is the domain's own. */

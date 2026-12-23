@@ -247,6 +247,11 @@ deleted. A `JdbcTarget` whose connection's `JDBC_CONNECTION_URL` names a Redshif
 - The data store is read in the background, and the crawler stays `RUNNING` until the read finishes. A
   missing connection or database, an unreachable endpoint, or refused credentials ends the crawl `FAILED`
   with nothing written. A crawl stopped while it reads writes nothing.
+- With IAM enforcement on, the secret of a connection (`SECRET_ID`, or the `SecretArn` of its
+  `AuthenticationConfiguration`) is read as the crawler's `Role`, which must trust `glue.amazonaws.com` and be
+  [allowed to retrieve it](https://docs.aws.amazon.com/glue/latest/dg/connection-properties-secrets-manager.html)
+  (`secretsmanager:GetSecretValue`), by its own policies and by the secret's resource policy, and to use a customer
+  managed key the secret is under (`kms:Decrypt`). A crawl whose role may not read the secret ends `FAILED`.
 
 `GetCrawlerMetrics` reports the tables the last crawl created and updated. Other JDBC engines, partitions,
 custom classifiers and `RecrawlPolicy` are not implemented.
@@ -322,21 +327,31 @@ Blueprints are not emulated.
 
 | Action | Description |
 |--------|-------------|
-| CreateCustomEntityType | Saves a named regular expression with optional context words and tags. |
-| GetCustomEntityType | Returns the name, regular expression and any context words. |
-| BatchGetCustomEntityTypes | Reads 1 to 50 named definitions. `CustomEntityTypesNotFound` lists any requested names that were missing. |
-| ListCustomEntityTypes | Lists definitions that match all supplied tags. Use `MaxResults` and `NextToken` to page through them. |
-| DeleteCustomEntityType | Deletes a definition and makes its name available again. |
+| CreateCustomEntityType | Stores a named regular expression, optional context words, and tags. |
+| GetCustomEntityType | Reads a stored pattern definition. |
+| BatchGetCustomEntityTypes | Reads 1 to 50 named definitions. `CustomEntityTypesNotFound` lists requested names that were not found. |
+| ListCustomEntityTypes | Lists definitions with optional tag filters and pagination. |
+| DeleteCustomEntityType | Deletes a stored definition so its name can be reused. |
 
-Definitions belong to the calling account and Region. `floci.storage.mode` controls whether they
-survive a restart. Their tags use the shared tagging store, which inherits that setting unless you
-override `floci.storage.services.tagging.mode`. With persistent definitions and in-memory tagging,
-a restart keeps the definitions and clears their tags.
+Definitions are isolated by account and Region and use the configured Glue storage mode.
+Tags use the shared tagging store, whose mode can be overridden with
+`floci.storage.services.tagging.mode`. Existing inline tags migrate on a tag lookup or
+tag-filtered list, preserving the old values. New definitions and migrated records keep their
+tags only in the shared store, so an in-memory tagging override clears those tags across
+restarts while persistent definitions remain.
+List filters match every supplied tag key-value pair. Results are ordered by name, with opaque
+continuation tokens bound to the account, Region, and tag filter. Definitions retain their regular
+expression and context words without evaluating them; this configuration lifecycle does not perform
+sensitive-data detection or register CloudFormation custom-entity resources.
 
-Floci stores the pattern for these configuration calls. With IAM enforcement enabled, each call needs its
-corresponding Glue action on `*`. Creating a definition with tags also needs `glue:TagResource`.
+With IAM enforcement enabled, these operations use their corresponding Glue action on `Resource: "*"`.
+Create also supports `aws:RequestTag` and `aws:TagKeys` conditions and requires `glue:TagResource` when
+tags are supplied. A custom-entity ARN does not grant these unscoped actions.
+`BatchGetCustomEntityTypes` currently checks the batch action alone. AWS's authorization reference also
+lists `glue:GetCustomEntityType` for that operation; requiring a separate Get grant is not implemented.
+
 Use `GetTags`, `TagResource` and `UntagResource` with the definition's `customEntityType/<name>` ARN.
-Tag changes apply to list filters and to `aws:ResourceTag` conditions on the tagging calls. Deleting
+Tag changes apply to list filters and `aws:ResourceTag` conditions on tagging calls. Deleting
 and recreating a definition starts it with the tags from the new request.
 
 #### Data quality rulesets
@@ -445,7 +460,7 @@ Catalog-scoped database, table, partition, version, column-statistics and user-d
 | `FLOCI_SERVICES_GLUE_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_GLUE_JOB_RUN_DURATION_SECONDS` | `0` | Seconds a job run stays `RUNNING` before it succeeds; `0` finishes it as soon as it starts |
 | `FLOCI_SERVICES_GLUE_RUNNER_MODE` | `immediate` | `docker` runs the script of a `glueetl` job in a container; `immediate` runs no script |
-| `FLOCI_SERVICES_GLUE_IMAGE` | `public.ecr.aws/glue/aws-glue-libs:5` | The image a `docker` job run uses |
+| `FLOCI_SERVICES_GLUE_IMAGE` | `public.ecr.aws/glue/aws-glue-libs:5@sha256:a54bd25fb72c55a2f28d07656a3cda943a042f345cc25f4c2c170667be864f01` | The image a `docker` job run uses |
 | `FLOCI_SERVICES_GLUE_DOCKER_NETWORK` | | Docker network for the job containers; unset uses the global default |
 | `FLOCI_SERVICES_GLUE_CRAWLER_RUN_DURATION_SECONDS` | `0` | Seconds a crawl keeps the crawler `RUNNING` before it succeeds; `0` finishes it as soon as it starts |
 

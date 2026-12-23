@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testing.NoResourceKeys;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,12 +50,11 @@ class ServiceRoleAuthorizerTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         iamService = mock(IamService.class);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
-        Instance<ScpProvider> scpProvider = mock(Instance.class);
+
         scps = mock(ScpProvider.class);
-        when(scpProvider.isResolvable()).thenReturn(true);
-        when(scpProvider.get()).thenReturn(scps);
+        when(iamService.effectiveScpLevels(anyString())).thenAnswer(inv -> scps.effectiveScpLevels(inv.getArgument(0)));
         authorizer = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), scpProvider);
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), NoResourceKeys.resolver());
     }
 
     private IamRole role(String trust, String... policies) {
@@ -70,6 +70,59 @@ class ServiceRoleAuthorizerTest {
 
         assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
                 List.of(PERMISSION)).isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aDenyInTheTargetsOwnPolicyRefusesTheCall() {
+        role(TRUST, ALLOW);
+        String denyInBucket = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*",
+                "Action":"s3:PutObject","Resource":"*"}]}""";
+        ResourcePolicyProvider s3 = (scope, resourceArn) ->
+                List.of(new ResourcePolicyProvider.ResourcePolicy(denyInBucket, ACCOUNT_ID));
+        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(ignored -> List.of(s3).iterator());
+        ServiceRoleAuthorizer withPolicies = new ServiceRoleAuthorizer(config, iamService,
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(),
+                        new IamPolicyEvaluator(JacksonConfig.jsonMapper())),
+                providers, NoResourceKeys.resolver());
+
+        assertTrue(withPolicies.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isPresent());
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isEmpty());
+    }
+
+    @Test
+    void aDenyOnTheServiceRolesOwnTagsRefusesTheCall() {
+        IamRole tagged = role(TRUST, ALLOW, "{\"Statement\":{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:PrincipalTag/team\":\"blue\"}}}}");
+        tagged.setTags(Map.of("team", "blue"));
+
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isPresent());
+        tagged.setTags(Map.of("team", "red"));
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isEmpty());
+    }
+
+    @Test
+    void aDenyOnTheServiceRolesTypeOrOrganizationRefusesTheCall() {
+        role(TRUST, ALLOW, "{\"Statement\":{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:PrincipalType\":\"AssumedRole\"}}}}");
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isPresent());
+
+        role(TRUST, ALLOW, "{\"Statement\":{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:PrincipalOrgID\":\"o-example\"}}}}");
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isEmpty());
+        when(iamService.organizationContextOf(ACCOUNT_ID)).thenReturn(Optional.of(
+                new PrincipalOrganization.OrganizationContext("o-example", Map.of(), "/")));
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isPresent());
     }
 
     @Test

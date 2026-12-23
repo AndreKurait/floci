@@ -1,0 +1,44 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars-encryption.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/encrypt-zip-package.html"
+    ],
+    "fetcher": "tools/aws/fetch_lambda_kms_permissions.py",
+    "retrieved": "2026-12-22",
+    "note": "What each page says a Lambda caller needs of AWS KMS for a function whose environment variables are encrypted with a customer managed key, as it stands: the actions to configure the key and to view and manage the variables, the kms:ViaService value of Lambda's endpoint, and the encryption context key of Lambda's requests."
+  },
+  "permissions": {
+    "grant": "Lambda uses your permissions to create a grant on the key.",
+    "withoutDecrypt": "Users without Decrypt permissions can still manage functions, but they can't view environment variables or manage them in the Lambda console.",
+    "configure": {
+      "sentence": "kms:CreateGrant, kms:Encrypt – To configure a customer managed key on a function.",
+      "actions": [
+        "kms:CreateGrant",
+        "kms:Encrypt"
+      ]
+    },
+    "console": {
+      "sentence": "kms:ListAliases – To view keys in the Lambda console.",
+      "actions": [
+        "kms:ListAliases"
+      ]
+    },
+    "view": {
+      "sentence": "kms:Decrypt – To view and manage environment variables that are encrypted with a customer managed key.",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    }
+  },
+  "viaService": {
+    "key": "kms:ViaService",
+    "value": "lambda.AWS_region.amazonaws.com"
+  },
+  "context": {
+    "key": "aws:lambda:FunctionArn",
+    "example": "arn:aws:lambda:us-east-1:111122223333:function:*",
+    "holds": "function"
+  }
+}

@@ -28,7 +28,7 @@ public class Harness {
     private Instant createdAt;
     private Instant updatedAt;
     private String clientToken;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private List<HarnessVersion> versions = new ArrayList<>();
 
     public String getHarnessId() {

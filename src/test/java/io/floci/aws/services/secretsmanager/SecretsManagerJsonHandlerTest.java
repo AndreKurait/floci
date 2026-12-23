@@ -2,10 +2,15 @@ package io.floci.aws.services.secretsmanager;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -21,7 +26,11 @@ import java.util.function.Consumer;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class SecretsManagerJsonHandlerTest {
 
@@ -29,13 +38,30 @@ class SecretsManagerJsonHandlerTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private SecretsManagerService service;
-    private SecretsManagerJsonHandler handler;
+    private Requests handler;
+    private SecretKeyAuthorizer keys;
+
+    @AfterEach
+    void shutdownRotationExecutor() {
+        service.shutdown();
+    }
 
     @BeforeEach
     void setUp() {
         service = new SecretsManagerService(new InMemoryStorage<>(), 30);
-        handler = new SecretsManagerJsonHandler(service, MAPPER, mock(IamEnforcementFilter.class),
-                mock(SecretsManagerEventPublisher.class));
+        keys = mock(SecretKeyAuthorizer.class);
+        when(keys.access(any(), any())).thenReturn(SecretKeyAccess.UNCHECKED);
+        handler = new Requests(new SecretsManagerJsonHandler(service, MAPPER, mock(IamEnforcementFilter.class),
+                mock(RoleResourceAccessAuthorizer.class), mock(ServiceCallAuthorizer.class),
+                mock(IamConditionContextResolver.class), keys, mock(SecretsManagerEventPublisher.class)));
+    }
+
+    /** The handler as a signed request reaches it. */
+    private record Requests(SecretsManagerJsonHandler handler) {
+
+        Response handle(String action, JsonNode request, String region) {
+            return handler.handle(action, request, region, Caller.signer("Credential=test"));
+        }
     }
 
     private String getRandomPassword(ObjectNode request) {
@@ -1904,6 +1930,24 @@ class SecretsManagerJsonHandlerTest {
         assertThat(describe("rotating").get("VersionIdsToStages").has(pendingToken), is(true));
     }
 
+    /** The value a rotation function puts under its token has none to be compared with, so none is decrypted. */
+    @Test
+    void onlyAVersionHoldingAValueIsReadAsItsTokenIsRepeated() {
+        createSecret("rotating");
+        String pendingToken = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+        service.putSecretValue("rotating", null, null, pendingToken, REGION, List.of("AWSPENDING"));
+        SecretKeyAccess refusing = mock(SecretKeyAccess.class);
+        doThrow(new AwsException("AccessDeniedException", "kms:Decrypt", 400)).when(refusing).decrypt(any());
+        when(keys.access(any(), eq("PutSecretValue"))).thenReturn(refusing);
+        ObjectNode put = MAPPER.createObjectNode();
+        put.put("SecretId", "rotating");
+        put.put("SecretString", "rotated");
+        put.put("ClientRequestToken", pendingToken);
+
+        assertThat(handler.handle("PutSecretValue", put, REGION).getStatus(), is(200));
+        assertThat(expectAwsException("PutSecretValue", put).getErrorCode(), is("AccessDeniedException"));
+    }
+
     @Test
     void listSecretVersionIdsPaginates() {
         createSecret("versioned");
@@ -2041,5 +2085,20 @@ class SecretsManagerJsonHandlerTest {
 
         assertThat(listed.get("SecretList").size(), is(1));
         assertThat(listed.get("SecretList").get(0).get("Name").asString(), is("database"));
+    }
+
+    @Test
+    void describeSecretReportsWhenTheSecretWasLastRead() {
+        ObjectNode createReq = MAPPER.createObjectNode();
+        createReq.put("Name", "read-secret");
+        createReq.put("SecretString", "value");
+        handler.handle("CreateSecret", createReq, REGION);
+        ObjectNode secretId = MAPPER.createObjectNode();
+        secretId.put("SecretId", "read-secret");
+        handler.handle("GetSecretValue", secretId, REGION);
+
+        ObjectNode body = (ObjectNode) handler.handle("DescribeSecret", secretId, REGION).getEntity();
+
+        assertThat(body.has("LastAccessedDate"), is(true));
     }
 }

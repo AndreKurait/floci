@@ -46,7 +46,7 @@ class HistoryChainTest {
         StepFunctionsService.ExecutionHistory history = new StepFunctionsService.ExecutionHistory();
         HistoryChain chain = HistoryChain.of(history);
         HistoryChain branch = chain.fork();
-        history.sealWith("ExecutionAborted", Map.of());
+        history.sealWith("ExecutionAborted", Map.of(), 0.0);
 
         assertDoesNotThrow(() -> {
             for (int i = 0; i < MAX_HISTORY_EVENTS; i++) {
@@ -241,6 +241,40 @@ class HistoryChainTest {
         assertThrows(AwsException.class, () -> child.renewDataKeyIfDue(120 * second));
         assertThrows(AwsException.class, () -> top.renewDataKeyIfDue(120 * second));
         assertEquals(3, requests.get());
+    }
+
+    /** The events of a child execution are its log's alone, numbered from its start, whichever branch records them. */
+    @Test
+    void aChildExecutionsEventsReachItsLogFromItsStartToItsEnd() {
+        List<HistoryEvent> parent = new ArrayList<>();
+        List<HistoryEvent> logged = new ArrayList<>();
+        HistoryChain child = HistoryChain.of(parent).childExecution(logged::add);
+
+        HistoryEvent started = new HistoryEvent();
+        started.setId(1L);
+        started.setType("ExecutionStarted");
+        child.startChild(started);
+        child.publish("PassStateEntered", Map.of());
+        child.fork().publish("TaskStateEntered", Map.of());
+        child.endChild("ExecutionSucceeded", Map.of());
+        child.publish("PassStateEntered", Map.of());
+
+        assertEquals(List.of("1 ExecutionStarted 0", "2 PassStateEntered 0", "3 TaskStateEntered 2",
+                "4 ExecutionSucceeded 2"), logged.stream().map(event -> event.getId() + " " + event.getType() + " "
+                        + (event.getPreviousEventId() == null ? 0 : event.getPreviousEventId())).toList());
+        assertEquals(List.of(), parent);
+    }
+
+    /** A child its Map cuts has no end to record, whatever the interrupt makes of its task. */
+    @Test
+    void aCutChildExecutionRecordsNoEnd() {
+        List<HistoryEvent> logged = new ArrayList<>();
+        HistoryChain cut = HistoryChain.of(new ArrayList<>()).childExecution(logged::add);
+
+        cut.abandonIteration();
+        cut.endChild("ExecutionFailed", Map.of());
+
+        assertEquals(List.of(), logged);
     }
 
     /** A chain that finds the data key due while another asks for it goes on only on that request's outcome. */

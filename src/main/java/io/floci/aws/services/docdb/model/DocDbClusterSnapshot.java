@@ -36,7 +36,7 @@ public class DocDbClusterSnapshot {
     private long sizeBytes;
     /** Taken in mock mode, with no backend to read: the record alone, with no archive to restore. */
     private boolean metadataOnly;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public String getDbClusterSnapshotIdentifier() { return dbClusterSnapshotIdentifier; }
     public void setDbClusterSnapshotIdentifier(String v) { this.dbClusterSnapshotIdentifier = v; }

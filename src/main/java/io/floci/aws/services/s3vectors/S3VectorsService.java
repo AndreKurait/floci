@@ -53,9 +53,9 @@ public class S3VectorsService implements StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(S3VectorsService.class);
     private static final Pattern TAG_CHARACTERS = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
     /** What a vector bucket's ARN resource starts with, its name following. */
-    private static final String BUCKET_RESOURCE = "bucket/";
+    private static final String BUCKET_RESOURCE = S3VectorsResourceType.BUCKET.prefix();
     /** What follows a bucket's ARN in the ARN of one of its indexes, the index's name following. */
-    private static final String INDEX_SEGMENT = "/index/";
+    private static final String INDEX_SEGMENT = S3VectorsResourceType.INDEX.prefix();
 
     private final AccountAwareStorageBackend<VectorBucket> store;
     private final RegionResolver regionResolver;
@@ -363,8 +363,8 @@ public class S3VectorsService implements StoredResourceArns {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             String[] parts = parsed.resource().split("/", -1);
             if (!"s3vectors".equals(parsed.service()) || parts.length != (index ? 4 : 2)
-                    || !"bucket".equals(parts[0]) || parts[1].isBlank()
-                    || (index && (!"index".equals(parts[2]) || parts[3].isBlank()))) {
+                    || !S3VectorsResourceType.BUCKET.kind().equals(parts[0]) || parts[1].isBlank()
+                    || (index && (!S3VectorsResourceType.INDEX.kind().equals(parts[2]) || parts[3].isBlank()))) {
                 throw new AwsException(errorCode, "Invalid S3 Vectors ARN: " + arn, 400);
             }
             return parts;
@@ -496,8 +496,9 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the vector bucket or the index whose ARN is {@code arn}, in the request's account, where the handlers
-     * read: an ARN of another account names none, and an index's ARN names the index's own tags, not its bucket's.
+     * The tags of the vector bucket or the index whose ARN is {@code arn}, in the account the ARN names, whichever
+     * account the request is made in, so a Deny on the resource's tags holds for a request of another account too. An
+     * index's ARN names the index's own tags, not its bucket's.
      * The bucket is read in place under the Region the ARN names and its name, a bucket stored before storage was
      * account-aware included, and the bucket or the index matched on the whole ARN. Tags are only ever replaced by a
      * new map, so the read is of one whole set.
@@ -508,7 +509,7 @@ public class S3VectorsService implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(store.accountId()) || !parsed.resource().startsWith(BUCKET_RESOURCE)) {
+        if (parsed.accountId().isBlank() || !parsed.resource().startsWith(BUCKET_RESOURCE)) {
             return Map.of();
         }
         String path = parsed.resource().substring(BUCKET_RESOURCE.length());

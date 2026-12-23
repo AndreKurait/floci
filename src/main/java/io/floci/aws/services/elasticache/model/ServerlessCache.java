@@ -30,7 +30,7 @@ public class ServerlessCache {
     private CacheUsageLimits cacheUsageLimits;
     private List<String> subnetIds = new ArrayList<>();
     private List<String> securityGroupIds = new ArrayList<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public ServerlessCache() {}
 

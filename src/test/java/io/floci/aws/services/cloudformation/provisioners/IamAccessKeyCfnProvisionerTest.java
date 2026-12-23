@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -37,7 +38,8 @@ class IamAccessKeyCfnProvisionerTest {
     private static final String SERIAL_ATTR = "__FlociAccessKeySerial";
 
     private final IamService iam = mock(IamService.class);
-    private final IamAccessKeyCfnProvisioner provisioner = new IamAccessKeyCfnProvisioner(iam);
+    private final IamAccessKeyCfnProvisioner provisioner =
+            new IamAccessKeyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -36,6 +37,7 @@ public class Instance {
     // interface the caller created. AutomaticPublicAddress decides from it in every mode.
     private boolean associatePublicIp = false;
     private String keyName;
+    private String keyPairPublicKey;
     private List<GroupIdentifier> securityGroups = new ArrayList<>();
     private List<InstanceNetworkInterface> networkInterfaces = new ArrayList<>();
     private String architecture;
@@ -51,6 +53,7 @@ public class Instance {
     private List<String> startBlockDevices = new ArrayList<>();
     private int amiLaunchIndex;
     private String clientToken;
+    private boolean replayProtected;
     private List<String> runInstancesRequest;
     private String monitoring = "disabled";
     private boolean sourceDestCheck = true;
@@ -93,8 +96,14 @@ public class Instance {
     private String creditSpecificationCpuCredits;
 
     // Docker backing fields (not serialised to AWS wire format)
+    // Retain the admitted runtime ancestor when a shared AMI later becomes unavailable.
+    private String launchableImageId;
     private String dockerContainerId;
+    // Whether the container boots a full guest VM: its emulator's container, never the guest itself.
+    private boolean guestVm;
     private String containerBridgeIp;
+    // Separate from IMDS source registration: set only after public routing is prepared.
+    private String containerPublicIp;
     /**
      * The container's default-bridge address, kept alongside {@code containerBridgeIp} when the
      * instance is also attached to its VPC's Docker network. IMDS identifies a caller by the
@@ -126,6 +135,10 @@ public class Instance {
     private String encodedUserData;
     private int sshHostPort;
     private long terminatedAt;
+    // Whether the guest of this terminating instance has stopped, which is when EC2 takes its interfaces from it. Not
+    // stored: it says what a teardown under way has done.
+    @JsonIgnore
+    private volatile boolean interfacesFreed;
 
     // Security-group ingress ports published on the host via socat sidecars:
     // container app port -> allocated host port. Not part of the AWS wire format.
@@ -142,26 +155,37 @@ public class Instance {
     public String getImageId() { return imageId; }
     public void setImageId(String imageId) { this.imageId = imageId; }
 
+    /** Runtime ancestor admitted at launch, independent of later source-image permission changes. */
+    public String getLaunchableImageId() { return launchableImageId; }
+    /** Persist the runtime binding without changing the AWS-visible ImageId. */
+    public void setLaunchableImageId(String launchableImageId) { this.launchableImageId = launchableImageId; }
+
     public InstanceState getState() { return state; }
-    public synchronized void setState(InstanceState state) { this.state = state; }
+    public synchronized void setState(InstanceState state) {
+        this.state = state;
+        notifyAll();
+    }
 
     public synchronized boolean compareAndSetState(InstanceState expected, InstanceState updated) {
         if (state != expected) {
             return false;
         }
         state = updated;
+        notifyAll();
         return true;
     }
 
     /**
      * Moves the instance to {@code terminated} and starts its retention clock. The clock starts
-     * once: terminating an already terminated record never extends how long it stays listed.
+     * once: terminating an already terminated record never extends how long it stays listed. Wakes
+     * those waiting on the instance's launch, as {@link #setState} does.
      */
     public synchronized void markTerminated(long nowMillis) {
         state = InstanceState.terminated();
         if (terminatedAt <= 0) {
             terminatedAt = nowMillis;
         }
+        notifyAll();
     }
 
     public String getStateTransitionReason() { return stateTransitionReason; }
@@ -211,6 +235,8 @@ public class Instance {
 
     public String getKeyName() { return keyName; }
     public void setKeyName(String keyName) { this.keyName = keyName; }
+    public String getKeyPairPublicKey() { return keyPairPublicKey; }
+    public void setKeyPairPublicKey(String keyPairPublicKey) { this.keyPairPublicKey = keyPairPublicKey; }
 
     public List<GroupIdentifier> getSecurityGroups() { return securityGroups; }
     public void setSecurityGroups(List<GroupIdentifier> securityGroups) { this.securityGroups = securityGroups; }
@@ -243,6 +269,9 @@ public class Instance {
 
     public int getAmiLaunchIndex() { return amiLaunchIndex; }
     public void setAmiLaunchIndex(int amiLaunchIndex) { this.amiLaunchIndex = amiLaunchIndex; }
+
+    public boolean isReplayProtected() { return replayProtected; }
+    public void setReplayProtected(boolean replayProtected) { this.replayProtected = replayProtected; }
 
     public String getClientToken() { return clientToken; }
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
@@ -293,6 +322,8 @@ public class Instance {
     public void setTags(List<Tag> tags) { this.tags = tags; }
 
     public String getDockerContainerId() { return dockerContainerId; }
+    public boolean isGuestVm() { return guestVm; }
+    public void setGuestVm(boolean guestVm) { this.guestVm = guestVm; }
     public void setDockerContainerId(String dockerContainerId) { this.dockerContainerId = dockerContainerId; }
 
     public String getEncodedUserData() { return encodedUserData; }
@@ -303,10 +334,15 @@ public class Instance {
     public int getSshHostPort() { return sshHostPort; }
     public void setSshHostPort(int sshHostPort) { this.sshHostPort = sshHostPort; }
 
+    public boolean isInterfacesFreed() { return interfacesFreed; }
+    public void setInterfacesFreed(boolean interfacesFreed) { this.interfacesFreed = interfacesFreed; }
+
     public long getTerminatedAt() { return terminatedAt; }
     public void setTerminatedAt(long terminatedAt) { this.terminatedAt = terminatedAt; }
 
     public String getContainerBridgeIp() { return containerBridgeIp; }
+    public String getContainerPublicIp() { return containerPublicIp; }
+    public void setContainerPublicIp(String containerPublicIp) { this.containerPublicIp = containerPublicIp; }
     public void setContainerBridgeIp(String containerBridgeIp) { this.containerBridgeIp = containerBridgeIp; }
 
     public String getServiceNetworkIp() { return serviceNetworkIp; }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import io.floci.aws.core.common.BackupWindows;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -38,7 +39,7 @@ public class ReplicationGroup {
     private String kmsKeyId;
     private int snapshotRetentionLimit;
     private String snapshotWindow;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private boolean clusterEnabled;
     private int numNodeGroups = 1;
     private int replicasPerNodeGroup;
@@ -60,6 +61,12 @@ public class ReplicationGroup {
     private boolean multiAzEnabled;
     private List<ClusterNode> clusterNodes = new ArrayList<>();
     private List<LogDeliveryConfiguration> logDeliveryConfigurations = new ArrayList<>();
+    // a group persisted before these were stored reads back with the defaults AWS reports
+    private boolean autoMinorVersionUpgrade = true;
+    private String preferredMaintenanceWindow = BackupWindows.DEFAULT_MAINTENANCE_WINDOW;
+    private String notificationTopicArn;
+    private String ipDiscovery = "ipv4";
+    private String networkType = "ipv4";
 
     // Transient fields — not persisted, restored on container restart
     private transient String containerId;
@@ -217,6 +224,27 @@ public class ReplicationGroup {
         this.logDeliveryConfigurations = logDeliveryConfigurations == null
                 ? new ArrayList<>() : new ArrayList<>(logDeliveryConfigurations);
     }
+
+    public boolean isAutoMinorVersionUpgrade() { return autoMinorVersionUpgrade; }
+    public void setAutoMinorVersionUpgrade(boolean autoMinorVersionUpgrade) {
+        this.autoMinorVersionUpgrade = autoMinorVersionUpgrade;
+    }
+
+    public String getPreferredMaintenanceWindow() { return preferredMaintenanceWindow; }
+    public void setPreferredMaintenanceWindow(String preferredMaintenanceWindow) {
+        this.preferredMaintenanceWindow = preferredMaintenanceWindow;
+    }
+
+    public String getNotificationTopicArn() { return notificationTopicArn; }
+    public void setNotificationTopicArn(String notificationTopicArn) {
+        this.notificationTopicArn = notificationTopicArn;
+    }
+
+    public String getIpDiscovery() { return ipDiscovery; }
+    public void setIpDiscovery(String ipDiscovery) { this.ipDiscovery = ipDiscovery; }
+
+    public String getNetworkType() { return networkType; }
+    public void setNetworkType(String networkType) { this.networkType = networkType; }
 
     public List<String> getSecurityGroupIds() { return securityGroupIds; }
     public void setSecurityGroupIds(List<String> securityGroupIds) {

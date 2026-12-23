@@ -3,21 +3,30 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService.NamespaceUpdateSnapshot;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessSharedSnapshots;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService;
 import io.floci.aws.services.redshiftserverless.WorkgroupSettings;
 import io.floci.aws.services.redshiftserverless.model.ConfigParameter;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.PricePerformanceTarget;
+import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
+import io.floci.aws.services.redshiftserverless.model.SnapshotCopyConfiguration;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -27,6 +36,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -41,6 +51,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -61,8 +72,42 @@ class RedshiftServerlessCfnProvisionerTest {
     private static final String ADMIN_SECRET_KEY = "arn:aws:kms:us-east-1:000000000000:key/admin-key";
 
     private final RedshiftServerlessService service = mock(RedshiftServerlessService.class);
-    private final RedshiftServerlessCfnProvisioner provisioner = new RedshiftServerlessCfnProvisioner(service);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final RedshiftServerlessSnapshotCopyService snapshotCopies =
+            mock(RedshiftServerlessSnapshotCopyService.class);
+    private final RedshiftResourcePolicies resourcePolicies = mock(RedshiftResourcePolicies.class);
+    private final RedshiftServerlessSharedSnapshots sharedSnapshots = mock(RedshiftServerlessSharedSnapshots.class);
+    private final RedshiftServerlessCfnProvisioner provisioner = new RedshiftServerlessCfnProvisioner(service,
+            operationCaller, snapshotCopies, resourcePolicies, sharedSnapshots);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    @BeforeEach
+    void noSnapshotCopyConfigurationsYet() {
+        copiesOfTheNamespace();
+    }
+
+    private void copiesOfTheNamespace(SnapshotCopyConfiguration... stored) {
+        when(snapshotCopies.listSnapshotCopyConfigurations(any(), any(), any(), any()))
+                .thenReturn(new PaginatedResult<>(List.of(stored), null));
+    }
+
+    private static SnapshotCopyConfiguration copy(String id, String destinationRegion, String kmsKeyId,
+                                                  Integer retention) {
+        SnapshotCopyConfiguration configuration = new SnapshotCopyConfiguration();
+        configuration.setSnapshotCopyConfigurationId(id);
+        configuration.setNamespaceName("my-ns");
+        configuration.setDestinationRegion(destinationRegion);
+        configuration.setDestinationKmsKeyId(kmsKeyId);
+        configuration.setSnapshotRetentionPeriod(retention);
+        return configuration;
+    }
+
+    private void anExistingNamespace() {
+        when(service.getNamespace("my-ns", REGION)).thenReturn(namespace("my-ns"));
+        when(service.reconcileNamespace(eq("my-ns"), any(), any(), any(), any(), anyList(), anyList(), eq(false),
+                any(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
+        when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
+    }
 
     private ProvisionContext ctx(String priorPhysicalId) {
         return ctx(priorPhysicalId, null);
@@ -79,6 +124,7 @@ class RedshiftServerlessCfnProvisionerTest {
             return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveJsonAttribute(any())).thenAnswer(inv -> inv.getArgument(0).toString());
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId, event -> {}, previous);
     }
 
@@ -125,7 +171,7 @@ class RedshiftServerlessCfnProvisionerTest {
     @Test
     void createNamespaceSendsPropertiesAndRecordsEveryDottedAttribute() {
         when(service.createNamespace(eq("my-ns"), eq("admin"), eq("Secret123"), eq("analytics"), isNull(),
-                isNull(), anyList(), anyList(), anyMap(), isNull(), isNull(), eq(REGION)))
+                isNull(), anyList(), anyList(), anyMap(), isNull(), isNull(), eq(REGION), isNull()))
                 .thenReturn(namespace("my-ns"));
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "my-ns");
@@ -153,7 +199,7 @@ class RedshiftServerlessCfnProvisionerTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.forClass(Map.class);
         verify(service).createNamespace(eq("my-ns"), eq("admin"), eq("Secret123"), eq("analytics"), isNull(),
-                isNull(), anyList(), anyList(), tags.capture(), isNull(), isNull(), eq(REGION));
+                isNull(), anyList(), anyList(), tags.capture(), isNull(), isNull(), eq(REGION), isNull());
         assertEquals(Map.of("env", "dev"), tags.getValue());
     }
 
@@ -166,7 +212,7 @@ class RedshiftServerlessCfnProvisionerTest {
         when(service.getNamespace("existing-ns", REGION)).thenReturn(previous);
         when(service.snapshotNamespaceUpdate("existing-ns", REGION)).thenReturn(snapshot);
         when(service.reconcileNamespace(eq("existing-ns"), any(), any(), any(), any(), anyList(), anyList(),
-                eq(false), any(), eq(REGION))).thenReturn(namespace("existing-ns"));
+                eq(false), any(), eq(REGION), isNull())).thenReturn(namespace("existing-ns"));
         StackResource resource = resource(NAMESPACE_TYPE, "existing-ns");
         resource.getAttributes().put("Namespace.NamespaceArn", NAMESPACE_ARN);
         Map<String, String> previousAttributes = Map.copyOf(resource.getAttributes());
@@ -196,7 +242,7 @@ class RedshiftServerlessCfnProvisionerTest {
         when(service.snapshotNamespaceUpdate("existing-ns", REGION))
                 .thenReturn(new NamespaceUpdateSnapshot(previous, null));
         when(service.reconcileNamespace(eq("existing-ns"), any(), any(), any(), any(), anyList(), anyList(),
-                eq(false), any(), eq(REGION))).thenReturn(previous);
+                eq(false), any(), eq(REGION), isNull())).thenReturn(previous);
         StackResource resource = resource(NAMESPACE_TYPE, "existing-ns");
         provisioner.provision(resource, mapper.readTree("{\"NamespaceName\":\"existing-ns\"}"),
                 namedNamespaceContext("existing-ns"));
@@ -214,7 +260,7 @@ class RedshiftServerlessCfnProvisionerTest {
         namespace.setAdminPasswordSecretArn(ADMIN_SECRET_ARN);
         namespace.setAdminPasswordSecretKmsKeyId(ADMIN_SECRET_KEY);
         when(service.createNamespace(eq("managed-ns"), isNull(), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), anyMap(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION))).thenReturn(namespace);
+                anyList(), anyMap(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION), isNull())).thenReturn(namespace);
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "managed-ns");
         props.put("ManageAdminPassword", true);
@@ -224,7 +270,7 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.provision(resource, props, ctx(null));
 
         verify(service).createNamespace(eq("managed-ns"), isNull(), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), anyMap(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION));
+                anyList(), anyMap(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION), isNull());
         assertFalse(resource.getAttributes().containsKey("Namespace.AdminPasswordSecretArn"));
         assertFalse(resource.getAttributes().containsKey("Namespace.AdminPasswordSecretKmsKeyId"));
     }
@@ -236,7 +282,7 @@ class RedshiftServerlessCfnProvisionerTest {
         namespace.setAdminPasswordSecretKmsKeyId(ADMIN_SECRET_KEY);
         when(service.getNamespace("managed-ns", REGION)).thenReturn(namespace);
         when(service.reconcileNamespace(eq("managed-ns"), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION))).thenReturn(namespace);
+                anyList(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION), isNull())).thenReturn(namespace);
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "managed-ns");
@@ -247,7 +293,7 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.provision(resource, props, namedNamespaceContext("managed-ns"));
 
         verify(service).reconcileNamespace(eq("managed-ns"), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION));
+                anyList(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION), isNull());
         assertFalse(resource.getAttributes().containsKey("Namespace.AdminPasswordSecretArn"));
         assertFalse(resource.getAttributes().containsKey("Namespace.AdminPasswordSecretKmsKeyId"));
     }
@@ -257,7 +303,7 @@ class RedshiftServerlessCfnProvisionerTest {
         Namespace namespace = namespace("managed-ns");
         when(service.getNamespace("managed-ns", REGION)).thenReturn(namespace);
         when(service.reconcileNamespace(eq("managed-ns"), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), eq(false), isNull(), eq(REGION))).thenReturn(namespace);
+                anyList(), eq(false), isNull(), eq(REGION), isNull())).thenReturn(namespace);
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         StackResource resource = resource(NAMESPACE_TYPE, "managed-ns");
 
@@ -272,7 +318,7 @@ class RedshiftServerlessCfnProvisionerTest {
     @Test
     void anUnnamedNamespaceGetsALowercaseGeneratedNameThatIsStableAcrossUpdates() {
         when(service.createNamespace(any(), any(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
-                isNull(), isNull(), eq(REGION)))
+                isNull(), isNull(), eq(REGION), isNull()))
                 .thenAnswer(inv -> namespace(inv.getArgument(0)));
         StackResource created = resource(NAMESPACE_TYPE, null);
 
@@ -285,7 +331,7 @@ class RedshiftServerlessCfnProvisionerTest {
 
         when(service.getNamespace(generated, REGION)).thenReturn(namespace(generated));
         when(service.reconcileNamespace(eq(generated), any(), any(), eq("custom-key"), any(), anyList(), anyList(), eq(false),
-                isNull(), eq(REGION)))
+                isNull(), eq(REGION), isNull()))
                 .thenReturn(namespace(generated));
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         StackResource updated = resource(NAMESPACE_TYPE, generated);
@@ -296,13 +342,13 @@ class RedshiftServerlessCfnProvisionerTest {
         assertEquals(generated, updated.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(updated));
         verify(service).reconcileNamespace(eq(generated), any(), any(), eq("custom-key"), any(), anyList(), anyList(), eq(false),
-                isNull(), eq(REGION));
+                isNull(), eq(REGION), isNull());
 
         provisioner.clearUpdate(updated);
         Namespace replacement = namespace("other-ns");
         replacement.setAdminUsername(null);
         when(service.createNamespace(eq("other-ns"), isNull(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
-                isNull(), isNull(), eq(REGION))).thenReturn(replacement);
+                isNull(), isNull(), eq(REGION), isNull())).thenReturn(replacement);
         ObjectNode replacementProps = mapper.createObjectNode().put("NamespaceName", "other-ns");
         assertEquals("admin", updated.getAttributes().get("Namespace.AdminUsername"));
 
@@ -316,7 +362,7 @@ class RedshiftServerlessCfnProvisionerTest {
     void updateNamespaceUpdatesInPlaceAndRemovesTagsTheTemplateDropped() {
         when(service.getNamespace("my-ns", REGION)).thenReturn(namespace("my-ns"));
         when(service.reconcileNamespace(eq("my-ns"), isNull(), isNull(), eq("custom-key"), isNull(), anyList(),
-                anyList(), eq(false), isNull(), eq(REGION))).thenReturn(namespace("my-ns"));
+                anyList(), eq(false), isNull(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of("old", "1", "keep", "2"));
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "my-ns");
@@ -327,7 +373,7 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.provision(r, props, namedNamespaceContext("my-ns"));
 
         verify(service, never()).createNamespace(any(), any(), any(), any(), any(), any(), anyList(), anyList(),
-                anyMap(), any(), any(), any());
+                anyMap(), any(), any(), any(), isNull());
         verify(service).untagResource(NAMESPACE_ARN, List.of("old"), REGION);
         verify(service).tagResource(NAMESPACE_ARN, Map.of("keep", "2"), REGION);
         assertEquals("my-ns", r.getPhysicalId());
@@ -345,14 +391,15 @@ class RedshiftServerlessCfnProvisionerTest {
         AwsException rejected = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx("my-ns", before)));
 
         assertEquals("ValidationException", rejected.getErrorCode());
-        verify(service, never()).reconcileNamespace(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(service, never()).reconcileNamespace(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                isNull());
     }
 
     @Test
     void updateNamespaceSendsOmittedKmsKeyAndDefaultRoleAsNullSoTheServiceResetsThem() {
         when(service.getNamespace("my-ns", REGION)).thenReturn(namespace("my-ns"));
         when(service.reconcileNamespace(eq("my-ns"), isNull(), isNull(), isNull(), isNull(), anyList(), anyList(),
-                eq(false), isNull(), eq(REGION))).thenReturn(namespace("my-ns"));
+                eq(false), isNull(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "my-ns");
@@ -362,14 +409,14 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.provision(r, props, namedNamespaceContext("my-ns"));
 
         verify(service).reconcileNamespace(eq("my-ns"), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), eq(false), isNull(), eq(REGION));
+                anyList(), eq(false), isNull(), eq(REGION), isNull());
     }
 
     @Test
     void updateNamespaceDropsTheDefaultRoleAttributeWhenTheTemplateNoLongerDeclaresIt() {
         when(service.getNamespace("my-ns", REGION)).thenReturn(namespace("my-ns"));
         when(service.reconcileNamespace(eq("my-ns"), isNull(), isNull(), isNull(), isNull(), anyList(), anyList(),
-                eq(false), isNull(), eq(REGION))).thenReturn(namespace("my-ns"));
+                eq(false), isNull(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "my-ns");
@@ -379,6 +426,242 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.provision(r, props, namedNamespaceContext("my-ns"));
 
         assertFalse(r.getAttributes().containsKey("Namespace.DefaultIamRoleArn"));
+    }
+
+    @Test
+    void createNamespaceStoresTheSnapshotCopyConfigurationAndPutsTheResourcePolicy() throws Exception {
+        when(service.createNamespace(eq("my-ns"), any(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
+                any(), any(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
+        JsonNode props = mapper.readTree("""
+                {"NamespaceName":"my-ns",
+                 "SnapshotCopyConfigurations":[{"DestinationRegion":"us-west-2","DestinationKmsKeyId":"key-1",
+                                                "SnapshotRetentionPeriod":7}],
+                 "NamespaceResourcePolicy":{"Version":"2012-10-17","Statement":[]}}
+                """);
+
+        provisioner.provision(resource(NAMESPACE_TYPE, null), props, ctx(null));
+
+        verify(snapshotCopies).createSnapshotCopyConfiguration("my-ns", "us-west-2", "key-1", 7, REGION);
+        verify(resourcePolicies).put(NAMESPACE_ARN, props.get("NamespaceResourcePolicy").toString());
+    }
+
+    @Test
+    void createNamespaceWithoutTheOptionalSettingsCallsNeitherService() {
+        when(service.createNamespace(eq("my-ns"), any(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
+                any(), any(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
+
+        provisioner.provision(resource(NAMESPACE_TYPE, null), mapper.createObjectNode().put("NamespaceName", "my-ns"),
+                ctx(null));
+
+        verify(snapshotCopies, never()).createSnapshotCopyConfiguration(any(), any(), any(), any(), any());
+        verify(resourcePolicies, never()).put(any(), any());
+    }
+
+    @Test
+    void createNamespaceRemovesTheNamespaceWhenItsSnapshotCopyConfigurationIsRefused() throws Exception {
+        // Catches: a namespace left behind, with no stack resource to delete it, when a setting applied after it fails.
+        when(service.createNamespace(eq("my-ns"), any(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
+                any(), any(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
+        when(snapshotCopies.createSnapshotCopyConfiguration(any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ValidationException", "not a known Region", 400));
+        JsonNode props = mapper.readTree("""
+                {"NamespaceName":"my-ns","SnapshotCopyConfigurations":[{"DestinationRegion":"mars-1"}],
+                 "NamespaceResourcePolicy":{"Version":"2012-10-17","Statement":[]}}
+                """);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(NAMESPACE_TYPE, null), props, ctx(null)));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        verify(service).deleteNamespace("my-ns", REGION, null);
+        verify(resourcePolicies, never()).put(any(), any());
+    }
+
+    @Test
+    void createNamespaceRemovesTheNamespaceWhenItsResourcePolicyIsRefused() throws Exception {
+        when(service.createNamespace(eq("my-ns"), any(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
+                any(), any(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
+        when(resourcePolicies.put(any(), any()))
+                .thenThrow(new AwsException("InvalidPolicyException", "bad policy", 400));
+        JsonNode props = mapper.readTree("""
+                {"NamespaceName":"my-ns","NamespaceResourcePolicy":{"Version":"2012-10-17"}}
+                """);
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(NAMESPACE_TYPE, null), props, ctx(null)));
+
+        verify(service).deleteNamespace("my-ns", REGION, null);
+    }
+
+    @Test
+    void aTemplateWithTwoSnapshotCopyConfigurationsIsAValidationError() throws Exception {
+        JsonNode props = mapper.readTree("""
+                {"NamespaceName":"my-ns","SnapshotCopyConfigurations":[{"DestinationRegion":"us-west-2"},
+                                                                       {"DestinationRegion":"eu-west-1"}]}
+                """);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(NAMESPACE_TYPE, null), props, ctx(null)));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        verify(service, never()).createNamespace(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any());
+    }
+
+    @Test
+    void aSnapshotCopyConfigurationNeedsADestinationRegion() throws Exception {
+        JsonNode props = mapper.readTree("""
+                {"NamespaceName":"my-ns","SnapshotCopyConfigurations":[{"SnapshotRetentionPeriod":3}]}
+                """);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(NAMESPACE_TYPE, null), props, ctx(null)));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    @Test
+    void updateNamespaceChangesOnlyTheRetentionOfAnUnchangedDestinationInPlace() throws Exception {
+        anExistingNamespace();
+        copiesOfTheNamespace(copy("copy-1", "us-west-2", "key-1", 3));
+        JsonNode props = mapper.readTree("""
+                {"NamespaceName":"my-ns",
+                 "SnapshotCopyConfigurations":[{"DestinationRegion":"us-west-2","DestinationKmsKeyId":"key-1",
+                                                "SnapshotRetentionPeriod":9}]}
+                """);
+
+        provisioner.provision(resource(NAMESPACE_TYPE, "my-ns"), props, namedNamespaceContext("my-ns"));
+
+        verify(snapshotCopies).updateSnapshotCopyConfiguration("copy-1", 9, REGION);
+        verify(snapshotCopies, never()).deleteSnapshotCopyConfiguration(any(), any());
+        verify(snapshotCopies, never()).createSnapshotCopyConfiguration(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void updateNamespaceLeavesAMatchingSnapshotCopyConfigurationAlone() throws Exception {
+        anExistingNamespace();
+        copiesOfTheNamespace(copy("copy-1", "us-west-2", null, 3));
+        JsonNode props = mapper.readTree("""
+                {"NamespaceName":"my-ns",
+                 "SnapshotCopyConfigurations":[{"DestinationRegion":"us-west-2","SnapshotRetentionPeriod":3}]}
+                """);
+
+        provisioner.provision(resource(NAMESPACE_TYPE, "my-ns"), props, namedNamespaceContext("my-ns"));
+
+        verify(snapshotCopies, never()).updateSnapshotCopyConfiguration(any(), any(), any());
+        verify(snapshotCopies, never()).deleteSnapshotCopyConfiguration(any(), any());
+        verify(snapshotCopies, never()).createSnapshotCopyConfiguration(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void updateNamespaceMovesTheSnapshotCopyConfigurationToANewDestinationByDeleteAndCreate() throws Exception {
+        // Catches: an update that keeps copying to the old Region because AWS lets only the retention change in place.
+        anExistingNamespace();
+        copiesOfTheNamespace(copy("copy-1", "us-west-2", "key-1", 3));
+        JsonNode props = mapper.readTree("""
+                {"NamespaceName":"my-ns","SnapshotCopyConfigurations":[{"DestinationRegion":"eu-west-1"}]}
+                """);
+
+        provisioner.provision(resource(NAMESPACE_TYPE, "my-ns"), props, namedNamespaceContext("my-ns"));
+
+        verify(snapshotCopies).deleteSnapshotCopyConfiguration("copy-1", REGION);
+        verify(snapshotCopies).createSnapshotCopyConfiguration("my-ns", "eu-west-1", null, null, REGION);
+    }
+
+    @Test
+    void anEmptySnapshotCopyListRemovesTheConfigurationAndAnAbsentOneLeavesIt() throws Exception {
+        anExistingNamespace();
+        copiesOfTheNamespace(copy("copy-1", "us-west-2", null, 3));
+
+        provisioner.provision(resource(NAMESPACE_TYPE, "my-ns"),
+                mapper.createObjectNode().put("NamespaceName", "my-ns"), namedNamespaceContext("my-ns"));
+        verify(snapshotCopies, never()).deleteSnapshotCopyConfiguration(any(), any());
+
+        provisioner.provision(resource(NAMESPACE_TYPE, "my-ns"),
+                mapper.readTree("{\"NamespaceName\":\"my-ns\",\"SnapshotCopyConfigurations\":[]}"),
+                namedNamespaceContext("my-ns"));
+        verify(snapshotCopies).deleteSnapshotCopyConfiguration("copy-1", REGION);
+    }
+
+    @Test
+    void aFailedNamespaceUpdateRestoresTheSnapshotCopyConfigurationItReplaced() throws Exception {
+        // Catches: a rollback that restores the namespace but leaves the new destination copying.
+        anExistingNamespace();
+        Namespace previous = namespace("my-ns");
+        when(service.snapshotNamespaceUpdate("my-ns", REGION)).thenReturn(new NamespaceUpdateSnapshot(previous, null));
+        copiesOfTheNamespace(copy("copy-1", "us-west-2", "key-1", 3));
+        StackResource resource = resource(NAMESPACE_TYPE, "my-ns");
+        JsonNode props = mapper.readTree("""
+                {"NamespaceName":"my-ns","SnapshotCopyConfigurations":[{"DestinationRegion":"eu-west-1"}]}
+                """);
+        provisioner.provision(resource, props, namedNamespaceContext("my-ns"));
+        copiesOfTheNamespace(copy("copy-2", "eu-west-1", null, null));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(snapshotCopies).deleteSnapshotCopyConfiguration("copy-2", REGION);
+        verify(snapshotCopies).createSnapshotCopyConfiguration("my-ns", "us-west-2", "key-1", 3, REGION);
+    }
+
+    @Test
+    void updateNamespacePutsTheResourcePolicyAndLeavesItWhenTheTemplateOmitsIt() throws Exception {
+        anExistingNamespace();
+        JsonNode withPolicy = mapper.readTree("""
+                {"NamespaceName":"my-ns","NamespaceResourcePolicy":{"Version":"2012-10-17","Statement":[]}}
+                """);
+
+        provisioner.provision(resource(NAMESPACE_TYPE, "my-ns"), withPolicy, namedNamespaceContext("my-ns"));
+        verify(resourcePolicies).put(NAMESPACE_ARN, withPolicy.get("NamespaceResourcePolicy").toString());
+
+        provisioner.provision(resource(NAMESPACE_TYPE, "my-ns"),
+                mapper.createObjectNode().put("NamespaceName", "my-ns"), namedNamespaceContext("my-ns"));
+        verify(resourcePolicies, times(1)).put(any(), any());
+    }
+
+    @Test
+    void deletingANamespaceTakesTheFinalSnapshotTheTemplateNamed() throws Exception {
+        // Catches: FinalSnapshotName accepted at create and then never used when the stack deletes the namespace.
+        when(service.createNamespace(eq("my-ns"), any(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
+                any(), any(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
+        StackResource resource = resource(NAMESPACE_TYPE, null);
+        provisioner.provision(resource, mapper.readTree("""
+                {"NamespaceName":"my-ns","FinalSnapshotName":"last-one","FinalSnapshotRetentionPeriod":14}
+                """), ctx(null));
+
+        provisioner.delete(resource, REGION);
+
+        verify(service).deleteNamespace("my-ns", REGION, null, "last-one", 14);
+        assertTrue(resource.getAttributes().keySet().stream()
+                        .anyMatch(key -> key.startsWith("__Floci") && key.contains("FinalSnapshot")),
+                "the final snapshot is kept as a hidden attribute, which Fn::GetAtt does not serve");
+    }
+
+    @Test
+    void deletingANamespaceWithoutAFinalSnapshotTakesNone() {
+        when(service.createNamespace(eq("my-ns"), any(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
+                any(), any(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
+        StackResource resource = resource(NAMESPACE_TYPE, null);
+        provisioner.provision(resource, mapper.createObjectNode().put("NamespaceName", "my-ns"), ctx(null));
+
+        provisioner.delete(resource, REGION);
+
+        verify(service).deleteNamespace("my-ns", REGION, null, null, null);
+    }
+
+    @Test
+    void anUpdateThatDropsTheFinalSnapshotNameStopsTakingOne() throws Exception {
+        anExistingNamespace();
+        StackResource resource = resource(NAMESPACE_TYPE, "my-ns");
+        provisioner.provision(resource, mapper.readTree("""
+                {"NamespaceName":"my-ns","FinalSnapshotName":"last-one"}
+                """), namedNamespaceContext("my-ns"));
+        provisioner.clearUpdate(resource);
+
+        provisioner.provision(resource, mapper.createObjectNode().put("NamespaceName", "my-ns"),
+                namedNamespaceContext("my-ns"));
+        provisioner.delete(resource, REGION);
+
+        verify(service).deleteNamespace("my-ns", REGION, null, null, null);
     }
 
     @Test
@@ -544,6 +827,206 @@ class RedshiftServerlessCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey("Workgroup.MaxCapacity"), "unset on the replacement workgroup");
     }
 
+    private static final String RESTORED_FROM = "__FlociRedshiftServerlessRestoredFrom";
+    private static final String OTHER_ACCOUNT = "111122223333";
+
+    private ObjectNode workgroupProps() {
+        return mapper.createObjectNode().put("WorkgroupName", "my-wg").put("NamespaceName", "my-ns");
+    }
+
+    private void aWorkgroupThatCanBeCreated() {
+        when(service.createWorkgroup(eq("my-wg"), eq("my-ns"), any(WorkgroupSettings.class), anyMap(), eq(REGION)))
+                .thenReturn(workgroup("my-wg", "my-ns"));
+    }
+
+    private void aWorkgroupThatCanBeUpdated() {
+        when(service.getWorkgroup("my-wg", REGION)).thenReturn(workgroup("my-wg", "my-ns"));
+        when(service.updateWorkgroup(eq("my-wg"), any(WorkgroupSettings.class), eq(REGION)))
+                .thenReturn(workgroup("my-wg", "my-ns"));
+        when(service.listTagsForResource(WORKGROUP_ARN, REGION)).thenReturn(Map.of());
+    }
+
+    private void noRestoreWasRequested() {
+        verify(service, never()).restoreFromSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(service, never()).restoreFromSharedSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createWorkgroupRestoresTheNamespaceFromTheSnapshotItNamesAfterTheWorkgroupExists() {
+        // Catches: SnapshotName accepted by the stack and the namespace never restored from it.
+        aWorkgroupThatCanBeCreated();
+        StackResource r = resource(WORKGROUP_TYPE, null);
+
+        provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1"), ctx(null));
+
+        InOrder order = inOrder(service);
+        order.verify(service).createWorkgroup(eq("my-wg"), eq("my-ns"), any(WorkgroupSettings.class), anyMap(),
+                eq(REGION));
+        order.verify(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", null, null, null, REGION, null);
+        assertEquals("/snap-1", r.getAttributes().get(RESTORED_FROM));
+    }
+
+    @Test
+    void createWorkgroupRestoresFromTheNameInASnapshotArn() {
+        // Catches: SnapshotArn accepted and ignored, or its name never recovered from the ARN.
+        aWorkgroupThatCanBeCreated();
+        String arn = "arn:aws:redshift-serverless:us-east-1:000000000000:snapshot/snap-2";
+        when(service.snapshotNameFromArn(arn, REGION, "SnapshotArn")).thenReturn("snap-2");
+
+        provisioner.provision(resource(WORKGROUP_TYPE, null), workgroupProps().put("SnapshotArn", arn), ctx(null));
+
+        verify(service).restoreFromSnapshot("my-ns", "my-wg", "snap-2", null, null, null, REGION, null);
+    }
+
+    @Test
+    void aWorkgroupWithoutASnapshotRestoresNothing() {
+        // Catches: a restore run for a workgroup the template gave no snapshot.
+        aWorkgroupThatCanBeCreated();
+        StackResource r = resource(WORKGROUP_TYPE, null);
+
+        provisioner.provision(r, workgroupProps(), ctx(null));
+
+        noRestoreWasRequested();
+        assertFalse(r.getAttributes().containsKey(RESTORED_FROM));
+    }
+
+    @Test
+    void aSnapshotNameAndAnArnTogetherAreAValidationErrorBeforeAnythingIsCreated() {
+        // Catches: both snapshot properties accepted, the workgroup made and one of them silently chosen.
+        ObjectNode props = workgroupProps().put("SnapshotName", "snap-1")
+                .put("SnapshotArn", "arn:aws:redshift-serverless:us-east-1:000000000000:snapshot/snap-1");
+
+        AwsException rejected = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(WORKGROUP_TYPE, null), props, ctx(null)));
+
+        assertEquals("ValidationException", rejected.getErrorCode());
+        verify(service, never()).createWorkgroup(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createWorkgroupRestoresASnapshotAnotherAccountSharedWithTheCaller() {
+        // Catches: SnapshotOwnerAccount ignored, so the snapshot is looked up in the caller's own account.
+        aWorkgroupThatCanBeCreated();
+        RedshiftServerlessSnapshot snapshot = new RedshiftServerlessSnapshot();
+        when(service.isOtherAccount(OTHER_ACCOUNT)).thenReturn(true);
+        when(service.findSnapshotOfAccount(OTHER_ACCOUNT, "snap-1", REGION)).thenReturn(Optional.of(snapshot));
+        when(sharedSnapshots.readable(OTHER_ACCOUNT, List.of(snapshot), REGION)).thenReturn(List.of(snapshot));
+
+        provisioner.provision(resource(WORKGROUP_TYPE, null),
+                workgroupProps().put("SnapshotName", "snap-1").put("SnapshotOwnerAccount", OTHER_ACCOUNT), ctx(null));
+
+        verify(service).restoreFromSharedSnapshot("my-ns", "my-wg", "snap-1", OTHER_ACCOUNT, null, null, REGION, null);
+        verify(service, never()).restoreFromSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aSnapshotAnotherAccountDidNotShareIsNotFoundAndNothingIsCreated() {
+        // Catches: a snapshot of another account restored by a stack although its policy shares it with nobody.
+        RedshiftServerlessSnapshot snapshot = new RedshiftServerlessSnapshot();
+        when(service.isOtherAccount(OTHER_ACCOUNT)).thenReturn(true);
+        when(service.findSnapshotOfAccount(OTHER_ACCOUNT, "snap-1", REGION)).thenReturn(Optional.of(snapshot));
+        when(sharedSnapshots.readable(OTHER_ACCOUNT, List.of(snapshot), REGION)).thenReturn(List.of());
+        ObjectNode props = workgroupProps().put("SnapshotName", "snap-1").put("SnapshotOwnerAccount", OTHER_ACCOUNT);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(WORKGROUP_TYPE, null), props, ctx(null)));
+
+        assertEquals("ResourceNotFoundException", refused.getErrorCode());
+        verify(service, never()).createWorkgroup(any(), any(), any(), any(), any());
+        verify(service, never()).restoreFromSharedSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createWorkgroupRemovesTheWorkgroupItMadeWhenTheRestoreIsRefused() {
+        // Catches: a workgroup left behind, unreferenced by the stack, after its snapshot could not be restored.
+        aWorkgroupThatCanBeCreated();
+        doThrow(new AwsException("ResourceNotFoundException", "The snapshot snap-1 was not found.", 400))
+                .when(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", null, null, null, REGION, null);
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource(WORKGROUP_TYPE, null), workgroupProps().put("SnapshotName", "snap-1"), ctx(null)));
+
+        assertEquals("ResourceNotFoundException", refused.getErrorCode());
+        verify(service).deleteWorkgroup("my-wg", REGION);
+    }
+
+    @Test
+    void anUpdateThatChangesTheSnapshotRestoresAgainOnTheSameWorkgroup() {
+        // Catches: a changed SnapshotName updating the workgroup only, leaving the namespace as it was.
+        aWorkgroupThatCanBeUpdated();
+        StackResource r = resource(WORKGROUP_TYPE, "my-wg");
+        r.getAttributes().put(RESTORED_FROM, "/snap-0");
+        ObjectNode before = workgroupProps().put("SnapshotName", "snap-0");
+
+        provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1"), ctx("my-wg", before));
+
+        verify(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", null, null, null, REGION, null);
+        verify(service, never()).createWorkgroup(any(), any(), any(), any(), any());
+        assertEquals("/snap-1", r.getAttributes().get(RESTORED_FROM));
+    }
+
+    @Test
+    void anUpdateThatLeavesTheSnapshotUnchangedDoesNotRestoreAgain() {
+        // Catches: every update of a workgroup replacing the data written since the first restore.
+        aWorkgroupThatCanBeUpdated();
+        StackResource r = resource(WORKGROUP_TYPE, "my-wg");
+        r.getAttributes().put(RESTORED_FROM, "/snap-1");
+        ObjectNode before = workgroupProps().put("SnapshotName", "snap-1");
+
+        provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1").put("BaseCapacity", 64),
+                ctx("my-wg", before));
+
+        verify(service).updateWorkgroup(eq("my-wg"), any(WorkgroupSettings.class), eq(REGION));
+        noRestoreWasRequested();
+    }
+
+    @Test
+    void anUpdateThatDropsTheSnapshotDoesNotRestoreAndAddingItBackRestoresAgain() {
+        // Catches: a removed SnapshotName restoring, or a re-added one counted as unchanged.
+        aWorkgroupThatCanBeUpdated();
+        StackResource r = resource(WORKGROUP_TYPE, "my-wg");
+        r.getAttributes().put(RESTORED_FROM, "/snap-1");
+
+        provisioner.provision(r, workgroupProps(), ctx("my-wg", workgroupProps().put("SnapshotName", "snap-1")));
+
+        noRestoreWasRequested();
+        assertFalse(r.getAttributes().containsKey(RESTORED_FROM));
+
+        provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1"), ctx("my-wg", workgroupProps()));
+
+        verify(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", null, null, null, REGION, null);
+    }
+
+    @Test
+    void anUpdateThatChangesTheSnapshotOwnerRestoresAgain() {
+        // Catches: SnapshotOwnerAccount left out of what an update compares, though the property description says
+        // that changing it with SnapshotName set restores.
+        aWorkgroupThatCanBeUpdated();
+        StackResource r = resource(WORKGROUP_TYPE, "my-wg");
+        r.getAttributes().put(RESTORED_FROM, "/snap-1");
+
+        provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1").put("SnapshotOwnerAccount", "000000000000"),
+                ctx("my-wg", workgroupProps().put("SnapshotName", "snap-1")));
+
+        verify(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", "000000000000", null, null, REGION, null);
+    }
+
+    @Test
+    void aRestoreRefusedOnUpdateKeepsTheWorkgroupAndWhatItWasLastRestoredFrom() {
+        // Catches: a failed update deleting the workgroup, or recording a snapshot that was never restored.
+        aWorkgroupThatCanBeUpdated();
+        doThrow(new AwsException("ResourceNotFoundException", "The snapshot snap-1 was not found.", 400))
+                .when(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", null, null, null, REGION, null);
+        StackResource r = resource(WORKGROUP_TYPE, "my-wg");
+        r.getAttributes().put(RESTORED_FROM, "/snap-0");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1"),
+                ctx("my-wg", workgroupProps().put("SnapshotName", "snap-0"))));
+
+        verify(service, never()).deleteWorkgroup(any(), any());
+        assertEquals("/snap-0", r.getAttributes().get(RESTORED_FROM));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {NAMESPACE_TYPE, WORKGROUP_TYPE})
     void anUnnamedDispatcherStubIsProvisionedAsANewResource(String type) {
@@ -554,7 +1037,7 @@ class RedshiftServerlessCfnProvisionerTest {
         if (NAMESPACE_TYPE.equals(type)) {
             when(service.getNamespace(stubId, REGION)).thenThrow(new AwsException("ResourceNotFoundException", stubId, 404));
             when(service.createNamespace(any(), any(), any(), any(), any(), any(), anyList(), anyList(),
-                    anyMap(), any(), any(), eq(REGION))).thenAnswer(inv -> namespace(inv.getArgument(0)));
+                    anyMap(), any(), any(), eq(REGION), isNull())).thenAnswer(inv -> namespace(inv.getArgument(0)));
         } else {
             props.put("NamespaceName", "my-ns");
             when(service.getWorkgroup(stubId, REGION)).thenThrow(new AwsException("ResourceNotFoundException", stubId, 404));
@@ -587,13 +1070,13 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.delete(WORKGROUP_TYPE, "gone-wg", REGION);
 
         doThrow(new AwsException("ConflictException", "still has a workgroup", 409))
-                .when(service).deleteNamespace("busy-ns", REGION);
+                .when(service).deleteNamespace("busy-ns", REGION, null);
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.delete(NAMESPACE_TYPE, "busy-ns", REGION));
         assertEquals("ConflictException", failure.getErrorCode());
 
         provisioner.delete(NAMESPACE_TYPE, "ok-ns", REGION);
-        verify(service).deleteNamespace("ok-ns", REGION);
+        verify(service).deleteNamespace("ok-ns", REGION, null);
     }
 
     @Test

@@ -126,7 +126,13 @@ final class IamConditionKeys {
      * resource and the member of its record holding the value; empty when none.
      */
     static Map<String, Resource> resources(String action) {
-        return TABLE.resources().getOrDefault(action, Map.of());
+        // Earlier reference versions listed the owner key for these actions too. Keep their stored-owner
+        // context so existing conditional denies cannot disappear when the canonical AWS table changes.
+        String resourceAction = switch (action) {
+            case "iam:CreateDelegationRequest", "iam:GetHumanReadableSummary" -> "iam:GetDelegationRequest";
+            default -> action;
+        };
+        return TABLE.resources().getOrDefault(resourceAction, Map.of());
     }
 
     /**

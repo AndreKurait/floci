@@ -9,7 +9,9 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.ParallelLocks;
@@ -35,6 +37,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -63,6 +67,7 @@ class AsyncInvokeDestinationRouterTest {
     private static final String QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:quotes-queue";
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:quotes-topic";
     private static final String COLLECTOR_ARN = "arn:aws:lambda:us-east-1:000000000000:function:collector";
+    private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/function-role";
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
@@ -70,6 +75,8 @@ class AsyncInvokeDestinationRouterTest {
     @Mock EventBridgeService eventBridgeService;
     @Mock SqsService sqsService;
     @Mock SnsService snsService;
+    @Mock SqsKeyAuthorizer sqsKeyAuthorizer;
+    @Mock SnsKeyAuthorizer snsKeyAuthorizer;
     @Mock EmulatorConfig config;
 
     private AsyncInvokeDestinationRouter router;
@@ -83,7 +90,8 @@ class AsyncInvokeDestinationRouterTest {
         when(lambdaService.findEventInvokeConfig(any())).thenReturn(Optional.empty());
 
         router = new AsyncInvokeDestinationRouter(instanceOf(lambdaService), instanceOf(eventBridgeService),
-                instanceOf(sqsService), instanceOf(snsService), MAPPER, config);
+                instanceOf(sqsService), instanceOf(snsService),
+                instanceOf(allowQueueKeys()), instanceOf(allowing(SnsKeyAuthorizer.class)), MAPPER, config);
 
         fn = new LambdaFunction();
         fn.setFunctionName("bank-pawnshop");
@@ -376,7 +384,8 @@ class AsyncInvokeDestinationRouterTest {
                 "DestinationConfig", Map.of("OnSuccess", Map.of("Destination", BUS_ARN))));
         AsyncInvokeDestinationRouter realRouter = new AsyncInvokeDestinationRouter(
                 instanceOf(realService), instanceOf(eventBridgeService), instanceOf(sqsService),
-                instanceOf(snsService), MAPPER, config);
+                instanceOf(snsService),
+                instanceOf(allowQueueKeys()), instanceOf(allowing(SnsKeyAuthorizer.class)), MAPPER, config);
 
         realRouter.route(version, request(), success("{}"), 0, "prod");
         realRouter.route(version, request(), success("{}"), 0, "other");
@@ -472,6 +481,94 @@ class AsyncInvokeDestinationRouterTest {
         verify(snsService).publish(eq(TOPIC_ARN), eq(null), anyString(), eq("Lambda"), eq("us-east-1"));
         String queueUrl = "http://localhost:4566/000000000000/quotes-queue";
         verify(sqsService, never()).sendMessage(eq(queueUrl), anyString(), any(), any(), any(), any(), anyString());
+    }
+
+    @Test
+    void onSuccessSqsDestination_aRoleThatMayNotUseTheQueuesKey_dropsTheRecord() {
+        configure(QUEUE_ARN, null);
+        fn.setRole(ROLE_ARN);
+        when(sqsKeyAuthorizer.roleProducerRefusal(ROLE_ARN, QUEUE_ARN)).thenReturn(Optional.of("no kms:GenerateDataKey"));
+
+        assertDoesNotThrow(() -> keyedRouter().route(fn, request(), success("{\"rate\":3.5}"), 0));
+
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), isNull(), anyString());
+    }
+
+    @Test
+    void onSuccessSqsDestination_aRoleThatMayUseTheQueuesKey_sendsTheRecord() {
+        configure(QUEUE_ARN, null);
+        fn.setRole(ROLE_ARN);
+
+        keyedRouter().route(fn, request(), success("{\"rate\":3.5}"), 0);
+
+        verify(sqsKeyAuthorizer).roleProducerRefusal(ROLE_ARN, QUEUE_ARN);
+        verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/quotes-queue"), anyString(),
+                isNull(), eq("us-east-1"));
+    }
+
+    @Test
+    void onFailureSnsDestination_aRoleThatMayNotUseTheTopicsKey_dropsTheRecord() {
+        configure(null, TOPIC_ARN);
+        fn.setRole(ROLE_ARN);
+        when(snsKeyAuthorizer.roleProducerRefusal(ROLE_ARN, TOPIC_ARN)).thenReturn(Optional.of("no kms:GenerateDataKey"));
+
+        assertDoesNotThrow(() -> keyedRouter().route(fn, request(),
+                failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0));
+
+        verify(snsService, never()).publish(anyString(), eq(null), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void onFailureSnsDestination_aRoleThatMayUseTheTopicsKey_publishesTheRecord() {
+        configure(null, TOPIC_ARN);
+        fn.setRole(ROLE_ARN);
+
+        keyedRouter().route(fn, request(), failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0);
+
+        verify(snsKeyAuthorizer).roleProducerRefusal(ROLE_ARN, TOPIC_ARN);
+        verify(snsService).publish(eq(TOPIC_ARN), eq(null), anyString(), eq("Lambda"), eq("us-east-1"));
+    }
+
+    @Test
+    void deadLetterQueue_aRoleThatMayNotUseTheQueuesKey_dropsTheRecord() {
+        fn.setDeadLetterTargetArn(QUEUE_ARN);
+        fn.setRole(ROLE_ARN);
+        when(sqsKeyAuthorizer.roleProducerRefusal(ROLE_ARN, QUEUE_ARN)).thenReturn(Optional.of("no kms:GenerateDataKey"));
+
+        assertDoesNotThrow(() -> keyedRouter().route(fn, request(),
+                failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0));
+
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), any(), any(), any(), anyString());
+    }
+
+    @Test
+    void deadLetterQueue_aRoleThatMayUseTheQueuesKey_sendsTheEvent() {
+        fn.setDeadLetterTargetArn(QUEUE_ARN);
+        fn.setRole(ROLE_ARN);
+
+        keyedRouter().route(fn, request(), failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0);
+
+        verify(sqsKeyAuthorizer).roleProducerRefusal(ROLE_ARN, QUEUE_ARN);
+        verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/quotes-queue"), anyString(),
+                isNull(), eq(null), eq(null), any(), eq("us-east-1"));
+    }
+
+    @Test
+    void deadLetterTopic_aRoleThatMayNotUseTheTopicsKey_dropsTheRecord() {
+        fn.setDeadLetterTargetArn(TOPIC_ARN);
+        fn.setRole(ROLE_ARN);
+        when(snsKeyAuthorizer.roleProducerRefusal(ROLE_ARN, TOPIC_ARN)).thenReturn(Optional.of("no kms:GenerateDataKey"));
+
+        assertDoesNotThrow(() -> keyedRouter().route(fn, request(),
+                failure("Unhandled", "{\"errorMessage\":\"always fails\"}"), 0));
+
+        verify(snsService, never()).publish(anyString(), any(), any(), anyString(), anyString(), any(), anyString());
+    }
+
+    private AsyncInvokeDestinationRouter keyedRouter() {
+        return new AsyncInvokeDestinationRouter(instanceOf(lambdaService), instanceOf(eventBridgeService),
+                instanceOf(sqsService), instanceOf(snsService), instanceOf(sqsKeyAuthorizer),
+                instanceOf(snsKeyAuthorizer), MAPPER, config);
     }
 
     private void configure(String onSuccess, String onFailure) {

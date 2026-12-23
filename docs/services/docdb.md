@@ -59,13 +59,21 @@ names are only checked: one outside the region or the subnet group is refused wi
 (`3.6.0`, `4.0.0`, `5.0.0`, `5.0.1`, `8.0.0`, `8.0.1`, or the `major.minor` form of one); any other
 is refused with `Cannot find version X for docdb`, on create and on modify.
 
+MongoDB archives restore collection data and indexes before users and roles, preserving both
+custom indexes and the snapshot's authentication data.
+
+If Docker is unreachable and target provisioning produces no MongoDB backend, restoring a data
+archive returns `InvalidRestoreFault` and attempts to remove the newly created target, even when
+deletion protection was requested. The source cluster and stored snapshot remain unchanged.
+Mock mode snapshots and restores contain metadata only.
+
 ## Configuration
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `FLOCI_SERVICES_DOCDB_ENABLED` | `true` | Enable or disable DocumentDB |
 | `FLOCI_SERVICES_DOCDB_MOCK` | `false` | Mock mode: skip the container and return a placeholder endpoint |
-| `FLOCI_SERVICES_DOCDB_DEFAULT_IMAGE` | `mongo:7.0` | MongoDB Docker image |
+| `FLOCI_SERVICES_DOCDB_DEFAULT_IMAGE` | `mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208` | MongoDB Docker image |
 | `FLOCI_SERVICES_DOCDB_DOCKER_NETWORK` | _(host default)_ | Docker network for container connectivity |
 
 Mock mode is useful for control-plane tests that do not need a live database; the cluster reports `localhost:27017` and no container is started.

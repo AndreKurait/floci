@@ -43,7 +43,7 @@ public class BcmPricingCalculatorService implements StoredResourceArns {
     public record UsageBatchResult(List<WorkloadEstimateUsage> items, List<UsageError> errors) {}
 
     private static final String NAMESPACE = "bcm-pricing-calculator";
-    private static final String WORKLOAD_ESTIMATE = "workload-estimate/";
+    private static final String WORKLOAD_ESTIMATE = BcmPricingCalculatorResourceType.WORKLOAD_ESTIMATE.prefix();
 
     private final StorageBackend<String, WorkloadEstimate> estimates;
     private final StorageBackend<String, WorkloadEstimateUsage> usages;
@@ -122,9 +122,10 @@ public class BcmPricingCalculatorService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the workload estimate whose ARN is {@code arn}, in the request's account, where the handlers read: an
-     * ARN of another account names none. A workload estimate records no ARN, so the ARN has to be the one its account
-     * and id give in the request's partition, which has no Region; the estimate is read in place by its id, one stored
+     * The tags of the workload estimate whose ARN is {@code arn}, in the account the ARN names, whichever account the
+     * request is made in, so a Deny on the estimate's tags holds for a request of another account too. A workload
+     * estimate records no ARN, so the ARN has to be the one its account and id give in the request's partition, which
+     * has no Region; the estimate is read in place by its id, one stored
      * before storage was account-aware included. Its tags are the ones it was created with, which nothing changes.
      */
     @Override
@@ -132,9 +133,10 @@ public class BcmPricingCalculatorService implements StoredResourceArns {
         if (!AwsArnUtils.isArnFor(arn, NAMESPACE)) {
             return Map.of();
         }
-        String account = regionResolver.getAccountId();
-        String resource = AwsArnUtils.parse(arn).resource();
-        if (!resource.startsWith(WORKLOAD_ESTIMATE)
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String resource = parsed.resource();
+        if (account.isBlank() || !resource.startsWith(WORKLOAD_ESTIMATE)
                 || !arn.equals(regionResolver.buildGlobalArn(NAMESPACE, account, resource))) {
             return Map.of();
         }

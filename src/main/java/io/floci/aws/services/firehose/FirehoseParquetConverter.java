@@ -15,6 +15,7 @@ import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -49,6 +50,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -117,18 +119,23 @@ public class FirehoseParquetConverter {
     private final ObjectReader recordReader;
     private final RegionResolver regionResolver;
     private final String stagingBucket;
+    /** Null where nothing is written under IAM enforcement, as in a unit test. */
+    private final FirehoseDeliveryAccess deliveryAccess;
 
     @Inject
     public FirehoseParquetConverter(GlueService glueService, FlociDuckClient duckClient,
                                     S3Service s3Service, ObjectMapper mapper,
-                                    RegionResolver regionResolver, EmulatorConfig config) {
+                                    RegionResolver regionResolver, EmulatorConfig config,
+                                    FirehoseDeliveryAccess deliveryAccess) {
         this(glueService, duckClient, s3Service, mapper, regionResolver,
-                config.services().firehose().stagingBucket());
+                config.services().firehose().stagingBucket(), deliveryAccess);
     }
 
     FirehoseParquetConverter(GlueService glueService, FlociDuckClient duckClient,
                              S3Service s3Service, ObjectMapper mapper,
-                             RegionResolver regionResolver, String stagingBucket) {
+                             RegionResolver regionResolver, String stagingBucket,
+                             FirehoseDeliveryAccess deliveryAccess) {
+        this.deliveryAccess = Objects.requireNonNull(deliveryAccess);
         this.glueService = glueService;
         this.duckClient = duckClient;
         this.s3Service = s3Service;
@@ -224,6 +231,7 @@ public class FirehoseParquetConverter {
                 // Put rather than copy: a delivery notification is ObjectCreated:Put on
                 // AWS and on the unconverted path, and copyObject would announce this one
                 // as ObjectCreated:Copy to any subscriber filtering on the event name.
+                requirePut(stream, s3, bucket, dataKey);
                 s3Service.putObject(bucket, dataKey, parquet, CONTENT_TYPE, Map.of());
             }
             return new Outcome(rows.size(), failures.size(), dataKey, errorKey);
@@ -431,15 +439,25 @@ public class FirehoseParquetConverter {
             // The account S3Service itself resolved, so the sidecar reads the staged
             // NDJSON from, and writes the Parquet to, the same partition. A scheduled
             // flush establishes the stream's own account before reaching here, so this
-            // is the owner in that path as much as in a request.
+            // is the owner in that path as much as in a request. Under IAM enforcement the
+            // sidecar signs with a session that reaches these two staging objects alone.
+            IamService.ForwardAccessCredentials session =
+                    deliveryAccess.stagingSession(stream, stagingBucket, stagingKey, parquetKey);
             try {
-                duckClient.execute("SELECT 1 AS ok", setupSql, null, regionResolver.getAccountId());
+                if (session == null) {
+                    duckClient.execute("SELECT 1 AS ok", setupSql, null, regionResolver.getAccountId());
+                } else {
+                    duckClient.execute("SELECT 1 AS ok", setupSql, null, session.accessKeyId(),
+                            session.secretAccessKey(), session.sessionToken());
+                }
             } catch (Exception e) {
                 // The COPY may have completed even though the call reports failure, so
                 // the object is removed here: the caller never learns its key and could
                 // not clean it up, and a repeating failure would fill the staging bucket.
                 safeDelete(parquetKey);
                 throw e;
+            } finally {
+                deliveryAccess.endStagingSession(stream, session);
             }
             return parquetKey;
         } finally {
@@ -516,8 +534,14 @@ public class FirehoseParquetConverter {
                         "Failed to serialize a Firehose error-output record: " + e.getMessage(), 500);
             }
         }
+        requirePut(stream, s3, bucket, errorKey);
         s3Service.putObject(bucket, errorKey, body.toByteArray(), CONTENT_TYPE, Map.of());
         return errorKey;
+    }
+
+    /** Refuses a write the destination's role may not make ({@link FirehoseDeliveryAccess#requirePut}). */
+    private void requirePut(DeliveryStreamDescription stream, S3Destination s3, String bucket, String key) {
+        deliveryAccess.requirePut(stream, s3.getRoleArn(), bucket, key);
     }
 
     private void ensureStagingBucket() {

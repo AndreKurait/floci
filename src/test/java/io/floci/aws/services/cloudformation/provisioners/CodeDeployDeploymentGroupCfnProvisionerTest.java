@@ -12,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
@@ -38,6 +40,56 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
     private final CodeDeployDeploymentGroupCfnProvisioner provisioner = new CodeDeployDeploymentGroupCfnProvisioner(service);
 
     @Test
+    void canonicalGroupOwnershipDoesNotConflictWithTheLegacyApplicationAndConfigurationProvider() {
+        assertEquals(Set.of("AWS::CodeDeploy::DeploymentGroup"), provisioner.resourceTypes());
+        assertEquals(Set.of("AWS::CodeDeploy::Application", "AWS::CodeDeploy::DeploymentConfig"),
+                new CodeDeployCfnProvisioner(service).resourceTypes());
+    }
+
+    @Test
+    void aLegacyGroupSettingsSnapshotStillRollsBackThroughTheCanonicalHandler() throws Exception {
+        DeploymentGroup previous = new DeploymentGroup();
+        previous.setApplicationName("app");
+        previous.setDeploymentGroupName("group");
+        previous.setDeploymentGroupId("stable-id");
+        previous.setDeploymentConfigName("old-config");
+        previous.setServiceRoleArn("old-role");
+        previous.setAutoScalingGroups(List.of(Map.of("name", "old-asg")));
+        String arn = "arn:aws:codedeploy:us-east-1:000000000000:deploymentgroup:app/group";
+        StackResource resource = resource();
+        resource.setPhysicalId("group");
+        resource.getAttributes().put(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR, mapper.writeValueAsString(Map.of(
+                "region", REGION, "arn", arn, "group", previous, "tags", Map.of("owner", "before"))));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(service).updateDeploymentGroup(eq(REGION), eq("app"), eq("group"), isNull(),
+                eq("old-config"), eq("old-role"), argThat(fields ->
+                        List.of(Map.of("name", "old-asg")).equals(fields.get("autoScalingGroups"))));
+        verify(service).tagResource(arn, List.of(Map.of("Key", "owner", "Value", "before")));
+        assertFalse(resource.getAttributes().containsKey(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void failedReplacementTrackingRetainsBothOldAndAttemptedApplicationIdentities() throws Exception {
+        StackResource previous = resource();
+        previous.setPhysicalId("old-group");
+        previous.getAttributes().put(CodeDeployDeploymentGroupCfnProvisioner.APPLICATIONS_ATTR,
+                "{\"old-group\":\"old-app\"}");
+        StackResource attempted = resource();
+        attempted.setPhysicalId("new-group");
+        attempted.getAttributes().put(CodeDeployDeploymentGroupCfnProvisioner.APPLICATIONS_ATTR,
+                "{\"new-group\":\"new-app\"}");
+
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+
+        JsonNode remembered = mapper.readTree(previous.getAttributes()
+                .get(CodeDeployDeploymentGroupCfnProvisioner.APPLICATIONS_ATTR));
+        assertEquals("old-app", remembered.path("old-group").asText());
+        assertEquals("new-app", remembered.path("new-group").asText());
+    }
+
+    @Test
     void createSendsTemplatePropertiesAsCodeDeployRequestMembers() throws Exception {
         JsonNode props = mapper.readTree("""
                 {"ApplicationName": "app", "DeploymentGroupName": "group", "ServiceRoleArn": "%s",
@@ -48,6 +100,7 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
                      {"Action": "TERMINATE", "TerminationWaitTimeInMinutes": "5"}},
                  "AlarmConfiguration": {"Enabled": "false", "Alarms": [{"Name": "alarm"}]},
                  "LoadBalancerInfo": {"ElbInfoList": [{"Name": "classic"}]},
+                 "DeploymentQueue": {"Status": "ENABLED"},
                  "Tags": [{"Key": "team", "Value": "a"}]}
                 """.formatted(ROLE));
 
@@ -61,7 +114,8 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
                 "blueGreenDeploymentConfiguration", Map.of("terminateBlueInstancesOnDeploymentSuccess",
                         Map.of("action", "TERMINATE", "terminationWaitTimeInMinutes", 5)),
                 "alarmConfiguration", Map.of("enabled", false, "alarms", List.of(Map.of("name", "alarm"))),
-                "loadBalancerInfo", Map.of("elbInfoList", List.of(Map.of("name", "classic")))),
+                "loadBalancerInfo", Map.of("elbInfoList", List.of(Map.of("name", "classic"))),
+                "deploymentQueue", Map.of("status", "ENABLED")),
                 List.of(Map.of("Key", "team", "Value", "a")));
     }
 
@@ -84,6 +138,7 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
         live.setServiceRoleArn(ROLE);
         live.setDeploymentConfigName("CodeDeployDefault.AllAtOnce");
         live.setDeploymentStyle(Map.of("deploymentType", "IN_PLACE"));
+        live.setDeploymentQueue(Map.of("status", "ENABLED"));
         when(service.getDeploymentGroup(REGION, "app", "group")).thenReturn(live);
         when(service.listTagsForResource(any())).thenReturn(List.of(Map.of("Key", "owner", "Value", "ops")));
 
@@ -95,7 +150,8 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
         verify(service).replaceDeploymentGroupSettings(REGION, "app", "group", "CodeDeployDefault.AllAtOnce", ROLE,
-                Map.of("deploymentStyle", Map.of("deploymentType", "IN_PLACE")));
+                Map.of("deploymentStyle", Map.of("deploymentType", "IN_PLACE"),
+                        "deploymentQueue", Map.of("status", "ENABLED")));
         verify(service).untagResource(any(), eq(List.of("stage")));
         assertFalse(provisioner.rollbackUpdate(resource));
     }

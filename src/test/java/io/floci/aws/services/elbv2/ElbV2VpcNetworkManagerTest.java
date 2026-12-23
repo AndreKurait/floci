@@ -1,0 +1,558 @@
+package io.floci.aws.services.elbv2;
+
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.model.Container;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.elbv2.model.AvailabilityZone;
+import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.core.docker.ContainerTeardown;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+
+import java.net.Proxy;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class ElbV2VpcNetworkManagerTest {
+    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    private final Ec2Service ec2 = mock(Ec2Service.class);
+    private final SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+    private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+    private final VpcNetworkManager networks = mock(VpcNetworkManager.class);
+    private final ElbV2VpcNetworkManager manager =
+            new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks);
+
+    @Test
+    void unreadyNativeAlbCannotUseTheEmulatorNetworkInstead() {
+        when(firewall.enabled()).thenReturn(true);
+        when(networks.enabled()).thenReturn(true);
+        assertThrows(IllegalStateException.class,
+                () -> manager.proxy("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/app/api/123"));
+        verifyNoInteractions(ec2, lifecycle);
+    }
+
+    @Test
+    void disabledEnforcementPreservesExistingDirectConnections() {
+        assertEquals(Proxy.NO_PROXY, manager.proxy(
+                "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/app/api/123").javaProxy());
+        manager.reconcile(new LoadBalancer(), () -> {
+            throw new AssertionError("Disabled networking cannot mutate the load balancer");
+        });
+        verifyNoInteractions(ec2, lifecycle);
+    }
+
+    @Test
+    void networkLoadBalancersKeepTheirExistingTransport() {
+        when(firewall.enabled()).thenReturn(true);
+        when(networks.enabled()).thenReturn(true);
+        assertEquals(Proxy.NO_PROXY, manager.proxy(
+                "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123").javaProxy());
+    }
+
+    @Test
+    void networkLoadBalancerProbesRequireAnInterfaceAndMatchingNetworkOwner() {
+        assertTrue(ElbV2VpcNetworkManager.needsBackendInterfaces("network"));
+        assertFalse(ElbV2VpcNetworkManager.needsBackendInterfaces("gateway"));
+        nativeDocker();
+        String origin = "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123";
+        LoadBalancer lb = new LoadBalancer();
+        lb.setType("network");
+        lb.setRegion("us-east-1");
+        lb.setVpcId("vpc-a");
+        lb.setLoadBalancerArn(origin);
+        lb.setSecurityGroups(List.of("sg-node"));
+        lb.setAvailabilityZones(List.of());
+        manager.reconcile(lb, () -> {});
+        TargetGroup group = new TargetGroup();
+        group.setTargetGroupArn("arn:aws:elasticloadbalancing:us-east-1:222222222222:targetgroup/api/123");
+        group.setVpcId("vpc-a");
+        assertTrue(assertThrows(IllegalStateException.class, () -> manager.healthProbeProxy(group, origin))
+                .getMessage().contains("different network owners"));
+        group.setTargetGroupArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:targetgroup/api/123");
+        group.setVpcId("vpc-b");
+        assertTrue(assertThrows(IllegalStateException.class, () -> manager.healthProbeProxy(group, origin))
+                .getMessage().contains("different network owners"));
+        group.setVpcId("vpc-a");
+        assertTrue(assertThrows(IllegalStateException.class, () -> manager.healthProbeProxy(group, origin))
+                .getMessage().contains("not ready"));
+    }
+
+    @Test
+    void healthProbeRejectsOtherPartitionsServicesAndResourceKinds() {
+        nativeDocker();
+        String origin = "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123";
+        TargetGroup group = new TargetGroup();
+        group.setVpcId("vpc-a");
+        for (String arn : List.of(
+                "arn:aws-cn:elasticloadbalancing:us-east-1:111111111111:targetgroup/api/123",
+                "arn:aws:s3:us-east-1:111111111111:targetgroup/api/123",
+                "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123")) {
+            group.setTargetGroupArn(arn);
+            assertTrue(assertThrows(IllegalStateException.class, () -> manager.healthProbeProxy(group, origin))
+                    .getMessage().contains("different network owners"));
+        }
+        group.setTargetGroupArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:targetgroup/api/123");
+        for (String arn : List.of(
+                "arn:aws:s3:us-east-1:111111111111:loadbalancer/net/api/123",
+                "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/app/api/123")) {
+            assertTrue(assertThrows(IllegalStateException.class, () -> manager.healthProbeProxy(group, arn))
+                    .getMessage().contains("different network owners"));
+        }
+    }
+
+    @Test
+    void proxyOnlyAcceptsTheControllerAndUsesTheNativeSourceAddress() {
+        String config = ElbV2VpcNetworkManager.proxyConfiguration("172.18.0.2", "172.18.0.3", "10.0.1.10");
+        assertTrue(config.contains("internal: 172.18.0.3 port = 1080\nexternal: 10.0.1.10\n"));
+        assertTrue(config.contains("from: 172.18.0.2/32 to: 172.18.0.3/32"));
+        assertTrue(config.contains("command: connect\n"));
+        assertFalse(config.contains("command: bind"));
+        assertFalse(config.contains("udp"));
+        assertFalse(config.contains("from: 0.0.0.0"));
+    }
+
+    @Test
+    void everyProxyAddressRejectsNamesNetworksAndConfigurationInjection() {
+        for (String input : List.of("10.0.0.0/8", "controller.example", "10.0.0.1\nclient pass {")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> ElbV2VpcNetworkManager.proxyConfiguration(input, "172.18.0.3", "10.0.1.10"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> ElbV2VpcNetworkManager.proxyConfiguration("172.18.0.2", input, "10.0.1.10"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> ElbV2VpcNetworkManager.proxyConfiguration("172.18.0.2", "172.18.0.3", input));
+        }
+    }
+
+    @Test
+    void policyRetirementCanStillWriteToTheHelperNamespace() {
+        DockerClient docker = nativeDocker();
+        Container helper = helper("first", "this-run/4566", "elbv2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(helper));
+        LoadBalancer balancer = storedLoadBalancer();
+        AtomicBoolean helperExists = new AtomicBoolean(true);
+        AtomicBoolean persisted = new AtomicBoolean();
+        doAnswer(invocation -> {
+            helperExists.set(false);
+            return null;
+        }).when(lifecycle).removeIfExistsStrict("first");
+        doAnswer(invocation -> {
+            assertTrue(helperExists.get(), "Policy retirement needs the helper until its writers finish");
+            return null;
+        }).when(firewall).unregister("eni-first");
+
+        manager.release(balancer, () -> persisted.set(true));
+
+        assertFalse(helperExists.get());
+        assertTrue(persisted.get());
+        assertTrue(balancer.getBackendNetworkInterfaceIds().isEmpty());
+        verify(ec2).releaseNetworkInterfaceFromService("us-east-1", "eni-first");
+        verify(ec2).deleteNetworkInterface("us-east-1", "eni-first");
+    }
+
+    @Test
+    void failedPolicyRetirementKeepsTheNamespaceAndInterfaceForRetry() {
+        DockerClient docker = nativeDocker();
+        Container helper = helper("first", "this-run/4566", "elbv2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(helper));
+        LoadBalancer balancer = storedLoadBalancer();
+        AtomicBoolean persisted = new AtomicBoolean();
+        doThrow(new IllegalStateException("Policy writer not drained")).doNothing()
+                .when(firewall).unregister("eni-first");
+
+        assertThrows(IllegalStateException.class, () -> manager.release(balancer, () -> persisted.set(true)));
+        assertEquals(List.of("eni-first"), balancer.getBackendNetworkInterfaceIds());
+        assertFalse(persisted.get());
+        verify(lifecycle, never()).removeIfExistsStrict("first");
+        verifyNoInteractions(ec2);
+
+        manager.release(balancer, () -> persisted.set(true));
+
+        assertTrue(balancer.getBackendNetworkInterfaceIds().isEmpty());
+        assertTrue(persisted.get());
+        verify(lifecycle).removeIfExistsStrict("first");
+        verify(ec2).releaseNetworkInterfaceFromService("us-east-1", "eni-first");
+        verify(ec2).deleteNetworkInterface("us-east-1", "eni-first");
+    }
+
+    @Test
+    void shutdownRemovesOnlyOwnedAlbHelpersWithoutDeletingStoredInterfaces() {
+        DockerClient docker = nativeDocker();
+        Container first = helper("first", "this-run/4566", "elbv2");
+        Container second = helper("second", "this-run/4566", "elbv2");
+        Container foreign = helper("foreign", "other-run/4566", "elbv2");
+        Container ec2Helper = helper("ec2", "this-run/4566", "ec2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(first, second, foreign, ec2Helper), List.of());
+
+        ContainerTeardown teardown = manager;
+        teardown.stopManagedContainers();
+        teardown.stopManagedContainers();
+
+        verify(lifecycle).removeIfExistsStrict("first");
+        verify(lifecycle).removeIfExistsStrict("second");
+        verify(lifecycle, never()).removeIfExistsStrict("foreign");
+        verify(lifecycle, never()).removeIfExistsStrict("ec2");
+        verify(firewall).unregisterAll(List.of("eni-first", "eni-second"));
+        verify(firewall, never()).unregister(anyString());
+        verifyNoInteractions(ec2);
+        assertTrue(manager.teardownOrder() < 0);
+    }
+
+    @Test
+    void shutdownRetiresFrontendsWithTheirHelpersAndAResetStopsThemFirst() {
+        ElbV2FrontendManager frontends = mock(ElbV2FrontendManager.class);
+        ElbV2VpcNetworkManager owner = new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks,
+                frontends);
+        DockerClient docker = nativeDocker();
+        Container first = helper("first", "this-run/4566", "elbv2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(first));
+
+        owner.stopManagedContainers();
+        verify(frontends).retire(List.of("eni-first"));
+
+        owner.beginShutdown();
+        owner.stopManagedContainers();
+        verify(frontends).retireWithHelper("eni-first");
+        verify(frontends).retire(List.of("eni-first"));
+        verify(lifecycle, times(2)).removeIfExistsStrict("first");
+    }
+
+    @Test
+    void failedRemovalStaysVisibleAndDoesNotAbandonOtherHelpers() {
+        DockerClient docker = nativeDocker();
+        Container first = helper("first", "this-run/4566", "elbv2");
+        Container second = helper("second", "this-run/4566", "elbv2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(first, second));
+        doThrow(new IllegalStateException("Docker unavailable")).when(lifecycle).removeIfExistsStrict("first");
+
+        assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+
+        verify(firewall).unregisterAll(List.of("eni-first", "eni-second"));
+        verify(lifecycle).removeIfExistsStrict("second");
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void failedFirewallRetirementStillRemovesTheHelperAndContinues() {
+        DockerClient docker = nativeDocker();
+        Container first = helper("first", "this-run/4566", "elbv2");
+        Container second = helper("second", "this-run/4566", "elbv2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(first, second));
+        doThrow(new IllegalStateException("Batch refresh failed")).when(firewall)
+                .unregisterAll(List.of("eni-first", "eni-second"));
+        doThrow(new IllegalStateException("Peer refresh failed")).when(firewall).unregister("eni-first");
+
+        assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+
+        InOrder ordered = inOrder(firewall, lifecycle);
+        ordered.verify(firewall).unregisterAll(List.of("eni-first", "eni-second"));
+        ordered.verify(firewall).unregister("eni-first");
+        ordered.verify(lifecycle).removeIfExistsStrict("first");
+        ordered.verify(firewall).unregister("eni-second");
+        ordered.verify(lifecycle).removeIfExistsStrict("second");
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void malformedOwnedHelperDoesNotPreventRetirementOfTheOtherOwnedHelpers() {
+        DockerClient docker = nativeDocker();
+        Container first = helper("first", "this-run/4566", "elbv2");
+        Container malformed = helper("malformed", "this-run/4566", "elbv2");
+        when(malformed.getLabels()).thenReturn(Map.of(ContainerStorageHelper.OWNER_LABEL, "this-run/4566",
+                ContainerStorageHelper.SERVICE_LABEL, "elbv2",
+                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true",
+                ElbV2VpcNetworkManager.ENI_LABEL, "",
+                ElbV2VpcNetworkManager.BALANCER_LABEL, "balancer"));
+        Container second = helper("second", "this-run/4566", "elbv2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(first, malformed, second));
+
+        assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+
+        verify(firewall, never()).unregisterAll(anyList());
+        verify(firewall).unregister("eni-first");
+        verify(firewall).unregister("eni-second");
+        verify(lifecycle).removeIfExistsStrict("first");
+        verify(lifecycle).removeIfExistsStrict("second");
+        verify(lifecycle, never()).removeIfExistsStrict("malformed");
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void resetQuiescesReconciliationAndReopensItAfterCleanup() {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setType("application");
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/app/api/123");
+        balancer.setRegion("us-east-1");
+        balancer.setAvailabilityZones(List.of());
+        manager.beforeReset();
+        assertThrows(IllegalStateException.class, () -> manager.reconcile(balancer, () -> {}));
+        manager.clear();
+        manager.afterReset();
+        manager.reconcile(balancer, () -> {});
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void releaseRetiresFirewallBeforeDeletingItsHelperAndInterface() {
+        DockerClient docker = nativeDocker();
+        Container first = helper("first", "this-run/4566", "elbv2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(first));
+        LoadBalancer balancer = releasedBalancer();
+
+        manager.release(balancer, () -> {});
+
+        InOrder ordered = inOrder(firewall, lifecycle, ec2);
+        ordered.verify(firewall).unregister("eni-first");
+        ordered.verify(lifecycle).removeIfExistsStrict("first");
+        ordered.verify(ec2).releaseNetworkInterfaceFromService("us-east-1", "eni-first");
+        ordered.verify(ec2).deleteNetworkInterface("us-east-1", "eni-first");
+        assertTrue(balancer.getBackendNetworkInterfaceIds().isEmpty());
+    }
+
+    @Test
+    void failedFirewallRetirementKeepsTheHelperAndInterfaceForRetry() {
+        DockerClient docker = nativeDocker();
+        Container first = helper("first", "this-run/4566", "elbv2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(first));
+        LoadBalancer balancer = releasedBalancer();
+        doThrow(new IllegalStateException("Peer reconciliation failed")).when(firewall).unregister("eni-first");
+
+        assertThrows(IllegalStateException.class, () -> manager.release(balancer, () -> {}));
+
+        verify(lifecycle, never()).removeIfExistsStrict(anyString());
+        verifyNoInteractions(ec2);
+        assertEquals(List.of("eni-first"), balancer.getBackendNetworkInterfaceIds());
+    }
+
+    private LoadBalancer releasedBalancer() {
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/app/api/123");
+        balancer.setRegion("us-east-1");
+        balancer.getBackendNetworkInterfaceIds().add("eni-first");
+        return balancer;
+    }
+
+    /**
+     * On AWS a Network Load Balancer created without security groups has interfaces without any: it filters nothing,
+     * and a target's rule that admits its subnets admits its nodes.
+     */
+    @Test
+    void aNetworkLoadBalancerWithoutSecurityGroupsHasNodesThatFilterNothing() {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setType("network");
+        balancer.setRegion("us-east-1");
+        balancer.setVpcId("vpc-a");
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123");
+        balancer.setAvailabilityZones(List.of(zone("subnet-a")));
+        NetworkInterface eni = new NetworkInterface();
+        eni.setNetworkInterfaceId("eni-node");
+        eni.setSubnetId("subnet-a");
+        eni.setVpcId("vpc-a");
+        eni.setPrivateIpAddress("10.0.1.10");
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
+                .thenReturn(eni);
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "127.0.0.1"));
+        when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("10.0.1.10"));
+        ArgumentCaptor<List<SecurityGroupFirewallManager.Protection>> batch = ArgumentCaptor.captor();
+        doThrow(new IllegalStateException("the test ends here")).when(firewall).registerAll(batch.capture());
+
+        assertThrows(IllegalStateException.class, () -> manager.reconcile(balancer, () -> {}));
+
+        verify(ec2).removeNetworkInterfaceGroupsForService("us-east-1", "eni-node");
+        verify(ec2, never()).setNetworkInterfaceGroupsForService(anyString(), anyString(), anyList());
+        assertEquals(List.of(), balancer.getSecurityGroups(), "the load balancer still has no security group");
+        SecurityGroupNftCompiler.Endpoint node = batch.getValue().getFirst().endpoint();
+        assertEquals(Set.of(), node.groupIds());
+        SecurityGroupPolicy.Peer anyone = new SecurityGroupPolicy.Peer("203.0.113.9", null, null, Set.of());
+        for (boolean egress : new boolean[]{false, true}) {
+            assertTrue(SecurityGroupPolicy.allows(node.groups(), egress, "tcp", 443, -1, anyone, Map.of()));
+        }
+    }
+
+    /** Interfaces that register together share one refresh of every protected namespace's policy. */
+    @Test
+    void aLoadBalancersZonesConnectTogetherAndEveryOneEndsBeforeAFailureIsReported() {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setType("network");
+        balancer.setRegion("us-east-1");
+        balancer.setVpcId("vpc-a");
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123");
+        balancer.setSecurityGroups(List.of("sg-node"));
+        balancer.setAvailabilityZones(List.of(zone("subnet-a"), zone("subnet-b"), zone("subnet-c")));
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
+                .thenAnswer(invocation -> {
+                    NetworkInterface eni = new NetworkInterface();
+                    eni.setNetworkInterfaceId("eni-" + invocation.getArgument(1));
+                    eni.setSubnetId(invocation.getArgument(1));
+                    return eni;
+                });
+        CountDownLatch connecting = new CountDownLatch(3);
+        Set<String> ended = ConcurrentHashMap.newKeySet();
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenAnswer(invocation -> {
+                    connecting.countDown();
+                    assertTrue(connecting.await(10, TimeUnit.SECONDS), "every zone must connect at once");
+                    ended.add(invocation.getArgument(1));
+                    throw new IllegalStateException("no namespace for " + invocation.getArgument(1));
+                });
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.reconcile(balancer, () -> {}));
+
+        assertEquals("no namespace for alb-eni-subnet-a", failure.getMessage());
+        assertEquals(List.of("no namespace for alb-eni-subnet-b", "no namespace for alb-eni-subnet-c"),
+                Arrays.stream(failure.getSuppressed()).map(Throwable::getMessage).toList());
+        assertEquals(Set.of("alb-eni-subnet-a", "alb-eni-subnet-b", "alb-eni-subnet-c"), ended);
+        assertEquals(List.of("eni-subnet-a", "eni-subnet-b", "eni-subnet-c"), balancer.getBackendNetworkInterfaceIds(),
+                "every interface stays recorded for the delete that cleans up");
+    }
+
+    @Test
+    void loadBalancersStartSideBySideAndAResetWaitsForTheirEnd() throws Exception {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
+                .thenAnswer(invocation -> {
+                    NetworkInterface eni = new NetworkInterface();
+                    eni.setNetworkInterfaceId("eni-" + invocation.getArgument(1));
+                    eni.setSubnetId(invocation.getArgument(1));
+                    return eni;
+                });
+        CountDownLatch starting = new CountDownLatch(2);
+        CountDownLatch finish = new CountDownLatch(1);
+        AtomicInteger ended = new AtomicInteger();
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenAnswer(invocation -> {
+                    starting.countDown();
+                    assertTrue(finish.await(10, TimeUnit.SECONDS));
+                    ended.incrementAndGet();
+                    throw new IllegalStateException("the test ends here");
+                });
+        try (ExecutorService callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> starts = Stream.of("first", "second").<Future<?>>map(name -> callers.submit(
+                    () -> manager.reconcile(networkLoadBalancer(name), () -> {}))).toList();
+            assertTrue(starting.await(10, TimeUnit.SECONDS), "both must start at once");
+
+            Future<Integer> reset = callers.submit(() -> {
+                manager.beforeReset();
+                return ended.get();
+            });
+            TimeUnit.MILLISECONDS.sleep(200);
+            assertFalse(reset.isDone(), "a reset waits for the starts that have begun");
+            finish.countDown();
+
+            assertEquals(2, reset.get(10, TimeUnit.SECONDS));
+            for (Future<?> start : starts) {
+                assertEquals("the test ends here", assertThrows(ExecutionException.class, start::get).getCause().getMessage());
+            }
+        }
+        assertThrows(IllegalStateException.class, () -> manager.reconcile(networkLoadBalancer("late"), () -> {}));
+        assertEquals(2, ended.get(), "nothing starts during a reset");
+    }
+
+    private static LoadBalancer networkLoadBalancer(String name) {
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setType("network");
+        balancer.setRegion("us-east-1");
+        balancer.setVpcId("vpc-a");
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/" + name + "/123");
+        balancer.setSecurityGroups(List.of("sg-node"));
+        balancer.setAvailabilityZones(List.of(zone("subnet-" + name)));
+        return balancer;
+    }
+
+    private static AvailabilityZone zone(String subnet) {
+        AvailabilityZone zone = new AvailabilityZone();
+        zone.setSubnetId(subnet);
+        return zone;
+    }
+
+    private DockerClient nativeDocker() {
+        when(firewall.enabled()).thenReturn(true);
+        when(networks.enabled()).thenReturn(true);
+        when(config.port()).thenReturn(4566);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.of("this-run"));
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        return docker;
+    }
+
+    private LoadBalancer storedLoadBalancer() {
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setType("application");
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/app/api/123");
+        balancer.setRegion("us-east-1");
+        balancer.setBackendNetworkInterfaceIds(new ArrayList<>(List.of("eni-first")));
+        return balancer;
+    }
+
+    private Container helper(String id, String owner, String service) {
+        Container helper = mock(Container.class);
+        when(helper.getId()).thenReturn(id);
+        when(helper.getLabels()).thenReturn(Map.of(ContainerStorageHelper.OWNER_LABEL, owner,
+                ContainerStorageHelper.SERVICE_LABEL, service,
+                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true",
+                ElbV2VpcNetworkManager.ENI_LABEL, "eni-" + id,
+                ElbV2VpcNetworkManager.BALANCER_LABEL, "balancer"));
+        return helper;
+    }
+}

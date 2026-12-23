@@ -34,6 +34,7 @@ import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,6 +47,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Simulates SSM State Manager association execution, scheduling, and compliance reporting for
@@ -56,7 +58,8 @@ import java.util.regex.Pattern;
  * {@code tag:<key>}, or {@code tag-key}). Agent version upgrades, {@code allowDowngrade} rules,
  * and {@code MaxErrors} thresholds are applied directly to each matching {@link InstanceInformation}.
  * Associations for other documents are not simulated, so no synthetic per-node execution targets or
- * compliance items are fabricated for them.
+ * compliance items are fabricated for them. Nor is a node whose own agent is connected: that agent runs
+ * the document and reports its result ({@link SsmAgentAssociationService}).
  */
 @ApplicationScoped
 public class SsmStateManagerService implements Resettable {
@@ -256,14 +259,27 @@ public class SsmStateManagerService implements Resettable {
         if (dueAt.isEmpty() || dueAt.get().isAfter(now)) {
             return false;
         }
-        executeAssociationLocked(association, region);
-        return true;
+        return executeAssociationLocked(association, region) != null;
     }
 
+    /**
+     * Runs the association on the matching nodes and records it; null, with nothing recorded, where every
+     * matching node's own agent is connected. Such an agent discovers the association, runs the document
+     * and reports it through {@link SsmAgentAssociationService}, so its version and result are its own.
+     */
     private AssociationExecution executeAssociationLocked(SsmAssociation association, String region) {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
         String executionId = UUID.randomUUID().toString();
-        List<InstanceInformation> targets = resolveMatchingInstances(association, region);
+        Map<Boolean, List<InstanceInformation>> matching = resolveMatchingInstances(association, region).stream()
+                .collect(Collectors.partitioningBy(
+                        info -> commandService.messageGatewayConnected(info.getInstanceId(), region)));
+        List<InstanceInformation> agentTargets = matching.get(true);
+        List<InstanceInformation> targets = matching.get(false);
+        if (targets.isEmpty() && !agentTargets.isEmpty()) {
+            return null;
+        }
+        String version = SsmService.associationVersion(association);
+        Map<String, SsmAssociation.InstanceExecution> nodeExecutions = new HashMap<>();
         int maxErrorsLimit = resolveMaxErrorsLimit(association.getMaxErrors(), targets.size());
 
         Map<String, Integer> statusCounts = new LinkedHashMap<>();
@@ -300,6 +316,9 @@ public class SsmStateManagerService implements Resettable {
 
             targetStore.put(targetKey(region, association.getAssociationId(), executionId, info.getInstanceId()),
                     targetRecord);
+            nodeExecutions.put(info.getInstanceId(), new SsmAssociation.InstanceExecution(
+                    version, evaluation.status(), now,
+                    evaluation.executionSummary(), evaluation.errorCode(), null));
             refreshInstanceAssociationState(info, region);
         }
 
@@ -317,14 +336,10 @@ public class SsmStateManagerService implements Resettable {
 
         executionStore.put(executionKey(region, association.getAssociationId(), executionId), execution);
 
-        association.setStatus(new SsmAssociation.AssociationStatus(aggregateStatus, aggregateStatus, now, null));
-        association.setOverview(new SsmAssociation.AssociationOverview(
-                aggregateStatus, aggregateStatus, statusCounts.isEmpty() ? null : statusCounts));
-        association.setLastExecutionDate(now);
-        if ("Success".equals(aggregateStatus)) {
-            association.setLastSuccessfulExecutionDate(now);
-        }
-        ssmService.saveAssociation(association, region);
+        Set<String> targeted = agentTargets.isEmpty() ? Set.of() : matching.values().stream().flatMap(List::stream)
+                .map(InstanceInformation::getInstanceId).collect(Collectors.toSet());
+        ssmService.recordSimulatedExecutions(association, version, nodeExecutions, targeted, aggregateStatus,
+                statusCounts, now, region);
 
         LOG.debugv("Executed SSM association {0} ({1}) in {2}: executionId={3} targets={4} status={5}",
                 association.getAssociationId(), association.getName(), region, executionId,

@@ -94,7 +94,7 @@ public class BcmDataExportsService {
         }
 
         String exportArn = regionResolver.buildArn("bcm-data-exports", region, accountId,
-                "export/" + incoming.getName());
+                BcmDataExportsResourceType.EXPORT.resource(incoming.getName()));
         long now = System.currentTimeMillis();
         incoming.setExportArn(exportArn);
         incoming.setCreatedAt(now);

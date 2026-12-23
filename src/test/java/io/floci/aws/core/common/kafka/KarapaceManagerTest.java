@@ -3,6 +3,7 @@ package io.floci.aws.core.common.kafka;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -30,6 +31,8 @@ import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -43,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -69,7 +73,12 @@ class KarapaceManagerTest {
     @Mock private DockerHostResolver dockerHostResolver;
     @Mock private EmbeddedDnsServer embeddedDnsServer;
 
+    /** The readiness wait runs on the calling thread, so its pauses move this timeline themselves. */
     private final TestTime time = TestTime.create();
+    @Mock
+    private BackendNetworks backendNetworks;
+
+    private final AtomicInteger healthProbes = new AtomicInteger();
     private KarapaceManager manager;
     private HttpServer fakeRestServer;
 
@@ -78,10 +87,12 @@ class KarapaceManagerTest {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.PipesServiceConfig pipes = mock(EmulatorConfig.PipesServiceConfig.class);
         EmulatorConfig.KafkaRestBridgeConfig bridge = mock(EmulatorConfig.KafkaRestBridgeConfig.class);
+        EmulatorConfig.MskServiceConfig msk = mock(EmulatorConfig.MskServiceConfig.class);
         EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
 
         lenient().when(config.services()).thenReturn(services);
         lenient().when(services.pipes()).thenReturn(pipes);
+        lenient().when(services.msk()).thenReturn(msk);
         lenient().when(docker.network()).thenReturn(Optional.empty());
         lenient().when(pipes.kafkaRestBridge()).thenReturn(bridge);
         lenient().when(bridge.defaultImage()).thenReturn("ghcr.io/aiven-open/karapace:6.2.4");
@@ -97,9 +108,14 @@ class KarapaceManagerTest {
     }
 
     private KarapaceManager newManager(PortAllocator allocator) {
+        return newManager(allocator, KarapaceManager.READY_TIMEOUT);
+    }
+
+    private KarapaceManager newManager(PortAllocator allocator, Duration readyTimeout) {
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         return new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, allocator,
-                dockerHostResolver, Duration.ofMillis(500), time::nanoTime, time::sleepAdvancing);
+                dockerHostResolver, backendNetworks, readyTimeout,
+                time::nanoTime, time::sleepAdvancing);
     }
 
     @AfterEach
@@ -115,9 +131,14 @@ class KarapaceManagerTest {
         return startFakeRestServer(0, () -> 200);
     }
 
+    private int startFakeRestServer(AtomicInteger healthStatus) throws Exception {
+        return startFakeRestServer(0, healthStatus::get);
+    }
+
     private int startFakeRestServer(int port, IntSupplier healthStatus) throws Exception {
         fakeRestServer = HttpServer.create(new InetSocketAddress("localhost", port), 0);
         fakeRestServer.createContext("/_health", exchange -> {
+            healthProbes.incrementAndGet();
             byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(healthStatus.getAsInt(), body.length);
             exchange.getResponseBody().write(body);
@@ -168,6 +189,93 @@ class KarapaceManagerTest {
                 specCaptor.getValue().labels());
     }
 
+    // Catches: an MSK cluster's bridge, which asks its callers for no credentials, left on the network workloads'
+    // containers share, or published beyond the host's loopback.
+    @Test
+    void anMskClustersBridgeIsOnMsksBackendNetworkAloneAndPublishedOnLoopback() throws Exception {
+        int hostPort = startFakeRestServer();
+        lenient().when(config.docker().network()).thenReturn(Optional.of("floci-net"));
+        when(backendNetworks.network("msk", Optional.empty())).thenReturn("floci-aws-backend-msk");
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        manager.ensureStartedForMsk("floci-aws-msk-abc123:9092");
+
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(specCaptor.capture());
+        ContainerSpec spec = specCaptor.getValue();
+        assertEquals("floci-aws-backend-msk", spec.networkMode());
+        assertEquals(List.of(), spec.joinedNetworks());
+        assertEquals("msk", spec.labels().get(BackendNetworks.MEMBER_LABEL));
+        assertEquals(Map.of(REST_PORT, hostPort), spec.portBindings());
+        assertEquals(List.of(REST_PORT), spec.loopbackPortBindings());
+        assertTrue(spec.env().contains("KARAPACE_BOOTSTRAP_URI=floci-aws-msk-abc123:9092"));
+    }
+
+    // Catches: a bridge left on MSK's own network when the brokers are on the one MSK's docker-network names.
+    @Test
+    void anMskClustersBridgeIsOnTheNetworkMsksSettingNames() throws Exception {
+        int hostPort = startFakeRestServer();
+        Optional<String> named = Optional.of("compose_default");
+        when(config.services().msk().dockerNetwork()).thenReturn(named);
+        when(backendNetworks.network("msk", named)).thenReturn("compose_default");
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        manager.ensureStartedForMsk("floci-aws-msk-abc123:9092");
+
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(specCaptor.capture());
+        assertEquals("compose_default", specCaptor.getValue().networkMode());
+    }
+
+    // Catches: the bridge of a self-managed source, which asks its callers for no credentials, published where other
+    // machines reach it because Floci's own port is; and one a Floci whose Docker is on another host cannot reach.
+    @Test
+    void aSelfManagedTargetsBridgeIsPublishedOnLoopbackWhereverFlociReachesIt() throws Exception {
+        int hostPort = startFakeRestServer();
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        manager.ensureStarted("broker-1:9092");
+        when(lifecycleManager.loopbackPortsOutOfReach()).thenReturn(true);
+        manager.ensureStarted("broker-2:9092");
+
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(2)).createAndStart(specCaptor.capture());
+        ContainerSpec local = specCaptor.getAllValues().getFirst();
+        assertEquals(Map.of(REST_PORT, hostPort), local.portBindings());
+        assertEquals(List.of(REST_PORT), local.loopbackPortBindings());
+        ContainerSpec overSsh = specCaptor.getAllValues().getLast();
+        assertEquals(Map.of(REST_PORT, hostPort), overSsh.portBindings());
+        assertEquals(List.of(), overSsh.loopbackPortBindings());
+    }
+
+    // Catches: a pipe that names an MSK broker's address as a self-managed source given the cluster's own bridge.
+    @Test
+    void aSelfManagedTargetNeverSharesAnMskClustersBridge() throws Exception {
+        int hostPort = startFakeRestServer();
+        when(backendNetworks.network("msk", Optional.empty())).thenReturn("floci-aws-backend-msk");
+        when(config.docker().network()).thenReturn(Optional.of("floci-net"));
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("msk-bridge", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))),
+                new ContainerInfo("own-bridge", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        manager.ensureStartedForMsk("floci-aws-msk-abc123:9092");
+        manager.ensureStarted("floci-aws-msk-abc123:9092");
+
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(2)).createAndStart(specCaptor.capture());
+        ContainerSpec own = specCaptor.getAllValues().get(1);
+        assertNotEquals(specCaptor.getAllValues().get(0).name(), own.name());
+        assertEquals("floci-net", own.networkMode());
+        assertFalse(own.labels().containsKey(BackendNetworks.MEMBER_LABEL), String.valueOf(own.labels()));
+    }
+
     @Test
     void ensureStartedReusesTheSameContainerForTheSameTarget() throws Exception {
         int hostPort = startFakeRestServer();
@@ -187,6 +295,7 @@ class KarapaceManagerTest {
 
     @Test
     void ensureStartedAcceptsTheLastProbeBeforeTheReadinessDeadline() throws Exception {
+        manager = newManager(portAllocator, Duration.ofMillis(500));
         AtomicInteger probes = new AtomicInteger();
         int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() < 4 ? 503 : 200);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
@@ -275,7 +384,27 @@ class KarapaceManagerTest {
     }
 
     @Test
+    void ensureStartedCleansUpWhenReadinessNeverArrives() {
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(54321);
+
+        ContainerInfo info = new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", 1)));
+        when(lifecycleManager.createAndStart(any())).thenReturn(info);
+
+        Instant started = time.now();
+        assertThrows(IllegalStateException.class,
+                () -> manager.ensureStarted("broker-1:9092"));
+
+        assertEquals(started.plus(KarapaceManager.READY_TIMEOUT), time.now(),
+                "the wait gives up when the 30 s readiness timeout is up, not before and not after");
+        verify(lifecycleManager).stopAndRemoveStrict("container-1", null);
+        verify(portAllocator).release(54321);
+    }
+
+    @Test
     void ensureStartedStopsProbingAtTheReadinessDeadline() throws Exception {
+        manager = newManager(portAllocator, Duration.ofMillis(500));
         AtomicInteger probes = new AtomicInteger();
         int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() < 5 ? 503 : 200);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
@@ -293,6 +422,44 @@ class KarapaceManagerTest {
         assertEquals(Duration.ofMillis(500).toNanos(), time.nanoTime() - start);
         verify(lifecycleManager).stopAndRemoveStrict("container-1", null);
         verify(portAllocator).release(hostPort);
+    }
+
+    @Test
+    void readinessIsProbedEvery200MillisecondsUntilTheTimeoutIsUp() throws Exception {
+        AtomicInteger healthStatus = new AtomicInteger(503);
+        int hostPort = startFakeRestServer(healthStatus);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("container-1", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        Instant started = time.now();
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.ensureStarted("broker:9092"));
+
+        assertTrue(failure.getMessage().contains("did not become ready within 30000ms"), failure.getMessage());
+        assertEquals(started.plusSeconds(30), time.now());
+        assertEquals(150, healthProbes.get(), "one probe at the start and one every 200 ms before the 30 s mark");
+    }
+
+    @Test
+    void aProxyThatTurnsReadyOnTheLastProbeBeforeTheTimeoutIsStarted() throws Exception {
+        AtomicInteger healthStatus = new AtomicInteger(503);
+        int hostPort = startFakeRestServer(healthStatus);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("container-1", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+        Instant started = time.now();
+        Instant lastProbe = started.plus(KarapaceManager.READY_TIMEOUT).minusMillis(200);
+        time.scheduler().schedule(() -> healthStatus.set(200),
+                Duration.between(started, lastProbe).toMillis(), TimeUnit.MILLISECONDS);
+
+        assertEquals(URI.create("http://localhost:" + hostPort + "/"), manager.ensureStarted("broker:9092"));
+
+        assertEquals(lastProbe, time.now());
+        assertEquals(150, healthProbes.get());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
     }
 
     @Test

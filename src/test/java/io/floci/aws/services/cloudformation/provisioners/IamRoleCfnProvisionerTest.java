@@ -3,10 +3,13 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testutil.IamInlinePolicyMock;
 import io.floci.aws.testutil.IamServiceTestHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,6 +19,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -57,11 +61,12 @@ class IamRoleCfnProvisionerTest {
             + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
 
     private final IamService iam = mock(IamService.class);
-    private final IamRoleCfnProvisioner provisioner = new IamRoleCfnProvisioner(iam);
+    private final IamRoleCfnProvisioner provisioner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void configureManagedPolicyLookup() {
+        IamInlinePolicyMock.configure(iam);
         when(iam.canonicalPolicyArn(anyString())).thenAnswer(returnsFirstArg());
     }
 
@@ -111,7 +116,7 @@ class IamRoleCfnProvisionerTest {
     private IamRole stubCreate(String roleName) {
         IamRole role = new IamRole("AROA" + roleName, roleName, "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/" + roleName, EMPTY_TRUST);
-        when(iam.createRole(eq(roleName), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq(roleName), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenReturn(role);
         return role;
     }
@@ -158,7 +163,7 @@ class IamRoleCfnProvisionerTest {
     void rollbackDoesNotChangeAReplacementRoleWithTheSameName() {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy(
                 "test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         realProvisioner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         String originalId = realIam.getRole("app-role").getRoleId();
@@ -181,10 +186,36 @@ class IamRoleCfnProvisionerTest {
         assertEquals("new owner", realIam.getRole("app-role").getDescription());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"AROASTALE", "arn:aws:iam::000000000000:role/deleted"})
+    void failedAdoptionRestoresHistoricalTrustWithoutRebinding(String principal) {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
+        String roleId = realIam.getRole("app-role").getRoleId();
+        String historical = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"sts:AssumeRole\",\"Principal\":{\"AWS\":\"" + principal + "\"}}]}";
+        realIam.restoreAssumeRolePolicy("app-role", historical, roleId);
+        String policyArn = "arn:aws:iam::" + ACCOUNT_ID + ":policy/missing";
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400,"
+                        + "\"AssumeRolePolicyDocument\":" + EMPTY_TRUST + ","
+                        + "\"ManagedPolicyArns\":[\"" + policyArn + "\"]}"), ctx()));
+
+        assertEquals("NoSuchEntity", failure.getErrorCode());
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals(roleId, realIam.getRole("app-role").getRoleId());
+        assertEquals(historical, realIam.getRole("app-role").getAssumeRolePolicyDocument());
+        assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
+        assertTrue(realIam.getRole("app-role").getAttachedPolicyArns().isEmpty());
+    }
+
     @Test
     void stackRollbackRestoresDurationFromSerializedResource() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         Map<String, String> originalAttributes = new HashMap<>(r.getAttributes());
@@ -201,10 +232,241 @@ class IamRoleCfnProvisionerTest {
         assertFalse(owner.rollbackUpdate(restored));
     }
 
+    /** A context of an update whose previous template declared {@code prior}. */
+    private ProvisionContext update(String prior) {
+        return new ProvisionContext(ctx().engine(), "us-east-1", ACCOUNT_ID, "test-stack", "app-role", event -> {},
+                props(prior));
+    }
+
+    @Test
+    void updateChangesTheDescriptionAndEmptiesOneTheTemplateDropped() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
+        String second = "{\"RoleName\":\"app-role\",\"Description\":\"second\"}";
+        owner.provision(r, props(first), ctx());
+        String roleId = realIam.getRole("app-role").getRoleId();
+
+        owner.provision(r, props(second), update(first));
+        assertEquals("second", realIam.getRole("app-role").getDescription());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\"}"), update(second));
+        assertEquals("", realIam.getRole("app-role").getDescription());
+        assertEquals(roleId, realIam.getRole("app-role").getRoleId());
+        assertEquals(3600, realIam.getRole("app-role").getMaxSessionDuration());
+    }
+
+    @Test
+    void updateLeavesADescriptionTheStackNeverDeclared() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String undescribed = "{\"RoleName\":\"app-role\"}";
+        owner.provision(r, props(undescribed), ctx());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), update(undescribed));
+        assertNull(realIam.getRole("app-role").getDescription());
+        assertTrue(owner.rollbackUpdate(r));
+        assertNull(realIam.getRole("app-role").getDescription(), "a role without one is not given an empty one");
+
+        realIam.updateRoleDescription("app-role", "set by hand");
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), update(undescribed));
+        assertEquals("set by hand", realIam.getRole("app-role").getDescription());
+        assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
+    }
+
+    @Test
+    void failedUpdateRestoresThePriorDescription() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
+        owner.provision(r, props(first), ctx());
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                props("{\"RoleName\":\"app-role\",\"Description\":\"second\","
+                        + "\"ManagedPolicyArns\":[\"arn:aws:iam::" + ACCOUNT_ID + ":policy/missing\"]}"), update(first)));
+
+        assertEquals("NoSuchEntity", failure.getErrorCode());
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals("first", realIam.getRole("app-role").getDescription());
+    }
+
+    @Test
+    void createStoresTheSigninLimitAndALaterUpdateChangesAndTakesItOff() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":7200}";
+        String second = "{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":14400}";
+        owner.provision(r, props(first), ctx());
+        String roleId = realIam.getRole("app-role").getRoleId();
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertEquals(3600, realIam.getRole("app-role").getMaxSessionDuration());
+
+        owner.provision(r, props(second), update(first));
+        assertEquals(14400, realIam.getRole("app-role").getMaxSigninSessionDuration());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\"}"), update(second));
+        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertEquals(roleId, realIam.getRole("app-role").getRoleId());
+    }
+
+    @Test
+    void updateTakesOffASigninLimitTheStackNeverDeclared() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String undeclared = "{\"RoleName\":\"app-role\"}";
+        owner.provision(r, props(undeclared), ctx());
+        realIam.updateRole("app-role", null, 0, 5400, false, null);
+
+        owner.provision(r, props(undeclared), update(undeclared));
+
+        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    private IamRoleCfnProvisioner provisionerRefusing(IamService realIam, String action) {
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        when(access.enforces()).thenReturn(true);
+        doThrow(new AwsException("AccessDenied", "The caller may not " + action + ".", 403))
+                .when(access).requireIam(eq(action), anyMap());
+        return new IamRoleCfnProvisioner(new CfnIam(realIam, access));
+    }
+
+    @Test
+    void aCallerRefusedCreateRoleCreatesNoRoleWithTheSigninLimit() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner refusing = provisionerRefusing(realIam, "iam:CreateRole");
+
+        AwsException refused = assertThrows(AwsException.class, () -> refusing.provision(resource(),
+                props("{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":7200}"), ctx()));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals("NoSuchEntity", assertThrows(AwsException.class, () -> realIam.getRole("app-role"))
+                .getErrorCode());
+    }
+
+    @Test
+    void aCallerRefusedUpdateRoleLeavesTheSigninLimitAsItWas() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":7200}";
+        owner.provision(r, props(first), ctx());
+        IamRoleCfnProvisioner refusing = provisionerRefusing(realIam, "iam:UpdateRole");
+
+        AwsException raised = assertThrows(AwsException.class, () -> refusing.provision(r,
+                props("{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":14400}"), update(first)));
+        AwsException removed = assertThrows(AwsException.class,
+                () -> refusing.provision(r, props("{\"RoleName\":\"app-role\"}"), update(first)));
+
+        assertEquals("AccessDenied", raised.getErrorCode());
+        assertEquals("AccessDenied", removed.getErrorCode());
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "3599", "7776001", "7200.5", "\"invalid\""})
+    void signinLimitOutsideTheIamRangeIsRejectedBeforeTouchingIam(String limit) {
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
+                props("{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":" + limit + "}"), ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verifyNoInteractions(iam);
+    }
+
+    @Test
+    void failedUpdateRestoresThePriorSigninLimit() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":7200}";
+        String missing = "\"ManagedPolicyArns\":[\"arn:aws:iam::" + ACCOUNT_ID + ":policy/missing\"]";
+        owner.provision(r, props(first), ctx());
+
+        assertThrows(AwsException.class, () -> owner.provision(r, props("{\"RoleName\":\"app-role\","
+                + "\"MaxSigninSessionDuration\":14400," + missing + "}"), update(first)));
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+
+        assertThrows(AwsException.class, () -> owner.provision(r,
+                props("{\"RoleName\":\"app-role\"," + missing + "}"), update(first)));
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void failedUpdateThatAddedASigninLimitLeavesTheRoleWithoutOne() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String undeclared = "{\"RoleName\":\"app-role\"}";
+        owner.provision(r, props(undeclared), ctx());
+
+        assertThrows(AwsException.class, () -> owner.provision(r, props("{\"RoleName\":\"app-role\","
+                + "\"MaxSigninSessionDuration\":10800,\"ManagedPolicyArns\":[\"arn:aws:iam::" + ACCOUNT_ID
+                + ":policy/missing\"]}"), update(undeclared)));
+
+        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void stackRollbackRestoresTheSigninLimitTheRoleHad() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":7200}";
+        owner.provision(r, props(first), ctx());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":14400}"), update(first));
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\"}"), update(first));
+        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void stackRollbackTakesOffASigninLimitTheUpdateGaveARoleWithoutOne() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String undeclared = "{\"RoleName\":\"app-role\"}";
+        owner.provision(r, props(undeclared), ctx());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":10800}"),
+                update(undeclared));
+        assertEquals(10800, realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertTrue(owner.rollbackUpdate(r));
+        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void stackRollbackRestoresTheDescriptionUnlessTheSnapshotHasNone() throws Exception {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
+        owner.provision(r, props(first), ctx());
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"Description\":\"second\"}"), update(first));
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("first", realIam.getRole("app-role").getDescription());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"Description\":\"third\"}"), update(first));
+        String attribute = "__FlociRoleDurationSnapshot";
+        ObjectNode older = (ObjectNode) mapper.readTree(r.getAttributes().get(attribute));
+        older.remove("description");
+        r.getAttributes().put(attribute, older.toString());
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("third", realIam.getRole("app-role").getDescription());
+    }
+
     @Test
     void stackRollbackRejectsReplacementAndKeepsRecoverySnapshot() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
@@ -218,7 +480,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void successfulCommitDiscardsOnlyTheCompletedDurationSnapshot() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
@@ -232,7 +494,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void durationRestoreDoesNotClaimOtherPolicyChangesWereRolledBack() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
@@ -365,7 +627,7 @@ class IamRoleCfnProvisionerTest {
         existing.getInlinePolicies().put("drop,policy", EMPTY_TRUST);
         existing.getAttachedPolicyArns().add("arn:aws:iam::aws:policy/Keep");
         existing.getAttachedPolicyArns().add("arn:aws:iam::aws:policy/Drop");
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
 
@@ -400,7 +662,7 @@ class IamRoleCfnProvisionerTest {
         // the policy not being on the role, already holds.
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
 
@@ -426,7 +688,7 @@ class IamRoleCfnProvisionerTest {
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.getInlinePolicies().put("added-out-of-band", EMPTY_TRUST);
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
 
@@ -444,7 +706,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void failedPolicyRenameRestoresOriginalPoliciesWithinQuota() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         String policy = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\","
                 + "\"Resource\":\"*\",\"Sid\":\"" + "x".repeat(6_000) + "\"}]}";
@@ -471,7 +733,7 @@ class IamRoleCfnProvisionerTest {
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.getInlinePolicies().put("first", priorDocument);
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
         doThrow(new AwsException("MalformedPolicyDocument", "bad policy", 400))
@@ -508,7 +770,7 @@ class IamRoleCfnProvisionerTest {
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.setPermissionsBoundaryArn(currentBoundary);
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
         StackResource r = resource();
@@ -520,7 +782,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void createPassesThePermissionsBoundaryToTheRole() {
         StackResource r = resource();
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()),
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()),
                 eq(BOUNDARY_NEW))).thenReturn(new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST));
 
@@ -534,7 +796,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void createPassesTheTemplateTagsToTheRole() {
         StackResource r = resource();
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600),
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(),
                 eq(Map.of("team", "payments")), any())).thenReturn(new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST));
 
@@ -587,7 +849,7 @@ class IamRoleCfnProvisionerTest {
         existing.getTags().put("team", "old-value");
         existing.getTags().put("drop", "goes");
         existing.getTags().put("extra", "mine");
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600),
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(),
                 eq(Map.of("team", "payments", "keep", "stays")), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
@@ -613,7 +875,7 @@ class IamRoleCfnProvisionerTest {
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.getTags().put("extra", "mine");
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
 
@@ -634,7 +896,7 @@ class IamRoleCfnProvisionerTest {
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.getTags().put("team", "prior");
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of("team", "new")), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of("team", "new")), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
         doThrow(new AwsException("NoSuchEntity", "missing policy", 404))
@@ -662,7 +924,7 @@ class IamRoleCfnProvisionerTest {
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.getTags().put("team", "prior");
         existing.getTags().put("out-of-band", "theirs");
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600),
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(),
                 eq(Map.of("team", "new", "env", "prod")), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
@@ -687,7 +949,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void stackRollbackRestoresThePriorTags() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props(
                 "{\"RoleName\":\"app-role\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"prior\"}]}"), ctx());
@@ -752,7 +1014,7 @@ class IamRoleCfnProvisionerTest {
                 {"RoleName": "app-role", "PermissionsBoundary": ""}
                 """), ctx());
 
-        verify(iam).createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), isNull());
+        verify(iam).createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), isNull());
     }
 
     @Test
@@ -946,6 +1208,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
             docCaptor.capture(),
             any(),
             eq(3600),
+            isNull(),
             eq(Map.of()),
             any()
     );

@@ -13,17 +13,22 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.rds.container.AutoPauseListener;
@@ -35,6 +40,7 @@ import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterAutomatedBackup;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
+import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
@@ -44,6 +50,7 @@ import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStatus;
+import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
 import io.floci.aws.services.rds.model.DbProxy;
 import io.floci.aws.services.rds.model.DbProxyAuth;
@@ -132,8 +139,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private static final int REPORTED_CLUSTER_ZONES = 3;
     /** Value AWS reports as the OwningService of a secret RDS manages. */
     private static final String MANAGED_SECRET_OWNING_SERVICE = "rds";
+    private static final String DB_INSTANCE_ARN_TAG = "aws:rds:primaryDBInstanceArn";
+    private static final String DB_CLUSTER_ARN_TAG = "aws:rds:primaryDBClusterArn";
     /** The AWS managed key an instance created with StorageEncrypted and no KmsKeyId is encrypted with. */
-    private static final String DEFAULT_RDS_KMS_KEY_ALIAS = "alias/aws/rds";
+    private static final String DEFAULT_RDS_KMS_KEY_ALIAS = KmsResourceType.ALIAS.resource("aws/rds");
     private static final List<ManagedClusterParameterGroup> MANAGED_CLUSTER_PARAMETER_GROUPS = List.of(
             managedDefault("aurora-mysql5.7"),
             managedDefault("aurora-mysql8.0"),
@@ -220,6 +229,16 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private final Set<String> provisioningIds = ConcurrentHashMap.newKeySet();
     private final Map<DbInstance, InstanceStartPhase> standaloneStarts = new ConcurrentHashMap<>();
     private final Object instanceCreationLock = new Object();
+    /**
+     * Held around every store write of an instance or cluster record, and by the tag path from the moment it sets a
+     * tag map on a record until the write is accepted or undone, so no other write can store the record while it
+     * carries tags the store has not accepted. Not a leaf: the lock order is the service monitor (only the tag path
+     * takes this lock inside it), then this lock, then, for a tag target outside this service, the lock of the
+     * integration service, which its {@code saveTags} takes inside this one. That lock is never held across a call
+     * into this service, so the order has no cycle. It is not the service monitor, so a write parked in a slow
+     * store does not stop the metadata calls that need the monitor.
+     */
+    private final Object recordWriteLock = new Object();
     private final ExecutorService instanceStarts = Executors.newVirtualThreadPerTaskExecutor();
     private int pendingInstanceStarts;
     private long instanceStartDeadline;
@@ -229,6 +248,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
     private final SecretsManagerService secretsManagerService;
+    private final RdsManagedSecretAccess secretAccess;
     private final KmsService kmsService;
     private final DockerHostResolver dockerHostResolver;
     private final CurrentContainerNetworkResolver currentContainerNetworkResolver;
@@ -288,8 +308,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                       CloudWatchMetricsService metricsService) {
         this(containerManager, proxyManager, ec2Service, regionResolver, config, storageFactory,
                 secretsManagerService, dockerHostResolver, currentContainerNetworkResolver, taggingService,
-                kmsService, metricsService, null, null, null);
+                kmsService, metricsService, null, null, null, null);
     }
+
+    /** The VPCs of the databases and DB proxies, for their listeners; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
 
     @Inject
     public RdsService(RdsContainerManager containerManager,
@@ -306,7 +330,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                       CloudWatchMetricsService metricsService,
                       RdsEventPublisher eventPublisher,
                       RdsEndpointAddresses endpointAddresses,
-                      Instance<TagResourceResolver> cdiTagResourceResolvers) {
+                      Instance<TagResourceResolver> cdiTagResourceResolvers,
+                      RdsManagedSecretAccess secretAccess) {
         this.containerManager = containerManager;
         this.proxyManager = proxyManager;
         this.ec2Service = ec2Service;
@@ -321,6 +346,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         this.eventPublisher = eventPublisher;
         this.endpointAddresses = endpointAddresses;
         this.cdiTagResourceResolvers = cdiTagResourceResolvers;
+        this.secretAccess = secretAccess;
         this.instances = storageFactory.create("rds", "rds-instances.json",
                 new TypeReference<Map<String, DbInstance>>() {});
         this.eventSubscriptions = storageFactory.create("rds", "rds-event-subscriptions.json",
@@ -522,6 +548,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         this.eventPublisher = eventPublisher;
         this.endpointAddresses = endpointAddresses;
         this.cdiTagResourceResolvers = null;
+        this.secretAccess = null;
         this.globalClusters = new InMemoryStorage<>();
         this.snapshots = new InMemoryStorage<>();
         this.clusterSnapshots = new InMemoryStorage<>();
@@ -536,8 +563,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     @PostConstruct
-    void registerForceSslPolicy() {
+    void registerRelayPolicies() {
         proxyManager.forceSslWhen(this::relayForcesSsl);
+        proxyManager.resourceVpcs(this::relayVpc);
     }
 
     public void restorePersistedRuntime() {
@@ -858,7 +886,33 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
                 manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
                 optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
-                requestedPort, deletionProtection, false);
+                requestedPort, deletionProtection, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public DbInstance createDbInstance(String id, String engineParam, String engineVersion,
+                                       String masterUsername, String masterPassword,
+                                       String dbName, String dbInstanceClass,
+                                       int allocatedStorage, boolean iamEnabled,
+                                       String paramGroupName, String dbSubnetGroupName,
+                                       String dbClusterIdentifier, String availabilityZone,
+                                       boolean multiAz, boolean manageMasterUserPassword,
+                                       String masterUserSecretKmsKeyId,
+                                       Map<String, String> tags,
+                                       List<String> vpcSecurityGroupIds,
+                                       String optionGroupName,
+                                       String region,
+                                       boolean autoMinorVersionUpgrade,
+                                       DbInstanceSettings settings,
+                                       Boolean publiclyAccessible,
+                                       Integer requestedPort,
+                                       Boolean deletionProtection, Caller caller) {
+        return createDbInstance(id, engineParam, engineVersion, masterUsername, masterPassword,
+                dbName, dbInstanceClass, allocatedStorage, iamEnabled, paramGroupName,
+                dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
+                manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
+                optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
+                requestedPort, deletionProtection, false, caller);
     }
 
     /** Acknowledges the public CreateDBInstance request after validation and publishes a stable creating response. */
@@ -879,13 +933,39 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                        Boolean publiclyAccessible,
                                        Integer requestedPort,
                                        Boolean deletionProtection) {
+        return beginCreateDbInstance(id, engineParam, engineVersion, masterUsername, masterPassword,
+                dbName, dbInstanceClass, allocatedStorage, iamEnabled, paramGroupName,
+                dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
+                manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
+                optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
+                requestedPort, deletionProtection, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public DbInstance beginCreateDbInstance(String id, String engineParam, String engineVersion,
+                                       String masterUsername, String masterPassword,
+                                       String dbName, String dbInstanceClass,
+                                       int allocatedStorage, boolean iamEnabled,
+                                       String paramGroupName, String dbSubnetGroupName,
+                                       String dbClusterIdentifier, String availabilityZone,
+                                       boolean multiAz, boolean manageMasterUserPassword,
+                                       String masterUserSecretKmsKeyId,
+                                       Map<String, String> tags,
+                                       List<String> vpcSecurityGroupIds,
+                                       String optionGroupName,
+                                       String region,
+                                       boolean autoMinorVersionUpgrade,
+                                       DbInstanceSettings settings,
+                                       Boolean publiclyAccessible,
+                                       Integer requestedPort,
+                                       Boolean deletionProtection, Caller caller) {
         return createDbInstance(id, engineParam, engineVersion, masterUsername, masterPassword,
                 dbName, dbInstanceClass, allocatedStorage, iamEnabled, paramGroupName,
                 dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
                 manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
                 optionGroupName, region, autoMinorVersionUpgrade,
                 withDefaultKmsKey(settings, dbClusterIdentifier), publiclyAccessible,
-                requestedPort, deletionProtection, true);
+                requestedPort, deletionProtection, true, caller);
     }
 
     private DbInstance createDbInstance(String id, String engineParam, String engineVersion,
@@ -904,7 +984,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                        DbInstanceSettings settings,
                                        Boolean publiclyAccessible,
                                        Integer requestedPort,
-                                       Boolean deletionProtection, boolean acknowledgeCreate) {
+                                       Boolean deletionProtection, boolean acknowledgeCreate, Caller caller) {
         validateInstanceSettings(settings);
         String provisioningKey = "instance:" + currentAccountId() + ":"
                 + dbResourceKey(effectiveRegion(region), id);
@@ -918,7 +998,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     paramGroupName, dbSubnetGroupName, dbClusterIdentifier, availabilityZone,
                     multiAz, manageMasterUserPassword, masterUserSecretKmsKeyId, tags,
                     vpcSecurityGroupIds, optionGroupName, region, autoMinorVersionUpgrade,
-                    settings, publiclyAccessible, requestedPort, deletionProtection, acknowledgeCreate);
+                    settings, publiclyAccessible, requestedPort, deletionProtection, acknowledgeCreate,
+                    caller);
         } finally {
             provisioningIds.remove(provisioningKey);
         }
@@ -939,13 +1020,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                           boolean autoMinorVersionUpgrade,
                                           DbInstanceSettings settings,
                                           Boolean publiclyAccessible, Integer requestedPort,
-                                          Boolean deletionProtection, boolean acknowledgeCreate) {
+                                          Boolean deletionProtection, boolean acknowledgeCreate, Caller caller) {
         validatePasswordNotManaged(manageMasterUserPassword, masterPassword);
         validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId, false);
         String effectiveRegion = effectiveRegion(region);
         String dbiResourceId = "db-" + UUID.randomUUID().toString()
                 .replace("-", "").substring(0, 24).toUpperCase();
-        String dbInstanceArn = regionResolver.buildArn("rds", effectiveRegion, "db:" + id);
+        String dbInstanceArn = regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_INSTANCE.resource(id));
         if (findInstanceForScope(currentAccountId(), effectiveRegion, id) != null
                 || scopedKeyExists(instances, currentAccountId(), dbResourceKey(effectiveRegion, id))) {
             throw new AwsException("DBInstanceAlreadyExists",
@@ -1033,6 +1114,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String effectiveSecretKmsKeyId = manageInstancePassword
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
+        if (manageInstancePassword && caller != null) {
+            secretAccess.requireCallerMayCreate(caller, managedSecretName(dbiResourceId),
+                    managedSecretTags(DB_INSTANCE_ARN_TAG, dbInstanceArn), masterUserSecretKmsKeyId, effectiveRegion);
+        }
         // Always reserve a unique port (even in mock) so endpoints stay distinct and usedPorts
         // is consistent; mock mode only skips starting the container and auth proxy. An endpoint in its
         // VPC serves its Port at its own address, so its proxy port is any free one: two instances can both
@@ -1177,7 +1262,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String accountId = accountIdFromArn(instance.getDbInstanceArn());
         if (backgroundStart) {
             return beginStandaloneInstanceStart(instance, effectiveRegion, instanceImage, instanceEngineParameters,
-                    manageInstancePassword, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
+                    caller, manageInstancePassword, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
         }
         if (isBlank(dbClusterIdentifier) && !mock) {
             try {
@@ -1247,7 +1332,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 }
                 if (manageInstancePassword) {
                     attachManagedMasterUserSecret(
-                            instance, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
+                            instance, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId, caller);
                 }
                 instanceWriteStarted = true;
                 putInstanceForScope(accountId, effectiveRegion, id, instance);
@@ -1304,7 +1389,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private DbInstance beginStandaloneInstanceStart(DbInstance instance, String region, String image,
-                                                    Map<String, String> parameters, boolean managePassword,
+                                                    Map<String, String> parameters, Caller caller,
+                                                    boolean managePassword,
                                                     String kmsKeyId, String effectiveKmsKeyId) {
         String account = accountIdFromArn(instance.getDbInstanceArn());
         String id = instance.getDbInstanceIdentifier();
@@ -1321,7 +1407,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             boolean writeStarted = false;
             try {
                 if (managePassword) {
-                    attachManagedMasterUserSecret(instance, region, kmsKeyId, effectiveKmsKeyId);
+                    attachManagedMasterUserSecret(instance, region, kmsKeyId, effectiveKmsKeyId, caller);
                 }
                 DbInstance response = creatingResponse(instance);
                 standaloneStarts.put(instance, InstanceStartPhase.QUEUED);
@@ -1698,7 +1784,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setStorageEncrypted(instance.isStorageEncrypted());
         snapshot.setKmsKeyId(instance.getKmsKeyId());
         snapshot.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
-        snapshot.setDbSnapshotArn(regionResolver.buildArn("rds", effectiveRegion, "snapshot:" + snapshotId));
+        snapshot.setDbSnapshotArn(regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_SNAPSHOT.resource(snapshotId)));
 
         String sqlDump = "";
         if (!config.services().rds().mock()) {
@@ -1777,7 +1863,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
         DbSnapshot copy = copySnapshot(source);
         copy.setDbSnapshotIdentifier(targetIdentifier);
-        copy.setDbSnapshotArn(regionResolver.buildArn("rds", targetRegion, "snapshot:" + targetIdentifier));
+        copy.setDbSnapshotArn(regionResolver.buildArn("rds", targetRegion, RdsResourceType.DB_SNAPSHOT.resource(targetIdentifier)));
         copy.setSnapshotCreateTime(Instant.now());
         copy.setStatus("available");
         copy.setSnapshotType("manual");
@@ -1795,6 +1881,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         if (tags != null) {
             copiedTags.putAll(tags);
+        }
+        // CopyTags and Tags merge into one set, which RDS holds to the same quota as a create.
+        if (copiedTags.size() > MAX_USER_TAGS) {
+            throw tooManyTags();
         }
         copy.setTags(copiedTags);
         putSnapshotDataForScope(accountId, targetRegion, targetIdentifier, sourceData);
@@ -1872,10 +1962,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 if (!regionResolver.partitionForRegion(targetRegion).equals(parsed.partition())
                         || !regionResolver.inRegionPartition(parsed)
                         || !"rds".equals(parsed.service())
-                        || !parsed.resource().startsWith("snapshot:")) {
+                        || !parsed.resource().startsWith(RdsResourceType.DB_SNAPSHOT.prefix())) {
                     throw new IllegalArgumentException("not an RDS snapshot ARN");
                 }
-                sourceId = parsed.resource().substring("snapshot:".length());
+                sourceId = parsed.resource().substring(RdsResourceType.DB_SNAPSHOT.prefix().length());
                 sourceRegion = parsed.region();
                 sourceAccount = parsed.accountId();
             } catch (IllegalArgumentException e) {
@@ -2315,28 +2405,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveRegion = effectiveRegion(region);
         DbInstance source = requireReplicationSource(sourceInstanceArn, effectiveRegion);
         String sourceId = source.getDbInstanceIdentifier();
-        if (!isBlank(source.getDbClusterIdentifier())) {
-            throw new AwsException("InvalidDBInstanceState",
-                    "DB instance " + sourceId + " belongs to DB cluster " + source.getDbClusterIdentifier()
-                    + ", and automated backup replication is not supported for it.", 400);
-        }
-        if (source.getStatus() != DbInstanceStatus.AVAILABLE) {
-            throw new AwsException("InvalidDBInstanceState",
-                    "DB instance " + sourceId + " is not in available state.", 400);
-        }
-        if (source.getBackupRetentionPeriod() <= 0) {
-            throw new AwsException("InvalidDBInstanceState",
-                    "Automated backups are not enabled for DB instance " + sourceId + ".", 400);
-        }
         int retention = backupRetentionPeriod != null ? backupRetentionPeriod : DEFAULT_REPLICATED_BACKUP_RETENTION_DAYS;
-        if (retention < 1 || retention > 35) {
-            throw new AwsException("InvalidParameterValue",
-                    "BackupRetentionPeriod must be between 1 and 35.", 400);
-        }
+        requireReplicableBackups(source, source.getBackupRetentionPeriod(), effectiveRegion, retention);
         String key = dbResourceKey(effectiveRegion, source.getDbiResourceId());
         // A replica kept as retained after a stop is replaced, so replication can start again.
-        if (instanceAutomatedBackups.get(key)
-                .filter(b -> DbInstanceAutomatedBackup.REPLICATING.equals(b.getStatus())).isPresent()) {
+        if (replicatingBackup(source, effectiveRegion).isPresent()) {
             throw new AwsException("InvalidDBInstanceAutomatedBackupState",
                     "DB instance " + sourceId + " is already replicating to " + effectiveRegion + ".", 400);
         }
@@ -2357,14 +2430,62 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return replica;
     }
 
+    /**
+     * Refuses a replication of {@code source}'s automated backups to {@code destination} that cannot start once the
+     * source keeps its own for {@code sourceRetention} days, so that a caller can ask before it changes the source.
+     */
+    public void requireReplicableBackups(DbInstance source, int sourceRetention, String destination, int retention) {
+        String sourceId = source.getDbInstanceIdentifier();
+        if (source.getStatus() != DbInstanceStatus.AVAILABLE) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "DB instance " + sourceId + " is not in available state.", 400);
+        }
+        requireReplicableBackups(sourceId, regionResolver.regionOf(source.getDbInstanceArn()),
+                source.getDbClusterIdentifier(), sourceRetention, destination, retention);
+    }
+
+    /** As {@link #requireReplicableBackups(DbInstance, int, String, int)}, for a source that is still to be created. */
+    public void requireReplicableBackups(String sourceId, String sourceRegion, String sourceClusterId,
+                                         int sourceRetention, String destination, int retention) {
+        requireOtherRegion(destination, sourceRegion);
+        if (regionResolver.refusesRegion(destination)) {
+            throw new AwsException("InvalidParameterValue", "Region " + destination + " is not supported.", 400);
+        }
+        if (!isBlank(sourceClusterId)) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "DB instance " + sourceId + " belongs to DB cluster " + sourceClusterId
+                    + ", and automated backup replication is not supported for it.", 400);
+        }
+        if (sourceRetention <= 0) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "Automated backups are not enabled for DB instance " + sourceId + ".", 400);
+        }
+        if (retention < 1 || retention > 35) {
+            throw new AwsException("InvalidParameterValue",
+                    "BackupRetentionPeriod must be between 1 and 35.", 400);
+        }
+    }
+
+    private static void requireOtherRegion(String destination, String sourceRegion) {
+        if (destination.equals(sourceRegion)) {
+            throw new AwsException("InvalidParameterValue",
+                    "The source DB instance must be in a Region other than " + destination + ".", 400);
+        }
+    }
+
+    /** The replica of {@code source}'s automated backups in {@code region}, while they are being replicated there. */
+    public Optional<DbInstanceAutomatedBackup> replicatingBackup(DbInstance source, String region) {
+        return instanceAutomatedBackups.get(dbResourceKey(region, source.getDbiResourceId()))
+                .filter(backup -> DbInstanceAutomatedBackup.REPLICATING.equals(backup.getStatus()));
+    }
+
     /** Stops replicating a source's backups to this Region; the replica is kept as retained. */
     public synchronized DbInstanceAutomatedBackup stopDbInstanceAutomatedBackupsReplication(
             String region, String sourceInstanceArn) {
         String effectiveRegion = effectiveRegion(region);
         DbInstance source = requireReplicationSource(sourceInstanceArn, effectiveRegion);
         String key = dbResourceKey(effectiveRegion, source.getDbiResourceId());
-        DbInstanceAutomatedBackup replica = instanceAutomatedBackups.get(key)
-                .filter(b -> DbInstanceAutomatedBackup.REPLICATING.equals(b.getStatus()))
+        DbInstanceAutomatedBackup replica = replicatingBackup(source, effectiveRegion)
                 .orElseThrow(() -> new AwsException("InvalidDBInstanceState",
                         "DB instance " + source.getDbInstanceIdentifier()
                         + " is not replicating to the current region.", 400));
@@ -2516,7 +2637,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         Instant now = Instant.now();
         DbClusterAutomatedBackup backup = new DbClusterAutomatedBackup();
         backup.setDbClusterAutomatedBackupsArn(regionResolver.buildArn("rds", region,
-                "cluster-auto-backup:" + cluster.getDbClusterResourceId()));
+                RdsResourceType.CLUSTER_AUTOMATED_BACKUP.prefix() + cluster.getDbClusterResourceId()));
         backup.setStatus(DbClusterAutomatedBackup.RETAINED);
         backup.setCluster(cluster);
         backup.setRegion(region);
@@ -2580,15 +2701,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterValue",
                     "SourceDBInstanceArn " + sourceInstanceArn + " is not a valid DB instance ARN.", 400);
         }
-        if (!arn.resource().startsWith("db:")) {
+        if (!arn.resource().startsWith(RdsResourceType.DB_INSTANCE.prefix())) {
             throw new AwsException("InvalidParameterValue",
                     "SourceDBInstanceArn " + sourceInstanceArn + " is not a valid DB instance ARN.", 400);
         }
-        if (region.equals(arn.region())) {
-            throw new AwsException("InvalidParameterValue",
-                    "The source DB instance must be in a Region other than " + region + ".", 400);
-        }
-        String sourceId = arn.resource().substring("db:".length());
+        requireOtherRegion(region, arn.region());
+        String sourceId = arn.resource().substring(RdsResourceType.DB_INSTANCE.prefix().length());
         DbInstance source = findInstanceForScope(currentAccountId(), arn.region(), sourceId);
         // The whole ARN must name the instance, so another account's or partition's ARN finds nothing.
         if (source == null || !sourceInstanceArn.equals(source.getDbInstanceArn())) {
@@ -2600,15 +2718,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /** {@code db-XXXX} names the instance; its backups are {@code auto-backup:ab-XXXX}, as in AWS. */
     private String instanceBackupArn(String region, String dbiResourceId) {
         String suffix = dbiResourceId.startsWith("db-") ? dbiResourceId.substring("db-".length()) : dbiResourceId;
-        return regionResolver.buildArn("rds", region, "auto-backup:ab-" + suffix);
+        return regionResolver.buildArn("rds", region, RdsResourceType.AUTOMATED_BACKUP.resource("ab-" + suffix));
     }
 
     private String instanceBackupDataKey(String region, String dbiResourceId) {
-        return dbResourceKey(region, "auto-backup:" + dbiResourceId);
+        return dbResourceKey(region, RdsResourceType.AUTOMATED_BACKUP.resource(dbiResourceId));
     }
 
     private String clusterBackupDataKey(String region, String clusterResourceId) {
-        return dbResourceKey(region, "cluster-auto-backup:" + clusterResourceId);
+        return dbResourceKey(region, RdsResourceType.CLUSTER_AUTOMATED_BACKUP.resource(clusterResourceId));
     }
 
     private static AwsException instanceBackupNotFound(String name) {
@@ -2740,7 +2858,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 dbSubnetGroupName, null, request.availabilityZone(),
                 Boolean.TRUE.equals(request.multiAz()), false, null, tags, vpcSecurityGroupIds,
                 optionGroupName, effectiveRegion, autoMinorVersionUpgrade, settings,
-                request.publiclyAccessible(), portFromSource(null, portOf(source)));
+                request.publiclyAccessible(), portFromSource(request.port(), portOf(source)));
 
         linkReadReplica(source, replica);
         if (!config.services().rds().mock()
@@ -2860,10 +2978,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (AwsArnUtils.looksLikeArn(sourceRef)) {
             // A source in another Region is named by ARN; the replica lands in the request Region.
             AwsArnUtils.Arn arn = AwsArnUtils.isArn(sourceRef) ? AwsArnUtils.parse(sourceRef) : null;
-            if (arn != null && "rds".equals(arn.service()) && arn.resource().startsWith("db:")
+            if (arn != null && "rds".equals(arn.service()) && arn.resource().startsWith(RdsResourceType.DB_INSTANCE.prefix())
                     && accountId.equals(arn.accountId())) {
                 region = arn.region().isBlank() ? requestRegion : arn.region();
-                sourceId = arn.resource().substring("db:".length());
+                sourceId = arn.resource().substring(RdsResourceType.DB_INSTANCE.prefix().length());
             } else {
                 throw new AwsException("DBInstanceNotFound",
                         "DB instance " + sourceRef + " not found.", 404);
@@ -2989,7 +3107,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
         List<DbSnapshot> allSnapshots = snapshots.scan(k -> true).stream()
                 .filter(s -> hasRdsResourceIdentity(s.getDbSnapshotArn(), accountId, effectiveRegion,
-                        "snapshot", s.getDbSnapshotIdentifier()))
+                        RdsResourceType.DB_SNAPSHOT.kind(), s.getDbSnapshotIdentifier()))
                 .toList();
         if (instanceId != null && !instanceId.isBlank()) {
             return allSnapshots.stream()
@@ -3102,7 +3220,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         } else {
             matching = clusterSnapshots.scan(k -> true).stream()
                     .filter(s -> hasRdsResourceIdentity(s.getDbClusterSnapshotArn(), accountId, effectiveRegion,
-                            "cluster-snapshot", s.getDbClusterSnapshotIdentifier()))
+                            RdsResourceType.DB_CLUSTER_SNAPSHOT.kind(), s.getDbClusterSnapshotIdentifier()))
                     .toList();
         }
         return matching.stream()
@@ -3156,6 +3274,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         if (tags != null) {
             copiedTags.putAll(tags);
+        }
+        // CopyTags and Tags merge into one set, which RDS holds to the same quota as a create.
+        if (copiedTags.size() > MAX_USER_TAGS) {
+            throw tooManyTags();
         }
         copy.setTags(copiedTags);
         String sqlDump = requireClusterSnapshotData(effectiveRegion, sourceId);
@@ -3234,15 +3356,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 Boolean.TRUE.equals(iamEnabled),
                 parameterGroupName, dbSubnetGroupName, writerZone, false,
                 effectiveRegion, null, null, null, false, null, restoredMode, snapshot.isStorageEncrypted(),
-                restoredPort, deletionProtection);
-        boolean hasTags = tags != null && !tags.isEmpty();
-        if (hasTags) {
-            cluster.getTags().putAll(tags);
-        }
+                restoredPort, deletionProtection, tags, null);
         if (!zones.isEmpty()) {
             cluster.setAvailabilityZones(zones);
-        }
-        if (hasTags || !zones.isEmpty()) {
             putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         }
         if (!config.services().rds().mock()) {
@@ -3335,11 +3451,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 parameterGroupName, dbSubnetGroupName, null, false, effectiveRegion,
                 null, null, null, false, null,
                 !isBlank(engineMode) ? engineMode : source.getEngineMode(),
-                source.isStorageEncrypted(), port, deletionProtection);
-        if (tags != null && !tags.isEmpty()) {
-            cluster.getTags().putAll(tags);
-            putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
-        }
+                source.isStorageEncrypted(), port, deletionProtection, tags, null);
         if (!config.services().rds().mock()) {
             try {
                 if ((retained == null && source.getContainerId() == null) || cluster.getContainerId() == null) {
@@ -3457,6 +3569,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .orElse(null);
     }
 
+    /** Refuses a Multi-AZ {@code instance} in the subnet group {@code groupName}, whose subnets {@code subnetZones} are. */
+    private void validateMultiAzSubnetPlacement(DbInstance instance, String groupName,
+                                                Map<String, String> subnetZones) {
+        if (isClusterMember(instance)) {
+            return;
+        }
+        Collection<String> zones = subnetZones.values();
+        if (zones.stream().filter(Objects::nonNull).distinct().count() < 2) {
+            throw new AwsException("InvalidVPCNetworkStateFault",
+                    "DB subnet group " + groupName + " does not cover multiple Availability Zones.", 400);
+        }
+        String primary = instance.getAvailabilityZone() != null
+                ? instance.getAvailabilityZone() : config.defaultAvailabilityZone();
+        if (!zones.contains(primary)) {
+            throw new AwsException("InvalidVPCNetworkStateFault",
+                    "Availability Zone " + primary + " is not valid for DB subnet group " + groupName + ".", 400);
+        }
+    }
+
     private static boolean isClusterMember(DbInstance instance) {
         String clusterIdentifier = instance.getDbClusterIdentifier();
         return clusterIdentifier != null && !clusterIdentifier.isBlank();
@@ -3496,7 +3627,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private DbClusterSnapshot clusterSnapshotOf(DbCluster cluster, String snapshotId, String region) {
         DbClusterSnapshot snapshot = new DbClusterSnapshot();
         snapshot.setDbClusterSnapshotIdentifier(snapshotId);
-        snapshot.setDbClusterSnapshotArn(regionResolver.buildArn("rds", region, "cluster-snapshot:" + snapshotId));
+        snapshot.setDbClusterSnapshotArn(regionResolver.buildArn("rds", region, RdsResourceType.DB_CLUSTER_SNAPSHOT.resource(snapshotId)));
         snapshot.setDbClusterIdentifier(cluster.getDbClusterIdentifier());
         snapshot.setSnapshotCreateTime(Instant.now());
         snapshot.setClusterCreateTime(cluster.getCreatedAt());
@@ -3525,7 +3656,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private DbClusterSnapshot copyOfClusterSnapshot(DbClusterSnapshot source, String targetId, String region) {
         DbClusterSnapshot copy = new DbClusterSnapshot();
         copy.setDbClusterSnapshotIdentifier(targetId);
-        copy.setDbClusterSnapshotArn(regionResolver.buildArn("rds", region, "cluster-snapshot:" + targetId));
+        copy.setDbClusterSnapshotArn(regionResolver.buildArn("rds", region, RdsResourceType.DB_CLUSTER_SNAPSHOT.resource(targetId)));
         copy.setDbClusterIdentifier(source.getDbClusterIdentifier());
         copy.setSnapshotCreateTime(Instant.now());
         copy.setClusterCreateTime(source.getClusterCreateTime());
@@ -3597,13 +3728,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw malformed.get();
         }
         String resource = arn.resource();
-        if (!"rds".equals(arn.service()) || !resource.startsWith("cluster:")) {
+        if (!"rds".equals(arn.service()) || !resource.startsWith(RdsResourceType.DB_CLUSTER.prefix())) {
             throw malformed.get();
         }
         if (!region.equals(arn.region()) || !currentAccountId().equals(arn.accountId())) {
             throw elsewhere.get();
         }
-        return resource.substring("cluster:".length());
+        return resource.substring(RdsResourceType.DB_CLUSTER.prefix().length());
     }
 
     private String clusterSnapshotIdentifierFromArnOrName(String source, String region) {
@@ -3620,14 +3751,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterValue", "Invalid snapshot identifier: " + source, 400);
         }
         String resource = arn.resource();
-        if (!"rds".equals(arn.service()) || !resource.startsWith("cluster-snapshot:")) {
+        if (!"rds".equals(arn.service()) || !resource.startsWith(RdsResourceType.DB_CLUSTER_SNAPSHOT.prefix())) {
             throw new AwsException("InvalidParameterValue", "Invalid snapshot identifier: " + source, 400);
         }
         if (!region.equals(arn.region())) {
             throw new AwsException("InvalidParameterValue",
                     "Cross-region snapshot copy is not supported: " + source, 400);
         }
-        return resource.substring("cluster-snapshot:".length());
+        return resource.substring(RdsResourceType.DB_CLUSTER_SNAPSHOT.prefix().length());
     }
 
     /**
@@ -3645,8 +3776,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterValue", "Invalid SourceArn: " + sourceArn, 400);
         }
         String resource = arn.resource();
-        boolean clusterSnapshot = resource.startsWith("cluster-snapshot:");
-        if (!"rds".equals(arn.service()) || !(clusterSnapshot || resource.startsWith("snapshot:"))) {
+        boolean clusterSnapshot = resource.startsWith(RdsResourceType.DB_CLUSTER_SNAPSHOT.prefix());
+        if (!"rds".equals(arn.service()) || !(clusterSnapshot || resource.startsWith(RdsResourceType.DB_SNAPSHOT.prefix()))) {
             throw new AwsException("InvalidParameterValue",
                     "SourceArn must name a DB snapshot or a DB cluster snapshot: " + sourceArn, 400);
         }
@@ -3693,13 +3824,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /** Cluster snapshot dumps share the snapshot data store with instance snapshots under their own prefix. */
     private String clusterSnapshotDataKey(String region, String snapshotId) {
-        return dbResourceKey(region, "cluster-snapshot:" + snapshotId);
+        return dbResourceKey(region, RdsResourceType.DB_CLUSTER_SNAPSHOT.resource(snapshotId));
     }
 
     private synchronized DbClusterSnapshot findClusterSnapshotForScope(String accountId, String region, String snapshotId) {
         String key = dbResourceKey(region, snapshotId);
         Predicate<DbClusterSnapshot> owner = snapshot -> hasRdsResourceIdentity(
-                snapshot.getDbClusterSnapshotArn(), accountId, region, "cluster-snapshot", snapshotId);
+                snapshot.getDbClusterSnapshotArn(), accountId, region, RdsResourceType.DB_CLUSTER_SNAPSHOT.kind(), snapshotId);
         if (clusterSnapshots instanceof AccountAwareStorageBackend<DbClusterSnapshot> aware) {
             return aware.getForAccount(accountId, key).filter(owner).orElse(null);
         }
@@ -3770,25 +3901,31 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String snapshotName = AwsArnUtils.isArnFor(selector, "rds")
                 ? AwsArnUtils.parse(selector).resource().substring(AwsArnUtils.parse(selector).resource().indexOf(':') + 1)
                 : selector;
-        Optional<String> found = switch (type) {
-            case "proxy" -> names.size() == 1
+        Objects.requireNonNull(type);
+        RdsResourceType resourceType = "proxy".equals(type) ? RdsResourceType.DB_PROXY
+                : "proxy-endpoint".equals(type) ? RdsResourceType.DB_PROXY_ENDPOINT
+                : RdsResourceType.DB_PROXY_TARGET_GROUP.kind().equals(type)
+                        ? RdsResourceType.DB_PROXY_TARGET_GROUP
+                : RdsResourceType.DB_SNAPSHOT.kind().equals(type) ? RdsResourceType.DB_SNAPSHOT : null;
+        Optional<String> found = switch (resourceType) {
+            case DB_PROXY -> names.size() == 1
                     ? readScopedResource(proxies, account, effectiveRegion, names.getFirst()).map(DbProxy::getDbProxyArn)
                     : Optional.empty();
-            case "proxy-endpoint" -> names.size() == 1
+            case DB_PROXY_ENDPOINT -> names.size() == 1
                     ? readScopedResource(proxyEndpoints, account, effectiveRegion, names.getFirst())
                             .map(DbProxyEndpoint::getDbProxyEndpointArn) : Optional.empty();
-            case "target-group" -> names.size() == 1 || names.size() == 2
+            case DB_PROXY_TARGET_GROUP -> names.size() == 1 || names.size() == 2
                     ? readScopedResource(proxyTargetGroups, account, effectiveRegion, names.getFirst())
                             .filter(group -> (names.size() == 1 ? "default" : names.get(1)).equals(group.getTargetGroupName()))
                             .map(DbProxyTargetGroup::getTargetGroupArn) : Optional.empty();
-            case "snapshot" -> names.size() == 1
+            case DB_SNAPSHOT -> names.size() == 1
                     ? readScopedResource(clusterSnapshots, account, effectiveRegion, snapshotName)
                             .map(DbClusterSnapshot::getDbClusterSnapshotArn)
                             .or(() -> readScopedResource(snapshots, account, effectiveRegion, snapshotName)
                                     .map(DbSnapshot::getDbSnapshotArn))
                             .filter(value -> !AwsArnUtils.looksLikeArn(selector) || selector.equals(value))
                     : Optional.empty();
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return found.filter(value -> AwsArnUtils.isArnFor(value, "rds"))
                 .filter(value -> {
@@ -3860,9 +3997,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public synchronized void addTagsToResource(
             String resourceName, Map<String, String> tags, String region) {
         TagHandle handle = resolveTagHandle(resourceName, region);
-        Map<String, String> updated = new LinkedHashMap<>(handle.tags());
-        updated.putAll(tags);
-        handle.save().accept(updated);
+        Map<String, String> previous = handle.tags();
+        commitTags(handle, TagCommits.with(previous, tags));
     }
 
     public void removeTagsFromResource(String resourceName, Collection<String> tagKeys) {
@@ -3872,13 +4008,102 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public synchronized void removeTagsFromResource(
             String resourceName, Collection<String> tagKeys, String region) {
         TagHandle handle = resolveTagHandle(resourceName, region);
-        Map<String, String> updated = new LinkedHashMap<>(handle.tags());
-        tagKeys.forEach(updated::remove);
-        handle.save().accept(updated);
+        Map<String, String> previous = handle.tags();
+        commitTags(handle, TagCommits.without(previous, tagKeys));
+    }
+
+    public Map<String, String> replaceTags(
+            String resourceName, Map<String, String> tags, Collection<String> tagKeys) {
+        return replaceTags(resourceName, tags, tagKeys, resourceRegionOrDefault(resourceName));
+    }
+
+    /**
+     * Removes {@code tagKeys} and then sets {@code tags}, so a key in both is set, as one commit: no reader finds the
+     * resource with only one of the two done, and a store that refuses the write leaves the tags it had. Answers the
+     * tags the resource had before, taken in the same step, so a caller that has to undo the change knows what each
+     * key held, or that it was absent.
+     */
+    public synchronized Map<String, String> replaceTags(
+            String resourceName, Map<String, String> tags, Collection<String> tagKeys, String region) {
+        TagHandle handle = resolveTagHandle(resourceName, region);
+        Map<String, String> previous = Map.copyOf(handle.tags());
+        commitTags(handle, TagCommits.with(TagCommits.without(previous, tagKeys), tags));
+        return previous;
+    }
+
+    /**
+     * Gives the resource the handle names its new tags and stores it; if the store refuses the write the resource is
+     * given the tags it had back, so the tags IAM reads are the ones the store accepted.
+     */
+    private void commitTags(TagHandle handle, Map<String, String> updated) {
+        synchronized (recordWriteLock) {
+            Map<String, String> previous = handle.tags();
+            // All or nothing: a change that would leave the resource more than 50 user tags stores none of them.
+            if (updated.size() > MAX_USER_TAGS && updated.size() > previous.size()) {
+                throw tooManyTags();
+            }
+            TagCommits.commit(() -> handle.save().accept(updated), previous, handle.restore());
+        }
+    }
+
+    /** The user tags a resource may carry (measured in us-east-1). */
+    static final int MAX_USER_TAGS = 50;
+
+    private static final Pattern TAG_KEY_CHARACTERS =
+            Pattern.compile("^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$");
+
+    /**
+     * A change of a resource's tags past {@link #MAX_USER_TAGS}, which RDS refuses whole, on a create and on
+     * AddTagsToResource alike (measured in us-east-1).
+     */
+    static AwsException tooManyTags() {
+        return new AwsException("InvalidParameterCombination",
+                "The resultant tag set must not have more than " + MAX_USER_TAGS + " user tags.", 400);
+    }
+
+    /**
+     * RDS's checks of each tag a create or AddTagsToResource gives, with its messages (measured in us-east-1):
+     * a key of 1 to 128 characters, not starting with the reserved {@code aws:}, of unicode
+     * letters, digits, whitespace and {@code _ . : / = + - @} only; a value of at most 256 characters. A key or value
+     * starting with {@code rds:} and a value starting with {@code aws:} are accepted, as measured.
+     */
+    static void requireValidTags(Map<String, String> tags) {
+        for (Map.Entry<String, String> tag : tags.entrySet()) {
+            String key = tag.getKey();
+            int keyLength = key.codePointCount(0, key.length());
+            if (keyLength < 1 || keyLength > 128) {
+                throw new AwsException("InvalidParameterValue",
+                        "Tag keys must be between 1 and 128 characters in length.", 400);
+            }
+            if (key.startsWith("aws:")) {
+                throw new AwsException("InvalidParameterValue",
+                        "Tag keys cannot start with the reserved prefix \"aws:\".", 400);
+            }
+            if (!TAG_KEY_CHARACTERS.matcher(key).matches()) {
+                throw new AwsException("InvalidParameterValue", "Tag keys may only contain unicode letters, digits,"
+                        + " whitespace, or one of these symbols: _ . : / = + - @", 400);
+            }
+            String value = tag.getValue() == null ? "" : tag.getValue();
+            if (value.codePointCount(0, value.length()) > 256) {
+                throw new AwsException("InvalidParameterValue",
+                        "Tag values must be between 0 and 256 characters in length.", 400);
+            }
+        }
+    }
+
+    /**
+     * A copy of the tags of a stored instance, taken so that a tag write still being stored is either finished or
+     * undone: a record made from the copy carries tags the store accepted.
+     */
+    Map<String, String> storedTagsOf(DbInstance instance) {
+        synchronized (recordWriteLock) {
+            return new LinkedHashMap<>(instance.getTags());
+        }
     }
 
     /** A resolved tag target: its current tags plus a sink that persists an updated map. */
-    private record TagHandle(Map<String, String> tags, Consumer<Map<String, String>> save) {}
+    private record TagHandle(Map<String, String> tags, Consumer<Map<String, String>> save,
+                             Consumer<Map<String, String>> restore) {}
 
     /**
      * Resolves tags for an RDS resource type owned outside this service. {@code tags} returns null
@@ -3923,7 +4148,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
 
         String effectiveRegion = storedOnly ? region : effectiveRegion(region);
-        String type = "db";
+        String type = RdsResourceType.DB_INSTANCE.kind();
         String id = resourceName;
         String arnAccountId = null;
         if (AwsArnUtils.looksLikeArn(resourceName)) {
@@ -3940,8 +4165,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             if (!regionResolver.partitionForRegion(effectiveRegion).equals(arn.partition())) {
                 throw new AwsException("InvalidParameterValue", "Invalid resource name: " + resourceName, 400);
             }
-            // A global cluster is not in a region, so its ARN names none: arn:aws:rds::<account>:global-cluster:<id>.
-            boolean globalCluster = arn.region().isEmpty() && AwsArnUtils.isArnFor(resourceName, "rds", "global-cluster");
+            boolean globalCluster = arn.resource().startsWith(RdsResourceType.GLOBAL_CLUSTER.prefix());
+            if (globalCluster && !arn.region().isEmpty()) {
+                // A global cluster's ARN names no Region; one that names one names no RDS resource (measured in
+                // us-east-1).
+                throw new AwsException("InvalidParameterValue",
+                        "The specified resource name does not match an RDS resource in this region.", 400);
+            }
+            // The Region-less ARN of a global cluster is read and tagged from any Region (measured on AWS).
             if (!globalCluster && !effectiveRegion.equals(arn.region())) {
                 throw new AwsException("InvalidParameterValue",
                         "ResourceName is not in region " + effectiveRegion + ": " + resourceName, 400);
@@ -3963,17 +4194,17 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
         String resourceId = id;
         String targetArn = AwsArnUtils.isArn(resourceName) ? resourceName
-                : regionResolver.buildArn("rds", effectiveRegion, type + ":" + resourceId);
+                : regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_INSTANCE.resource(resourceId));
         TagResourceResolver externalResolver = findTagResourceResolver(type);
         if (externalResolver != null) {
             Map<String, String> tags = externalResolver.readTags(targetArn, storedOnly);
             if (tags == null) {
                 return null;
             }
-            return new TagHandle(tags, updated -> externalResolver.saveTags(targetArn, updated));
+            return new TagHandle(tags, updated -> externalResolver.saveTags(targetArn, updated), updated -> { });
         }
-        return switch (type) {
-            case "db" -> {
+        return switch (RdsResourceType.forKind(type)) {
+            case DB_INSTANCE -> {
                 DbInstance instance = readTagResource(instances, targetArn, resourceId, DbInstance::getDbInstanceArn)
                         .orElseGet(() -> storedOnly ? null : getDbInstance(resourceId, effectiveRegion));
                 if (instance == null) {
@@ -3983,9 +4214,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     instance.setTags(updated);
                     putInstanceForScope(currentAccountId(), effectiveRegion,
                             resourceId, instance);
-                });
+                }, instance::setTags);
             }
-            case "cluster" -> {
+            case DB_CLUSTER -> {
                 DbCluster cluster = readTagResource(clusters, targetArn, resourceId, DbCluster::getDbClusterArn)
                         .orElseGet(() -> storedOnly ? null : getDbCluster(resourceId, effectiveRegion));
                 if (cluster == null) {
@@ -3995,9 +4226,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     cluster.setTags(updated);
                     putClusterForScope(currentAccountId(), effectiveRegion,
                             resourceId, cluster);
-                });
+                }, cluster::setTags);
             }
-            case "subgrp" -> {
+            case DB_SUBNET_GROUP -> {
                 DbSubnetGroup group = readTagResource(subnetGroups, targetArn, resourceId, DbSubnetGroup::getDbSubnetGroupArn)
                         .orElseGet(() -> storedOnly ? null : subnetGroupNamedByArn(resourceId, effectiveRegion));
                 if (group == null) {
@@ -4015,29 +4246,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     tagged.setTags(updated);
                     putSubnetGroupForScope(
                             groupAccountId, effectiveRegion, tagged.getDbSubnetGroupName(), tagged);
-                });
+                }, tagged::setTags);
             }
-            case "global-cluster" -> {
-                // the account of the ARN, and the whole ARN: the stored one has no Region, and an ARN that spells one,
-                // or another account, does not name this global cluster
-                GlobalCluster global = findGlobalCluster(AwsArnUtils.parse(targetArn).accountId(), resourceId);
-                if (global != null && !targetArn.equals(global.getGlobalClusterArn())) {
-                    global = null;
-                }
-                GlobalCluster found = global;
-                if (found == null) {
-                    if (storedOnly) {
-                        yield null;
-                    }
-                    throw new AwsException("GlobalClusterNotFoundFault",
-                            "Global cluster '" + resourceId + "' not found", 404);
-                }
-                yield new TagHandle(found.getTags(), updated -> {
-                    found.setTags(updated);
-                    putGlobalCluster(AwsArnUtils.parse(targetArn).accountId(), found);
-                });
-            }
-            case "cluster-snapshot" -> {
+            case DB_CLUSTER_SNAPSHOT -> {
                 DbClusterSnapshot snapshot = readTagResource(clusterSnapshots, targetArn, resourceId,
                         DbClusterSnapshot::getDbClusterSnapshotArn)
                         .orElseGet(() -> storedOnly ? null
@@ -4048,9 +4259,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 yield new TagHandle(snapshot.getTags(), updated -> {
                     snapshot.setTags(updated);
                     putClusterSnapshotForScope(currentAccountId(), effectiveRegion, resourceId, snapshot);
-                });
+                }, snapshot::setTags);
             }
-            case "snapshot" -> {
+            case DB_SNAPSHOT -> {
                 DbSnapshot snapshot = readTagResource(snapshots, targetArn, resourceId, DbSnapshot::getDbSnapshotArn)
                         .orElseGet(() -> storedOnly ? null : Optional.ofNullable(
                         findSnapshotForScope(currentAccountId(), effectiveRegion, resourceId))
@@ -4062,9 +4273,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 yield new TagHandle(snapshot.getTags(), updated -> {
                     snapshot.setTags(updated);
                     putSnapshotForScope(currentAccountId(), effectiveRegion, resourceId, snapshot);
-                });
+                }, snapshot::setTags);
             }
-            case "cluster-endpoint" -> {
+            case DB_CLUSTER_ENDPOINT -> {
                 DbClusterEndpoint endpoint = readTagResource(clusterEndpoints, targetArn, resourceId,
                         DbClusterEndpoint::getDbClusterEndpointArn, clusterEndpointKey(effectiveRegion, resourceId))
                         .orElseGet(() -> storedOnly ? null : requireClusterEndpoint(effectiveRegion, resourceId));
@@ -4075,9 +4286,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     endpoint.setTags(updated);
                     clusterEndpoints.put(clusterEndpointKey(effectiveRegion,
                             endpoint.getDbClusterEndpointIdentifier()), endpoint);
-                });
+                }, endpoint::setTags);
             }
-            case "es" -> {
+            case EVENT_SUBSCRIPTION -> {
                 EventSubscription subscription = readTagResource(eventSubscriptions, targetArn, resourceId,
                         EventSubscription::getEventSubscriptionArn, eventSubscriptionKey(effectiveRegion, resourceId))
                         .orElseGet(() -> storedOnly ? null : eventSubscriptions
@@ -4090,9 +4301,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 yield new TagHandle(subscription.getTags(), updated -> {
                     subscription.setTags(updated);
                     eventSubscriptions.put(eventSubscriptionKey(effectiveRegion, resourceId), subscription);
-                });
+                }, subscription::setTags);
             }
-            case "deployment" -> {
+            case BLUE_GREEN_DEPLOYMENT -> {
                 BlueGreenDeployment deployment = readTagResource(blueGreenDeployments, targetArn, resourceId,
                         BlueGreenDeployment::getBlueGreenDeploymentArn, blueGreenDeploymentKey(effectiveRegion, resourceId))
                         .orElseGet(() -> storedOnly ? null : requireBlueGreenDeployment(effectiveRegion, resourceId));
@@ -4102,9 +4313,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 yield new TagHandle(deployment.getTags(), updated -> {
                     deployment.setTags(updated);
                     blueGreenDeployments.put(blueGreenDeploymentKey(effectiveRegion, resourceId), deployment);
-                });
+                }, deployment::setTags);
             }
-            case "db-proxy-endpoint" -> {
+            case DB_PROXY_ENDPOINT -> {
                 DbProxyEndpoint endpoint = readTagResourceByArn(proxyEndpoints, targetArn,
                         DbProxyEndpoint::getDbProxyEndpointName, DbProxyEndpoint::getDbProxyEndpointArn).orElse(null);
                 if (endpoint == null) {
@@ -4116,9 +4327,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 yield new TagHandle(endpoint.getTags(), updated -> {
                     endpoint.setTags(updated);
                     proxyEndpoints.put(proxyEndpointKey(effectiveRegion, endpoint.getDbProxyEndpointName()), endpoint);
-                });
+                }, endpoint::setTags);
             }
-            case "db-proxy" -> {
+            case DB_PROXY -> {
                 DbProxy proxy = readTagResourceByArn(proxies, targetArn,
                         DbProxy::getDbProxyName, DbProxy::getDbProxyArn).orElse(null);
                 if (proxy == null) {
@@ -4132,9 +4343,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     DbProxy updatedProxy = copyDbProxy(resolvedProxy);
                     updatedProxy.setTags(updated);
                     proxies.put(dbProxyKey(effectiveRegion, resolvedProxy.getDbProxyName()), updatedProxy);
-                });
+                }, restored -> { });
             }
-            case "pg" -> {
+            case DB_PARAMETER_GROUP -> {
                 DbParameterGroup group = readTagResource(parameterGroups, targetArn, resourceId,
                         DbParameterGroup::getDbParameterGroupArn)
                         .orElseGet(() -> storedOnly ? null : getDbParameterGroup(resourceId, effectiveRegion));
@@ -4144,9 +4355,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 yield new TagHandle(group.getTags(), updated -> {
                     group.setTags(updated);
                     putParameterGroupForRegion(resourceId, effectiveRegion, group);
-                });
+                }, group::setTags);
             }
-            case "cluster-pg" -> {
+            case DB_CLUSTER_PARAMETER_GROUP -> {
                 DbClusterParameterGroup group = readTagResource(clusterParameterGroups, targetArn, resourceId,
                         DbClusterParameterGroup::getDbClusterParameterGroupArn)
                         .orElseGet(() -> storedOnly ? null : getDbClusterParameterGroup(resourceId, effectiveRegion));
@@ -4156,9 +4367,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 yield new TagHandle(group.getTags(), updated -> {
                     group.setTags(updated);
                     putClusterParameterGroupForRegion(resourceId, effectiveRegion, group);
-                });
+                }, group::setTags);
             }
-            case "og" -> {
+            case OPTION_GROUP -> {
                 if (!storedOnly && managedOptionGroup(resourceId) != null) {
                     throw new AwsException("InvalidOptionGroupStateFault",
                             "The default option group " + resourceId + " cannot be tagged.", 400);
@@ -4171,9 +4382,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 yield new TagHandle(group.getTags(), updated -> {
                     group.setTags(updated);
                     putOptionGroupForRegion(resourceId, effectiveRegion, group);
-                });
+                }, group::setTags);
             }
-            case "target-group" -> {
+            case DB_PROXY_TARGET_GROUP -> {
                 DbProxyTargetGroup targetGroup = readTagResourceByArn(proxyTargetGroups, targetArn,
                         DbProxyTargetGroup::getDbProxyName, DbProxyTargetGroup::getTargetGroupArn).orElse(null);
                 if (targetGroup == null) {
@@ -4189,12 +4400,28 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     putTargetGroupForAccount(currentAccountId(),
                             dbProxyKey(effectiveRegion, resolvedTargetGroup.getDbProxyName()),
                             updatedTargetGroup);
-                });
+                }, restored -> { });
+            }
+            case GLOBAL_CLUSTER -> {
+                String account = AwsArnUtils.isArn(resourceName) && !AwsArnUtils.parse(resourceName).accountId().isEmpty()
+                        ? AwsArnUtils.parse(resourceName).accountId() : currentAccountId();
+                GlobalCluster global = findGlobalCluster(account, resourceId);
+                if (global == null) {
+                    if (storedOnly) {
+                        yield null;
+                    }
+                    throw new AwsException("GlobalClusterNotFoundFault",
+                            "Global cluster '" + resourceId + "' not found", 404);
+                }
+                yield new TagHandle(global.getTags(), updated -> {
+                    global.setTags(updated);
+                    putGlobalCluster(account, global);
+                }, global::setTags);
             }
             // Valid RDS resource types Floci does not model yet (snapshot, ri, es, secgrp, ...):
             // taggable on real AWS, so the message states the Floci limitation rather than AWS
             // semantics.
-            default -> {
+            case null, default -> {
                 if (storedOnly) {
                     yield null;
                 }
@@ -4328,7 +4555,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             Secret secret = secretsManagerService.describeSecret(secretArn, region);
             String keyId = secret.getKmsKeyId();
             return keyId != null ? keyId : RequestScopes.callAs(accountIdFromArn(secretArn), region,
-                    () -> kmsService.describeKey("alias/aws/secretsmanager", region).getArn());
+                    () -> kmsService.describeKey(KmsResourceType.ALIAS.resource("aws/secretsmanager"), region).getArn());
         } catch (RuntimeException e) {
             // Old metadata remains readable if its secret or key is temporarily unavailable.
             LOG.debugv(e, "Could not recover the managed key for secret {0}", secretArn);
@@ -4342,31 +4569,48 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "ManageMasterUserPassword requires Secrets Manager support.", 400);
         }
         return kmsKeyId != null ? kmsKeyId
-                : kmsService.describeKey("alias/aws/secretsmanager", region).getArn();
+                : kmsService.describeKey(KmsResourceType.ALIAS.resource("aws/secretsmanager"), region).getArn();
+    }
+
+    /**
+     * {@code rds!db-...} for an instance and {@code rds!cluster-...} for a cluster, as the secrets of the RDS User
+     * Guide's examples are named ("Password management with Amazon RDS and AWS Secrets Manager"). No page says what the
+     * rest is: that it is the resource ID is Floci's own.
+     */
+    private static String managedSecretName(String resourceId) {
+        return SecretsManagerService.managedSecretName(MANAGED_SECRET_OWNING_SERVICE, resourceId);
+    }
+
+    /**
+     * RDS owns the secret it manages: it rotates the master password itself, so the secret carries no rotation Lambda.
+     * AWS marks that with OwningService and these two tags.
+     */
+    private static List<Secret.Tag> managedSecretTags(String ownerTag, String ownerArn) {
+        return List.of(new Secret.Tag(ownerTag, ownerArn),
+                new Secret.Tag("aws:secretsmanager:owningService", MANAGED_SECRET_OWNING_SERVICE));
+    }
+
+    /** Creates a secret RDS manages for {@code caller}; null where the request is made for none. */
+    private Secret createManagedSecret(Caller caller, String name, String value, String description, String kmsKeyId,
+                                       List<Secret.Tag> tags, String region) {
+        return caller == null
+                ? secretsManagerService.createSecret(name, value, null, description, kmsKeyId, tags,
+                        MANAGED_SECRET_OWNING_SERVICE, region)
+                : secretAccess.create(caller, name, value, description, kmsKeyId, tags,
+                        MANAGED_SECRET_OWNING_SERVICE, region);
     }
 
     private void attachManagedMasterUserSecret(DbInstance instance, String region, String kmsKeyId,
-                                               String effectiveKmsKeyId) {
+                                               String effectiveKmsKeyId, Caller caller) {
         if (secretsManagerService == null) {
             throw new AwsException("InvalidParameterCombination",
                     "ManageMasterUserPassword requires Secrets Manager support.", 400);
         }
-        String secretName = "rds!" + instance.getDbiResourceId();
-        // RDS owns the secret it manages: it rotates the master password itself, so the secret
-        // carries no rotation Lambda. AWS marks that with OwningService and these two tags.
-        List<Secret.Tag> tags = List.of(
-                new Secret.Tag("aws:rds:primaryDBInstanceArn", instance.getDbInstanceArn()),
-                new Secret.Tag("aws:secretsmanager:owningService", MANAGED_SECRET_OWNING_SERVICE));
         instance.setManagedSecretCleanupRequired(true);
-        Secret secret = secretsManagerService.createSecret(
-                secretName,
+        Secret secret = createManagedSecret(caller, managedSecretName(instance.getDbiResourceId()),
                 managedMasterSecretString(instance),
-                null,
                 "Managed RDS master user secret for " + instance.getDbInstanceIdentifier(),
-                kmsKeyId,
-                tags,
-                MANAGED_SECRET_OWNING_SERVICE,
-                region);
+                kmsKeyId, managedSecretTags(DB_INSTANCE_ARN_TAG, instance.getDbInstanceArn()), region);
         instance.setMasterUserSecretArn(secret.getArn());
         instance.setMasterUserSecretStatus("active");
         instance.setMasterUserSecretKmsKeyId(effectiveKmsKeyId);
@@ -4391,26 +4635,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private void attachManagedMasterUserSecret(DbCluster cluster, String region, String kmsKeyId,
-                                               String effectiveKmsKeyId) {
+                                               String effectiveKmsKeyId, Caller caller) {
         if (secretsManagerService == null) {
             throw new AwsException("InvalidParameterCombination",
                     "ManageMasterUserPassword requires Secrets Manager support.", 400);
         }
-        String secretName = "rds!" + cluster.getDbClusterResourceId();
-        // RDS owns the secret it manages: it rotates the master password itself, so the secret
-        // carries no rotation Lambda. AWS marks that with OwningService and these two tags.
-        List<Secret.Tag> tags = List.of(
-                new Secret.Tag("aws:rds:primaryDBClusterArn", cluster.getDbClusterArn()),
-                new Secret.Tag("aws:secretsmanager:owningService", MANAGED_SECRET_OWNING_SERVICE));
-        Secret secret = secretsManagerService.createSecret(
-                secretName,
+        Secret secret = createManagedSecret(caller, managedSecretName(cluster.getDbClusterResourceId()),
                 managedMasterSecretString(cluster),
-                null,
                 "Managed RDS master user secret for " + cluster.getDbClusterIdentifier(),
-                kmsKeyId,
-                tags,
-                MANAGED_SECRET_OWNING_SERVICE,
-                region);
+                kmsKeyId, managedSecretTags(DB_CLUSTER_ARN_TAG, cluster.getDbClusterArn()), region);
         cluster.setMasterUserSecretArn(secret.getArn());
         cluster.setMasterUserSecretStatus("active");
         cluster.setMasterUserSecretKmsKeyId(effectiveKmsKeyId);
@@ -4478,8 +4711,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         if (instance.isManagedSecretCleanupRequired() && instance.getMasterUserSecretArn() == null) {
             instance.setMasterUserSecretArn(matchingManagedSecretArn(
-                    "rds!" + instance.getDbiResourceId(),
-                    new Secret.Tag("aws:rds:primaryDBInstanceArn", instance.getDbInstanceArn()), region));
+                    managedSecretName(instance.getDbiResourceId()),
+                    new Secret.Tag(DB_INSTANCE_ARN_TAG, instance.getDbInstanceArn()), region));
         }
         if (instance.getMasterUserSecretArn() != null) {
             instance.setManagedSecretCleanupRequired(true);
@@ -4495,8 +4728,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         if (cluster.isManagedSecretCleanupRequired() && cluster.getMasterUserSecretArn() == null) {
             cluster.setMasterUserSecretArn(matchingManagedSecretArn(
-                    "rds!" + cluster.getDbClusterResourceId(),
-                    new Secret.Tag("aws:rds:primaryDBClusterArn", cluster.getDbClusterArn()), region));
+                    managedSecretName(cluster.getDbClusterResourceId()),
+                    new Secret.Tag(DB_CLUSTER_ARN_TAG, cluster.getDbClusterArn()), region));
         }
         if (cluster.getMasterUserSecretArn() != null) {
             cluster.setManagedSecretCleanupRequired(true);
@@ -4509,14 +4742,29 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /**
      * Applies a new KMS key to a cluster's existing managed master user secret. AWS re-encrypts the
      * secret in place on {@code ModifyDBCluster}; silently keeping the old key would make the call
-     * report a success it did not perform.
+     * report a success it did not perform. The cluster is saved with the key at once, as what the call
+     * does next may fail; when it cannot be saved, cluster and secret keep the old key.
      */
-    private void rekeyManagedMasterUserSecret(DbCluster cluster, String kmsKeyId, String region) {
+    private void rekeyManagedMasterUserSecret(String id, DbCluster cluster, String kmsKeyId, String region,
+                                              Caller caller) {
         if (secretsManagerService == null) {
             return;
         }
-        secretsManagerService.updateSecret(cluster.getMasterUserSecretArn(), null, kmsKeyId, region);
-        cluster.setMasterUserSecretKmsKeyId(kmsKeyId);
+        String previousKmsKeyId = cluster.getMasterUserSecretKmsKeyId();
+        Runnable storeOwner = () -> {
+            cluster.setMasterUserSecretKmsKeyId(kmsKeyId);
+            try {
+                putClusterForScope(currentAccountId(), region, id, cluster);
+            } catch (RuntimeException | Error failure) {
+                cluster.setMasterUserSecretKmsKeyId(previousKmsKeyId);
+                throw failure;
+            }
+        };
+        if (caller != null) {
+            secretAccess.changeKey(caller, cluster.getMasterUserSecretArn(), kmsKeyId, region, storeOwner);
+            return;
+        }
+        secretsManagerService.updateManagedSecretKey(cluster.getMasterUserSecretArn(), kmsKeyId, region, storeOwner);
     }
 
     private String managedMasterSecretString(DbCluster cluster) {
@@ -4572,7 +4820,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     : instance.getDbInstanceIdentifier().equalsIgnoreCase(filterId));
             if (matchesFilter
                     && hasRdsResourceIdentity(
-                    instance.getDbInstanceArn(), accountId, effectiveRegion, "db",
+                    instance.getDbInstanceArn(), accountId, effectiveRegion, RdsResourceType.DB_INSTANCE.kind(),
                     instance.getDbInstanceIdentifier())) {
                 DbInstance canonical = findInstanceForScope(
                         accountId, effectiveRegion, instance.getDbInstanceIdentifier());
@@ -4803,6 +5051,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 validateInstanceInsights(settings, PerformanceInsightsSettings.forInstance(instance));
             }
         }
+        requirePortChangeable(instance, resolvedScaling.port());
         String previousEngineVersion = instance.getEngineVersion();
         boolean restartForUpgrade = requiresMinorEngineRestart(instance, resolvedScaling.engineVersion());
         DbInstanceSettings effective = withEffectiveWindows(settings, instance)
@@ -4826,14 +5075,24 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // A new subnet group can move the instance to another VPC, so the groups are checked against that VPC.
         DbSubnetGroup newSubnetGroup = isBlank(dbSubnetGroupName)
                 ? null : getDbSubnetGroup(dbSubnetGroupName, effectiveRegion);
-        if (newSubnetGroup != null && !isClusterMember(instance)) {
-            Collection<String> zones = newSubnetGroup.getSubnetAvailabilityZones().values();
-            if (!zones.contains(instance.getAvailabilityZone())
-                    || (instance.isMultiAz() && zones.stream().filter(Objects::nonNull).distinct().count() < 2)) {
-                throw new AwsException("InvalidVPCNetworkStateFault",
-                        "DB subnet group " + dbSubnetGroupName
-                                + " must cover the primary Availability Zone and, for Multi-AZ, a secondary zone.", 400);
-            }
+        // A cluster places its members, so the member of a request that names one is not applied, as on create.
+        if (isClusterMember(instance)) {
+            resolvedScaling = resolvedScaling.withoutMultiAz();
+        }
+        boolean turnsMultiAz = Boolean.TRUE.equals(resolvedScaling.multiAz()) && !instance.isMultiAz();
+        boolean multiAzAfter = resolvedScaling.multiAz() != null ? resolvedScaling.multiAz() : instance.isMultiAz();
+        // A record from before the zones were stored has none to check.
+        if (multiAzAfter && (newSubnetGroup != null
+                || turnsMultiAz && !instance.getSubnetAvailabilityZones().isEmpty())) {
+            validateMultiAzSubnetPlacement(instance,
+                    newSubnetGroup != null ? newSubnetGroup.getDbSubnetGroupName() : instance.getDbSubnetGroupName(),
+                    newSubnetGroup != null ? newSubnetGroup.getSubnetAvailabilityZones()
+                            : instance.getSubnetAvailabilityZones());
+        }
+        if (newSubnetGroup != null && !multiAzAfter && !isClusterMember(instance)
+                && !newSubnetGroup.getSubnetAvailabilityZones().containsValue(instance.getAvailabilityZone())) {
+            throw new AwsException("InvalidVPCNetworkStateFault",
+                    "DB subnet group " + dbSubnetGroupName + " must cover the primary Availability Zone.", 400);
         }
         String vpcIdAfter = newSubnetGroup != null ? newSubnetGroup.getVpcId() : instance.getVpcId();
         RdsSecurityGroups.requireInVpc(ec2Service, effectiveRegion, vpcSecurityGroupIds, vpcIdAfter);
@@ -4880,7 +5139,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (newSubnetGroup != null) {
             instance.setDbSubnetGroupName(newSubnetGroup.getDbSubnetGroupName());
             instance.setVpcId(newSubnetGroup.getVpcId());
-            instance.setSubnetAvailabilityZones(newSubnetGroup.getSubnetAvailabilityZones());
+            instance.setSubnetAvailabilityZones(new LinkedHashMap<>(newSubnetGroup.getSubnetAvailabilityZones()));
         }
         if (securityGroupIdsAfter != null) {
             instance.setVpcSecurityGroupIds(securityGroupIdsAfter);
@@ -4892,7 +5151,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (restartForUpgrade) {
             instance.setStatus(DbInstanceStatus.MODIFYING);
         }
+        boolean portChanges = resolvedScaling.port() != null
+                && !resolvedScaling.port().equals(instance.getRequestedPort());
         resolvedScaling.applyTo(instance);
+        if (portChanges) {
+            advertiseRequestedPort(instance);
+        }
         if (publiclyAccessible != null) {
             instance.setPubliclyAccessible(publiclyAccessible);
         }
@@ -5084,6 +5348,57 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
+     * Puts the settings {@code prior} holds back on a DB instance, as a CloudFormation rollback does, a setting the
+     * instance did not have included.
+     */
+    public synchronized DbInstance restoreDbInstanceSettings(String region, String instanceId,
+                                                             DbInstanceStoredSettings prior) {
+        String effectiveRegion = effectiveRegion(region);
+        DbInstance instance = getDbInstance(instanceId, effectiveRegion);
+        boolean portChanges = !Objects.equals(instance.getRequestedPort(), prior.requestedPort());
+        prior.restoreTo(instance);
+        if (portChanges) {
+            advertiseRequestedPort(instance);
+        }
+        putInstanceForScope(currentAccountId(), effectiveRegion, instanceId, instance);
+        LOG.infov("DB instance {0} settings restored", instanceId);
+        return RESPONSE_COPIER.convertValue(instance, DbInstance.class);
+    }
+
+    /**
+     * Refuses a change of {@code instance}'s Port to {@code port} that Floci cannot make: one of a cluster member,
+     * whose port "is managed by the DB cluster", and one that would move what clients connect to, a relay in the
+     * instance's VPC or an auth proxy on the Port itself. Null is a request that names none.
+     */
+    private void requirePortChangeable(DbInstance instance, Integer port) {
+        if (port == null || port.equals(instance.getRequestedPort())) {
+            return;
+        }
+        if (isClusterMember(instance)) {
+            throw new AwsException("InvalidParameterCombination", "The port of DB instance "
+                    + instance.getDbInstanceIdentifier() + " is managed by its DB cluster.", 400);
+        }
+        if (port < 1150 || port > 65535) {
+            throw new AwsException("InvalidParameterValue", "Port must be between 1150 and 65535.", 400);
+        }
+        boolean proxyPort = port >= config.services().rds().proxyBasePort()
+                && port <= config.services().rds().proxyMaxPort() && port != instance.getProxyPort();
+        if (proxyPort || RdsEndpointAddresses.inVpc(instance)) {
+            throw new AwsException("InvalidParameterCombination", "Floci cannot move the endpoint of DB instance "
+                    + instance.getDbInstanceIdentifier() + " to port " + port + ".", 400);
+        }
+    }
+
+    private void advertiseRequestedPort(DbInstance instance) {
+        int proxyPort = instance.getProxyPort();
+        instance.setEndpoint(advertised(config.services().rds().mock() ? new DbEndpoint("localhost", proxyPort)
+                : proxyEndpoint(proxyPort), instance.getRequestedPort()));
+        // An IAM token names the port the endpoint reports, so the running proxy has to expect the new one.
+        proxyManager.updatePublishedPort(rdsResourceRelayKey(instance.getDbInstanceArn(),
+                instance.getDbInstanceIdentifier()), instance.getEndpoint().port());
+    }
+
+    /**
      * The groups describe reports for an instance that keeps none: an Aurora member reports its
      * cluster's groups, and otherwise, or for one stored before RDS gave one, the default security
      * group of its VPC. No group when its VPC is unknown or gone.
@@ -5265,7 +5580,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return resolveKmsKeyArn(DEFAULT_RDS_KMS_KEY_ALIAS, region);
     }
 
-    private static AwsException kmsKeyNotAccessible(String kmsKeyId) {
+    static AwsException kmsKeyNotAccessible(String kmsKeyId) {
         return new AwsException("KMSKeyNotAccessibleFault", "The specified KMS key [" + kmsKeyId
                 + "] does not exist, is not enabled or you do not have permissions to access it.", 400);
     }
@@ -6632,11 +6947,48 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                      boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                      String engineMode, boolean storageEncrypted, Integer requestedPort,
                                      boolean deletionProtection) {
+        return createDbCluster(id, engineParam, engineVersion, masterUsername, masterPassword,
+                databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
+                multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
+                engineMode, storageEncrypted, requestedPort, deletionProtection, Map.of());
+    }
+
+    /** As above, the cluster stored from the start with {@code tags}, so no read finds it with fewer. */
+    public DbCluster createDbCluster(String id, String engineParam, String engineVersion,
+                                     String masterUsername, String masterPassword,
+                                     String databaseName, boolean iamEnabled,
+                                     String paramGroupName, String dbSubnetGroupName,
+                                     String availabilityZone, boolean multiAz, String region,
+                                     Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                     Integer serverlessV2SecondsUntilAutoPause,
+                                     boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                     String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                     boolean deletionProtection, Map<String, String> tags) {
+        return createDbCluster(id, engineParam, engineVersion, masterUsername, masterPassword,
+                databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
+                multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
+                engineMode, storageEncrypted, requestedPort, deletionProtection, tags, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public DbCluster createDbCluster(String id, String engineParam, String engineVersion,
+                                     String masterUsername, String masterPassword,
+                                     String databaseName, boolean iamEnabled,
+                                     String paramGroupName, String dbSubnetGroupName,
+                                     String availabilityZone, boolean multiAz, String region,
+                                     Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                     Integer serverlessV2SecondsUntilAutoPause,
+                                     boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                     String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                     boolean deletionProtection, Map<String, String> tags,
+                                     Caller caller) {
         return createDbClusterWithPort(id, engineParam, engineVersion, masterUsername, masterPassword,
                 databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
                 multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                 serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
-                engineMode, storageEncrypted, requestedPort, deletionProtection);
+                engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller);
     }
 
     private DbCluster createDbClusterWithPort(String id, String engineParam, String engineVersion,
@@ -6648,8 +7000,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                               Integer serverlessV2SecondsUntilAutoPause,
                                               boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                               String engineMode, boolean storageEncrypted, Integer requestedPort,
-                                              boolean deletionProtection) {
-        String provisioningKey = "cluster:" + currentAccountId() + ":"
+                                              boolean deletionProtection, Map<String, String> tags, Caller caller) {
+        String provisioningKey = RdsResourceType.DB_CLUSTER.prefix() + currentAccountId() + ":"
                 + dbResourceKey(effectiveRegion(region), id);
         if (!provisioningIds.add(provisioningKey)) {
             throw new AwsException("DBClusterAlreadyExistsFault",
@@ -6660,7 +7012,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
                     multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                     serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
-                    engineMode, storageEncrypted, requestedPort, deletionProtection);
+                    engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller);
         } finally {
             provisioningIds.remove(provisioningKey);
         }
@@ -6675,13 +7027,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                         Integer serverlessV2SecondsUntilAutoPause,
                                         boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                         String engineMode, boolean storageEncrypted, Integer requestedPort,
-                                        boolean deletionProtection) {
+                                        boolean deletionProtection, Map<String, String> tags, Caller caller) {
         validatePasswordNotManaged(manageMasterUserPassword, masterPassword);
         validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId, false);
         String effectiveRegion = effectiveRegion(region);
         String clusterResourceId = "cluster-" + UUID.randomUUID().toString()
                 .replace("-", "").substring(0, 24).toUpperCase();
-        String clusterArn = regionResolver.buildArn("rds", effectiveRegion, "cluster:" + id);
+        String clusterArn = regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_CLUSTER.resource(id));
         if (findClusterForScope(currentAccountId(), effectiveRegion, id) != null
                 || scopedKeyExists(clusters, currentAccountId(), dbResourceKey(effectiveRegion, id))) {
             throw new AwsException("DBClusterAlreadyExistsFault",
@@ -6700,6 +7052,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         boolean mock = config.services().rds().mock();
         String effectiveSecretKmsKeyId = manageMasterUserPassword
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
+        if (manageMasterUserPassword && caller != null) {
+            secretAccess.requireCallerMayCreate(caller, managedSecretName(clusterResourceId),
+                    managedSecretTags(DB_CLUSTER_ARN_TAG, clusterArn), masterUserSecretKmsKeyId, effectiveRegion);
+        }
         // Always reserve a unique port (even in mock) so endpoints stay distinct and usedPorts
         // is consistent; mock mode only skips starting the container and auth proxy. With endpoints in
         // their VPC, a cluster's instances serve its Port at their own addresses, so its proxy port is
@@ -6722,6 +7078,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         cluster.setStorageEncrypted(storageEncrypted);
         cluster.setDeletionProtection(deletionProtection);
         cluster.setContainerStorageResourceId(clusterResourceId);
+        if (tags != null && !tags.isEmpty()) {
+            // Before the first write, so the stored cluster, and every read of it, has them from the start.
+            cluster.setTags(new LinkedHashMap<>(tags));
+        }
         if (!mock) {
             String clusterVolumeId;
             String clusterDockerVolumeName;
@@ -6768,14 +7128,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             setClusterEndpoints(cluster, proxyPort);
         }
 
-        if (manageMasterUserPassword) {
-            attachManagedMasterUserSecret(cluster, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
-        }
-
         String clusterAccountId = currentAccountId();
         boolean clusterWriteStarted = false;
         boolean proxyStartupCleanupFailed = false;
         try {
+            if (manageMasterUserPassword) {
+                attachManagedMasterUserSecret(cluster, effectiveRegion, masterUserSecretKmsKeyId,
+                        effectiveSecretKmsKeyId, caller);
+            }
             if (!mock && hasBackend(cluster.getContainerHost(), cluster.getContainerPort())) {
                 String effectiveMasterUser = masterUsername != null ? masterUsername : "root";
                 final String accountId = accountIdFromArn(cluster.getDbClusterArn());
@@ -7143,7 +7503,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     : cluster.getDbClusterIdentifier().equalsIgnoreCase(filterId));
             if (matchesFilter
                     && hasRdsResourceIdentity(
-                    cluster.getDbClusterArn(), accountId, effectiveRegion, "cluster",
+                    cluster.getDbClusterArn(), accountId, effectiveRegion, RdsResourceType.DB_CLUSTER.kind(),
                     cluster.getDbClusterIdentifier())) {
                 DbCluster canonical = findClusterForScope(
                         accountId, effectiveRegion, cluster.getDbClusterIdentifier());
@@ -7210,6 +7570,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                      Boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                      String dbClusterParameterGroupName, boolean rotateMasterUserPassword,
                                      boolean applyImmediately, String region) {
+        return modifyDbCluster(id, newPassword, iamEnabled, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
+                dbClusterParameterGroupName, rotateMasterUserPassword, applyImmediately, region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public DbCluster modifyDbCluster(String id, String newPassword, Boolean iamEnabled,
+                                     Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                     Integer serverlessV2SecondsUntilAutoPause,
+                                     Boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                     String dbClusterParameterGroupName, boolean rotateMasterUserPassword,
+                                     boolean applyImmediately, String region, Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         validatePasswordNotManaged(manageMasterUserPassword, newPassword);
         while (true) {
@@ -7223,7 +7595,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     return doModifyDbCluster(id, newPassword, iamEnabled, serverlessV2MinCapacity,
                             serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                             manageMasterUserPassword, masterUserSecretKmsKeyId,
-                            dbClusterParameterGroupName, rotateMasterUserPassword, applyImmediately, region);
+                            dbClusterParameterGroupName, rotateMasterUserPassword, applyImmediately, region, caller);
                 }
             }
         }
@@ -7286,7 +7658,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                      Integer serverlessV2SecondsUntilAutoPause,
                                      Boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                      String dbClusterParameterGroupName, boolean rotateMasterUserPassword,
-                                     boolean applyImmediately, String region) {
+                                     boolean applyImmediately, String region, Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         DbCluster cluster = getDbCluster(id, effectiveRegion);
         validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId,
@@ -7341,6 +7713,16 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveSecretKmsKeyId = Boolean.TRUE.equals(manageMasterUserPassword)
                 && cluster.getMasterUserSecretArn() == null
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
+        if (caller != null) {
+            if (effectiveSecretKmsKeyId != null) {
+                secretAccess.requireCallerMayCreate(caller, managedSecretName(cluster.getDbClusterResourceId()),
+                        managedSecretTags(DB_CLUSTER_ARN_TAG, cluster.getDbClusterArn()), masterUserSecretKmsKeyId,
+                        effectiveRegion);
+            }
+            if (rotateMasterUserPassword) {
+                secretAccess.requireCallerMayRotate(caller, cluster.getMasterUserSecretArn());
+            }
+        }
         boolean hasNewPassword = newPassword != null && !newPassword.isBlank();
         String oldPassword = cluster.getMasterPassword();
         boolean rotateBackend = hasNewPassword && !config.services().rds().mock()
@@ -7356,6 +7738,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         };
         boolean releasesManagedSecret = Boolean.FALSE.equals(manageMasterUserPassword)
                 && cluster.getMasterUserSecretArn() != null;
+        if (!releasesManagedSecret && cluster.getMasterUserSecretArn() != null
+                && masterUserSecretKmsKeyId != null
+                && !masterUserSecretKmsKeyId.equals(cluster.getMasterUserSecretKmsKeyId())) {
+            // Before anything else changes, so that a refused key leaves the cluster as it was.
+            rekeyManagedMasterUserSecret(id, cluster, masterUserSecretKmsKeyId, effectiveRegion, caller);
+        }
         boolean credentialsChanged = true;
         if (rotateMasterUserPassword) {
             String rotatedValue = managedMasterSecretString(cluster, acceptedPassword);
@@ -7384,24 +7772,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (passwordAccepted) {
             cluster.setMasterPassword(newPassword);
         }
-        if (iamEnabled != null) {
-            cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
-        }
         if (Boolean.TRUE.equals(manageMasterUserPassword) && cluster.getMasterUserSecretArn() == null) {
             if (cluster.getMasterPassword() == null || cluster.getMasterPassword().isBlank()) {
                 cluster.setMasterPassword(generatedMasterPassword());
             }
-            attachManagedMasterUserSecret(cluster, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
+            attachManagedMasterUserSecret(cluster, effectiveRegion, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId,
+                    caller);
         } else if (releasesManagedSecret) {
             if (credentialsChanged) {
                 cluster.setMasterUserSecretArn(null);
                 cluster.setMasterUserSecretStatus(null);
                 cluster.setMasterUserSecretKmsKeyId(null);
             }
-        } else if (cluster.getMasterUserSecretArn() != null
-                && masterUserSecretKmsKeyId != null
-                && !masterUserSecretKmsKeyId.equals(cluster.getMasterUserSecretKmsKeyId())) {
-            rekeyManagedMasterUserSecret(cluster, masterUserSecretKmsKeyId, effectiveRegion);
+        }
+        if (iamEnabled != null) {
+            cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
         }
         if (changesParameterGroup) {
             cluster.setParameterGroupName(dbClusterParameterGroupName);
@@ -7671,6 +8056,46 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                     boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                                     String engineMode, boolean storageEncrypted, Integer requestedPort,
                                                     boolean deletionProtection) {
+        return createDbClusterInGlobalCluster(globalClusterIdentifier, id, engineParam, engineVersion,
+                masterUsername, masterPassword, databaseName, iamEnabled, paramGroupName, dbSubnetGroupName,
+                availabilityZone, multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
+                engineMode, storageEncrypted, requestedPort, deletionProtection, Map.of());
+    }
+
+    /** As above, the cluster stored from the start with {@code tags}. */
+    public DbCluster createDbClusterInGlobalCluster(String globalClusterIdentifier, String id,
+                                                    String engineParam, String engineVersion,
+                                                    String masterUsername, String masterPassword,
+                                                    String databaseName, boolean iamEnabled,
+                                                    String paramGroupName, String dbSubnetGroupName,
+                                                    String availabilityZone, boolean multiAz, String region,
+                                                    Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                                    Integer serverlessV2SecondsUntilAutoPause,
+                                                    boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                                    String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                                    boolean deletionProtection, Map<String, String> tags) {
+        return createDbClusterInGlobalCluster(globalClusterIdentifier, id, engineParam, engineVersion,
+                masterUsername, masterPassword, databaseName, iamEnabled, paramGroupName, dbSubnetGroupName,
+                availabilityZone,
+                multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
+                engineMode, storageEncrypted, requestedPort, deletionProtection, tags, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public DbCluster createDbClusterInGlobalCluster(String globalClusterIdentifier, String id,
+                                                    String engineParam, String engineVersion,
+                                                    String masterUsername, String masterPassword,
+                                                    String databaseName, boolean iamEnabled,
+                                                    String paramGroupName, String dbSubnetGroupName,
+                                                    String availabilityZone, boolean multiAz, String region,
+                                                    Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                                    Integer serverlessV2SecondsUntilAutoPause,
+                                                    boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                                    String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                                    boolean deletionProtection, Map<String, String> tags,
+                                                    Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         GlobalCluster global = requireGlobalCluster(accountId, globalClusterIdentifier);
@@ -7691,7 +8116,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     paramGroupName, dbSubnetGroupName, availabilityZone, multiAz, effectiveRegion,
                     serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                     manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode,
-                    storageEncrypted || global.isStorageEncrypted(), requestedPort, deletionProtection);
+                    storageEncrypted || global.isStorageEncrypted(), requestedPort, deletionProtection, tags, caller);
         } else {
             if (hasText(masterUsername) || hasText(masterPassword) || manageMasterUserPassword) {
                 throw new AwsException("InvalidParameterCombination",
@@ -7726,7 +8151,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     primary.getDatabaseName(), iamEnabled, paramGroupName, dbSubnetGroupName,
                     availabilityZone, multiAz, effectiveRegion, serverlessV2MinCapacity,
                     serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause, false, null,
-                    engineMode, primary.isStorageEncrypted(), requestedPort, deletionProtection);
+                    engineMode, primary.isStorageEncrypted(), requestedPort, deletionProtection, tags);
         }
         try {
             attachToGlobalCluster(accountId, global.getGlobalClusterIdentifier(), cluster, primary == null);
@@ -8075,7 +8500,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private static String globalClusterArn(String partition, String accountId, String id) {
-        return AwsArnUtils.Arn.global(partition, "rds", accountId, "global-cluster:" + id).toString();
+        return AwsArnUtils.Arn.global(partition, "rds", accountId, RdsResourceType.GLOBAL_CLUSTER.prefix() + id).toString();
     }
 
     private static void requireGlobalClusterEngine(String engine, String clusterId) {
@@ -8226,7 +8651,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         proxy.setVpcId(vpcId);
         String resourceId = "prx-" + randomResourceSuffix();
         proxy.setDbProxyResourceId(resourceId);
-        proxy.setDbProxyArn(regionResolver.buildArn("rds", effectiveRegion, "db-proxy:" + resourceId));
+        proxy.setDbProxyArn(regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_PROXY.prefix() + resourceId));
         if (assignProxyEndpoint(proxy)) {
             try {
                 serveProxyInVpc(proxy);
@@ -8241,7 +8666,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         targetGroup.setDbProxyName(dbProxyName);
         targetGroup.setTargetGroupName("default");
         targetGroup.setTargetGroupArn(regionResolver.buildArn("rds", effectiveRegion,
-                "target-group:prx-tg-" + randomResourceSuffix()));
+                RdsResourceType.DB_PROXY_TARGET_GROUP.resource(randomResourceSuffix())));
         targetGroup.setDefaultTargetGroup(true);
         if ("SQLSERVER".equalsIgnoreCase(engineFamily)) {
             targetGroup.setMaxConnectionsPercent(10);
@@ -8992,7 +9417,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private Certificate certificate(RdsCaCertificates.CaCertificate ca, String region, boolean override) {
         String arn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "rds", region, "",
-                "cert:" + ca.identifier()).toString();
+                RdsResourceType.CERTIFICATE.resource(ca.identifier())).toString();
         return new Certificate(ca.identifier(), ca.thumbprint(), ca.validFrom(), ca.validTill(), arn, override,
                 override ? ca.validTill() : null);
     }
@@ -9061,7 +9486,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         DbProxyEndpoint endpoint = new DbProxyEndpoint();
         endpoint.setDbProxyEndpointName(name);
         endpoint.setDbProxyEndpointArn(regionResolver.buildArn("rds", effectiveRegion,
-                "db-proxy-endpoint:prx-endpoint-" + randomResourceSuffix()));
+                RdsResourceType.DB_PROXY_ENDPOINT.resource("prx-endpoint-") + randomResourceSuffix()));
         endpoint.setDbProxyName(proxy.getDbProxyName());
         endpoint.setStatus("available");
         endpoint.setVpcId(vpcId);
@@ -9427,14 +9852,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     group != null
                             && hasRdsResourceIdentity(
                             group.getDbSubnetGroupArn(), accountId, effectiveRegion,
-                            "subgrp", group.getDbSubnetGroupName())));
+                            RdsResourceType.DB_SUBNET_GROUP.kind(), group.getDbSubnetGroupName())));
         } else {
             storedGroups = subnetGroups.scan(k -> true);
         }
         for (DbSubnetGroup group : storedGroups) {
             if (hasRdsResourceIdentity(
                     group.getDbSubnetGroupArn(), accountId, effectiveRegion,
-                    "subgrp", group.getDbSubnetGroupName())) {
+                    RdsResourceType.DB_SUBNET_GROUP.kind(), group.getDbSubnetGroupName())) {
                 DbSubnetGroup canonical = findSubnetGroupForScope(
                         accountId, effectiveRegion, group.getDbSubnetGroupName());
                 if (canonical != null) {
@@ -9473,6 +9898,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     public DbParameterGroup createDbParameterGroup(
             String name, String family, String description, String region) {
+        return createDbParameterGroup(name, family, description, Map.of(), region);
+    }
+
+    /**
+     * CreateDBParameterGroup with the request's {@code Tags}, stored with the group's first write, as an instance's
+     * and a cluster's are: no reader finds the group without them, and a create that cannot store them makes none.
+     */
+    public DbParameterGroup createDbParameterGroup(
+            String name, String family, String description, Map<String, String> tags, String region) {
         String effectiveRegion = effectiveRegion(region);
         if (findParameterGroupForRegion(name, effectiveRegion) != null
                 || scopedKeyExists(parameterGroups, currentAccountId(),
@@ -9482,7 +9916,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         DbParameterGroup group = new DbParameterGroup(name, family, description);
         group.setRegion(effectiveRegion);
-        group.setDbParameterGroupArn(regionResolver.buildArn("rds", effectiveRegion, "pg:" + name));
+        group.setDbParameterGroupArn(regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_PARAMETER_GROUP.resource(name)));
+        group.setTags(new LinkedHashMap<>(tags == null ? Map.of() : tags));
         putParameterGroupForRegion(name, effectiveRegion, group);
         return group;
     }
@@ -9573,13 +10008,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      */
     public DbParameterGroup copyDbParameterGroup(
             String sourceIdentifier, String targetName, String targetDescription, String region) {
+        return copyDbParameterGroup(sourceIdentifier, targetName, targetDescription, Map.of(), region);
+    }
+
+    /** As above, the copy stored with the request's {@code Tags} from its first write. */
+    public DbParameterGroup copyDbParameterGroup(String sourceIdentifier, String targetName,
+                                                 String targetDescription, Map<String, String> tags, String region) {
         String effectiveRegion = effectiveRegion(region);
         String sourceName = groupNameFromIdentifier(sourceIdentifier);
         requireParameterGroupIdentifier(sourceName);
         requireParameterGroupIdentifier(targetName);
         DbParameterGroup source = getDbParameterGroup(sourceName, effectiveRegion);
         DbParameterGroup target = createDbParameterGroup(
-                targetName, source.getDbParameterGroupFamily(), targetDescription, effectiveRegion);
+                targetName, source.getDbParameterGroupFamily(), targetDescription, tags, effectiveRegion);
         target.getParameters().putAll(source.getParameters());
         target.getApplyMethods().putAll(source.getApplyMethods());
         putParameterGroupForRegion(targetName, effectiveRegion, target);
@@ -9644,7 +10085,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /** The group a DB instance is placed in; AWS words its absence differently from the calls that act on a group. */
-    private DbSubnetGroup getInstanceSubnetGroup(String name, String region) {
+    public DbSubnetGroup getInstanceSubnetGroup(String name, String region) {
         try {
             return getDbSubnetGroup(name, region);
         } catch (AwsException e) {
@@ -9692,11 +10133,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterValue",
                     "SubnetIds must contain at least one subnet.", 400);
         }
-        DbSubnetGroup group = buildSubnetGroup(name, existing.getDescription(), subnetIds, effectiveRegion(region));
+        String effectiveRegion = effectiveRegion(region);
+        DbSubnetGroup group = buildSubnetGroup(name, existing.getDescription(), subnetIds, effectiveRegion);
         Collection<String> zones = group.getSubnetAvailabilityZones().values();
         Set<String> removedZones = new HashSet<>(existing.getSubnetAvailabilityZones().values());
         removedZones.removeAll(zones);
-        for (DbInstance instance : listDbInstances(null, region)) {
+        for (DbInstance instance : listDbInstances(null, effectiveRegion)) {
             if (!name.equals(subnetGroupName(instance.getDbSubnetGroupName())) || isClusterMember(instance)) {
                 continue;
             }
@@ -9708,8 +10150,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
         }
         group.setTags(existing.getTags());
-        putSubnetGroupForScope(
-                currentAccountId(), effectiveRegion(region), name, group);
+        putSubnetGroupForScope(currentAccountId(), effectiveRegion, name, group);
         return group;
     }
 
@@ -9742,6 +10183,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     public DbClusterParameterGroup createDbClusterParameterGroup(
             String name, String family, String description, String region) {
+        return createDbClusterParameterGroup(name, family, description, Map.of(), region);
+    }
+
+    /**
+     * CreateDBClusterParameterGroup with the request's {@code Tags}, stored with the group's first write, as a
+     * cluster's are: no reader finds the group without them.
+     */
+    public DbClusterParameterGroup createDbClusterParameterGroup(
+            String name, String family, String description, Map<String, String> tags, String region) {
         String effectiveRegion = effectiveRegion(region);
         if (managedClusterParameterGroup(name) != null
                 || findClusterParameterGroupForRegion(name, effectiveRegion) != null
@@ -9752,7 +10202,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         DbClusterParameterGroup group = new DbClusterParameterGroup(name, family, description);
         group.setRegion(effectiveRegion);
-        group.setDbClusterParameterGroupArn(regionResolver.buildArn("rds", effectiveRegion, "cluster-pg:" + name));
+        group.setDbClusterParameterGroupArn(regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_CLUSTER_PARAMETER_GROUP.resource(name)));
+        group.setTags(new LinkedHashMap<>(tags == null ? Map.of() : tags));
         putClusterParameterGroupForRegion(name, effectiveRegion, group);
         return group;
     }
@@ -9848,7 +10299,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         private DbClusterParameterGroup toModel(String region, RegionResolver regionResolver) {
             DbClusterParameterGroup group = new DbClusterParameterGroup(name, family, description);
             group.setRegion(region);
-            group.setDbClusterParameterGroupArn(regionResolver.buildArn("rds", region, "cluster-pg:" + name));
+            group.setDbClusterParameterGroupArn(regionResolver.buildArn("rds", region, RdsResourceType.DB_CLUSTER_PARAMETER_GROUP.resource(name)));
             return group;
         }
     }
@@ -9900,13 +10351,20 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      */
     public DbClusterParameterGroup copyDbClusterParameterGroup(
             String sourceIdentifier, String targetName, String targetDescription, String region) {
+        return copyDbClusterParameterGroup(sourceIdentifier, targetName, targetDescription, Map.of(), region);
+    }
+
+    /** As above, the copy stored with the request's {@code Tags} from its first write. */
+    public DbClusterParameterGroup copyDbClusterParameterGroup(String sourceIdentifier, String targetName,
+                                                               String targetDescription, Map<String, String> tags,
+                                                               String region) {
         String effectiveRegion = effectiveRegion(region);
         String sourceName = groupNameFromIdentifier(sourceIdentifier);
         requireParameterGroupIdentifier(sourceName);
         requireParameterGroupIdentifier(targetName);
         DbClusterParameterGroup source = getDbClusterParameterGroup(sourceName, effectiveRegion);
         DbClusterParameterGroup target = createDbClusterParameterGroup(
-                targetName, source.getDbParameterGroupFamily(), targetDescription, effectiveRegion);
+                targetName, source.getDbParameterGroupFamily(), targetDescription, tags, effectiveRegion);
         target.getParameters().putAll(source.getParameters());
         target.getApplyMethods().putAll(source.getApplyMethods());
         putClusterParameterGroupForRegion(targetName, effectiveRegion, target);
@@ -9950,7 +10408,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         OptionGroup group = new OptionGroup(name, engineName, majorEngineVersion, description);
         group.setRegion(effectiveRegion);
-        group.setOptionGroupArn(regionResolver.buildArn("rds", effectiveRegion, "og:" + name));
+        group.setOptionGroupArn(regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.OPTION_GROUP.resource(name)));
         group.setTags(tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags));
         putOptionGroupForRegion(name, effectiveRegion, group);
         return group;
@@ -10227,7 +10685,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             OptionGroup group = new OptionGroup(
                     name, engineName, majorEngineVersion, description);
             group.setRegion(region);
-            group.setOptionGroupArn(regionResolver.buildArn("rds", region, "og:" + name));
+            group.setOptionGroupArn(regionResolver.buildArn("rds", region, RdsResourceType.OPTION_GROUP.resource(name)));
             return group;
         }
     }
@@ -10404,24 +10862,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "Unsupported engine version tag: " + engineVersion, 400);
         }
 
-        int tagSeparator = defaultImage.lastIndexOf(':');
-        int lastSlash = defaultImage.lastIndexOf('/');
+        // A default that names a digest keeps it only for the version it was pinned for. A version the request
+        // chose is a tag of the same repository, which moves like any tag a user picks.
+        int digestSeparator = defaultImage.indexOf('@');
+        String reference = digestSeparator < 0 ? defaultImage : defaultImage.substring(0, digestSeparator);
+        int tagSeparator = reference.lastIndexOf(':');
+        int lastSlash = reference.lastIndexOf('/');
         if (tagSeparator <= lastSlash) {
-            return defaultImage + ":" + requestedTag;
+            return reference + ":" + requestedTag;
         }
 
-        String imageName = defaultImage.substring(0, tagSeparator);
-        String defaultTag = defaultImage.substring(tagSeparator + 1);
+        String imageName = reference.substring(0, tagSeparator);
+        String defaultTag = reference.substring(tagSeparator + 1);
         Matcher matcher = IMAGE_TAG_VERSION_PATTERN.matcher(defaultTag);
-        if (!matcher.matches()) {
-            return imageName + ":" + requestedTag;
+        if (matcher.matches()) {
+            String suffix = matcher.group(2);
+            if (!suffix.isEmpty() && !requestedTag.endsWith(suffix)) {
+                requestedTag += suffix;
+            }
         }
-
-        String suffix = matcher.group(2);
-        if (!suffix.isEmpty() && !requestedTag.endsWith(suffix)) {
-            requestedTag += suffix;
-        }
-        return imageName + ":" + requestedTag;
+        String requestedImage = imageName + ":" + requestedTag;
+        return requestedImage.equals(reference) ? defaultImage : requestedImage;
     }
 
     private int reserveProxyPort(Integer requestedPort) {
@@ -10609,7 +11070,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             proxyManager.coverTlsHost(host);
         } catch (RuntimeException e) {
             // The name still resolves; only a client that checks the certificate's names refuses it.
-            LOG.warnv(e, "The RDS proxies' certificate does not cover {0}", host);
+            LOG.warnv(e, "The RDS proxies'' certificate does not cover {0}", host);
         }
     }
 
@@ -11049,7 +11510,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return false;
         }
         return hasRdsResourceIdentity(
-                proxy.getDbProxyArn(), accountId, region, "db-proxy",
+                proxy.getDbProxyArn(), accountId, region, RdsResourceType.DB_PROXY.kind(),
                 proxy.getDbProxyResourceId());
     }
 
@@ -11064,7 +11525,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     && "rds".equals(arn.service())
                     && Objects.equals(accountId, arn.accountId())
                     && Objects.equals(region, arn.region())
-                    && arn.resource().matches("target-group:prx-tg-[A-Za-z0-9-]+");
+                    && arn.resource().matches(RdsResourceType.DB_PROXY_TARGET_GROUP.prefix() + "[A-Za-z0-9-]+");
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -12168,7 +12629,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         targetGroup.setDbProxyName(proxy.getDbProxyName());
         targetGroup.setTargetGroupName("default");
         targetGroup.setTargetGroupArn(regionResolver.buildArn("rds", region,
-                accountId, "target-group:prx-tg-" + randomResourceSuffix()));
+                accountId, RdsResourceType.DB_PROXY_TARGET_GROUP.resource(randomResourceSuffix())));
         targetGroup.setDefaultTargetGroup(true);
         targetGroup.setCreatedAt(now);
         targetGroup.setUpdatedAt(now);
@@ -12296,7 +12757,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String key = dbResourceKey(effectiveRegion, clusterId);
         Predicate<DbCluster> owner = cluster -> hasRdsResourceIdentity(
                 cluster.getDbClusterArn(), effectiveAccountId, effectiveRegion,
-                "cluster", clusterId);
+                RdsResourceType.DB_CLUSTER.kind(), clusterId);
         if (clusters instanceof AccountAwareStorageBackend<DbCluster> aware) {
             // The store already serializes legacy migration, independently of container starts.
             return aware.getForAccountMigratingLegacyKeys(
@@ -12327,7 +12788,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String key = dbResourceKey(effectiveRegion, instanceId);
         Predicate<DbInstance> owner = instance -> hasRdsResourceIdentity(
                 instance.getDbInstanceArn(), effectiveAccountId, effectiveRegion,
-                "db", instanceId);
+                RdsResourceType.DB_INSTANCE.kind(), instanceId);
         if (instances instanceof AccountAwareStorageBackend<DbInstance> aware) {
             // The store already serializes legacy migration, independently of container starts.
             return aware.getForAccountMigratingLegacyKeys(
@@ -12351,41 +12812,51 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    // The four store writes of instance and cluster records. Each takes recordWriteLock, which the tag path holds from
+    // setting a tag map to the store accepting or refusing it, so a write cannot store a record whose tags are in flight.
     private void putClusterForScope(
             String accountId, String region, String clusterId, DbCluster cluster) {
         String key = dbResourceKey(region, clusterId);
-        if (clusters instanceof AccountAwareStorageBackend<DbCluster> aware) {
-            aware.putForAccount(accountId, key, cluster);
-        } else {
-            clusters.put(key, cluster);
+        synchronized (recordWriteLock) {
+            if (clusters instanceof AccountAwareStorageBackend<DbCluster> aware) {
+                aware.putForAccount(accountId, key, cluster);
+            } else {
+                clusters.put(key, cluster);
+            }
         }
     }
 
     private void deleteClusterForScope(String accountId, String region, String clusterId) {
         String key = dbResourceKey(region, clusterId);
-        if (clusters instanceof AccountAwareStorageBackend<DbCluster> aware) {
-            aware.deleteForAccount(accountId, key);
-        } else {
-            clusters.delete(key);
+        synchronized (recordWriteLock) {
+            if (clusters instanceof AccountAwareStorageBackend<DbCluster> aware) {
+                aware.deleteForAccount(accountId, key);
+            } else {
+                clusters.delete(key);
+            }
         }
     }
 
     private void putInstanceForScope(
             String accountId, String region, String instanceId, DbInstance instance) {
         String key = dbResourceKey(region, instanceId);
-        if (instances instanceof AccountAwareStorageBackend<DbInstance> aware) {
-            aware.putForAccount(accountId, key, instance);
-        } else {
-            instances.put(key, instance);
+        synchronized (recordWriteLock) {
+            if (instances instanceof AccountAwareStorageBackend<DbInstance> aware) {
+                aware.putForAccount(accountId, key, instance);
+            } else {
+                instances.put(key, instance);
+            }
         }
     }
 
     private void deleteInstanceForScope(String accountId, String region, String instanceId) {
         String key = dbResourceKey(region, instanceId);
-        if (instances instanceof AccountAwareStorageBackend<DbInstance> aware) {
-            aware.deleteForAccount(accountId, key);
-        } else {
-            instances.delete(key);
+        synchronized (recordWriteLock) {
+            if (instances instanceof AccountAwareStorageBackend<DbInstance> aware) {
+                aware.deleteForAccount(accountId, key);
+            } else {
+                instances.delete(key);
+            }
         }
     }
 
@@ -12394,7 +12865,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveRegion = effectiveRegion(region);
         String key = dbResourceKey(effectiveRegion, snapshotId);
         Predicate<DbSnapshot> owner = snapshot -> hasRdsResourceIdentity(
-                snapshot.getDbSnapshotArn(), effectiveAccountId, effectiveRegion, "snapshot", snapshotId);
+                snapshot.getDbSnapshotArn(), effectiveAccountId, effectiveRegion, RdsResourceType.DB_SNAPSHOT.kind(), snapshotId);
         if (snapshots instanceof AccountAwareStorageBackend<DbSnapshot> aware) {
             return aware.getForAccountMigratingLegacyKeys(
                             effectiveAccountId, key, List.of(snapshotId), owner)
@@ -12454,7 +12925,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     group.getSubnetIds(), group.getSubnetAvailabilityZones());
             migrated.setSubnetGroupStatus(group.getSubnetGroupStatus());
             migrated.setTags(group.getTags());
-            migrated.setDbSubnetGroupArn(regionResolver.buildArn("rds", effectiveRegion, accountId, "subgrp:" + groupName));
+            migrated.setDbSubnetGroupArn(regionResolver.buildArn("rds", effectiveRegion, accountId,
+                    RdsResourceType.DB_SUBNET_GROUP.prefix() + groupName));
             // Tags first, in one step the tagging service locks: a failure there leaves the legacy
             // record in place, and a retry finds nothing left to move.
             moveTags(effectiveRegion, oldArn, migrated.getDbSubnetGroupArn());
@@ -12491,7 +12963,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         && !g.getDbSubnetGroupName().equals(groupName)
                         && g.getDbSubnetGroupName().equalsIgnoreCase(groupName)
                         && hasRdsResourceIdentity(g.getDbSubnetGroupArn(), accountId, region,
-                        "subgrp", g.getDbSubnetGroupName()))
+                        RdsResourceType.DB_SUBNET_GROUP.kind(), g.getDbSubnetGroupName()))
                 .toList();
     }
 
@@ -12525,6 +12997,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    /**
+     * The stored DB subnet group {@code name} of {@code accountId} in {@code region}, or null, for a service whose
+     * clusters name one. A plain read, which waits for no other call.
+     */
+    public DbSubnetGroup storedSubnetGroup(String accountId, String region, String name) {
+        return findExactSubnetGroupForScope(accountId, region, subnetGroupName(name));
+    }
+
     private DbSubnetGroup findExactSubnetGroupForScope(
             String accountId, String region, String groupName) {
         String effectiveRegion = effectiveRegion(region);
@@ -12533,7 +13013,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 Objects.equals(groupName, group.getDbSubnetGroupName())
                         && hasRdsResourceIdentity(
                         group.getDbSubnetGroupArn(), accountId, effectiveRegion,
-                        "subgrp", groupName);
+                        RdsResourceType.DB_SUBNET_GROUP.kind(), groupName);
         if (subnetGroups instanceof AccountAwareStorageBackend<DbSubnetGroup> aware) {
             return aware.getForAccountMigratingLegacyKeys(
                             accountId, key, List.of(groupName), owner)
@@ -12680,7 +13160,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 }
                 if (arnMissing) {
                     group.setDbParameterGroupArn(
-                            regionResolver.buildArn("rds", group.getRegion(), "pg:" + groupName));
+                            regionResolver.buildArn("rds", group.getRegion(), RdsResourceType.DB_PARAMETER_GROUP.resource(groupName)));
                 }
                 putParameterGroupForRegion(groupName, effectiveRegion, group);
             }
@@ -12762,7 +13242,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 }
                 if (arnMissing) {
                     group.setDbClusterParameterGroupArn(regionResolver.buildArn(
-                            "rds", group.getRegion(), "cluster-pg:" + groupName));
+                            "rds", group.getRegion(), RdsResourceType.DB_CLUSTER_PARAMETER_GROUP.resource(groupName)));
                 }
                 putClusterParameterGroupForRegion(groupName, effectiveRegion, group);
             }
@@ -12930,7 +13410,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (identity == null || identity.isBlank()) {
             identity = proxy.getDbProxyName();
         }
-        return "db-proxy:" + identity;
+        return RdsResourceType.DB_PROXY.prefix() + identity;
     }
 
     private String rdsResourceRelayKey(String resourceArn, String resourceId) {
@@ -12952,12 +13432,63 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .orElse(false);
     }
 
+    /**
+     * Where a relay's resource is in its VPC, for the relay's admission: null when it is publicly accessible, which
+     * any VPC reaches, as a DB cluster is while its writer is.
+     */
+    private VpcResource relayVpc(String relayKey) {
+        boolean dbProxy = relayKey.startsWith(RdsResourceType.DB_PROXY.prefix());
+        String arn = relayKey.substring((dbProxy ? RdsResourceType.DB_PROXY.prefix() : RDS_RESOURCE_RELAY_PREFIX)
+                .length());
+        String resource = AwsArnUtils.resourceIfArnFor(arn, "rds").orElse(null);
+        if (resource == null) {
+            return VpcResource.UNKNOWN;
+        }
+        String accountId = accountIdFromArn(arn);
+        String region = effectiveRegion(regionResolver.regionOf(arn));
+        if (dbProxy) {
+            return RequestScopes.callAs(accountId, region, () -> dbProxyVpc(accountId, region, arn));
+        }
+        if (resource.startsWith(RdsResourceType.DB_CLUSTER.prefix())) {
+            DbCluster cluster = findClusterForScope(accountId, region,
+                    resource.substring(RdsResourceType.DB_CLUSTER.prefix().length()));
+            if (cluster == null) {
+                return VpcResource.UNKNOWN;
+            }
+            DbInstance writer = cluster.resolveWriterIdentifier() == null ? null
+                    : findInstanceForScope(accountId, region, cluster.resolveWriterIdentifier());
+            return writer != null && writer.isPubliclyAccessible() ? null
+                    : vpcResources.in(accountId, region, cluster.getVpcId(),
+                            cluster.getSubnetAvailabilityZones().keySet());
+        }
+        DbInstance instance = findInstanceByArnOrNull(accountId, region, arn);
+        if (instance == null) {
+            return VpcResource.UNKNOWN;
+        }
+        return instance.isPubliclyAccessible() ? null : vpcResources.in(accountId, region, instance.getVpcId(),
+                instance.getSubnetAvailabilityZones().keySet());
+    }
+
+    /** A DB proxy's own VPC and that of each of its endpoints, which share its port; it is never public. */
+    private VpcResource dbProxyVpc(String accountId, String region, String arn) {
+        DbProxy proxy = proxies.scan(key -> true).stream().filter(stored -> arn.equals(stored.getDbProxyArn()))
+                .findFirst().orElse(null);
+        if (proxy == null) {
+            return VpcResource.UNKNOWN;
+        }
+        VpcResource vpc = vpcResources.in(accountId, region, proxy.getVpcId(), proxy.getVpcSubnetIds());
+        for (DbProxyEndpoint endpoint : proxyEndpointsOf(region, proxy.getDbProxyName())) {
+            vpc = vpc.and(vpcResources.in(accountId, region, endpoint.getVpcId(), endpoint.getVpcSubnetIds()));
+        }
+        return vpc;
+    }
+
     private Map<String, String> relayEngineParameters(String arn, String resource) {
         String accountId = accountIdFromArn(arn);
         String region = effectiveRegion(regionResolver.regionOf(arn));
         DbCluster cluster;
-        if (resource.startsWith("cluster:")) {
-            cluster = findClusterForScope(accountId, region, resource.substring("cluster:".length()));
+        if (resource.startsWith(RdsResourceType.DB_CLUSTER.prefix())) {
+            cluster = findClusterForScope(accountId, region, resource.substring(RdsResourceType.DB_CLUSTER.prefix().length()));
         } else {
             DbInstance instance = findInstanceByArnOrNull(accountId, region, arn);
             if (instance == null) {
@@ -12980,7 +13511,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             try {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getDbClusterArn());
                 if (!"rds".equals(arn.service())
-                        || !Objects.equals("cluster:" + cluster.getDbClusterIdentifier(), arn.resource())) {
+                        || !Objects.equals(RdsResourceType.DB_CLUSTER.resource(cluster.getDbClusterIdentifier()), arn.resource())) {
                     continue;
                 }
                 DbCluster canonical = findClusterForScope(
@@ -13119,7 +13650,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             try {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
                 if (!"rds".equals(arn.service())
-                        || !Objects.equals("db:" + instance.getDbInstanceIdentifier(), arn.resource())) {
+                        || !Objects.equals(RdsResourceType.DB_INSTANCE.resource(instance.getDbInstanceIdentifier()), arn.resource())) {
                     continue;
                 }
                 DbInstance canonical = findInstanceForScope(
@@ -13384,8 +13915,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private void validateSubnetsHaveIpv6CidrBlock(List<String> subnetIds, String region) {
         List<Subnet> subnets = ec2Service.describeSubnets(region, subnetIds, Map.of());
         List<String> missing = subnets.stream()
-                .filter(subnet -> subnet.getIpv6CidrBlockAssociationSet().stream()
-                        .noneMatch(assoc -> "associated".equalsIgnoreCase(assoc.getIpv6CidrBlockState())))
+                .filter(subnet -> !hasIpv6CidrBlock(subnet))
                 .map(Subnet::getSubnetId)
                 .toList();
         if (!missing.isEmpty()) {
@@ -13394,6 +13924,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                             + "VpcSubnetIds entry to have an associated IPv6 CIDR block; missing on "
                             + missing + ".", 400);
         }
+    }
+
+    private static boolean hasIpv6CidrBlock(Subnet subnet) {
+        return subnet.getIpv6CidrBlockAssociationSet().stream()
+                .anyMatch(assoc -> "associated".equalsIgnoreCase(assoc.getIpv6CidrBlockState()));
     }
 
     /** AWS stores DBSubnetGroupName as a lowercase string. */
@@ -13434,7 +13969,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
 
         DbSubnetGroup group = new DbSubnetGroup(name, description, vpcId, subnetIds, subnetAvailabilityZones);
-        group.setDbSubnetGroupArn(regionResolver.buildArn("rds", region, "subgrp:" + name));
+        group.setDbSubnetGroupArn(regionResolver.buildArn("rds", region, RdsResourceType.DB_SUBNET_GROUP.prefix() + name));
         group.setSubnetGroupStatus("Complete");
         return group;
     }
@@ -13687,7 +14222,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // says nothing about a default, so an omitted Enabled activates it as the console does.
         subscription.setEnabled(enabled == null || enabled);
         subscription.setEventSubscriptionArn(regionResolver.buildArn("rds", region,
-                "es:" + subscriptionName));
+                RdsResourceType.EVENT_SUBSCRIPTION.prefix() + subscriptionName));
         subscription.setTags(tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags));
         eventSubscriptions.put(key, subscription);
         return subscription;
@@ -13830,7 +14365,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (accountId == null || name == null) {
             return subscription;
         }
-        String resource = "es:" + name;
+        String resource = RdsResourceType.EVENT_SUBSCRIPTION.prefix() + name;
         String legacyArn = AwsArnUtils.Arn.of("rds", region, accountId, resource).toString();
         String expectedArn = regionResolver.buildArn("rds", region, accountId, resource);
         // Earlier versions minted custom-region subscriptions with the catalog's fallback
@@ -13936,6 +14471,45 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return RESPONSE_COPIER.convertValue(instance, DbInstance.class);
     }
 
+    /**
+     * Refuses a network type a DB instance cannot have: {@code IPV4} and {@code DUAL} are the two there are, and
+     * "a DBSubnetGroup can support only the IPv4 protocol or the IPv4 and the IPv6 protocols (DUAL)", so {@code DUAL}
+     * needs an IPv6 CIDR block on every subnet of the group.
+     *
+     * @param instanceId        the instance whose group counts when the request names none, or null for a new one
+     * @param dbSubnetGroupName the group the request names
+     */
+    public void requireInstanceNetworkType(String networkType, String instanceId, String dbSubnetGroupName,
+                                           String region) {
+        if (isBlank(networkType) || "IPV4".equals(networkType)) {
+            return;
+        }
+        if (!"DUAL".equals(networkType)) {
+            throw new AwsException("NetworkTypeNotSupported", "The network type is invalid for the DB instance."
+                    + " Valid network type values are IPV4 and DUAL.", 400);
+        }
+        String effectiveRegion = effectiveRegion(region);
+        String groupName = isBlank(dbSubnetGroupName) && instanceId != null
+                ? getDbInstance(instanceId, effectiveRegion).getDbSubnetGroupName() : dbSubnetGroupName;
+        DbSubnetGroup group = getInstanceSubnetGroup(isBlank(groupName) ? "default" : groupName, effectiveRegion);
+        boolean dualStack = !group.getSubnetIds().isEmpty()
+                && ec2Service.describeSubnets(effectiveRegion, group.getSubnetIds(), Map.of()).stream()
+                .allMatch(RdsService::hasIpv6CidrBlock);
+        if (!dualStack) {
+            throw new AwsException("NetworkTypeNotSupported", "The DB subnet group " + group.getDbSubnetGroupName()
+                    + " does not support the DUAL network type: each of its subnets needs an IPv6 CIDR block.", 400);
+        }
+    }
+
+    public synchronized DbInstance setInstanceNetworkType(String region, String instanceId, String networkType) {
+        String effectiveRegion = effectiveRegion(region);
+        requireInstanceNetworkType(networkType, instanceId, null, effectiveRegion);
+        DbInstance instance = getDbInstance(instanceId, effectiveRegion);
+        instance.setNetworkType(networkType);
+        putInstanceForScope(currentAccountId(), effectiveRegion, instance.getDbInstanceIdentifier(), instance);
+        return RESPONSE_COPIER.convertValue(instance, DbInstance.class);
+    }
+
     public int clusterMemberPromotionTier(DbCluster cluster, String memberId) {
         DbInstance member = findInstanceForScope(accountIdFromArn(cluster.getDbClusterArn()),
                 AwsArnUtils.regionOrDefault(cluster.getDbClusterArn(), regionResolver.getDefaultRegion()), memberId);
@@ -13984,6 +14558,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         applyClusterMonitoringSettings(copy, settings, false);
     }
 
+    /**
+     * The checks of {@link #setClusterMonitoringSettings} for a cluster not yet created, storing
+     * nothing, so a caller that cannot take a created cluster back can refuse the request first.
+     */
+    public static void validateNewClusterMonitoringSettings(DbClusterMonitoringSettings settings) {
+        applyClusterMonitoringSettings(new DbCluster(), settings, true);
+    }
+
     private static void applyClusterMonitoringSettings(DbCluster cluster, DbClusterMonitoringSettings settings,
                                                        boolean create) {
         settings.validate();
@@ -14020,6 +14602,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         cluster.setPerformanceInsightsEnabled(insightsEnabled);
         cluster.setPerformanceInsightsRetentionPeriod(insightsEnabled ? retention : null);
         cluster.setDatabaseInsightsMode(mode);
+    }
+
+    /**
+     * Stores the storage, network, lifecycle and backtrack members of a Create/ModifyDBCluster request
+     * after the checks {@link DbClusterEngineSettings#validate} makes for the cluster's engine; a member
+     * left out keeps the cluster's value.
+     */
+    public synchronized DbCluster setClusterEngineSettings(String region, String clusterId,
+                                                           DbClusterEngineSettings settings) {
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
+        settings.validate(engineName(cluster));
+        settings.applyTo(cluster);
+        putClusterForScope(currentAccountId(), effectiveRegion, cluster.getDbClusterIdentifier(), cluster);
+        return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
     }
 
     /** Stores what a Create/ModifyDBCluster request carries; a null argument leaves that field as it is. */
@@ -14402,7 +14999,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         endpoint.setStaticMembers(staticMembers != null ? new ArrayList<>(staticMembers) : new ArrayList<>());
         endpoint.setExcludedMembers(excludedMembers != null ? new ArrayList<>(excludedMembers) : new ArrayList<>());
         endpoint.setExclusionList(staticMembers == null || staticMembers.isEmpty());
-        endpoint.setDbClusterEndpointArn(regionResolver.buildArn("rds", effectiveRegion, "cluster-endpoint:" + id));
+        endpoint.setDbClusterEndpointArn(regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_CLUSTER_ENDPOINT.resource(id)));
         endpoint.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
         clusterEndpoints.put(key, endpoint);
         routeClusterNames(cluster);
@@ -14805,7 +15402,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         ? request.targetAllocatedStorage() : blue.getAllocatedStorage(),
                 blue.isIamDatabaseAuthenticationEnabled(), parameterGroupName,
                 blue.getDbSubnetGroupName(), null, blue.getAvailabilityZone(), blue.isMultiAz(),
-                false, null, blue.getTags(), blue.getVpcSecurityGroupIds(), blue.getOptionGroupName(),
+                false, null, storedTagsOf(blue), blue.getVpcSecurityGroupIds(), blue.getOptionGroupName(),
                 region, blue.isAutoMinorVersionUpgrade(), settings, blue.isPubliclyAccessible(),
                 portFromSource(null, portOf(blue)), false);
 
@@ -14836,7 +15433,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             String id = "bgd-" + randomLowercase(16);
             deployment.setBlueGreenDeploymentIdentifier(id);
             deployment.setBlueGreenDeploymentName(name);
-            deployment.setBlueGreenDeploymentArn(regionResolver.buildArn("rds", region, "deployment:" + id));
+            deployment.setBlueGreenDeploymentArn(regionResolver.buildArn("rds", region, RdsResourceType.BLUE_GREEN_DEPLOYMENT.resource(id)));
             deployment.setSource(blue.getDbInstanceArn());
             deployment.setTarget(green.getDbInstanceArn());
             deployment.setStatus(BlueGreenDeployment.AVAILABLE);
@@ -14894,7 +15491,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String blueArn = blue.getDbInstanceArn();
         String greenArn = green.getDbInstanceArn();
         String oldId = oldBlueIdentifier(accountId, effectiveRegion, blueId);
-        String oldArn = regionResolver.buildArn("rds", effectiveRegion, "db:" + oldId);
+        String oldArn = regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_INSTANCE.resource(oldId));
         boolean mock = config.services().rds().mock();
 
         if (!mock) {
@@ -15108,14 +15705,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String type = resource.substring(0, sep);
         String id = resource.substring(sep + 1);
         boolean local = region.equals(arn.region()) && currentAccountId().equals(arn.accountId());
-        if ("cluster".equals(type)) {
+        if (RdsResourceType.DB_CLUSTER.stem().equals(type)) {
             if (!local || findClusterForScope(currentAccountId(), region, id) == null) {
                 throw new AwsException("DBClusterNotFoundFault", "DB cluster " + id + " not found.", 404);
             }
             throw new AwsException("SourceClusterNotSupportedFault",
                     "Floci supports blue/green deployments for DB instances only, not DB cluster " + id + ".", 400);
         }
-        if (!"db".equals(type)) {
+        if (!RdsResourceType.DB_INSTANCE.stem().equals(type)) {
             throw new AwsException("InvalidParameterValue",
                     "Source must be the ARN of a DB instance: " + source, 400);
         }
@@ -15269,7 +15866,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (arn == null) {
             return null;
         }
-        String id = arn.substring(arn.lastIndexOf(':') + 1);
+        String id = AwsArnUtils.afterLastColon(arn);
         DbInstance instance = findInstanceForScope(accountId, region, id);
         return instance != null && arn.equals(instance.getDbInstanceArn()) ? instance : null;
     }

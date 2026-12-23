@@ -3,12 +3,14 @@ package io.floci.aws.services.ecs.container;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
+import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.DockerHostResolver;
@@ -29,7 +31,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * needs its own address in 169.254.0.0/16 to reach this proxy at all, which
  * {@code EcsTaskLinkLocalAddresses} hands out: without a connected route for that range, the
  * kernel routes toward the default gateway instead of resolving the peer directly, and the
- * connection is refused before it reaches this proxy's socket.
+ * connection is refused before it reaches this proxy's socket. The proxy listens on every address
+ * it holds, so a task's namespace can also reach it at its in-subnet address, which is what keeps
+ * the credentials endpoint working on an {@code --internal} network (see
+ * {@link EcsCredentialsEndpointRouting}).
  *
  * <p>Docker accepts a link-local address request even on a runtime that then does not honour it
  * (see the review discussion on #4063), so a bind is never trusted from the API call alone: after
@@ -54,6 +59,9 @@ public class EcsCredentialsProxy implements ContainerTeardown {
     private final DockerHostResolver dockerHostResolver;
     private final EmulatorConfig config;
     private final Map<String, String> proxyIdByNetwork = new ConcurrentHashMap<>();
+
+    @Inject
+    RelayLogs relayLogs;
 
     @Inject
     public EcsCredentialsProxy(DockerClient dockerClient, ContainerBuilder containerBuilder,
@@ -145,10 +153,8 @@ public class EcsCredentialsProxy implements ContainerTeardown {
         // by hand. removeStaleContainerNamed is a no-op when nothing by that name exists, and does
         // not touch a same-named container another Floci instance owns.
         removeStaleContainerNamed(name);
-        // Floci itself may be containerized, in which case host.docker.internal names the Docker
-        // host, not Floci's own container: resolve() returns Floci's actual reachable address
-        // either way, the same helper EC2's own IMDS proxy uses for this.
-        String flociHost = dockerHostResolver.resolve();
+        // A containerized Floci must be reached through its address on the workload network.
+        String flociHost = dockerHostResolver.resolveOn(network);
         int port = config.services().ecs().taskRoleCredentials().port();
         ContainerSpec spec = containerBuilder.newContainer(config.services().ecs().taskRoleCredentials().proxyImage())
                 .withName(name)
@@ -156,13 +162,16 @@ public class EcsCredentialsProxy implements ContainerTeardown {
                 .withLinkLocalIp(CREDENTIALS_ADDRESS)
                 .withHostDockerInternalOnLinux()
                 .withEntrypoint(List.of("socat"))
-                .withCmd(List.of(SocatTcpRelay.listen(80, CREDENTIALS_ADDRESS), SocatTcpRelay.connect(flociHost, port)))
+                .withCmd(List.of(SocatTcpRelay.listen(80), SocatTcpRelay.connect(flociHost, port)))
                 .withLabels(Map.of(OWNS_NETWORK_LABEL, "true", ContainerStorageHelper.OWNER_LABEL, owner()))
                 .build();
 
         String proxyId = null;
         try {
             proxyId = lifecycleManager.createAndStart(spec).containerId();
+            if (relayLogs != null) {
+                relayLogs.follow(proxyId, "ecs-credentials");
+            }
             requireEndpointReachable(proxyId);
             proxyIdByNetwork.put(network, proxyId);
             LOG.infov("ECS task-role credentials proxy {0} holding {1} on network {2}",
@@ -178,15 +187,27 @@ public class EcsCredentialsProxy implements ContainerTeardown {
     }
 
     /**
+     * The proxy's own address on {@code network}, the one a task in that network's subnet can dial
+     * without leaving the subnet. Empty when no proxy runs there or Docker gives it no address.
+     */
+    public Optional<String> addressOn(String network) {
+        String proxyId = proxyIdByNetwork.get(network);
+        if (proxyId == null) {
+            return Optional.empty();
+        }
+        String address = lifecycleManager.resolveContainerNetworkIp(proxyId, network);
+        return address == null || address.isBlank() ? Optional.empty() : Optional.of(address);
+    }
+
+    /**
      * Removes every proxy this process launched, on shutdown and on a state reset: nothing about
      * a proxy container is worth keeping across either, and a reset in particular wipes the same
      * task/network state a leftover proxy would otherwise have nothing left to serve.
      */
     @Override
     public void stopManagedContainers() {
-        for (String proxyId : proxyIdByNetwork.values()) {
-            lifecycleManager.removeIfExists(proxyId);
-        }
+        ContainerTeardowns.stopContainers(List.copyOf(proxyIdByNetwork.values()), lifecycleManager::removeIfExists,
+                "Could not remove every ECS credentials proxy");
         proxyIdByNetwork.clear();
     }
 

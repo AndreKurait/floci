@@ -55,7 +55,8 @@ class AccountPropertiesIntegrationTest {
             .formParam("Properties.entry.1.value", "true")
             .formParam("Properties.entry.2.key", mode)
             .formParam("Properties.entry.2.value", "strict")
-        .when().post("/").then().statusCode(200);
+        .when().post("/").then().statusCode(200)
+            .body("PutAccountPropertiesResponse.PutAccountPropertiesResult.size()", equalTo(1));
 
         iam("GetAccountProperties").when().post("/").then().statusCode(200)
             .body(containsString(enabled))

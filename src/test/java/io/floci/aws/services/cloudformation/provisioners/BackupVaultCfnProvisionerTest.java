@@ -13,16 +13,19 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -30,6 +33,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -58,6 +62,15 @@ class BackupVaultCfnProvisionerTest {
             return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> {
+            JsonNode node = inv.getArgument(0);
+            return node.isString() ? node.asText() : node.toString();
+        });
+        when(engine.resolveStringList(any())).thenAnswer(inv -> {
+            List<String> values = new ArrayList<>();
+            ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asText()));
+            return values;
+        });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
     }
 
@@ -92,6 +105,30 @@ class BackupVaultCfnProvisionerTest {
             tags.forEach(node::put);
         }
         return props;
+    }
+
+    private static final String POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+            + "\"Principal\":\"*\",\"Action\":\"backup:DeleteRecoveryPoint\",\"Resource\":\"*\"}]}";
+    private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:alerts";
+
+    private ObjectNode withSettings(ObjectNode props) {
+        props.set("AccessPolicy", mapper.readTree(POLICY));
+        ObjectNode notifications = props.putObject("Notifications");
+        notifications.put("SNSTopicArn", TOPIC);
+        notifications.putArray("BackupVaultEvents").add("BACKUP_JOB_FAILED").add("RESTORE_JOB_COMPLETED");
+        ObjectNode lock = props.putObject("LockConfiguration");
+        lock.put("MinRetentionDays", 7);
+        lock.put("MaxRetentionDays", 90);
+        return props;
+    }
+
+    private static BackupVault lockedVault(Long min, Long max, Long lockDate) {
+        BackupVault vault = vault("my-vault", null, Map.of());
+        vault.setLocked(true);
+        vault.setMinRetentionDays(min);
+        vault.setMaxRetentionDays(max);
+        vault.setLockDate(lockDate);
+        return vault;
     }
 
     @Test
@@ -213,5 +250,137 @@ class BackupVaultCfnProvisionerTest {
                 .when(backup).deleteBackupVault("full", REGION);
 
         assertThrows(AwsException.class, () -> provisioner.delete(TYPE, "full", REGION));
+    }
+
+    @Test
+    void createAppliesThePolicyTheNotificationsAndTheLock() {
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+                .thenReturn(vault("my-vault", null, Map.of()));
+        StackResource r = resource(null);
+
+        provisioner.provision(r, withSettings(props("my-vault", null, null)), ctx());
+
+        ArgumentCaptor<String> policy = ArgumentCaptor.forClass(String.class);
+        verify(backup).putBackupVaultAccessPolicy(eq("my-vault"), eq(REGION), policy.capture());
+        assertEquals(mapper.readTree(POLICY), mapper.readTree(policy.getValue()));
+        verify(backup).putBackupVaultNotifications("my-vault", REGION, TOPIC,
+                List.of("BACKUP_JOB_FAILED", "RESTORE_JOB_COMPLETED"));
+        verify(backup).putBackupVaultLockConfiguration("my-vault", REGION, 7L, 90L, null);
+        assertEquals("my-vault", r.getPhysicalId());
+    }
+
+    @Test
+    void aLockWithChangeableForDaysIsAComplianceLock() {
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+                .thenReturn(vault("my-vault", null, Map.of()));
+        ObjectNode props = props("my-vault", null, null);
+        ObjectNode lock = props.putObject("LockConfiguration");
+        lock.put("MinRetentionDays", 1);
+        lock.put("ChangeableForDays", 3);
+
+        provisioner.provision(resource(null), props, ctx());
+
+        verify(backup).putBackupVaultLockConfiguration("my-vault", REGION, 1L, null, 3L);
+    }
+
+    @Test
+    void updateAppliesThePolicyAndTheNotificationsAgain() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, Map.of()));
+
+        provisioner.provision(resource("my-vault"), withSettings(props("my-vault", null, null)), ctx("my-vault"));
+
+        verify(backup).putBackupVaultAccessPolicy(eq("my-vault"), eq(REGION), anyString());
+        verify(backup).putBackupVaultNotifications("my-vault", REGION, TOPIC,
+                List.of("BACKUP_JOB_FAILED", "RESTORE_JOB_COMPLETED"));
+        verify(backup).putBackupVaultLockConfiguration("my-vault", REGION, 7L, 90L, null);
+    }
+
+    @Test
+    void aLockTheVaultAlreadyCarriesIsNotPutAgain() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(lockedVault(7L, 90L, null));
+
+        provisioner.provision(resource("my-vault"), withSettings(props("my-vault", null, null)), ctx("my-vault"));
+
+        verify(backup, never()).putBackupVaultLockConfiguration(any(), any(), any(), any(), any());
+        verify(backup).putBackupVaultAccessPolicy(eq("my-vault"), eq(REGION), anyString());
+    }
+
+    @Test
+    void aLockWithOtherBoundsOrAnotherModeIsPut() {
+        when(backup.describeBackupVault("my-vault", REGION))
+                .thenReturn(lockedVault(1L, 90L, null), lockedVault(7L, 90L, 1_900_000_000L));
+
+        provisioner.provision(resource("my-vault"), withSettings(props("my-vault", null, null)), ctx("my-vault"));
+        provisioner.provision(resource("my-vault"), withSettings(props("my-vault", null, null)), ctx("my-vault"));
+
+        verify(backup, times(2)).putBackupVaultLockConfiguration("my-vault", REGION, 7L, 90L, null);
+    }
+
+    @Test
+    void aSettingTheServiceRefusesOnCreateRemovesTheNewVault() {
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+                .thenReturn(vault("my-vault", null, Map.of()));
+        doThrow(new AwsException("InvalidParameterValueException", "bad lock", 400))
+                .when(backup).putBackupVaultLockConfiguration(eq("my-vault"), eq(REGION), anyLong(), anyLong(), isNull());
+        StackResource r = resource(null);
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, withSettings(props("my-vault", null, null)), ctx()));
+
+        assertEquals("bad lock", e.getMessage());
+        verify(backup).deleteBackupVault("my-vault", REGION);
+        assertNull(r.getPhysicalId());
+    }
+
+    @Test
+    void aSettingTheServiceRefusesOnUpdateLeavesTheVaultItHas() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, Map.of()));
+        doThrow(new AwsException("InvalidParameterValueException", "bad policy", 400))
+                .when(backup).putBackupVaultAccessPolicy(eq("my-vault"), eq(REGION), anyString());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("my-vault"),
+                withSettings(props("my-vault", null, null)), ctx("my-vault")));
+
+        verify(backup, never()).deleteBackupVault(any(), any());
+        verify(backup, never()).putBackupVaultLockConfiguration(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aTemplateWithoutTheSettingsTouchesNoneOfThem() {
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+                .thenReturn(vault("my-vault", null, Map.of()));
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(lockedVault(7L, 90L, null));
+
+        provisioner.provision(resource(null), props("my-vault", null, null), ctx());
+        provisioner.provision(resource("my-vault"), props("my-vault", null, null), ctx("my-vault"));
+
+        verify(backup, never()).putBackupVaultAccessPolicy(any(), any(), any());
+        verify(backup, never()).putBackupVaultNotifications(any(), any(), any(), any());
+        verify(backup, never()).putBackupVaultLockConfiguration(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aMalformedSettingIsRefusedBeforeAVaultIsCreated() {
+        ObjectNode props = withSettings(props("my-vault", null, null));
+        props.put("Notifications", "not-an-object");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource(null), props, ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertTrue(e.getMessage().contains("Notifications"), e.getMessage());
+        verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any());
+        verify(backup, never()).putBackupVaultAccessPolicy(any(), any(), any());
+    }
+
+    @Test
+    void aNotificationsBlockWithoutEventsGoesToTheServiceToBeAnswered() {
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+                .thenReturn(vault("my-vault", null, Map.of()));
+        ObjectNode props = props("my-vault", null, null);
+        props.putObject("Notifications").put("SNSTopicArn", TOPIC);
+
+        provisioner.provision(resource(null), props, ctx());
+
+        verify(backup).putBackupVaultNotifications("my-vault", REGION, TOPIC, null);
     }
 }

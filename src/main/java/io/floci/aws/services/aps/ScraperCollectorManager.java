@@ -1,13 +1,20 @@
 package io.floci.aws.services.aps;
 
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.EksTokens;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.dns.DnsAnswer;
+import io.floci.aws.core.common.dns.DnsClientVpcSource;
+import io.floci.aws.core.common.docker.BackendNetworks;
+import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -20,6 +27,8 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.eks.EksService;
@@ -37,6 +46,7 @@ import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
 import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.SequenceNode;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -44,15 +54,19 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -64,12 +78,20 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * Runs each scraper's collector as a Prometheus agent container ({@code floci.services.aps.scraper-image}) inside its
  * EKS cluster's VPC, as AWS's agentless collector scrapes from network interfaces in the scraper's subnets: the
  * container joins the VPC's Docker network at an address leased from the scraper's first subnet that has one, and
  * reaches the API server at the node's VPC address, where the cluster's private endpoint answers.
+ *
+ * <p>The container runs on that network alone: it leaves the network Docker created it on before it starts, and is
+ * never on Floci's shared workload network. From there it reaches Floci at Floci's own address on the VPC network,
+ * which Floci running in a container joins, or, with Floci running natively or on host networking, at the Docker host
+ * through the network's gateway. A collector that would reach Floci no other way is not started.
+ *
+ * <p>Its configuration stays in its cluster, as an AWS managed collector's does ({@link #outsideItsCluster}).
  *
  * <p>The agent discovers and scrapes through the in-cluster configuration: {@code kubernetes.default.svc} names the
  * node, and the service account folder holds the cluster's CA and an EKS token of the scraper's source role, which a
@@ -80,22 +102,27 @@ import java.util.function.Consumer;
  * collector.
  *
  * <p>A scraper writing to a CloudWatch dataset runs a {@link CloudWatchCollector} instead, an OpenTelemetry collector
- * that discovers and scrapes the same way and exports OTLP to Floci's CloudWatch metrics endpoint. Its image has no
- * shell for a {@code credential_process}, so it reads the writer's session from the container credentials endpoint,
- * as a CodeBuild build does; on Docker's default bridge, where no container can reach that endpoint, the session is
- * handed as keys, and the collector restarts with the next one once {@link EcsTaskRoleCredentials} rotates it.
+ * that discovers and scrapes the same way, runs on its VPC's network alone as the agent does, and exports OTLP to
+ * Floci's CloudWatch metrics endpoint at the same address the agent writes to. Its image has no shell for a
+ * {@code credential_process}, so it is handed the writer's session as keys ({@link #handWriterSession}), and restarts
+ * with the next one once {@link EcsTaskRoleCredentials} rotates it.
+ *
+ * <p>Either collector's configuration is checked ({@link #configurationRefusal}) before any session is minted or
+ * container made, and built only once the collector is on its VPC's network, where it learns Floci's address.
  *
  * <p>A scraper of a VPC source, "VPC-based sources that support DNS-based service discovery" in the model's words,
  * runs the same collector in a subnet of the VPC, without the in-cluster parts: its configuration names what it scrapes.
- * A scraper with a {@link ManagedExporter} also runs it in the collector's network namespace, which the
+ * A scraper with a {@link ManagedExporter} would also run it in the collector's network namespace, which the
  * configuration's job of its name scrapes: a {@link KafkaExporter} against the MSK cluster's broker, or an
  * {@link OpenSearchExporter} against the node of the OpenSearch domain resolved when the scraper was created or last
- * updated.
+ * updated. While neither the brokers nor the domains' nodes are on their VPC's network, it is refused
+ * ({@link #exporterRefused}).
  *
  * <p>A collector is up once it loaded its configuration; one it refuses gives its error as the reason.
  */
 @ApplicationScoped
-public class ScraperCollectorManager implements ScraperCollectors, ContainerTeardown, VpcDependencyProvider {
+public class ScraperCollectorManager
+        implements ScraperCollectors, ContainerTeardown, VpcDependencyProvider, DnsClientVpcSource {
 
     static final String COMPONENT = "aps-scraper";
     static final String API_SERVER_HOST = "kubernetes.default.svc";
@@ -105,8 +132,55 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     static final String CREDENTIALS_FILE = "etc/floci/credentials.json";
     static final String LOADED = "Completed loading of configuration file";
     static final String LOAD_FAILED = "Error loading config";
+    /** Where the agent's web API listens: the container's loopback, so no other container reaches it. */
+    static final String WEB_LISTEN_ADDRESS = "127.0.0.1:9090";
     /** What a scraper's managed exporter is named after its collector with. */
     static final String EXPORTER_SUFFIX = "-exporter";
+    /**
+     * Why a scraper with a managed Kafka exporter is refused, at CreateScraper and UpdateScraper and by {@link #start}:
+     * the exporter shares its collector's network namespace, on the VPC's network alone, and {@link #exporterRun}
+     * points it at the broker's listener on MSK's own network, not at the brokers' addresses in their VPC.
+     */
+    static final String KAFKA_EXPORTER_REFUSED = "Floci does not run the managed Kafka exporter.";
+    /**
+     * Why one with a managed OpenSearch exporter is refused too: the exporter reaches its domain's node only over
+     * Floci's shared network, which no collector is on.
+     */
+    static final String OPENSEARCH_EXPORTER_REFUSED = "Floci runs a scraper with a managed OpenSearch exporter only"
+            + " once Amazon OpenSearch Service domains are on their VPC's network; collectors run on their VPC network"
+            + " alone.";
+    static final String NOT_A_MAPPING = "The scrape configuration is not a YAML mapping.";
+    static final String UNREADABLE = "The scrape configuration is not YAML that can be read.";
+    /** The only files a scrape job may read: the cluster's service account token and CA, which Floci copies in. */
+    static final Set<String> SERVICE_ACCOUNT_FILES = Set.of("/" + SERVICE_ACCOUNT + "/token",
+            "/" + SERVICE_ACCOUNT + "/ca.crt");
+    /** The service discovery an AWS managed collector supports, the user guide's only {@code <*_sd_config>}. */
+    static final String KUBERNETES_SD_CONFIGS = "kubernetes_sd_configs";
+    /** The one other service discovery, which a VPC source's collector has for Amazon MSK's brokers. */
+    static final String DNS_SD_CONFIGS = "dns_sd_configs";
+    /** The label a DNS name of an Amazon MSK cluster or broker holds before its Region. */
+    private static final String MSK_LABEL = ".kafka.";
+    /** Where an EKS source's collector discovers, as a refusal names it. */
+    static final String IN_ITS_CLUSTER = "in its own Amazon EKS cluster";
+    /** Where a VPC source's collector discovers, as a refusal names it. */
+    static final String IN_ITS_VPC = "in the scraper's VPC, the VPC of its subnets";
+    /** Where an EKS source's collector's static IP targets are, as a refusal names it. */
+    static final String IN_ITS_CLUSTERS_VPC = "in its own Amazon EKS cluster's VPC";
+    /** Settings that send a job's requests somewhere other than their target, refused for every collector. */
+    static final Set<String> EGRESS_SETTINGS = Set.of("proxy_url", "proxy_from_environment", "proxy_connect_header",
+            "no_proxy", "oauth2");
+    /** The job setting that has a scrape follow a target's redirect, to wherever it points. */
+    static final String FOLLOW_REDIRECTS = "follow_redirects";
+    /** The labels that set where a target is scraped, which a VPC source's configuration may not write. */
+    static final Set<String> ADDRESS_LABELS = Set.of("__address__", "__scheme__");
+    /** Why a VPC source's configuration may not rewrite where a target is scraped. */
+    static final String VPC_TARGETS_AS_NAMED = "Floci takes no rule that rewrites where a VPC source's target is"
+            + " scraped, so its collector scrapes the targets its configuration names";
+    private static final Pattern IPV4 = Pattern.compile("(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d"
+            + "|1\\d\\d|[1-9]?\\d)){3}");
+    private static final Pattern IPV6 = Pattern.compile("[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*");
+    /** Deeper than any scrape job's settings nest: what lies past it is refused unread. */
+    private static final int MAX_DEPTH = 32;
 
     private static final Logger LOG = Logger.getLogger(ScraperCollectorManager.class);
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
@@ -125,6 +199,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     private final EcsTaskRoleCredentials sessions;
     private final ContainerCredentialsEndpoint endpoint;
     private final ContainerReachableEndpoint floci;
+    private final BackendNetworks networks;
     private final ScraperLogShipper logShipper;
     private final MskService msk;
     private final RedpandaManager redpanda;
@@ -141,6 +216,11 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      */
     private final Map<String, Unremoved> unremoved = new ConcurrentHashMap<>();
     /**
+     * The collectors Floci's resolver answers the Amazon MSK names of their own VPC alone ({@link #controlDependency}),
+     * by the address each holds on its VPC's network: from its start until Docker is known to have removed it.
+     */
+    private final Map<String, Confined> dnsConfined = new ConcurrentHashMap<>();
+    /**
      * Whether the collectors an earlier Floci left are known gone. Until they are, a stop of a scraper a collector may
      * run for also removes the scraper's container by its name, so a delete waits for one that outlived a crash.
      */
@@ -156,18 +236,18 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                                    EmulatorConfig config, RegionResolver regionResolver, EksService eks,
                                    Ec2Service ec2, ApsService aps, EcsTaskRoleCredentials sessions,
                                    ContainerCredentialsEndpoint endpoint, ContainerReachableEndpoint floci,
-                                   ScraperLogShipper logShipper, MskService msk, RedpandaManager redpanda,
-                                   OpenSearchService openSearch) {
+                                   BackendNetworks networks, ScraperLogShipper logShipper, MskService msk,
+                                   RedpandaManager redpanda, OpenSearchService openSearch) {
         this(containerBuilder, lifecycleManager, config, regionResolver, eks, ec2, aps, sessions, endpoint, floci,
-                logShipper, msk, redpanda, openSearch, Clock.systemUTC());
+                networks, logShipper, msk, redpanda, openSearch, Clock.systemUTC());
     }
 
     /** {@link #ScraperCollectorManager} on {@code clock}, for tests that renew a collector's session. */
     ScraperCollectorManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                             EmulatorConfig config, RegionResolver regionResolver, EksService eks, Ec2Service ec2,
                             ApsService aps, EcsTaskRoleCredentials sessions, ContainerCredentialsEndpoint endpoint,
-                            ContainerReachableEndpoint floci, ScraperLogShipper logShipper, MskService msk,
-                            RedpandaManager redpanda, OpenSearchService openSearch, Clock clock) {
+                            ContainerReachableEndpoint floci, BackendNetworks networks, ScraperLogShipper logShipper,
+                            MskService msk, RedpandaManager redpanda, OpenSearchService openSearch, Clock clock) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
@@ -178,6 +258,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         this.sessions = sessions;
         this.endpoint = endpoint;
         this.floci = floci;
+        this.networks = networks;
         this.logShipper = logShipper;
         this.msk = msk;
         this.redpanda = redpanda;
@@ -199,6 +280,12 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                 throw new Stopped();
             }
             admitted = generation;
+        }
+        ManagedExporter exporter = ManagedExporter.of(scraper.getExporters());
+        if (exporter != null) {
+            // Before anything is looked up, minted or made: the exporter would reach what it collects from only over
+            // Floci's shared network, which no collector is on. CreateScraper and UpdateScraper refuse it too.
+            return Optional.of(exporterRefused(exporter.kind()));
         }
         JsonNode scraperSource = JSON.readTree(scraper.getSource());
         JsonNode network = scraperSource.path("eksConfiguration");
@@ -250,22 +337,38 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             return Optional.of("The Amazon EKS cluster " + cluster.getName() + " has no address in its VPC for the"
                     + " collector to reach it at.");
         }
-        ManagedExporter exporter = ManagedExporter.of(scraper.getExporters());
+        // Before either collector's configuration is built, so a CloudWatch collector's is read and kept in its
+        // cluster as the agent's is, and before any session is minted or container made.
+        Optional<String> unusable = configurationRefusal(scraper);
+        if (unusable.isPresent()) {
+            return unusable;
+        }
+        // The collector's resolver answers only the Amazon MSK names of its own VPC (controlDependency), which Floci
+        // tells the collector's queries by its address on the VPC's network. Floci running natively or on host
+        // networking has no address there, so the collector would be answered as any container is: from a Route 53
+        // zone or Floci's own address.
+        if (cluster == null && discoversByDns(scraper) && !networks.flociJoinsItsNetworks()) {
+            return Optional.of("Floci runs natively or on host networking, so it cannot give the collector a resolver"
+                    + " that answers only the Amazon MSK names of its VPC. A scrape configuration with a dns_sd_configs"
+                    + " job needs Floci to run in a container that joins the VPC's Docker network, so the collector is"
+                    + " not started.");
+        }
+        // On every start, as EC2 holds the VPC's range now; the network's own addresses are checked once it is joined.
+        Optional<String> outsideItsVpc = staticTargetOutsideItsVpc(accountId, region, scraper, subnetIds,
+                cluster == null);
+        if (outsideItsVpc.isPresent()) {
+            return outsideItsVpc;
+        }
         if (exporter != null && exporter.kind() == ManagedExporter.Kind.OPENSEARCH) {
             Optional<String> unmet = resolveDomain(accountId, scraper, exporter);
             if (unmet.isPresent()) {
                 return unmet;
             }
         }
-        Optional<String> configuration = cloudWatch
-                ? CloudWatchCollector.configuration(scraper, datasetArn, accountId, region, floci.baseUrl(), exporter)
-                : configuration(scraper, workspaceArn, exporter);
-        if (configuration.isEmpty()) {
-            return Optional.of("The scrape configuration is not a YAML mapping.");
-        }
 
-        Role writer = role(scraper, targetRoleArn, "writer");
-        Role source = role(scraper, sourceRoleArn, "source");
+        String destinationArn = cloudWatch ? datasetArn : workspaceArn;
+        Role writer = writerRole(scraper, targetRoleArn, cloudWatch, destinationArn);
+        Role source = role(scraper, sourceRoleArn, "source", null);
         Instant now = clock.instant();
         Optional<SessionCredential> writerSession = writer.current(sessions, accountId, now);
         if (writerSession.isEmpty()) {
@@ -280,10 +383,11 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
                 writer, source, cloudWatch, exporter, scraper.getOpenSearchDomainCreatedAt());
         try {
-            return launch(collector, scraper, subnetIds, configuration.get(), writerSession.get(),
-                    sourceSession.get(), now, admitted);
-        } catch (NoAddress e) {
-            // Docker removed the container already; no subnet gave it an address.
+            return launch(collector, scraper, subnetIds, destinationArn,
+                    writerSession.get(), sourceSession.get(), now, admitted);
+        } catch (NoAddress | OffItsVpcNetwork | HostSideTarget e) {
+            // Docker removed the container already: no subnet gave it an address, it would not run on its VPC's
+            // network alone, reaching Floci there, or a static target is the host's side of that network.
             discard(collector);
             return Optional.of(e.getMessage());
         } catch (RuntimeException e) {
@@ -292,32 +396,29 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         }
     }
 
-    private Optional<String> launch(Collector collector, Scraper scraper, List<String> subnetIds, String configuration,
-                                    SessionCredential writerSession, SessionCredential sourceSession, Instant now,
-                                    long admitted) {
+    /**
+     * Starts the collector on its VPC's network alone, writing to {@code destinationArn}: the workspace, or a
+     * CloudWatch collector's dataset.
+     */
+    private Optional<String> launch(Collector collector, Scraper scraper, List<String> subnetIds,
+                                    String destinationArn, SessionCredential writerSession,
+                                    SessionCredential sourceSession, Instant now, long admitted) {
         Cluster cluster = collector.cluster;
         String token = cluster == null ? null : token(cluster, collector.region, sourceSession, now);
         byte[] caCertificate = cluster == null
                 ? null : Base64.getDecoder().decode(cluster.getCertificateAuthority().getData());
         String containerName = containerName(scraper.getScraperId());
         removeEarlier(scraper.getArn(), containerName);
-        ContainerBuilder.Builder spec = containerBuilder.newContainer(collector.cloudWatch
-                        ? config.services().aps().cloudwatchCollectorImage() : config.services().aps().scraperImage())
-                .withName(containerName)
-                .withLabels(labels(collector))
-                .withDockerNetwork(config.docker().network())
-                // It names Floci by the Docker host when Floci serves no embedded DNS.
-                .withHostDockerInternalOnLinux()
-                .withEmbeddedDns()
-                .withLogRotation();
-        if (cluster != null) {
-            spec.withEnv("KUBERNETES_SERVICE_HOST", API_SERVER_HOST)
-                    .withEnv("KUBERNETES_SERVICE_PORT", "443")
-                    // Go reads every folder SSL_CERT_DIR names, so the cluster's CA is trusted beside the system's:
-                    // the configuration's https jobs name no CA of their own.
-                    .withEnv("SSL_CERT_DIR", "/etc/ssl/certs:/" + SERVICE_ACCOUNT)
-                    .withExtraHost(API_SERVER_HOST, cluster.getNodePrivateIp());
-        }
+        boolean flociJoinsNetworks = networks.flociJoinsItsNetworks();
+        ContainerBuilder.Builder spec = agentContainer(scraper.getScraperId(), collector.accountId, collector.region,
+                cluster == null ? null : cluster.getNodePrivateIp(), collector.cloudWatch, flociJoinsNetworks);
+        // A DNS discovery names what Floci answers: its resolver at its address on the VPC network, the one network
+        // the collector runs on, as it has no resolver else, Floci's own being out of its reach. Floci joins the
+        // networks here: start refuses a discovery by DNS where it does not.
+        String resolverAddress = cluster == null && discoversByDns(scraper)
+                ? withResolverOnItsVpcNetwork(collector, subnetIds, spec) : null;
+        // None while start refuses a managed exporter (exporterRefused): its path stays for what it collects from on
+        // the VPC.
         Optional<ExporterRun> run = collector.exporter == null ? Optional.empty() : exporterRun(collector);
         if (run.isPresent() && run.get().broker() != null && !resolvesContainerNames(
                 containerBuilder.resolveDockerNetwork(config.docker().network()).orElse(null))) {
@@ -326,19 +427,37 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             spec.withExtraHost(run.get().broker().name(), run.get().broker().address());
         }
         if (collector.cloudWatch) {
-            // At debug level, which its configuration sets, it logs each failed scrape, which AMP's vended logs carry.
-            spec.withCmd(List.of("--config=/" + CloudWatchCollector.CONFIG_FILE));
-            handWriterSession(collector, spec, writerSession, now);
-        } else {
-            // At debug level the agent logs each failed scrape, which AMP's vended logs carry.
-            spec.withCmd(List.of("--agent", "--config.file=/" + CONFIG_FILE, "--log.format=json",
-                            "--log.level=debug"))
-                    .withEnv("AWS_CONFIG_FILE", "/" + AWS_CONFIG_FILE);
+            handWriterSession(collector, spec, writerSession);
         }
-        String configFile = collector.cloudWatch ? CloudWatchCollector.CONFIG_FILE : CONFIG_FILE;
         AtomicReference<String> joinedSubnet = new AtomicReference<>();
         lifecycleManager.createAndStart(spec.build(), id -> {
-            copy(id, configFile, configuration.getBytes(StandardCharsets.UTF_8));
+            Set<String> createdOn = Set.copyOf(lifecycleManager.networksOf(id).keySet());
+            joinedSubnet.set(join(collector, cluster == null || cluster.getResourcesVpcConfig() == null
+                    ? null : cluster.getResourcesVpcConfig().getVpcId(), subnetIds, id, scraper));
+            if (joinedSubnet.get() == null) {
+                throw new NoAddress(subnetIds);
+            }
+            // Set now, so a refusal below gives the VPC address back with the container.
+            collector.containerId = id;
+            VpcPlacement placement = vpcNetworkOnly(id, createdOn, flociJoinsNetworks);
+            if (resolverAddress != null && !resolverAddress.equals(placement.flociAddress())) {
+                throw new OffItsVpcNetwork("The collector joined a Docker network other than the one Floci serves its"
+                        + " DNS names on, so it is not started.");
+            }
+            if (resolverAddress != null) {
+                // Before the collector starts, so no query of it is answered otherwise than as its VPC's MSK names.
+                confineDns(id, subnetIds);
+            }
+            // On every start, once the network is known and before a file is copied in or the container starts.
+            Optional<String> hostSide = staticTargetOnTheHostSide(scraper, placement.network(),
+                    placement.flociAddress());
+            if (hostSide.isPresent()) {
+                throw new HostSideTarget(hostSide.get());
+            }
+            copy(id, collector.cloudWatch ? CloudWatchCollector.CONFIG_FILE : CONFIG_FILE,
+                    collectorConfiguration(scraper, collector.cloudWatch, destinationArn, collector.accountId,
+                            collector.region, placement.flociBaseUrl(), collector.exporter)
+                            .getBytes(StandardCharsets.UTF_8));
             if (cluster != null) {
                 copy(id, SERVICE_ACCOUNT + "/ca.crt", caCertificate);
                 copy(id, SERVICE_ACCOUNT + "/token", token.getBytes(StandardCharsets.UTF_8));
@@ -348,12 +467,6 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                 copy(id, AWS_CONFIG_FILE, ("[default]\ncredential_process = cat /" + CREDENTIALS_FILE + "\n")
                         .getBytes(StandardCharsets.UTF_8));
             }
-            joinedSubnet.set(join(collector, cluster == null || cluster.getResourcesVpcConfig() == null
-                    ? null : cluster.getResourcesVpcConfig().getVpcId(), subnetIds, id, scraper));
-            if (joinedSubnet.get() == null) {
-                throw new NoAddress(subnetIds);
-            }
-            collector.containerId = id;
         });
         collector.tokenMintedAt = now;
         collector.writerKeyId = writerSession.getAccessKeyId();
@@ -401,12 +514,136 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     }
 
     /**
+     * Has the collector use Floci's resolver at Floci's own address on its VPC's Docker network, made now if it is
+     * missing, which a resolver given at creation needs; Floci serves DNS there for it alone to reach.
+     *
+     * @return that address, which the collector must be found on the network of ({@link #vpcNetworkOnly})
+     * @throws OffItsVpcNetwork when Floci has no address on the network or cannot serve DNS there: the collector is
+     *     then not started, never given another resolver
+     */
+    private String withResolverOnItsVpcNetwork(Collector collector, List<String> subnetIds,
+                                               ContainerBuilder.Builder spec) {
+        String address = vpcOfSubnets(collector.accountId, collector.region, subnetIds)
+                .flatMap(vpcId -> ec2.ensureVpcNetwork(collector.accountId, collector.region, vpcId))
+                .flatMap(networks::flociAddressOn)
+                .orElseThrow(() -> new OffItsVpcNetwork("Floci has no address on its VPC's Docker network to serve"
+                        + " the DNS names of the scrape configuration at, as with isolated VPC address spaces, so the"
+                        + " collector is not started."));
+        try {
+            spec.withResolverOnLocalAddress(address);
+        } catch (IllegalStateException e) {
+            throw new OffItsVpcNetwork("Floci cannot serve DNS at its address " + address + " on its VPC's Docker"
+                    + " network, so the collector is not started: " + e.getMessage());
+        }
+        return address;
+    }
+
+    /**
+     * A collector claims no VPC, so no rule of its VPC (a Route 53 zone, a forwarding rule, an endpoint's private DNS
+     * name) steers its queries, and what the VPC's other resources are answered stays as it was:
+     * {@link #controlDependency} answers a collector's queries alone.
+     */
+    @Override
+    public Optional<ClientVpc> vpcForClient(String clientAddress) {
+        return Optional.empty();
+    }
+
+    /**
+     * What Floci's resolver answers a collector that discovers by DNS, on every query, ahead of every other source of an
+     * answer: the addresses of the Amazon MSK broker or cluster {@code name}, when a cluster in the collector's own VPC
+     * serves it as it stands now, and NXDOMAIN for any other name, so no Route 53 zone, forwarding rule or upstream
+     * resolver answers it with the Docker host's or Floci's own address, which a static target may not name. A failure
+     * of that lookup is refused. Empty for a query from anything but a collector, which stays as it was.
+     */
+    @Override
+    public Optional<DnsAnswer> controlDependency(String name, int type, String clientAddress) {
+        Confined confined = clientAddress == null ? null : dnsConfined.get(clientAddress);
+        if (confined == null) {
+            return Optional.empty();
+        }
+        if (vpcLeases.lease(confined.containerId()).map(VpcContainerLeases.Lease::address)
+                .filter(clientAddress::equals).isEmpty()) {
+            // Docker no longer has the collector, and its address is free for another container, which is no collector.
+            dnsConfined.remove(clientAddress, confined);
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(msk.brokerNameInVpc(name, type, confined.accountId(), confined.region(),
+                    confined.vpcId()).orElseGet(DnsAnswer::nxDomain));
+        } catch (RuntimeException e) {
+            LOG.warnv("AMP scraper collector at {0}: its DNS query is refused, as the Amazon MSK lookup failed: {1}",
+                    clientAddress, e.toString());
+            return Optional.of(DnsAnswer.refused());
+        }
+    }
+
+    /**
+     * Has Floci's resolver answer the collector in container {@code containerId} as {@link #controlDependency} says,
+     * from now until its container is gone, by the address it holds in its VPC.
+     *
+     * @throws NoAddress when the container holds no address in a subnet of its VPC, which it must have joined
+     */
+    private void confineDns(String containerId, List<String> subnetIds) {
+        VpcContainerLeases.Lease lease = vpcLeases.lease(containerId).orElseThrow(() -> new NoAddress(subnetIds));
+        dnsConfined.put(lease.address(), new Confined(containerId, lease.accountId(), lease.region(), lease.vpcId()));
+    }
+
+    /** Ends {@link #confineDns} for the container once its VPC address is given back: Docker no longer has it. */
+    private void releaseDnsConfinement(String containerId) {
+        if (containerId != null && vpcLeases.lease(containerId).isEmpty()) {
+            dnsConfined.values().removeIf(confined -> confined.containerId().equals(containerId));
+        }
+    }
+
+    /**
+     * The collector's container, before it joins the VPC network and its files are copied in: on no network of
+     * Floci's choosing, which {@link #vpcNetworkOnly} has it leave before it starts, with no port published, and, for
+     * an EKS source, the API server's name at the node's VPC address {@code nodeAddress}, null for a VPC source. A
+     * Prometheus agent's web API answers on the container's loopback; a {@link CloudWatchCollector}
+     * ({@code cloudWatch}) takes its configuration file alone, and its writer session is handed to it apart. With
+     * Floci running natively or on host networking ({@code flociJoinsNetworks} false), either reaches Floci at the
+     * Docker host, by name or through Floci's DNS server; otherwise by Floci's address alone, as Floci's DNS server,
+     * on Floci's own network, is out of its reach, and a configuration that discovers by DNS gives it Floci's resolver
+     * on its VPC network instead ({@link #withResolverOnItsVpcNetwork}).
+     */
+    ContainerBuilder.Builder agentContainer(String scraperId, String accountId, String region, String nodeAddress,
+                                            boolean cloudWatch, boolean flociJoinsNetworks) {
+        ContainerBuilder.Builder spec = containerBuilder.newContainer(cloudWatch
+                        ? config.services().aps().cloudwatchCollectorImage() : config.services().aps().scraperImage())
+                .withName(containerName(scraperId))
+                .withLabels(labels(scraperId, accountId, region))
+                .withLogRotation();
+        if (nodeAddress != null) {
+            spec.withEnv("KUBERNETES_SERVICE_HOST", API_SERVER_HOST)
+                    .withEnv("KUBERNETES_SERVICE_PORT", "443")
+                    // Go reads every folder SSL_CERT_DIR names, so the cluster's CA is trusted beside the system's:
+                    // the configuration's https jobs name no CA of their own.
+                    .withEnv("SSL_CERT_DIR", "/etc/ssl/certs:/" + SERVICE_ACCOUNT)
+                    .withExtraHost(API_SERVER_HOST, nodeAddress);
+        }
+        if (!flociJoinsNetworks) {
+            // It names Floci by the Docker host, which the VPC network's gateway leads to.
+            spec.withHostDockerInternalOnLinux().withEmbeddedDns();
+        }
+        if (cloudWatch) {
+            // At debug level, which its configuration sets, it logs each failed scrape, which AMP's vended logs carry.
+            return spec.withCmd(List.of("--config=/" + CloudWatchCollector.CONFIG_FILE));
+        }
+        // At debug level the agent logs each failed scrape, which AMP's vended logs carry.
+        return spec.withCmd(List.of("--agent", "--config.file=/" + CONFIG_FILE, "--log.format=json",
+                        "--log.level=debug",
+                        // Its own web API, which nothing Floci does reads, answers on the container's loopback only.
+                        "--web.listen-address=" + WEB_LISTEN_ADDRESS))
+                .withEnv("AWS_CONFIG_FILE", "/" + AWS_CONFIG_FILE);
+    }
+
+    /**
      * The labels of the collector's containers, its own and its exporter's: the scraper's identity, and the component
      * and owner a sweep of leftovers selects them by.
      */
-    private Map<String, String> labels(Collector collector) {
+    private Map<String, String> labels(String scraperId, String accountId, String region) {
         Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels("aps",
-                collector.scraperId, collector.accountId, collector.region));
+                scraperId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
         labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
         return labels;
@@ -483,38 +720,267 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * finds it at its target and from where it reaches what it collects from; the ID of its container.
      */
     private String startExporter(Collector collector, ExporterRun run) {
-        ContainerSpec spec = containerBuilder.newContainer(run.image())
-                .withName(exporterName(collector.scraperId))
-                .withLabels(labels(collector))
-                .withNetworkMode("container:" + collector.containerId)
-                .withCmd(run.command())
-                .withLogRotation()
-                .build();
+        ContainerSpec spec = exporterContainer(collector.scraperId, collector.accountId, collector.region,
+                collector.containerId, collector.exporter.kind(), run).build();
         return lifecycleManager.createAndStart(spec).containerId();
     }
 
     /**
-     * Hands a CloudWatch collector the writer's session: the container credentials endpoint's path, with the address
-     * on the collector's network that reaches it, or, where the endpoint cannot be served, the session as keys.
+     * A managed exporter's container, run as {@code run}: in the network namespace of the collector
+     * {@code collectorContainerId}, so it publishes no port and joins no network of its own, and handed no session.
+     * Its metrics answer on that namespace's loopback ({@link #exporterListenAddress}), where the collector scrapes
+     * them.
      */
-    private void handWriterSession(Collector collector, ContainerBuilder.Builder spec, SessionCredential writerSession,
-                                   Instant now) {
-        Optional<String> path = collector.writer.issue(sessions, collector.accountId, now);
-        if (path.isPresent()) {
-            try {
-                Optional<String> address = endpoint.serve(
-                        containerBuilder.resolveDockerNetwork(config.docker().network()), collector.endpointOwner);
-                if (address.isPresent()) {
-                    spec.withEnv(ContainerCredentialsEndpoint.RELATIVE_URI, path.get()).withLinkLocalIp(address.get());
-                    return;
-                }
-            } catch (IllegalStateException e) {
-                LOG.warnv("AMP scraper {0}: the container credentials endpoint cannot be served ({1}), so its "
-                        + "collector is handed its session as keys", collector.scraperId, e.getMessage());
-            }
-        }
+    ContainerBuilder.Builder exporterContainer(String scraperId, String accountId, String region,
+                                               String collectorContainerId, ManagedExporter.Kind kind,
+                                               ExporterRun run) {
+        List<String> command = new ArrayList<>(run.command());
+        // Its listener, which only its collector reads, answers on the shared namespace's loopback only.
+        command.add("--web.listen-address=" + exporterListenAddress(kind));
+        return containerBuilder.newContainer(run.image())
+                .withName(exporterName(scraperId))
+                .withLabels(labels(scraperId, accountId, region))
+                .withNetworkMode("container:" + collectorContainerId)
+                .withCmd(command)
+                .withLogRotation();
+    }
+
+    /**
+     * Where an exporter's metrics listen: the loopback of the network namespace it shares with its collector, which
+     * scrapes it at its {@link ManagedExporter.Kind#target() target}, so no other container reaches it.
+     */
+    static String exporterListenAddress(ManagedExporter.Kind kind) {
+        return "127.0.0.1" + kind.target().substring(kind.target().indexOf(':'));
+    }
+
+    /** Why a scraper with a managed exporter of {@code kind} is refused. */
+    static String exporterRefused(ManagedExporter.Kind kind) {
+        return switch (kind) {
+            case KAFKA -> KAFKA_EXPORTER_REFUSED;
+            case OPENSEARCH -> OPENSEARCH_EXPORTER_REFUSED;
+        };
+    }
+
+    /**
+     * Hands a CloudWatch collector the writer's session as keys, which hold until the session ends: the collector
+     * restarts with the next one once it rotates ({@link #renew}). The container credentials endpoint is served to it
+     * on no network. A container reaches that endpoint only from a link-local address of its own, which it is given on
+     * the network it is created on ({@link ContainerSpec#acceptsLinkLocalIps}): here Docker's default bridge, which
+     * takes none and which the collector leaves. The VPC's network, the one it keeps, it joins through EC2 at its VPC
+     * address alone. So no endpoint proxy is put on the VPC's network for it, and none is served to it on Floci's
+     * shared network, which it is never on.
+     */
+    private void handWriterSession(Collector collector, ContainerBuilder.Builder spec,
+                                   SessionCredential writerSession) {
         ContainerCredentialsEndpoint.asKeys(writerSession).forEach(spec::withEnv);
         collector.keysHanded = true;
+    }
+
+    /**
+     * Has the collector's container leave every network it was created on, {@code createdOn}, so it runs on the VPC
+     * network it joined alone, and gives the base URL it reaches Floci at there: Floci's own address on that network
+     * when Floci runs in a container that joins networks ({@code flociJoinsNetworks}), as Floci joins each VPC's
+     * network; otherwise the Docker host, as every container Floci starts reaches it natively.
+     *
+     * @return the VPC network, Floci's own address on it (null with Floci native or on host networking) and that URL
+     * @throws OffItsVpcNetwork when the container did not join exactly one network, Docker keeps it on another, or
+     *     Floci has no address on the VPC network: the collector is then not started, never put on another network
+     */
+    VpcPlacement vpcNetworkOnly(String containerId, Set<String> createdOn, boolean flociJoinsNetworks) {
+        Set<String> joined = new HashSet<>(lifecycleManager.networksOf(containerId).keySet());
+        joined.removeAll(createdOn);
+        if (joined.size() != 1) {
+            throw new OffItsVpcNetwork("The collector did not join its VPC's Docker network alone (it joined "
+                    + joined + "), so it is not started.");
+        }
+        String vpcNetwork = joined.iterator().next();
+        for (String network : createdOn) {
+            if (!lifecycleManager.disconnectFromNetwork(containerId, network)) {
+                throw new OffItsVpcNetwork("Docker kept the collector on network " + network + " beside its VPC's"
+                        + " network " + vpcNetwork + ", so it is not started.");
+            }
+        }
+        if (!flociJoinsNetworks) {
+            return new VpcPlacement(vpcNetwork, null, floci.baseUrl(false));
+        }
+        String address = networks.flociAddressOn(vpcNetwork).orElseThrow(() -> new OffItsVpcNetwork("Floci has no"
+                + " address on its VPC's Docker network " + vpcNetwork + " for the collector to send samples to, as"
+                + " with isolated VPC address spaces, so the collector is not started."));
+        return new VpcPlacement(vpcNetwork, address,
+                "http://" + (address.contains(":") ? "[" + address + "]" : address) + ":" + floci.port());
+    }
+
+    /**
+     * Why a static IP target of the configuration, a literal, is outside the scraper's VPC as EC2 holds its range now:
+     * the IPv4 range its VPC's Docker network uses, which a substituted CIDR moves off the declared one. An IPv6
+     * literal is checked once the network is joined ({@link #staticTargetOnTheHostSide}). Empty when none is.
+     *
+     * @param vpcSource whether the scraper's source is a VPC, whose refusal names it rather than a cluster's VPC
+     */
+    private Optional<String> staticTargetOutsideItsVpc(String accountId, String region, Scraper scraper,
+                                                       List<String> subnetIds, boolean vpcSource) {
+        List<StaticTarget> targets = staticTargets(scraper).stream()
+                .filter(target -> target.ip() && !target.ipv6()).toList();
+        if (targets.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<String> range = vpcOfSubnets(accountId, region, subnetIds)
+                .flatMap(vpcId -> ec2.effectiveVpcCidr(accountId, region, vpcId));
+        for (StaticTarget target : targets) {
+            if (range.isEmpty()) {
+                return Optional.of(target.refused("Floci does not know the IPv4 range of its VPC's Docker network,"
+                        + " so it takes no static IP target"));
+            }
+            if (!BridgeGatewayRelay.inAnySubnet(target.host(), List.of(range.get()))) {
+                return Optional.of(target.refused("an AWS managed collector's static targets are IP addresses "
+                        + (vpcSource ? IN_ITS_VPC : IN_ITS_CLUSTERS_VPC) + ", " + range.get()));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** The VPC of the scraper's subnets, as EC2 holds them; empty for none. */
+    private Optional<String> vpcOfSubnets(String accountId, String region, List<String> subnetIds) {
+        if (subnetIds.isEmpty()) {
+            return Optional.empty();
+        }
+        return RequestScopes.callAs(accountId, region, () -> ec2.describeSubnets(region, subnetIds, Map.of()).stream()
+                .map(Subnet::getVpcId).filter(vpcId -> vpcId != null).findFirst());
+    }
+
+    /**
+     * Why a static IP target of the configuration would reach the host Floci runs on from the collector's VPC network
+     * {@code vpcNetwork}, though it may sit inside the VPC's range: the network's gateway, which leads to the host, or
+     * Floci's own address there. An IPv6 literal must also be inside the network's IPv6 range, and with no IPv6 range
+     * none is taken. Read as Docker holds the network on this start. Empty when no target does.
+     *
+     * @param flociAddress Floci's own IPv4 address on {@code vpcNetwork}, or null with Floci native or on host
+     *     networking, where the gateway is the host's side
+     */
+    Optional<String> staticTargetOnTheHostSide(Scraper scraper, String vpcNetwork, String flociAddress) {
+        List<StaticTarget> targets = staticTargets(scraper).stream().filter(StaticTarget::ip).toList();
+        if (targets.isEmpty()) {
+            return Optional.empty();
+        }
+        Network network;
+        try {
+            network = lifecycleManager.getDockerClient().inspectNetworkCmd().withNetworkId(vpcNetwork).exec();
+        } catch (RuntimeException e) {
+            return Optional.of("Floci could not read its VPC's Docker network " + vpcNetwork + " (" + e.getMessage()
+                    + ") to check the scrape configuration's static targets, so the collector is not started.");
+        }
+        List<String> ipv6Ranges = new ArrayList<>();
+        List<String> gateways = new ArrayList<>();
+        List<Network.Ipam.Config> ipams = network == null || network.getIpam() == null
+                || network.getIpam().getConfig() == null ? List.of() : network.getIpam().getConfig();
+        for (Network.Ipam.Config ipam : ipams) {
+            String subnet = ipam.getSubnet();
+            if (subnet != null && subnet.contains(":")) {
+                ipv6Ranges.add(subnet);
+            }
+            if (ipam.getGateway() != null && !ipam.getGateway().isBlank()) {
+                gateways.add(withoutPrefix(ipam.getGateway()));
+            } else if (subnet != null && !subnet.contains(":")) {
+                // Docker gives a bridge's first address to the host when the network names no gateway.
+                Cidr4.parse(subnet).flatMap(range -> range.addressAt(1)).ifPresent(gateways::add);
+            }
+        }
+        List<String> flocis = new ArrayList<>();
+        boolean flociIpv6Known = flociAddress == null;
+        if (flociAddress != null) {
+            flocis.add(flociAddress);
+            // Floci's IPv6 address there, if any: its endpoint is the one holding its IPv4 address.
+            Map<String, Network.ContainerNetworkConfig> endpoints = network == null || network.getContainers() == null
+                    ? Map.of() : network.getContainers();
+            for (Network.ContainerNetworkConfig endpoint : endpoints.values()) {
+                if (endpoint != null && sameAddress(withoutPrefix(endpoint.getIpv4Address()), flociAddress)) {
+                    flociIpv6Known = true;
+                    String ipv6 = withoutPrefix(endpoint.getIpv6Address());
+                    if (ipv6 != null && !ipv6.isBlank()) {
+                        flocis.add(ipv6);
+                    }
+                }
+            }
+        }
+        for (StaticTarget target : targets) {
+            String host = target.host();
+            if (target.ipv6()) {
+                if (ipv6Ranges.isEmpty()) {
+                    return Optional.of(target.refused("its VPC's Docker network " + vpcNetwork + " has no IPv6 range,"
+                            + " so an AWS managed collector's static targets there are IPv4 addresses"));
+                }
+                if (!BridgeGatewayRelay.inAnySubnet(host, ipv6Ranges)) {
+                    return Optional.of(target.refused("an AWS managed collector's static IPv6 targets are addresses"
+                            + " in its VPC, " + String.join(" or ", ipv6Ranges)));
+                }
+                if (!flociIpv6Known) {
+                    return Optional.of(target.refused("Floci cannot tell its own IPv6 address on its VPC's Docker"
+                            + " network " + vpcNetwork + ", so it takes no static IPv6 target"));
+                }
+            }
+            if (gateways.stream().anyMatch(gateway -> sameAddress(gateway, host))) {
+                return Optional.of(target.refused("the gateway of its VPC's Docker network " + vpcNetwork
+                        + ", which leads to the host Floci runs on, is no address in its VPC"));
+            }
+            if (flocis.stream().anyMatch(own -> sameAddress(own, host))) {
+                return Optional.of(target.refused("Floci's own address on its VPC's Docker network " + vpcNetwork
+                        + " is no address in its VPC"));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Each static target the configuration's jobs name, with its job; none when the configuration is no mapping. */
+    static List<StaticTarget> staticTargets(Scraper scraper) {
+        Node root;
+        try {
+            root = CortexYaml.compose(Base64.getDecoder().decode(scraper.getConfigurationBlob()));
+        } catch (IllegalArgumentException e) {
+            return List.of();
+        }
+        List<StaticTarget> targets = new ArrayList<>();
+        if (root instanceof MappingNode mapping && member(mapping, "scrape_configs") instanceof SequenceNode jobs) {
+            for (MappingNode job : mappings(jobs)) {
+                String name = String.valueOf(scalarOf(member(job, "job_name")));
+                for (MappingNode statics : mappings(member(job, "static_configs"))) {
+                    if (member(statics, "targets") instanceof SequenceNode addresses) {
+                        for (Node target : addresses.getValue()) {
+                            String value = scalarOf(target);
+                            if (value != null) {
+                                targets.add(new StaticTarget(name, value));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return targets;
+    }
+
+    /** {@code address} without the prefix length Docker writes after it; null for none. */
+    private static String withoutPrefix(String address) {
+        if (address == null) {
+            return null;
+        }
+        int slash = address.indexOf('/');
+        return slash < 0 ? address : address.substring(0, slash);
+    }
+
+    /** Whether two IP literals are the same address, however each is written. */
+    private static boolean sameAddress(String one, String other) {
+        if (!isIpLiteral(one) || !isIpLiteral(other)) {
+            return false;
+        }
+        try {
+            return Arrays.equals(InetAddress.getByName(one).getAddress(), InetAddress.getByName(other).getAddress());
+        } catch (UnknownHostException expected) {
+            // A literal Java cannot parse names no address of the network's, so it is not the one compared against.
+            return false;
+        }
+    }
+
+    private static boolean isIpLiteral(String host) {
+        return host != null && (IPV4.matcher(host).matches() || IPV6.matcher(host).matches());
     }
 
     /**
@@ -617,6 +1083,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         lifecycleManager.stopAndRemoveStrict(left.containerId(), left.logFollow());
         unremoved.remove(scraperArn, left);
         vpcLeases.releaseIfGone(left.containerId());
+        releaseDnsConfinement(left.containerId());
         endpoint.release(left.endpointOwner());
     }
 
@@ -651,8 +1118,15 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      */
     void keepRunning(String accountId, String region, Scraper scraper, Cluster cluster, String containerId,
                      boolean cloudWatch, boolean keysHanded, String exporterContainerId, ExporterRun run) {
+        // The writer's session is limited as start's is, to what its collector writes and where.
+        JsonNode destination = scraper.getDestination() == null ? JSON.createObjectNode()
+                : JSON.readTree(scraper.getDestination());
+        String destinationArn = cloudWatch
+                ? destination.path("cloudWatchConfiguration").path("datasetArn").asString()
+                : destination.path("ampConfiguration").path("workspaceArn").asString();
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
-                role(scraper, null, "writer"), role(scraper, null, "source"), cloudWatch,
+                writerRole(scraper, null, cloudWatch, destinationArn),
+                role(scraper, null, "source", null), cloudWatch,
                 ManagedExporter.of(scraper.getExporters()), scraper.getOpenSearchDomainCreatedAt());
         Instant now = clock.instant();
         collector.containerId = containerId;
@@ -741,16 +1215,17 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      */
     private void discard(Collector collector) {
         boolean exporterGone = collector.exporterContainerId == null
-                || lifecycleManager.stopAndConfirmRemoved(collector.exporterContainerId, null, 5, false);
+                || lifecycleManager.stopAndConfirmRemoved(collector.exporterContainerId, null, 5, true);
         boolean gone = exporterGone;
         if (collector.containerId != null) {
             gone = exporterGone
-                    && lifecycleManager.stopAndConfirmRemoved(collector.containerId, collector.logFollow, 5, false);
+                    && lifecycleManager.stopAndConfirmRemoved(collector.containerId, collector.logFollow, 5, true);
             if (!gone) {
                 keepUnremoved(collector.scraperArn, collector.scraperId, collector.containerId, collector.logFollow,
                         collector.endpointOwner, exporterGone ? null : collector.exporterContainerId);
             }
             vpcLeases.releaseIfGone(collector.containerId);
+            releaseDnsConfinement(collector.containerId);
         } else if (collector.logFollow != null) {
             close(collector.logFollow);
         }
@@ -812,7 +1287,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             if (writerSession.isPresent() && !writerSession.get().getAccessKeyId().equals(collector.writerKeyId)) {
                 if (collector.cloudWatch) {
                     if (running.remove(collector.scraperArn, collector)) {
-                        LOG.infov("Restarting the collector of AMP scraper {0} with its role's next session",
+                        LOG.infov("Restarting the collector of AMP scraper {0} with its role''s next session",
                                 collector.scraperId);
                         discard(collector);
                     }
@@ -844,13 +1319,13 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         synchronized (registration) {
             generation++;
         }
-        for (String arn : List.copyOf(running.keySet())) {
+        ContainerTeardowns.stopContainers(List.copyOf(running.keySet()), arn -> {
             Collector collector = running.remove(arn);
             if (collector != null) {
                 LOG.infov("Stopping the collector of AMP scraper {0}", collector.scraperId);
                 discard(collector);
             }
-        }
+        }, "Could not stop every AMP scraper collector");
     }
 
     /** A collector's address is in its subnet, so DeleteSubnet refuses the subnet while the collector runs. */
@@ -922,7 +1397,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     /**
      * The scraper's configuration with Floci's {@code remote_write} in place of any it has: the workspace's remote
      * write endpoint, signed SigV4 in the workspace's Region, and, for a scraper with a managed exporter, the
-     * exporter's job {@link ManagedExporter#pointJob pointed} at it. Empty when the configuration is no YAML mapping.
+     * exporter's job {@link ManagedExporter#pointJob pointed} at it, and every job {@link #withoutRedirects set} to
+     * follow no redirect. Empty when the configuration is no YAML mapping.
      */
     static Optional<String> configuration(Scraper scraper, String workspaceArn, String flociBaseUrl,
                                           ManagedExporter exporter) {
@@ -950,11 +1426,460 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         if (exporter != null) {
             exporter.pointJob(mapping);
         }
+        withoutRedirects(mapping);
         return Optional.of(CortexYaml.serialize(mapping));
     }
 
-    private Optional<String> configuration(Scraper scraper, String workspaceArn, ManagedExporter exporter) {
-        return configuration(scraper, workspaceArn, floci.baseUrl(), exporter);
+    /**
+     * Has every job of the configuration's {@code scrape_configs} follow no redirect, with {@code follow_redirects:
+     * false} in place of any setting it has ({@link #egressSetting} refused any other): a target could otherwise
+     * redirect a scrape to Floci's gateway, which a collector reaches on its VPC network.
+     */
+    static void withoutRedirects(MappingNode configuration) {
+        if (!(member(configuration, "scrape_configs") instanceof SequenceNode jobs)) {
+            return;
+        }
+        for (Node job : jobs.getValue()) {
+            if (job instanceof MappingNode scrapeConfig) {
+                List<NodeTuple> members = new ArrayList<>();
+                for (NodeTuple member : scrapeConfig.getValue()) {
+                    if (!FOLLOW_REDIRECTS.equals(scalarOf(member.getKeyNode()))) {
+                        members.add(member);
+                    }
+                }
+                // A tuple of its own for each job, as a node written twice is written as an alias.
+                members.add(CortexYaml.tuple((MappingNode) CortexYaml.compose(FOLLOW_REDIRECTS + ": false\n"),
+                        FOLLOW_REDIRECTS));
+                scrapeConfig.setValue(members);
+            }
+        }
+    }
+
+    /**
+     * The configuration a collector starts with, reaching Floci at {@code flociBaseUrl}: a
+     * {@link CloudWatchCollector}'s ({@code cloudWatch}), exporting for its dataset {@code destinationArn}, or the
+     * agent's, writing to the workspace {@code destinationArn}, either with the job of its managed
+     * {@code exporter}, null for none, pointed at it. Built only from a scrape configuration
+     * {@link #configurationRefusal} took.
+     */
+    static String collectorConfiguration(Scraper scraper, boolean cloudWatch, String destinationArn, String accountId,
+                                         String region, String flociBaseUrl, ManagedExporter exporter) {
+        Optional<String> configuration = cloudWatch
+                ? CloudWatchCollector.configuration(scraper, destinationArn, accountId, region, flociBaseUrl,
+                        exporter)
+                : configuration(scraper, destinationArn, flociBaseUrl, exporter);
+        return configuration.orElseThrow(() -> new IllegalStateException(NOT_A_MAPPING));
+    }
+
+    /**
+     * Why the scraper's configuration cannot run: Floci cannot read it in full as one YAML document, it is no
+     * mapping, Prometheus's parser may read it otherwise than Floci's
+     * ({@link ApsAlertManagerDefinitionRules#requireRead(Node, String)}: a tag, such as a {@code !!binary} key
+     * Prometheus decodes to a name the checks below would not see, a key that is not text, the merge key, a member
+     * given twice), or it reaches outside its cluster. The checks below read only what both parsers read alike.
+     */
+    static Optional<String> configurationRefusal(Scraper scraper) {
+        Node root;
+        try {
+            root = CortexYaml.compose(Base64.getDecoder().decode(scraper.getConfigurationBlob()));
+        } catch (IllegalArgumentException e) {
+            return Optional.of(UNREADABLE);
+        }
+        if (!(root instanceof MappingNode mapping)) {
+            return Optional.of(NOT_A_MAPPING);
+        }
+        try {
+            ApsAlertManagerDefinitionRules.requireRead(mapping, "the scrape configuration");
+        } catch (AwsException e) {
+            return Optional.of(e.getMessage());
+        }
+        return outsideItsCluster(mapping, ofAVpcSource(scraper));
+    }
+
+    /** Whether the scraper's source is a VPC's, {@code vpcConfiguration}, rather than an EKS cluster's. */
+    private static boolean ofAVpcSource(Scraper scraper) {
+        return scraper.getSource() != null
+                && JSON.readTree(scraper.getSource()).path("vpcConfiguration").isObject();
+    }
+
+    /**
+     * Why the configuration reaches outside the scraper's Amazon EKS cluster, which an AWS managed collector's never
+     * does, or empty: "you create a scraper that discovers and pulls metrics in your Amazon EKS cluster", whose source
+     * is fixed ("to update the source of the metrics (for example, to a different Amazon EKS cluster), you must delete
+     * the scraper and recreate it"). From the user guide's limitations:
+     * <ul>
+     *   <li>"the only service discovery config ({@code <*_sd_config>}) supported is the
+     *   {@code <kubernetes_sd_config>}", and it discovers in the cluster itself: "the only server name that is
+     *   recognized in this config is the
+     *   Kubernetes api server, {@code kubernetes.default.svc}", so no {@code api_server} elsewhere and no
+     *   {@code kubeconfig_file};</li>
+     *   <li>"Targets in the {@code static_config} must be specified as IP addresses";</li>
+     *   <li>"the authorization must be {@code Bearer}, and must point to the file
+     *   {@code /var/run/secrets/kubernetes.io/serviceaccount/token}": no job reads another file, the cluster's CA
+     *   beside it aside, so none hands a target what else is in the container, the writer's session among it;</li>
+     *   <li>the configuration is the scraper's alone: no {@code scrape_config_files}, a section the user guide's
+     *   "complete list of config sections allowed" does not hold.</li>
+     * </ul>
+     * No job sets a proxy or an {@code oauth2} block ({@link #egressSetting}). An EKS source's relabeling may still set
+     * a target's address, as AWS's own sample does; where it leads is bounded by the VPC network the collector runs
+     * on. A VPC source's configuration ({@code vpcSource}) is held to the same limits, a refusal names the scope that
+     * applies to it, the scraper's VPC, the VPC of its subnets, and it may not rewrite where a target is scraped
+     * ({@link #addressRewrite}). Its one other service discovery is the Amazon MSK user guide's, {@code dns_sd_configs}
+     * of type {@code A} on the DNS name of a cluster or a broker ({@link #dnsDiscoveryOutsideMsk}), which that guide
+     * gives a VPC source's scraper and no EKS guide gives a cluster's.
+     */
+    static Optional<String> outsideItsCluster(MappingNode root, boolean vpcSource) {
+        if (member(root, "scrape_config_files") != null) {
+            return Optional.of("The scrape configuration names scrape_config_files: an AWS managed collector reads"
+                    + " its own scrape configuration only.");
+        }
+        Node jobs = member(root, "scrape_configs");
+        if (!(jobs instanceof SequenceNode list)) {
+            return Optional.empty();
+        }
+        for (Node job : list.getValue()) {
+            if (job instanceof MappingNode scrapeConfig) {
+                Optional<String> refusal = jobOutsideItsCluster(scrapeConfig, vpcSource);
+                if (refusal.isPresent()) {
+                    return refusal;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<String> jobOutsideItsCluster(MappingNode job, boolean vpcSource) {
+        String name = String.valueOf(scalarOf(member(job, "job_name")));
+        String scope = vpcSource ? IN_ITS_VPC : IN_ITS_CLUSTER;
+        String discoversAt = vpcSource ? scope : scope + ", at " + API_SERVER_HOST;
+        for (NodeTuple member : job.getValue()) {
+            String key = scalarOf(member.getKeyNode());
+            if (key == null || !key.endsWith("_sd_configs") || KUBERNETES_SD_CONFIGS.equals(key)) {
+                continue;
+            }
+            if (vpcSource && DNS_SD_CONFIGS.equals(key)) {
+                Optional<String> dns = dnsDiscoveryOutsideMsk(name, member.getValueNode());
+                if (dns.isPresent()) {
+                    return dns;
+                }
+                continue;
+            }
+            return Optional.of("The scrape job " + name + " uses " + key + ": an AWS managed collector discovers"
+                    + " targets with " + (vpcSource ? "kubernetes_sd_configs and dns_sd_configs" : KUBERNETES_SD_CONFIGS)
+                    + " only, " + scope + ".");
+        }
+        for (MappingNode discovery : mappings(member(job, KUBERNETES_SD_CONFIGS))) {
+            String apiServer = scalarOf(member(discovery, "api_server"));
+            if (apiServer != null && !apiServer.isBlank() && !API_SERVER_HOST.equals(hostOf(apiServer))) {
+                return Optional.of("The scrape job " + name + " discovers through the API server " + apiServer
+                        + ": an AWS managed collector discovers " + discoversAt + ".");
+            }
+            if (member(discovery, "kubeconfig_file") != null) {
+                return Optional.of("The scrape job " + name + " names a kubeconfig_file: an AWS managed collector"
+                        + " discovers " + discoversAt + ".");
+            }
+        }
+        for (MappingNode statics : mappings(member(job, "static_configs"))) {
+            Node targets = member(statics, "targets");
+            if (targets instanceof SequenceNode addresses) {
+                for (Node target : addresses.getValue()) {
+                    String value = scalarOf(target);
+                    if (value == null) {
+                        continue;
+                    }
+                    if (vpcSource && !new StaticTarget(name, value).ip()) {
+                        // A VPC source has no API server to name.
+                        return Optional.of(new StaticTarget(name, value).refused("an AWS managed collector's static"
+                                + " targets are IP addresses " + IN_ITS_VPC));
+                    }
+                    if (!isClusterTarget(value)) {
+                        return Optional.of("The scrape job " + name + " targets " + value + ": an AWS managed"
+                                + " collector's static targets are IP addresses, or " + API_SERVER_HOST + ".");
+                    }
+                }
+            }
+        }
+        Optional<String> file = fileOutsideTheServiceAccount(name, job, 0);
+        if (file.isPresent()) {
+            return file;
+        }
+        Optional<String> egress = egressSetting(name, job, 0);
+        if (egress.isPresent()) {
+            return egress;
+        }
+        return vpcSource ? addressRewrite(name, job) : Optional.empty();
+    }
+
+    /**
+     * Why a VPC source's {@code dns_sd_configs} is not the one the Amazon MSK user guide has: "{@code names}" the
+     * cluster's DNS name or a broker's, "{@code type: A}", with its port. Floci answers those names for the
+     * collector's VPC network, so none other is taken: no name of Floci's own, of another service's endpoint or of a
+     * host. Empty when each entry of the job's configuration is one.
+     */
+    private static Optional<String> dnsDiscoveryOutsideMsk(String job, Node discoveries) {
+        for (MappingNode discovery : mappings(discoveries)) {
+            String type = scalarOf(member(discovery, "type"));
+            if (!"A".equals(type)) {
+                return Optional.of("The scrape job " + job + " uses dns_sd_configs of type "
+                        + (type == null ? "SRV, the default" : type) + ": an AWS managed collector of a VPC finds"
+                        + " Amazon MSK brokers by their A records, type: A.");
+            }
+            if (!(member(discovery, "names") instanceof SequenceNode names) || names.getValue().isEmpty()) {
+                return Optional.of("The scrape job " + job + " uses dns_sd_configs with no names: an AWS managed"
+                        + " collector of a VPC finds Amazon MSK brokers by the DNS name of their cluster or of a"
+                        + " broker.");
+            }
+            for (Node entry : names.getValue()) {
+                String name = scalarOf(entry);
+                if (name == null || !isMskName(name)) {
+                    return Optional.of("The scrape job " + job + " uses dns_sd_configs with the name " + name
+                            + ": an AWS managed collector of a VPC finds Amazon MSK brokers by the DNS name of their"
+                            + " cluster or of a broker.");
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Whether {@code name} is under {@code kafka.<region>.<dnsSuffix>}, where an Amazon MSK cluster's DNS name
+     * ({@code <clusterName>.<id>.c1.kafka.<region>.<dnsSuffix>}) and its brokers' are, as the Region's partition
+     * has the suffix.
+     */
+    private static boolean isMskName(String name) {
+        String host = (name.endsWith(".") ? name.substring(0, name.length() - 1) : name).toLowerCase(Locale.ROOT);
+        int label = host.indexOf(MSK_LABEL);
+        if (label <= 0) {
+            return false;
+        }
+        String regional = host.substring(label + MSK_LABEL.length());
+        int end = regional.indexOf('.');
+        return end > 0 && regional.equals(regional.substring(0, end) + "."
+                + AwsRegions.dnsSuffixFor(regional.substring(0, end)));
+    }
+
+    /** Whether a job of the scraper's configuration, already read, discovers targets by DNS. */
+    private static boolean discoversByDns(Scraper scraper) {
+        try {
+            Node root = CortexYaml.compose(Base64.getDecoder().decode(scraper.getConfigurationBlob()));
+            if (root instanceof MappingNode mapping && member(mapping, "scrape_configs") instanceof SequenceNode jobs) {
+                for (Node job : jobs.getValue()) {
+                    if (job instanceof MappingNode scrapeConfig && member(scrapeConfig, DNS_SD_CONFIGS) != null) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } catch (IllegalArgumentException unreadable) {
+            // Not read as it is by configurationRefusal, which refused it before a collector was launched.
+            return false;
+        }
+    }
+
+    /**
+     * A setting anywhere in a job, its service discovery's included, that sends its requests somewhere other than
+     * their target: a proxy ({@link #EGRESS_SETTINGS}), or an {@code oauth2} block, whose token request goes to a URL
+     * of its own, or a {@code follow_redirects} that is not {@code false}: a target could redirect a scrape to Floci's
+     * gateway. Refused for every collector, as each runs on its VPC network alone.
+     */
+    private static Optional<String> egressSetting(String job, Node node, int depth) {
+        if (depth > MAX_DEPTH) {
+            return Optional.of("The scrape job " + job + " is nested deeper than a scrape configuration is.");
+        }
+        if (node instanceof SequenceNode list) {
+            for (Node item : list.getValue()) {
+                Optional<String> refusal = egressSetting(job, item, depth + 1);
+                if (refusal.isPresent()) {
+                    return refusal;
+                }
+            }
+            return Optional.empty();
+        }
+        if (!(node instanceof MappingNode mapping)) {
+            return Optional.empty();
+        }
+        for (NodeTuple member : mapping.getValue()) {
+            String key = scalarOf(member.getKeyNode());
+            if (key != null && EGRESS_SETTINGS.contains(key)) {
+                return Optional.of("The scrape job " + job + " sets " + key + ": Floci takes no proxy or oauth2"
+                        + " setting, so a collector's requests go from its VPC network to their targets alone.");
+            }
+            if (FOLLOW_REDIRECTS.equals(key) && !CortexYaml.isFalse(member.getValueNode())) {
+                return Optional.of("The scrape job " + job + " sets " + FOLLOW_REDIRECTS + " to a value other than"
+                        + " false: a target could redirect a scrape to Floci's gateway, so Floci takes"
+                        + " follow_redirects: false only, which it writes into every job that leaves it out.");
+            }
+            Optional<String> nested = egressSetting(job, member.getValueNode(), depth + 1);
+            if (nested.isPresent()) {
+                return nested;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Why a VPC source's job rewrites where a target is scraped: a {@code relabel_configs} rule writing
+     * {@code __address__} or {@code __scheme__}, whatever its action ({@code replace}, the default, {@code hashmod},
+     * {@code lowercase}, {@code uppercase}, {@code keepequal}, {@code dropequal}), any {@code labelmap} rule, which may
+     * write either, or a static target labelled with either. {@code metric_relabel_configs},
+     * {@code __metrics_path__} and {@code __param_*} are left as they are. An EKS source keeps its relabeling, as the
+     * user guide's own sample sets {@code __address__} for in-cluster discovery.
+     */
+    private static Optional<String> addressRewrite(String job, MappingNode node) {
+        for (MappingNode rule : mappings(member(node, "relabel_configs"))) {
+            String action = scalarOf(member(rule, "action"));
+            if (action != null && "labelmap".equalsIgnoreCase(action.strip())) {
+                return Optional.of("The scrape job " + job + " has a labelmap rule: " + VPC_TARGETS_AS_NAMED + ".");
+            }
+            String target = scalarOf(member(rule, "target_label"));
+            if (target != null && ADDRESS_LABELS.contains(target)) {
+                return Optional.of("The scrape job " + job + " relabels " + target + " (action "
+                        + (action == null ? "replace" : action) + "): " + VPC_TARGETS_AS_NAMED + ".");
+            }
+        }
+        for (MappingNode statics : mappings(member(node, "static_configs"))) {
+            if (member(statics, "labels") instanceof MappingNode labels) {
+                for (NodeTuple label : labels.getValue()) {
+                    String key = scalarOf(label.getKeyNode());
+                    if (key != null && ADDRESS_LABELS.contains(key)) {
+                        return Optional.of("The scrape job " + job + " labels a static target " + key + ": "
+                                + VPC_TARGETS_AS_NAMED + ".");
+                    }
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Why a VPC source's scrape configuration rewrites where a target is scraped ({@link #addressRewrite}), as
+     * CreateScraper and UpdateScraper refuse it; empty when none does, or when the configuration cannot be read, which
+     * start refuses with the strict read before it checks this again.
+     */
+    static Optional<String> vpcSourceAddressRewrite(String configurationBlob) {
+        Node root;
+        try {
+            root = CortexYaml.compose(Base64.getDecoder().decode(configurationBlob));
+        } catch (IllegalArgumentException expected) {
+            // Not base64 or not YAML Floci reads: start refuses it as unreadable.
+            return Optional.empty();
+        }
+        if (!(root instanceof MappingNode mapping)
+                || !(member(mapping, "scrape_configs") instanceof SequenceNode jobs)) {
+            return Optional.empty();
+        }
+        for (MappingNode job : mappings(jobs)) {
+            Optional<String> rewrite = addressRewrite(String.valueOf(scalarOf(member(job, "job_name"))), job);
+            if (rewrite.isPresent()) {
+                return rewrite;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * A file a job reads, a {@code *_file} member or a {@code files} list anywhere in it, that is not the cluster's.
+     * A job nested deeper than any Prometheus setting, as a recursive alias makes it, is refused unread.
+     */
+    private static Optional<String> fileOutsideTheServiceAccount(String job, Node node, int depth) {
+        if (depth > MAX_DEPTH) {
+            return Optional.of("The scrape job " + job + " is nested deeper than a scrape configuration is.");
+        }
+        if (node instanceof SequenceNode list) {
+            for (Node item : list.getValue()) {
+                Optional<String> refusal = fileOutsideTheServiceAccount(job, item, depth + 1);
+                if (refusal.isPresent()) {
+                    return refusal;
+                }
+            }
+            return Optional.empty();
+        }
+        if (!(node instanceof MappingNode mapping)) {
+            return Optional.empty();
+        }
+        for (NodeTuple member : mapping.getValue()) {
+            String key = scalarOf(member.getKeyNode());
+            List<String> files = new ArrayList<>();
+            if (key != null && key.endsWith("_file")) {
+                files.add(scalarOf(member.getValueNode()));
+            } else if ("files".equals(key) && member.getValueNode() instanceof SequenceNode named) {
+                named.getValue().forEach(file -> files.add(scalarOf(file)));
+            }
+            for (String file : files) {
+                if (file != null && !file.isBlank() && !SERVICE_ACCOUNT_FILES.contains(file)) {
+                    return Optional.of("The scrape job " + job + " reads the file " + file + ": an AWS managed"
+                            + " collector reads only " + String.join(" and ", SERVICE_ACCOUNT_FILES.stream().sorted()
+                            .toList()) + ".");
+                }
+            }
+            Optional<String> nested = fileOutsideTheServiceAccount(job, member.getValueNode(), depth + 1);
+            if (nested.isPresent()) {
+                return nested;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** A static target an AWS managed collector takes: an IP address, or the API server's name, with a port or not. */
+    static boolean isClusterTarget(String target) {
+        String host = target.strip();
+        if (host.startsWith("[")) {
+            int end = host.indexOf(']');
+            return end > 1 && IPV6.matcher(host.substring(1, end)).matches()
+                    && (end == host.length() - 1 || host.charAt(end + 1) == ':');
+        }
+        int colon = host.lastIndexOf(':');
+        if (colon >= 0 && host.indexOf(':') == colon) {
+            host = host.substring(0, colon);
+        } else if (colon >= 0) {
+            return IPV6.matcher(host).matches();
+        }
+        return API_SERVER_HOST.equals(host) || IPV4.matcher(host).matches();
+    }
+
+    /** The host an {@code api_server} value names, with or without its scheme, port and path. */
+    private static String hostOf(String url) {
+        String rest = url.strip();
+        int scheme = rest.indexOf("://");
+        if (scheme >= 0) {
+            rest = rest.substring(scheme + 3);
+        }
+        int path = rest.indexOf('/');
+        if (path >= 0) {
+            rest = rest.substring(0, path);
+        }
+        int port = rest.lastIndexOf(':');
+        return port >= 0 && rest.indexOf(':') == port ? rest.substring(0, port) : rest;
+    }
+
+    /** The member {@code name} of a mapping, which gives each member once; null for none. */
+    private static Node member(MappingNode mapping, String name) {
+        for (NodeTuple member : mapping.getValue()) {
+            if (name.equals(scalarOf(member.getKeyNode()))) {
+                return member.getValueNode();
+            }
+        }
+        return null;
+    }
+
+    /** {@code node} as the mappings it holds: itself when one, a list's mappings, or none. */
+    private static List<MappingNode> mappings(Node node) {
+        if (node instanceof MappingNode mapping) {
+            return List.of(mapping);
+        }
+        List<MappingNode> mappings = new ArrayList<>();
+        if (node instanceof SequenceNode list) {
+            for (Node item : list.getValue()) {
+                if (item instanceof MappingNode mapping) {
+                    mappings.add(mapping);
+                }
+            }
+        }
+        return mappings;
+    }
+
+    private static String scalarOf(Node node) {
+        return node instanceof ScalarNode scalar ? scalar.getValue() : null;
     }
 
     /**
@@ -994,9 +1919,84 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * The role a collector acts as: {@code roleArn}, from the scraper's role configuration, or the scraper's own
      * service-linked role when it gives none.
      */
-    private static Role role(Scraper scraper, String roleArn, String use) {
+    private static Role role(Scraper scraper, String roleArn, String use, String sessionPolicy) {
         String arn = roleArn == null ? scraper.getRoleArn() : roleArn;
-        return new Role(scraper.getArn() + "#" + use + "#" + arn, arn, scraper.getScraperId());
+        return new Role(scraper.getArn() + "#" + use + "#" + arn, arn, scraper.getScraperId(), sessionPolicy);
+    }
+
+    /**
+     * The role a collector of {@code scraper} writes as, with its session policy ({@link #writerPolicy}): to
+     * {@code destinationArn}, its workspace, or, for a {@link CloudWatchCollector} ({@code cloudWatch}), its dataset.
+     */
+    private static Role writerRole(Scraper scraper, String targetRoleArn, boolean cloudWatch, String destinationArn) {
+        return role(scraper, targetRoleArn, "writer", writerPolicy(cloudWatch, destinationArn));
+    }
+
+    /**
+     * The writer session a collector of {@code scraper} copies into its container, issued and renewed as the collector
+     * issues and renews it: a session of {@code targetRoleArn}, or the scraper's own role when it is null, limited by
+     * {@link #remoteWriteOnly}. Empty for no such role of {@code accountId}.
+     */
+    public static Optional<SessionCredential> writerSession(EcsTaskRoleCredentials sessions, Scraper scraper,
+                                                            String targetRoleArn, String workspaceArn,
+                                                            String accountId, Instant now) {
+        return writerSession(sessions, scraper, targetRoleArn, false, workspaceArn, accountId, now);
+    }
+
+    /**
+     * As {@link #writerSession(EcsTaskRoleCredentials, Scraper, String, String, String, Instant)}, for a collector
+     * writing to a CloudWatch dataset ({@code cloudWatch}, {@code destinationArn} the dataset's) too: limited by
+     * {@link #putMetricDataOnly} in the dataset's Region then, the session a {@link CloudWatchCollector} is handed as
+     * keys.
+     */
+    public static Optional<SessionCredential> writerSession(EcsTaskRoleCredentials sessions, Scraper scraper,
+                                                            String targetRoleArn, boolean cloudWatch,
+                                                            String destinationArn, String accountId, Instant now) {
+        return writerRole(scraper, targetRoleArn, cloudWatch, destinationArn).current(sessions, accountId, now);
+    }
+
+    /**
+     * The session policy of a collector's writer session: {@code aps:RemoteWrite} on the scraper's workspace and
+     * nothing else, so the credential copied into the agent's container writes that workspace's samples only, whatever
+     * else the role it is minted from may do.
+     */
+    public static String remoteWriteOnly(String workspaceArn) {
+        ObjectNode policy = JSON.createObjectNode();
+        policy.put("Version", "2012-10-17");
+        ObjectNode statement = policy.putArray("Statement").addObject();
+        statement.put("Effect", "Allow");
+        statement.put("Action", "aps:RemoteWrite");
+        statement.put("Resource", workspaceArn);
+        return JSON.writeValueAsString(policy);
+    }
+
+    /**
+     * The session policy of a {@link CloudWatchCollector}'s writer session: {@code cloudwatch:PutMetricData}, which
+     * Floci's CloudWatch OTLP endpoint is authorized as, in {@code region}, the Region of the dataset it writes to,
+     * and nothing else, so the credential handed to the collector writes metrics only, and only there, whatever else
+     * the role it is minted from may do. It names {@code *}, where that endpoint's request is checked: the request
+     * resources table gives the action no resource a request names, so the Region is held by
+     * {@code aws:RequestedRegion}, the Region every request is decided in.
+     */
+    public static String putMetricDataOnly(String region) {
+        ObjectNode policy = JSON.createObjectNode();
+        policy.put("Version", "2012-10-17");
+        ObjectNode statement = policy.putArray("Statement").addObject();
+        statement.put("Effect", "Allow");
+        statement.put("Action", "cloudwatch:PutMetricData");
+        statement.put("Resource", "*");
+        statement.putObject("Condition").putObject("StringEquals").put("aws:RequestedRegion", region);
+        return JSON.writeValueAsString(policy);
+    }
+
+    /**
+     * The writer session's policy: for a CloudWatch collector, {@link #putMetricDataOnly} in the Region of
+     * {@code destinationArn}, its dataset, the Region the collector signs for; else {@link #remoteWriteOnly} on
+     * {@code destinationArn}, its workspace.
+     */
+    static String writerPolicy(boolean cloudWatch, String destinationArn) {
+        return cloudWatch ? putMetricDataOnly(AwsArnUtils.parse(destinationArn).region())
+                : remoteWriteOnly(destinationArn);
     }
 
     private static String token(Cluster cluster, String region, SessionCredential session, Instant now) {
@@ -1045,19 +2045,23 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * A role a collector acts as, with the workload its session is issued under: one per scraper and use, so the
      * writer's and the source's sessions rotate and end on their own. The session is named after the scraper.
      */
-    private record Role(String workload, String roleArn, String sessionName) {
+    private record Role(String workload, String roleArn, String sessionName, String sessionPolicy) {
 
         /**
          * The role's current session, a new one when there is none or it nears its end; empty for no such role of
-         * {@code accountId}, the scraper's account, as an ECS task's role is one of the task's account.
+         * {@code accountId}, the scraper's account, as an ECS task's role is one of the task's account. A session
+         * policy, where the role has one, limits the session to what it allows.
          */
         Optional<SessionCredential> current(EcsTaskRoleCredentials sessions, String accountId, Instant now) {
             return issue(sessions, accountId, now).flatMap(path -> sessions.resolveByPath(path, now));
         }
 
-        /** The container credentials endpoint's path to the role's session, the same across its rotations. */
+        /**
+         * The container credentials endpoint's path to the role's session, the same across its rotations, each limited
+         * by the role's session policy where it has one.
+         */
         Optional<String> issue(EcsTaskRoleCredentials sessions, String accountId, Instant now) {
-            return sessions.issue(workload, roleArn, accountId, sessionName, now);
+            return sessions.issue(workload, roleArn, accountId, sessionName, sessionPolicy, now);
         }
 
         void revoke(EcsTaskRoleCredentials sessions) {
@@ -1123,6 +2127,59 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      */
     private record Unremoved(String scraperId, String containerId, Closeable logFollow, String endpointOwner,
                              String exporterContainerId) {
+    }
+
+    /** The collector could not run on its VPC's network alone, reaching Floci there; it is not started. */
+    static final class OffItsVpcNetwork extends IllegalStateException {
+        OffItsVpcNetwork(String message) {
+            super(message);
+        }
+    }
+
+    /** A static target of the collector's configuration is the host's side of its VPC network; it is not started. */
+    static final class HostSideTarget extends IllegalStateException {
+        HostSideTarget(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Where a collector runs: its VPC's Docker network, Floci's own address there (null with Floci native or on host
+     * networking), and the base URL it reaches Floci at.
+     */
+    record VpcPlacement(String network, String flociAddress, String flociBaseUrl) {
+    }
+
+    /** A collector whose DNS queries are answered the MSK names of its own VPC alone, and where that VPC is. */
+    private record Confined(String containerId, String accountId, String region, String vpcId) {
+    }
+
+    /** A static target a job of the configuration names, as written. */
+    record StaticTarget(String job, String target) {
+
+        /** The host it names: an IP literal without its brackets or port, or a name without its port. */
+        String host() {
+            String host = target.strip();
+            if (host.startsWith("[")) {
+                int end = host.indexOf(']');
+                return end > 1 ? host.substring(1, end) : host;
+            }
+            int colon = host.lastIndexOf(':');
+            return colon >= 0 && host.indexOf(':') == colon ? host.substring(0, colon) : host;
+        }
+
+        boolean ipv6() {
+            return host().contains(":");
+        }
+
+        boolean ip() {
+            return isIpLiteral(host());
+        }
+
+        /** The reason the target is refused: {@code why}, after the job and the target. */
+        String refused(String why) {
+            return "The scrape job " + job + " targets " + target + ": " + why + ".";
+        }
     }
 
     /** No subnet of the scraper had an address to give the collector. */

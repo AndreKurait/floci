@@ -18,7 +18,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class DmsStoredResourceArns implements StoredResourceArns {
 
-    private static final String SUBNET_GROUP = "subgrp:";
+    private static final String SUBNET_GROUP = DmsResourceType.SUBNET_GROUP.prefix();
 
     private final DmsService dms;
 
@@ -40,6 +40,18 @@ public class DmsStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return names.size() == 1 ? dms.storedArn(type, names.getFirst(), region) : Optional.empty();
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>A replication instance whose create leaves its subnet group out goes into the account's {@code default}
+     * replication subnet group, as DMS places it, so that group is the one a create naming none acts on.
+     */
+    @Override
+    public Optional<String> findDefault(String type, String region) {
+        return "ReplicationSubnetGroup".equals(type) ? Optional.of(dms.defaultSubnetGroupArn(region))
+                : Optional.empty();
     }
 
     /**

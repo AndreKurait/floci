@@ -6,6 +6,8 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -85,7 +87,8 @@ public class RelationalDataSourceInvoker implements AppSyncDataSourceInvoker {
             if (!statement.parameters().isEmpty()) {
                 rdsRequest.set("parameters", parameterNodes(statement.parameters()));
             }
-            ObjectNode response = rdsDataService.executeStatement(rdsRequest, region);
+            ObjectNode response = rdsDataService.executeStatement(rdsRequest, region,
+                    Caller.role(dataSource.getServiceRoleArn()));
             results.add(sqlStatementResult(response));
         }
 
@@ -285,7 +288,7 @@ public class RelationalDataSourceInvoker implements AppSyncDataSourceInvoker {
         }
         String endpointRegion = text(endpoint.get("awsRegion"));
         return AwsArnUtils.Arn.of("rds", endpointRegion == null ? region : endpointRegion,
-                regionResolver.getAccountId(), "cluster:" + identifier).toString();
+                regionResolver.getAccountId(), RdsResourceType.DB_CLUSTER.prefix() + identifier).toString();
     }
 
     private String text(Object value) {

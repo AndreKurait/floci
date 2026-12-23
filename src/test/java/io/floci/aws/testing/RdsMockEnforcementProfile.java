@@ -1,0 +1,24 @@
+package io.floci.aws.testing;
+
+import io.quarkus.test.junit.QuarkusTestProfile;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * IAM and SCP enforcement with the RDS container layer mocked, for the CloudFormation classes that check what a stack
+ * role or a StackSet execution role may read when a resource names an {@code ssm-secure} dynamic reference: the one
+ * place CloudFormation accepts one is the master password of an RDS DB instance or cluster, and no database container
+ * starts under {@code floci.services.rds.mock=true}. {@code CloudFormationReadEnforcementIntegrationTest} relies on
+ * both settings. Quarkus builds the application once per distinct profile class, so a class that needs only one of the
+ * two belongs under {@link IamEnforcementProfile} or {@link RdsMockProfile}.
+ */
+public class RdsMockEnforcementProfile implements QuarkusTestProfile {
+
+    @Override
+    public Map<String, String> getConfigOverrides() {
+        Map<String, String> overrides = new HashMap<>(IamEnforcementProfile.enforcementOverrides());
+        overrides.put("floci.services.rds.mock", "true");
+        return overrides;
+    }
+}

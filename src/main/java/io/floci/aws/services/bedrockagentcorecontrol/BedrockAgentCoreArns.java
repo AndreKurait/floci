@@ -24,17 +24,17 @@ final class BedrockAgentCoreArns {
     }
 
     /**
-     * The resource of {@code kind}, such as {@code runtime} or {@code harness}, that an AgentCore ARN names, read from
+     * The resource of {@code type}, such as {@code runtime} or {@code harness}, that an AgentCore ARN names, read from
      * the ARN alone. Empty when the value is no ARN, or names another service or another kind of resource.
      */
-    static Optional<NamedResource> named(String arn, String kind) {
+    static Optional<NamedResource> named(String arn, BedrockAgentCoreResourceType type) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
         } catch (IllegalArgumentException notAnArn) {
             return Optional.empty();
         }
-        String prefix = kind + "/";
+        String prefix = type.prefix();
         if (!SERVICE.equals(parsed.service()) || !parsed.resource().startsWith(prefix)) {
             return Optional.empty();
         }

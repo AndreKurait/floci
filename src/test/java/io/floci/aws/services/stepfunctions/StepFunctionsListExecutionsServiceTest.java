@@ -14,6 +14,7 @@ import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.MapRun;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -23,8 +24,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,30 +46,34 @@ class StepFunctionsListExecutionsServiceTest {
 
     private AccountAwareStorageBackend<StateMachine> stateMachineStore;
     private AccountAwareStorageBackend<Execution> executionStore;
-    private MutableClock clock;
+    private TestTime time;
     private StepFunctionsService service;
 
     @BeforeEach
     void setUp() {
-        StorageFactory factory = mock(StorageFactory.class);
         stateMachineStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
         executionStore = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
-        clock = new MutableClock(TOKEN_TIME);
+        time = TestTime.startingAt(TOKEN_TIME);
+        service = newService(time.clock());
+
+        putStateMachine(ARN);
+        put("new", 3.0, "SUCCEEDED");
+        put("running", 2.0, "RUNNING");
+        put("old", 1.0, "SUCCEEDED");
+    }
+
+    /** A service over the same executions, reading the time from {@code clock}. */
+    private StepFunctionsService newService(Clock clock) {
+        StorageFactory factory = mock(StorageFactory.class);
         doReturn(stateMachineStore)
                 .doReturn(executionStore)
                 .doReturn(AccountAwareStorageBackend.<Activity>inMemory(ACCOUNT))
                 .doReturn(AccountAwareStorageBackend.<MapRun>inMemory(ACCOUNT))
                 .doReturn(AccountAwareStorageBackend.<StateMachineAlias>inMemory(ACCOUNT))
                 .when(factory).create(anyString(), anyString(), any());
-        service = new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
-                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class),
-                mock(KmsService.class),
+        return new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
+                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
                 mock(StepFunctionsKeyAuthorizer.class), clock);
-
-        putStateMachine(ARN);
-        put("new", 3.0, "SUCCEEDED");
-        put("running", 2.0, "RUNNING");
-        put("old", 1.0, "SUCCEEDED");
     }
 
     @Test
@@ -103,13 +106,13 @@ class StepFunctionsListExecutionsServiceTest {
     void continuationTokenExpiresAfterTwentyFourHours() {
         String token = service.listExecutions(ARN, null, 1, null).nextToken();
 
-        clock.advance(Duration.ofHours(24));
+        time.advance(Duration.ofHours(24));
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> atBoundary = service.listExecutions(
                 ARN, null, 1, token);
         assertEquals(List.of("running"), atBoundary.items().stream()
                 .map(snapshot -> snapshot.execution().getName()).toList());
 
-        clock.advance(Duration.ofMillis(1));
+        time.advance(Duration.ofMillis(1));
         AwsException error = assertThrows(AwsException.class,
                 () -> service.listExecutions(ARN, null, 1, token));
         assertEquals("InvalidToken", error.getErrorCode());
@@ -145,9 +148,9 @@ class StepFunctionsListExecutionsServiceTest {
         String namespace = "states:executions:" + Base64Url.encode(
                 Digests.sha256(scope.getBytes(StandardCharsets.UTF_8)));
 
-        clock.advance(Duration.ofHours(24).plusMillis(1));
+        time.advance(Duration.ofHours(24).plusMillis(1));
         int issueTimeEnd = payload.indexOf(':', namespace.length() + 1);
-        String edited = Base64Url.encode(namespace + ":" + clock.millis() + payload.substring(issueTimeEnd));
+        String edited = Base64Url.encode(namespace + ":" + time.clock().millis() + payload.substring(issueTimeEnd));
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.listExecutions(ARN, null, 1, edited));
@@ -169,9 +172,11 @@ class StepFunctionsListExecutionsServiceTest {
     void continuationTokenIssuedInTheFutureIsRejected() {
         String token = service.listExecutions(ARN, null, 1, null).nextToken();
 
-        clock.advance(Duration.ofMillis(-1));
+        // The timeline only moves forward, so the token goes to a service whose clock reads one
+        // millisecond less than the one that issued it.
+        StepFunctionsService earlier = newService(Clock.offset(time.clock(), Duration.ofMillis(-1)));
         AwsException error = assertThrows(AwsException.class,
-                () -> service.listExecutions(ARN, null, 1, token));
+                () -> earlier.listExecutions(ARN, null, 1, token));
         assertEquals("InvalidToken", error.getErrorCode());
     }
 
@@ -318,32 +323,5 @@ class StepFunctionsListExecutionsServiceTest {
         execution.setStatus(status);
         execution.setStartDate(startDate);
         executionStore.put(execution.getExecutionArn(), execution);
-    }
-
-    private static final class MutableClock extends Clock {
-        private Instant current;
-
-        private MutableClock(Instant current) {
-            this.current = current;
-        }
-
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
-        }
-
-        @Override
-        public Instant instant() {
-            return current;
-        }
-
-        private void advance(Duration duration) {
-            current = current.plus(duration);
-        }
     }
 }

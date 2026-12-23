@@ -12,6 +12,8 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `CreateFunction` | Deploy a Lambda function |
 | `GetFunction` | Get function details and download URL |
 | `GetFunctionConfiguration` | Get runtime configuration |
+| `GetRuntimeManagementConfig` | Read a version's stored runtime update mode and optional pin |
+| `PutRuntimeManagementConfig` | Replace a version's stored runtime update mode and optional pin |
 | `ListFunctions` | List all functions. `FunctionVersion=ALL` also lists each published version, under its qualified ARN, with `$LATEST` as `<function ARN>:$LATEST`; any other value is a `ValidationException`. A marker from one listing is refused by the other |
 | `UpdateFunctionCode` | Upload new code; with `DryRun`, answers with the function as it is, changing nothing and publishing no version, once the function, its `RevisionId`, the architectures and the code source pass the real call's checks: an inline ZIP's size, an S3 object that can be read, a hot-reload path that may be mounted. A ZIP's contents are read only by the real call |
 | `UpdateFunctionConfiguration` | Update runtime, handler, memory, timeout, environment, architectures, tracing, layers, and more |
@@ -111,8 +113,8 @@ provisions it from a stack. A SAM function's `EventInvokeConfig` expands into th
 `sam deploy` does: on `$LATEST`, or on the `AutoPublishAlias` alias, with the inline role policy for
 each destination and the SQS queue or SNS topic SAM creates when a destination gives only its `Type`.
 Asynchronous invocations apply its retry, event age, destination settings, and dead-letter queue
-configurations (`DeadLetterConfig`). `DeleteFunction` on the whole function removes its asynchronous
-invocation settings for every qualifier, so a function recreated under the same name starts without them.
+configurations (`DeadLetterConfig`). Deleting the whole function removes its asynchronous invocation
+settings for every qualifier, so recreating the same name starts without the deleted function's settings.
 
 ### Deployment package storage
 
@@ -126,6 +128,111 @@ Creating a customer bucket with the exact name of an existing service-owned depl
 bucket returns `BucketAlreadyExists` (HTTP 409), including in `us-east-1`. Ordinary
 customer buckets keep S3's default-region creation behavior, and Lambda can reuse its
 shared deployment bucket for subsequent functions.
+
+### Recursion settings
+
+`GetFunctionRecursionConfig` and `PutFunctionRecursionConfig` use the AWS SDK routes
+under `/2024-08-31/functions/{FunctionName}/recursion-config`. The stored value is
+`Allow` or `Terminate`; new functions and older stored functions without the setting
+default to `Terminate`. Both operations accept an unqualified name, partial ARN, or
+full ARN and reject version and alias suffixes. A supplied ARN must match the caller's
+account, region, and partition. Settings persist with the function, remain independent
+of published versions, and disappear when the function is deleted.
+
+`AWS::Lambda::Function.RecursiveLoop` sets the same value during stack creation and
+updates without replacing the function. Floci validates its value before changing
+code, configuration, or tags. Floci's property-removal policy resets a previously
+template-owned setting to `Terminate`, including when `Fn::If` selects `AWS::NoValue`.
+If the prior template never declared the setting, an unrelated update preserves a
+value written through the Lambda API. This removal policy is Floci reconciliation
+behavior; the AWS property reference does not specify removal semantics.
+
+Full Lambda function update rollback is not implemented. If a later stack resource
+fails after the function was updated, the stack reports `UPDATE_ROLLBACK_FAILED` and
+the applied recursion setting can remain. Invalid `RecursiveLoop` values are rejected
+before code, configuration, tags, or the setting are changed.
+
+These APIs configure and report settings. Floci does not detect or terminate recursive
+invocations, emit recursion notifications or metrics, or propagate X-Ray lineage.
+SAM forwarding of `RecursiveLoop` is not implemented.
+
+### X-Ray tracing
+
+A function whose `TracingConfig.Mode` is `Active` writes two segments to Floci's
+[X-Ray](xray.md#segments-floci-records) for each synchronous invocation: `AWS::Lambda`, the service
+segment, and `AWS::Lambda::Function`, the function's own, a child of the first. Both are stored in the
+function's account and Region and are marked `fault` when the function returns a function error. They
+join the trace the `X-Amzn-Trace-Id` header of `Invoke` names, or the trace of the API Gateway stage that
+is invoking the function on the same call, and a request that says `Sampled=0` is not recorded. The
+runtime receives that trace in `_X_AMZN_TRACE_ID`, with the function segment as `Parent`. A `PassThrough`
+function records nothing and receives the caller's header unchanged. Subsegments (`Initialization`,
+`Invocation`, `Overhead`) and asynchronous `Event` invocations are not recorded.
+
+### CloudWatch function metrics
+
+Floci publishes the `AWS/Lambda` metrics of the functions that ran to its CloudWatch once a minute, on the
+same schedule as the other generated metrics: each publication runs just after a minute boundary and is
+stamped with the minute that ended. Alarms, `GetMetricData`, `GetMetricStatistics` and `ListMetrics` see
+them with no `PutMetricData`.
+
+| Metric | Unit | Counts |
+|--------|------|--------|
+| `Invocations` | `Count` | Invocations that ran, whether the function returned an error or not; a throttled request is not one |
+| `Errors` | `Count` | Invocations that ended in a function error, including an init failure and a timeout |
+| `Throttles` | `Count` | Requests turned away by the function's concurrency or by Floci's Docker budget for Lambda; each throttled attempt of an asynchronous event counts |
+| `Duration` | `Milliseconds` | How long the runtime had the invocation, from its dispatch to its answer; a timed out run reports its `Timeout` |
+| `ConcurrentExecutions` | `Count` | The most invocations that ran at once in the minute, read with the `Maximum` statistic |
+
+Each is published on `FunctionName`; on `FunctionName` and `Resource`, which is the function's name for an
+unqualified call and `name:qualifier` for a version or alias; on `FunctionName`, `Resource` and
+`ExecutedVersion` for a call by alias, with the version the alias ran; and with no dimension, across all the
+functions of the account's Region. Synchronous and asynchronous invocations, and the attempts that retry
+one, all count. A function nothing happened to in the minute
+publishes nothing, so an alarm sees missing data for it. `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED=false`
+switches the publisher off, and the published function also appears under `AWS::Lambda::Function` for
+CloudWatch OTel enrichment.
+
+!!! note "Limits"
+    `ProvisionedConcurrencyInvocations`, `ProvisionedConcurrencySpilloverInvocations`,
+    `ProvisionedConcurrentExecutions`, `ProvisionedConcurrencyUtilization`, `UnreservedConcurrentExecutions`,
+    `ClaimedAccountConcurrency`, `DeadLetterErrors`, `DestinationDeliveryFailures`, `AsyncEventsReceived`,
+    `AsyncEventAge`, `AsyncEventsDropped` and `RecursiveInvocationsDropped` are not published. `Duration` is
+    published as one statistic set per minute, so its percentiles are not recoverable.
+
+### Runtime management configuration
+
+`GetRuntimeManagementConfig` and `PutRuntimeManagementConfig` use the native
+`/2021-07-20/functions/{FunctionName}/runtime-management-config` route. Each function's
+`$LATEST` starts at `Auto`. A newly published version captures its current setting and pin;
+that version's subsequent settings are independent of `$LATEST`.
+`Manual` requires a modeled `RuntimeVersionArn`, which is preserved exactly. `Auto` and
+`FunctionUpdate` clear the stored and returned pin, including when a valid ARN is supplied.
+These settings do not install runtimes, alter invocation environments, or emulate runtime rollout.
+
+A CloudFormation `AWS::Lambda::Function` applies its `RuntimeManagementConfig` through
+`PutRuntimeManagementConfig`, on create and on an in-place update, after checking the same rules
+(an invalid `UpdateRuntimeOn` or a `Manual` setting without a `RuntimeVersionArn` fails the
+resource before anything changes). A template that drops a `RuntimeManagementConfig` it declared
+before puts the function back to `Auto`; a setting made through the API on a function whose
+template never declared one is left alone.
+
+Local compatibility policies: aliases select their primary numeric version and retain the
+requested alias in the response ARN. Restoring a saved version retains its initial captured
+setting, but cannot restore a deleted per-version override. `$LATEST.PUBLISHED` is unresolved and returns
+`ResourceNotFoundException`. Conflicting embedded/query qualifiers are rejected. IAM grants
+match the requested qualified ARN, including an alias or explicit `$LATEST`; unqualified
+requests match the unqualified ARN. Both actions use the function's current resource tags.
+Function references must belong to the caller's account, Region and partition.
+
+Reads and IAM condition lookup do not migrate legacy functions or aliases. An authorized
+first write can migrate a legacy function and persist an internal lifetime identifier before
+committing its settings; these are separate writes. Failed settings writes leave the prior
+visible settings. Immutable settings use the Lambda storage mode, including persistent reload
+and atomic replacement; hybrid mode retains asynchronous durability. Deletion clears settings
+before removing the function/version, so a later parent-store failure can leave that resource
+present with default settings. A settings deletion failure stops parent deletion. New function
+lifetimes and stale-writer checks prevent old settings from returning after name reuse.
+
 
 ### Function policies under IAM enforcement
 
@@ -148,24 +255,49 @@ part in authorizing calls to the function:
 - An SNS topic invokes a subscribed function only when the function policy allows
   `sns.amazonaws.com` for the topic, as `AddPermission --principal sns.amazonaws.com --source-arn
   <topic-arn>` grants; see [SNS to SQS fan-out](sns.md#sns-sqs-fan-out).
-- `GetFunction`, `GetFunctionConfiguration` and `ListDurableExecutionsByFunction`, given a full ARN
-  with a version or alias, read the function in the account in the ARN, and need its function
-  policy to allow the caller in the same way.
-- Provisioned-concurrency configuration operations also act in the account named by the function
-  reference. Cross-account access requires that function's policy to allow the caller.
+- Each operation the guide lists under
+  ["Supported API actions"](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html)
+  of a resource-based policy, given a full or partial ARN of another account's function, acts on
+  that function and is checked on it alone: its function policy has to allow the caller beside the
+  caller's own policy, and the caller's function of that name counts for nothing. A function missing
+  in the ARN's account is not found. A statement on a version or alias gives none of the operations
+  acting on the function itself, whichever version the ARN ends in: `DeleteFunction` of a version's
+  ARN deletes that version. They are `Invoke` (and `InvokeWithResponseStream`, authorized as the
+  same `lambda:InvokeFunction`), `GetFunction`, `GetFunctionConfiguration`, `UpdateFunctionCode`,
+  `DeleteFunction`, `GetPolicy`, `PublishVersion`, `ListVersionsByFunction`, the alias operations,
+  and those on reserved concurrency, provisioned concurrency and event-invoke configurations.
+  `ListTags`, `TagResource` and `UntagResource`, which name their resource by a full ARN alone, do
+  the same for a function; the Resource Groups Tagging API acts in the caller's account only.
+  `lambda-cross-account-actions.json` holds the guide's list, which the generated table reads.
+- Recursion-setting operations reject ARNs naming another account, region, or partition.
+- `ListDurableExecutionsByFunction`, given a full ARN with a version or alias, and
+  `GetFunctionUrlConfig`, given a full or partial ARN, read the function in the account in the ARN
+  too, and need its function policy to allow the caller. The guide does not list them, so they are
+  also authorized against the caller's own function of that name.
 - Other operations act on the caller's own function of the name the ARN gives, whatever account
   the ARN names, and are authorized against both the function the ARN names and the caller's own
-  function of that name. Floci does not serve them on another account's function, which AWS allows
-  through a function policy.
+  function of that name.
+- A function ARN naming another partition than the request's is also authorized as the function of
+  its account and name in the request's partition, and as the caller's of that name.
 - Within one account, a statement naming the caller grants on its own. One naming only the
   account, as `AddPermission --principal <account-id>` writes it, delegates to the account, so the
   caller's identity policy has to allow the call too.
 - A version or alias written into the function name is part of the function an operation is
   authorized against, so a grant added with `Qualifier` covers a call naming that version or alias,
-  and a grant on the function does not. `Qualifier` itself names a version or alias only for the
-  provisioned-concurrency configuration operations, which act on it; every other operation is
-  authorized against the function as its name gives it, as the Service Reference lists the function
-  alone for those actions.
+  and a grant on the function does not. `Qualifier` names a version or alias the same way, `$LATEST`
+  included, for the operations the Lambda Developer Guide restricts to one (`Invoke`,
+  `InvokeWithResponseStream`, `AddPermission`, `RemovePermission`, the function URL configuration
+  operations, `ListDurableExecutionsByFunction` and `StopDurableExecutionsByFunction`), and for the
+  provisioned-concurrency configuration operations, which act on it. A name that already names a
+  version or alias is authorized against it, whatever `Qualifier` gives. Where the two disagree,
+  Floci authorizes the call against the name's before it refuses it with 400
+  `InvalidParameterValueException`, while AWS refuses it before authorizing, so a caller denied the
+  name's alias gets 403 here and 400 on AWS. A malformed `Qualifier` (`a b`, or longer than 128
+  characters) is authorized against the version or alias it would name too, so a caller granted
+  only the function gets 403 here, where AWS answers 400 `ValidationException` before authorizing.
+  Both are deviations: the generated table reads which version or alias the two members name, not
+  whether they agree or are well formed. Every other operation is authorized against the function
+  as its name gives it, as the Service Reference lists the function alone for those actions.
 - A statement conditioned on `InvokedViaFunctionUrl` does not admit a direct `Invoke`.
 - A function URL checks its caller before it invokes the function, as Lambda's guide to function URL
   access control says. Under `AWS_IAM` the request has to be signed for `lambda`, and the caller,
@@ -210,6 +342,54 @@ part in authorizing calls to the function:
   so a grant added with `PrincipalOrgID` admits the callers of that organization and no others. A
   caller in no organization carries no value for the key, and such a grant then admits none.
 
+### Environment variables under a customer managed key
+
+A function with a `KMSKeyArn` keeps its environment variables under that key. AWS says users without
+`kms:Decrypt` "can still manage functions, but they can't view environment variables", and that Lambda
+"uses your permissions to create a grant on the key". With IAM enforcement on, Floci checks the KMS
+requests Lambda makes for the variables as the signer of the request, against the caller's policies
+and the key's policy (a key of another account needs both), with `kms:ViaService` set to
+`lambda.<region>.<dns suffix>`, `aws:CalledVia` set to `lambda.amazonaws.com` and the encryption context
+`aws:lambda:FunctionArn` set to the ARN of the function without a qualifier. Which requests an operation makes comes from the generated table in
+`iam-authorized-actions.json` (`forwarded.lambda`), which `make iam-authorized-actions-check` rebuilds from
+the vendored AWS pages and `make iam-data-verify` compares with the live ones.
+
+- A response that carries the configuration of the function (`GetFunction`, `GetFunctionConfiguration`,
+  `ListFunctions`, `ListVersionsByFunction`, `PublishVersion`, `UpdateFunctionCode`,
+  `UpdateFunctionConfiguration` and `CreateFunction`, for a version, an alias or `$LATEST`) is a
+  success for a caller the key does not allow `kms:Decrypt`, and carries `Environment.Error` where
+  `Environment.Variables` would be. `EnvironmentResponse` describes it: "If it fails, the response
+  contains details about the error". The shape, and that the caller cannot view the variables, are AWS's.
+  AWS's pages do not show the `ErrorCode` and `Message` for this case: Floci uses `AccessDeniedException`
+  and a message that names the missing permission and the key, which are its own and are kept in one place
+  (`LambdaEnvironmentKeyAuthorizer.Wording`) so a measured value can replace them.
+- A key that is disabled or pending deletion withholds the variables from every caller, with
+  `KMSDisabledException` or `KMSInvalidStateException` and the wording AWS gives those errors for
+  `Invoke`. A key KMS holds nothing under does the same with `KMSNotFoundException`, only while IAM
+  enforcement is on, so a function that names a placeholder key keeps working without it.
+- `Invoke` and `InvokeWithResponseStream` of a function whose key KMS holds disabled, pending deletion or
+  nothing under (the last only while IAM enforcement is on) answer 502 with `KMSDisabledException`,
+  `KMSInvalidStateException` or `KMSNotFoundException` and the message AWS's `Invoke` page gives each,
+  and run nothing. Neither the invoker nor the execution role is asked about the key, as AWS says Lambda
+  reads the variables through the grant it created. A `DryRun` or an `Event` invocation answers as before.
+- `CreateFunction` and `UpdateFunctionConfiguration` that set a key need `kms:CreateGrant` and
+  `kms:Encrypt` on it, and one that sets variables under the function's key needs `kms:Encrypt`. One that
+  takes the function off its key, or onto another, without new variables needs `kms:Decrypt` on the
+  old key, as the variables it leaves would be read out of it. A refusal is an `AccessDeniedException`
+  with status 403 in KMS's wording, and a key KMS holds nothing under, while IAM enforcement is on, is
+  an `InvalidParameterValueException` with status 400. AWS's pages do not name an error for either, so
+  the statuses, codes and the second message are Floci's own.
+- A key given by an alias ARN is recorded as the key the alias names at that moment.
+- A function with no `KMSKeyArn` is on the AWS managed key and asks nothing of the caller.
+
+Not emulated: the grant Lambda creates, so revoking it does not stop an invocation and
+`KMSAccessDeniedException` is never returned; and a key check on the invocations that no caller waits
+for (event source mappings, durable executions). A CloudFormation stack writes the function as the role it
+runs as, the stack's `RoleARN` or the caller's own role, and as the caller itself when it signed as an IAM
+user or a federated user; the session policies of a role or federated user count as they do for a direct
+call. A stack run with IAM enforcement on by a caller that names no identity is refused where the function
+has a key to set or remove, as a direct call that names no caller is.
+
 ### Qualified reads
 
 `Invoke` and `GetFunction` accept `function:NAME` in the caller's account.
@@ -220,6 +400,18 @@ Use `function:NAME:live` or pass `live` as the `Qualifier` to select the alias.
 This applies to a `Qualifier` parameter and aliases embedded in a name, full ARN
 or partial ARN. Reading an alias does not change the stored version or the
 identities returned by subsequent unqualified and numeric-version reads.
+
+A CloudFormation `AWS::Lambda::Version` passes its `CodeSha256` to `PublishVersion` as the
+precondition: a hash the function's `$LATEST` code does not match fails the resource, as it fails
+the API call.
+
+The same resource applies `ProvisionedConcurrencyConfig` and `RuntimePolicy` to the version it
+publishes: the first allocates provisioned concurrency on that version and waits for it to be ready,
+the second sets the version's runtime management configuration (`UpdateRuntimeOn`, and the
+`RuntimeVersionArn` that `Manual` requires). Both are checked before the version is published, and a
+version this run published is deleted again if either setting cannot be applied, unless the stack
+keeps its failed resources. Both properties are create-only on the resource, so a change to either
+replaces the version.
 
 ### Invoke payload
 
@@ -251,15 +443,6 @@ template declares it, a stack update preserves the setting from `PutFunctionRecu
 Under `Terminate`, a chain of Lambda destinations stops at 16 hops (see Asynchronous Invocation
 Destinations below). Under `Allow`, the function is not stopped at that bound, as on AWS, so a
 function that continues itself through a destination runs on until it stops invoking itself.
-
-### Runtime Management Config
-
-`PutRuntimeManagementConfig` stores `UpdateRuntimeOn` (`Auto`, `FunctionUpdate` or `Manual`) on
-`$LATEST`, or on the published version its `Qualifier` names, and `GetRuntimeManagementConfig`
-reads it back, `Auto` until one is put. `Manual` requires a `RuntimeVersionArn`, which Get returns;
-the other modes return none. `PublishVersion` copies the setting of `$LATEST` into the new version,
-which then keeps its own. Floci stores the setting only: every function runs on the image its
-`Runtime` names, whatever the mode.
 
 ### Asynchronous Invocation Retries and Dead-Letter Queues
 
@@ -449,6 +632,12 @@ When a Lambda function is created using an S3 bucket and key, Floci maintains a 
 
 This allows you to update your Lambda code by simply re-uploading your ZIP to S3, without having to manually call `UpdateFunctionCode` or restart any containers.
 
+The sync reads the object as it is after the upload, also for a function that was given an `S3ObjectVersion`, and
+asks no caller for permission: who linked the function to the object was checked then. A function that a caller of
+another account updated is linked only when the bucket name is the same bucket in the function's account.
+
+A function deployed with an `S3ObjectVersion` keeps that version: it is not linked to its object, and later uploads leave it alone.
+
 Published versions retain their own code snapshots. Reactive sync updates only `$LATEST`;
 publication and extraction share the per-function lock so a version cannot capture a partial update.
 
@@ -588,15 +777,18 @@ used while hot-reload is disabled fails with Lambda's error as the resource stat
     `TooManyRequestsException` (HTTP 429). Asynchronous invocations beyond it
     are accepted and queued until a permit frees; under a reservation of zero
     they go to the failure destination without an attempt (see above).
-    Functions without a reserved value share a **per-region**
+    Functions without a reserved value share a **per-account-per-region**
     pool. AWS Lambda's "account-level" limit is in fact a
     per-account-per-region quota, and Floci mirrors that by partitioning
-    counters on the ARN's region segment. The pool size (default 1000) is
+    counters on the ARN's account and region segments. The pool size (default 1000) is
     configurable via `floci.services.lambda.region-concurrency-limit` and
-    applies independently to each region. `PutFunctionConcurrency` validates
+    applies independently to each account and region. `PutFunctionConcurrency` validates
     that the requested value leaves at least
     `floci.services.lambda.unreserved-concurrency-min` (default 100) available
-    for unreserved functions in that region.
+    for unreserved functions in that account and region.
+
+    Deleting a function drains only its account and region across all published versions.
+    Same-named functions in another account or region retain their warm environments.
 
     Reducing or clearing a function's reserved value does not kill
     invocations that are already in flight. This matches AWS, which
@@ -604,7 +796,13 @@ used while hot-reload is disabled fails with Lambda's error as the resource stat
     drain window `Σreserved-inflight + unreserved-inflight` can briefly
     exceed `region-concurrency-limit`.
 
+The local `/_api/{functionName}/{path}` proxy invokes a function with an API Gateway v1 proxy event.
+It reads the response `Content-Type` header without regard to casing, including `content-type`;
+a response body without that header defaults to `application/json`.
+
 Function URLs are also reachable directly on `/{proxy:.*}` under the Lambda URL controller, which routes the request into the normal `Invoke` path.
+
+Function and alias URL lookups drop the previous URL ID when an existing URL configuration is deleted or replaced, including when an in-memory stored instance is changed before it is saved. Saving another function keeps its URL lookup intact.
 
 The event's `requestContext.http.sourceIp` is the address of the connection the request arrived on, as Lambda's
 [request payload](https://docs.aws.amazon.com/lambda/latest/dg/urls-invocation.html) defines it ("the source IP
@@ -649,6 +847,36 @@ goes. Matching the live service, deleting `$LATEST` by qualifier and naming an a
 rejected with `InvalidParameterValueException`. A version referenced by an alias, either as its primary
 version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
 does not exist succeeds silently.
+
+A version referenced as either an alias's primary target or an `AdditionalVersionWeights`
+entry cannot be deleted. Removing that reference allows the same qualified delete request
+without changing the other versions. `UpdateAlias` preserves weights when `RoutingConfig`
+is omitted; an explicitly empty weights map or routing object clears them. Scalar or list values for
+the `AdditionalVersionWeights` field are rejected before alias changes. These are alias configuration and deletion rules;
+weighted invocation and provisioned allocation support are unchanged.
+
+**AWS-managed layers:** a layer AWS publishes for every account attaches to a function by its ARN with no
+configuration (`lambda/aws-managed-layers.tsv` lists each region's owner account, from the AppConfig and
+CloudWatch Lambda Insights documentation). Lambda Insights attaches and mounts nothing. The AWS AppConfig agent
+(`AWS-AppConfig-Extension`, also `-Arm64`) is served on the function's `localhost:2772`, or the port its
+`AWS_APPCONFIG_EXTENSION_HTTP_PORT` names, by a small relay container in the function's network namespace. The relay
+leads to the function's Runtime API connection, which only that function can use, so the agent answers in every VPC,
+whatever its routes and endpoints allow. As the Runtime API's, its requests are not encrypted on the Docker network.
+Floci answers `GET /applications/{application}/environments/{environment}/configurations/{profile}` for the function's
+own account and region, with `flag=` selection on a feature flag profile. A layer of one of
+these names in any other account or region is refused as every other account's layer is. The agent's multi-account
+retrieval (`AWS_APPCONFIG_EXTENSION_ROLE_ARN`), prefetch list and poll interval are not modelled: each request reads
+the deployed configuration. Under IAM enforcement the agent reads as the function's execution role session, as the
+agent does with the function's credentials:
+- the session must be allowed `appconfig:StartConfigurationSession` and then `appconfig:GetLatestConfiguration` on
+  `application/<id>/environment/<id>/configuration/<profile id>`;
+- the decision reads the session's identity, boundary and session policies and the account's SCPs, with
+  `lambda:SourceFunctionArn` naming the function;
+- a function with no session, or a session refused either action, is answered 403 with nothing read;
+- the configuration is then read by the IDs that check was made on.
+
+Under enforcement, attaching an AWS-managed layer is decided as `lambda:GetLayerVersion` on its layer version, which
+the layer grants to any principal, as a public layer's policy does.
 
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under
@@ -720,13 +948,49 @@ that layer. A request giving no `Layers` is not checked as it. Another account's
 checked on its own ARN alone, against its owner's policy, never as a same-named layer of the
 caller's, as Lambda never substitutes one.
 
+**Layer archives in S3 under IAM enforcement:** `PublishLayerVersion` with `S3Bucket` and `S3Key` reads
+the object as the caller, who needs `s3:GetObject` on it, and `s3:GetObjectVersion` too when the request
+gives an `S3ObjectVersion`, as the developer guide says ("Lambda reads the object with the principal's
+credentials", [Controlling access to Lambda layers](https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html)).
+The caller's own policies, its session's and the bucket's decide as they do for the caller's own
+`GetObject`, so an object of another account needs both sides to allow it, and an object encrypted with
+a KMS key needs `kms:Decrypt` on the key. A CloudFormation stack reads the object as its role or, without
+one, as whoever runs the stack operation. A caller refused the read gets an `AccessDeniedException` and
+no layer version; its message is the refusal of S3 or KMS, as AWS documents none.
+
+**Function code in S3 under IAM enforcement:** `CreateFunction` and `UpdateFunctionCode` with `S3Bucket`
+and `S3Key` read the object as their caller too, with the same permissions and the same refusal, and so
+does an `UpdateFunctionCode` with `DryRun`, which changes nothing. The developer guide names no principal
+for this copy of a function's code, so Floci holds it to the rule for layers. (For the `REFERENCE` storage
+mode, which Floci does not implement, it asks for a bucket policy that grants the
+[Lambda service principal](https://docs.aws.amazon.com/lambda/latest/dg/configuration-self-managed-storage.html).)
+`S3ObjectVersion` is the version that is read.
+A caller that updates another account's function needs the permissions of its own account on the object,
+whatever the function's owner may read.
+
 **GetFunction's tags under IAM enforcement:** `GetFunction` returns `Tags` only to a caller allowed
 `lambda:ListTags` on the function, as the API reference says ("Lambda returns tag data only if you
 have explicit allow permissions for lambda:ListTags"); a caller allowed `GetFunction` alone, or
-denied `lambda:ListTags`, reads the function without them. `TagsError` is not set, as no recording
-of AWS's error for that case gives its code and message.
+denied `lambda:ListTags`, reads the function without them. For another account's function,
+`lambda:ListTags` is checked on that function, which its policy decides as it does the read, not on
+the caller's function of that name. `TagsError` is not set, as no recording of AWS's error for that
+case gives its code and message.
 
 ## Provisioned concurrency
+
+`AWS::Lambda::Alias` provisions the declared `ProvisionedConcurrencyConfig` through the same
+worker pool as the Lambda API. CloudFormation waits for the requested capacity to initialize;
+initialization failure fails the resource. An update that removes a previously declared
+configuration deletes that allocation. SAM preserves the setting on the generated alias and
+requires `AutoPublishAlias`. Function initialization dependencies must be ready before the alias
+is provisioned.
+
+Failed initial creation keeps the new alias's identity and ownership until stack rollback removes
+it. If an update creates an alias and initialization fails, it removes that new alias before
+returning the failure. Cleanup failures propagate and retain the created alias for later cleanup;
+each cleanup operation makes at most three attempts. Reused aliases retain their existing
+configuration snapshots and CodeDeploy rollback behavior. Alias deletion tolerates only a typed
+`ResourceNotFoundException` with HTTP 404.
 
 Published versions with `SnapStart.ApplyOn=PublishedVersions` reject provisioned concurrency
 with `ResourceConflictException`, including through an alias. A configured alias cannot
@@ -791,16 +1055,24 @@ unsupported weighted routing.
 This implementation supports the non-ephemeral Docker executor with immutable published
 versions and simple aliases. It refuses `$LATEST`, weighted aliases, hot reload, durable
 functions and other executors. Allocations share the configured `warm-pool-max-per-function`
-ceiling across a function's qualifiers; `warm-pool-max-total`, which bounds idle warm
-containers, does not apply to them. A function's reserved concurrency is also a ceiling. These local
-resource bounds do not implement AWS's complete regional provisioned-concurrency quota
-accounting, automatic scaling, or weighted-alias allocation. Provisioned runtimes receive
+ceiling across a function's qualifiers; `warm-pool-max-total` bounds idle warm containers and does not cap provisioned allocations. A function's reserved concurrency is also a ceiling. Without a
+reservation, provisioned allocations consume the account and region's unreserved capacity;
+Put leaves at least `unreserved-concurrency-min` available. `GetAccountSettings` reflects
+these allocations without counting provisioned capacity twice when a function has a
+reservation. Cold spillover still consumes ordinary unreserved permits. Application Auto Scaling supports Lambda provisioned concurrency; weighted-alias allocation remains unsupported. Provisioned runtimes receive
 their numeric `AWS_LAMBDA_FUNCTION_VERSION` and
-`AWS_LAMBDA_INITIALIZATION_TYPE=provisioned-concurrency`.
+`AWS_LAMBDA_INITIALIZATION_TYPE=provisioned-concurrency`. For both provisioned and ordinary
+invocations, `context.invoked_function_arn` retains the requested qualifier, including an
+alias name, without changing the executed function version.
 
 Configuration replacement and deletion remain committed if environment removal fails.
 Failed removals retain ownership and are retried while Floci is running; they continue
 to count against local container limits until cleanup succeeds.
+
+When Docker is already removing a container, Floci waits up to five seconds for that
+removal and confirms the container is absent before releasing its runtime resources.
+A timeout, interruption or unconfirmed removal keeps ownership for a later cleanup
+attempt.
 
 Shutdown drains provisioned and on-demand containers concurrently within one
 `floci.services.lambda.container-drain-timeout-seconds` budget. The default is 15 seconds;
@@ -816,6 +1088,27 @@ does not guarantee cancellation of an unresponsive container launcher.
 If an invocation finishes after the shutdown deadline, releasing its still-owned
 container starts a separate bounded cleanup attempt. This does not extend the
 initial shutdown wait.
+
+Lambda containers use the engine's init process to forward signals and reap children.
+A runtime without a SIGTERM handler therefore exits normally instead of inheriting
+PID 1's special signal behavior and waiting for the forced-kill timeout. The one-second
+runtime stop timeout remains a fallback ceiling, not a minimum delay.
+
+External extensions subscribed to SHUTDOWN receive the event while the Runtime API
+remains available. Floci waits up to two seconds for their exec output streams to
+finish, preserving prompt cleanup and final logs. An INVOKE-only extension does not
+add an extension wait, and a disconnected log stream cannot masquerade as a finished
+extension: when a stream is lost, Floci asks the container engine whether the process
+is still running, and stops waiting as soon as it is not.
+
+The runtime then gets its one-second signal grace even if an extension used its full
+budget. These sequential Docker shutdown phases can take up to three seconds, plus
+daemon and cleanup overhead. This deliberately differs from AWS's overlapping
+shutdown phases: terminating the container's init sooner would kill its sibling
+extension processes before they finished. Both waits end as soon as their processes
+finish; functions without SHUTDOWN-subscribed external extensions skip the first wait.
+The extension deadline is retained if daemon cleanup needs a retry. A runtime SIGTERM
+handler cannot flush through an extension that already exited in the earlier phase.
 
 When using `floci-cli`, set `floci stop --timeout <seconds>` above the configured
 drain budget. The CLI currently defaults to 10 seconds, including for `floci restart`.
@@ -833,6 +1126,9 @@ attached functions with marker pagination. `PutFunctionCodeSigningConfig` and th
 Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 `ResourceNotFoundException` for an unknown configuration. A malformed ARN or out-of-range
 `MaxItems` is rejected with `InvalidParameterValueException` first.
+An `AWS::Lambda::CodeSigningConfig` in a CloudFormation stack applies its `Tags` on create and
+reconciles them on update: a key the template dropped is removed, and a rollback puts back the
+tags the update started from.
 
 `PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` serve Lambda web functions only. A function's whole resource policy can be written through CloudFormation (`AWS::Lambda::ResourcePolicy`) and read with `GetPolicy`, but not through these three operations. Floci also does not advance a policy `RevisionId` on each write, as AWS does; `GetPolicy` returns the function's revision. For a policy written through CloudFormation, `GetPolicy` also reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says, where AWS returns the document's own `Version` and `Id`, and no `Id` when it has none. What `AWS::Lambda::ResourcePolicy` checks, and where it differs from AWS: [Lambda resource policies](cloudformation.md#lambda-resource-policies).
 
@@ -857,14 +1153,17 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_DURABLE_SWEEP_ENABLED` | `true` | Fire durable execution timers (waits, step retries, execution timeouts, retention expiry) |
 | `FLOCI_SERVICES_LAMBDA_DURABLE_SWEEP_INTERVAL_SECONDS` | `1` | How often the durable sweep runs |
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_API_BASE_PORT` | `12000` | First port in the Lambda Runtime API range |
+| `FLOCI_SERVICES_LAMBDA_RUNTIME_API_BIND_HOST` | (unset) | The one local listener address for runtime connections; unset follows `QUARKUS_HTTP_HOST` (see below) |
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_API_MAX_PORT` | `12499` | Last port in the Lambda Runtime API range. One port is held per running container, so the range width caps concurrent executions. Each running container also holds two streaming Docker connections plus one per extension, so a wider range needs a matching `FLOCI_DOCKER_STREAMING_MAX_CONNECTIONS` |
 | `FLOCI_SERVICES_LAMBDA_CODE_PATH` | `./data/lambda-code` | Directory where Lambda ZIP files are stored |
 | `FLOCI_SERVICES_LAMBDA_POLL_INTERVAL_MS` | `1000` | Event-source mapping poll interval (milliseconds) |
+| `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/Lambda` function metrics of the functions that ran, and the event source mapping metrics of a mapping with `MetricsConfig` `EventCount`, to CloudWatch once a minute |
 | `FLOCI_SERVICES_LAMBDA_ASYNC_RETRY_DELAY_SECONDS` | `60` | Wait before the first retry of a failed asynchronous invocation (seconds); the second waits twice this, `0` retries back to back |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_IDLE_TIMEOUT_SECONDS` | `300` | Idle container shutdown timeout (seconds) |
 | `FLOCI_SERVICES_LAMBDA_INIT_TIMEOUT_SECONDS` | `10` | Time a newly started runtime has to finish its init and request its first invocation (seconds). A function whose `Timeout` plus 2 seconds is longer waits that long instead. See [Slow cold starts](#slow-cold-starts) |
 | `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_PER_FUNCTION` | `max(4, cpus)` | Maximum idle (warm) containers kept per function |
 | `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_TOTAL` | `128` | Maximum idle (warm) containers kept across all functions, LRU-evicted beyond it. `0` = unbounded. See the note below |
+| `FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS` | *(unset)* | Comma-separated functions whose environments start when they are deployed. See [Environments ahead of calls](#environments-ahead-of-calls) |
 | `FLOCI_SERVICES_LAMBDA_REGION_CONCURRENCY_LIMIT` | `1000` | Maximum concurrent executions per region |
 | `FLOCI_SERVICES_LAMBDA_UNRESERVED_CONCURRENCY_MIN` | `100` | Minimum unreserved capacity `PutFunctionConcurrency` must leave |
 | `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED` | `false` | Enable bind-mount hot-reload via `S3Bucket=hot-reload` |
@@ -872,56 +1171,36 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ENABLED` | `true` | Re-deploy a function when its S3 deployment object is overwritten. See [Reactive S3 Sync](#reactive-s3-sync-configuration) |
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ASYNC` | `false` | Run that re-deploy in the background so the upload does not wait for it |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | *(unset)* | Docker network to attach Lambda containers to (overrides `FLOCI_DOCKER_NETWORK`) |
+| `FLOCI_SERVICES_LAMBDA_ADDITIONAL_DOCKER_NETWORKS` | *(unset)* | Comma-separated existing Docker network names or IDs joined before a function starts. Name/ID aliases attach once. Additional endpoints use a lower gateway priority where Docker supports it, preserving the primary route. A failed attachment aborts and cleans up the launch; duplicate or invalid names are rejected |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` | *(unset)* | Additional Docker flags applied to Lambda containers, including `--env`, `--volume`, `--tmpfs`, `--storage-opt`, `--publish`, `--add-host`, `--dns`, `--label`, `--network`, `--user`, `--privileged`, and `--platform`. See [Ephemeral storage](#ephemeral-storage-tmp) for size limits. Explicit `--dns` entries replace automatic embedded DNS and public fallback resolvers. Published ports support `host:container` and `127.0.0.1:host:container` forms. A `host:container` port binds where Floci publishes its other container ports (see [Published Port Address](../configuration/docker.md#published-port-address)) |
+| `FLOCI_SERVICES_LAMBDA_CONTAINER_READINESS_COMMAND` | *(unset)* | Optional Docker exec command that must succeed before a new container enters either invocation pool; quoted arguments are supported, with no implicit shell |
+| `FLOCI_SERVICES_LAMBDA_CONTAINER_READINESS_TIMEOUT_SECONDS` | `60` | One readiness budget, from 1 to 900 seconds, including the final fractional second; nonzero results retry, while timeout, interruption or an unavailable executable fails launch and cleans up the container |
 | `FLOCI_SERVICES_LAMBDA_SCALE_CPU_WITH_MEMORY` | `false` | Set the Lambda Docker CPU quota at one vCPU per 1,769 MB of function memory, capped by the Docker host's CPU count. Floci skips the quota if the daemon info request fails or reports quotas are unsupported. Rootless Linux needs a delegated CPU controller |
 | `FLOCI_SERVICES_LAMBDA_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to each Lambda container's `/etc/hosts`; `ip` may be `host-gateway`, mirroring `docker run --add-host` |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | *(unset)* | Deprecated: use `FLOCI_DOCKER_HOST_OVERRIDE` (see [Runtime API host override](#runtime-api-host-override)), which wins when both are set |
-| `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<function>-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<function>-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning |
-| `FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY` | `max(2, cpus/2)` | Maximum concurrent first-time code-volume populates. See the note below |
+| `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning |
+| `FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY` | `max(2, cpus/2)` | Maximum number of different large packages copied into their volumes at once. See [Large packages](#large-packages) |
 | `FLOCI_SERVICES_LAMBDA_EXECUTOR` | `docker` | Execution backend: `docker` (containers), `kubernetes` (pods) or `process` (local processes, see [Process executor](#process-executor)) |
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_NAMESPACE` | `default` | Namespace Lambda pods are created in |
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_LABELS` | *(unset)* | Extra pod labels as comma-separated `key=value` entries |
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_NODE_SELECTOR` | *(unset)* | Pod node selector as comma-separated `key=value` entries; an invalid entry fails the cold start to avoid scheduling the pod on unsupported nodes |
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_TOLERATIONS` | *(unset)* | Pod tolerations as comma-separated taints in `kubectl taint` syntax: `key=value:Effect` (operator `Equal`) or `key:Effect` (operator `Exists`); leave out `:Effect` to tolerate every effect |
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_FLOCI_ADDRESS` | *(unset)* | Host/IP pods use to reach Floci; auto-detected when Floci runs in-cluster |
-| `FLOCI_SERVICES_LAMBDA_KUBERNETES_INIT_IMAGE` | `busybox:1.36` | Init-container image that downloads function code (needs `sh`, `wget`, `unzip`) |
+| `FLOCI_SERVICES_LAMBDA_KUBERNETES_INIT_IMAGE` | `busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662` | Init-container image that downloads function code (needs `sh`, `wget`, `unzip`) |
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_UNSCHEDULABLE_GRACE_SECONDS` | `0` | Seconds a pod the scheduler reports Unschedulable may wait while a cluster autoscaler adds a node, measured from when Floci first observes the reason (the PodScheduled condition's lastTransitionTime records status transitions only, so it is not used); `0` fails the cold start immediately |
 
 !!! note "Changing the container name prefix"
     Code volumes are resolved by name, and a Floci process only manages resources under its
     own prefix — deliberately, so multiple Floci processes with different prefixes can share
     one Docker daemon without touching each other's containers and volumes. Restarting with a
-    different `container-name-prefix` therefore strands the code volumes (and their completion
-    markers) created under the previous prefix: they are no longer reused and no longer part of
-    automatic superseded-volume cleanup. They keep the prefix-independent `floci=true` label,
+    different `container-name-prefix` therefore strands the code volumes (and the records
+    of them) created under the previous prefix: they are no longer reused and no longer part of
+    automatic cleanup. They keep the prefix-independent `floci=true` label,
     so reclaim them at any time with:
 
     ```bash
     docker volume prune --filter label=floci=true
     ```
-
-!!! note "Concurrent cold starts of large functions"
-    A function whose unpacked code is at least 32 MB has that code streamed once into a
-    read-only Docker volume, so later cold starts mount it instead of copying. Those
-    first-time *populates* are capped — a burst of them overwhelms the Docker daemon — and
-    the default cap is `max(2, cpus/2)`, derived from the CPU count the JVM sees.
-
-    Because the JVM honours the container's cgroup CPU quota, running Floci with a small CPU
-    allocation collapses the cap to 2, and a burst of cold starts across *distinct* large
-    functions completes in waves of two rather than in parallel. Six such functions invoked
-    at once take roughly three times the wall-clock of one. Raise the cap to decouple it from
-    the CPU allocation:
-
-    ```bash
-    FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY=8
-    ```
-
-    Only first-time populates are gated. Warm containers, already-populated volumes, and
-    functions under 32 MB are never serialised by this.
-
-    The temporary copy helper is removed without a stop grace period once copying
-    finishes or fails. It runs no Lambda code; actual execution environments retain
-    their normal shutdown and extension-drain behavior.
 
 !!! note "Cleanup after an unclean Docker shutdown"
     At startup, Floci removes running and exited Lambda containers left by a previous run,
@@ -938,14 +1217,83 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
     and cold-start retries. Cleanup is enabled by default. Each distinct Docker listing or removal
     failure warns once; repeated failures log at DEBUG until cleanup recovers.
 
-!!! note "Bounding warm containers"
+### Large packages
+
+With the `docker` executor, a package that is at least 32 MB when unpacked is copied once into a Docker
+volume. Every container that runs that code mounts the volume read-only at `/var/task`. Smaller packages are
+copied into each container, and layers are copied into `/opt` of each container.
+
+- **Sharing.** Functions, versions and regions of one account whose code has the same SHA-256, runtime image
+  and architecture share one volume. Accounts do not share, because a function can read when a file was
+  copied and could tell that another account runs the same code.
+- **First start.** One start copies the code. Other starts of the same code wait for it. If the copy fails,
+  each waiting start fails with the reason, and the next start copies again.
+- **Copy container.** Docker takes files for a volume only through a container, so each copy creates one, named
+  `<prefix>-codevol-<function>-<id>`. It never runs, and is removed in the background. The first copy after Floci
+  starts also creates a second container, to check that the files are in the volume. If they are not, or if
+  Docker refuses the upload, Floci logs a warning once and runs the copy container from then on.
+- **Restarts.** Floci records each finished copy in `lambda-codevol-markers` under its persistent path and uses
+  the volume again after a restart. A volume without such a record, or one that was removed and created again
+  outside Floci, is replaced before use.
+- **Removal.** When the last function or version with the code is deleted, Floci removes the volume. After a
+  code update, it removes the old volume within a few minutes. A volume that a container still has stays until
+  that container is gone. Floci removes only volumes that carry its own labels.
+- **Fallback.** If the volume's name is taken by a volume that Floci did not create, or by an unfinished copy
+  that cannot be removed, Floci logs a warning once and copies the code into each container.
+
+Floci logs the size of each large package and, for each copy, how long it waited for a free copy slot, how long
+Docker took to create the copy container, and how long the files took.
+
+Copies of *different* packages are capped, because many at once overload the Docker daemon. The default cap is
+`max(2, cpus/2)`, from the CPU count the JVM sees. With a small CPU allocation the cap is 2, so six different
+large packages started at once are copied two at a time. Raise the cap to decouple it from the CPU allocation:
+
+```bash
+FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY=8
+```
+
+Hot reload mounts your own directory and uses no volume. The `process` and `kubernetes` executors use none
+either.
+
+### Environments ahead of calls
+
+The first call of a function waits until its environment has started. AWS sometimes starts one earlier: "For
+functions using on-demand concurrency, Lambda might occasionally initialize execution environments ahead of
+invocation requests" ([Lambda execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)).
+Floci does so for the functions you name:
+
+```bash
+FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS=create-order,resize-*=3,checkout:live
+```
+
+Each entry is `NAME[:QUALIFIER][=COUNT]`:
+
+- `NAME` is the function's name. `*` stands for any part of it.
+- `QUALIFIER` is the version or alias your calls name. Without it, the environment runs the unpublished version,
+  which is what a call without a qualifier reaches.
+- `COUNT` is how many environments wait for calls, 1 by default. A function that is called several times at once
+  needs one for each call.
+
+The first entry that matches counts. The environments start in the background when the function is created or
+updated, the version published or the alias pointed at it, and calls that are starting an environment go first.
+Each stays until its first call, longer than `container-idle-timeout-seconds` if need be; after that it is a warm
+container like any other. One that fails to initialize is started once more. If that fails too, the first call starts
+its own as usual.
+
+An environment that starts this early runs its initialization code before resources that are created later exist.
+If that code reads one of them, leave the function out. With `ephemeral: true` the setting has no effect.
+
+### Bounding warm containers
+
+!!! note
     After an invocation the container stays warm so the next call skips the cold start, and is
     reaped only after `container-idle-timeout-seconds` of inactivity. Each function keeps up to
-    `warm-pool-max-per-function` idle containers, and a stack of many functions that fan out
-    through streams and triggers can accumulate one warm container per function touched, each
-    holding its own memory. On a Docker Desktop with a modest memory allocation that is enough to
-    have Floci OOM-killed. `ephemeral: true` avoids it by cold-starting every invocation, at a
-    large latency cost.
+    `warm-pool-max-per-function` idle containers across its versions within its account and region,
+    independently of same-named functions owned elsewhere. Without a global cap, nothing limits the sum: a stack of many
+    functions that fan out through streams and triggers can accumulate one warm container per
+    function touched, and each runtime container holds its own memory. On a Docker Desktop with
+    a modest memory allocation that is enough to have Floci OOM-killed. `ephemeral: true` avoids
+    it by cold-starting every invocation, at a large latency cost.
 
     `warm-pool-max-total` bounds the idle containers across all functions, 128 by default. When a
     release would exceed it, the least-recently-used idle container of any function is stopped
@@ -957,9 +1305,9 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
     ```
 
     This bounds idle containers only, emulator-wide. Busy containers do not count toward it;
-    their ceiling is `region-concurrency-limit`, which applies independently in each region, so
+    their ceiling is `region-concurrency-limit`, which applies independently in each account and region, so
     peak container count is `warm-pool-max-total` plus the in-flight invocations across every
-    active region. A cap that is smaller than the number of functions invoked in a tight loop
+    active account and region. A cap that is smaller than the number of functions invoked in a tight loop
     trades some warm hits for the memory bound. A negative value is ignored with a warning and
     leaves the total unbounded, like `0`, which turns the bound off.
 
@@ -1013,12 +1361,69 @@ and other JVM runtimes on a busy CI host can need more than 10 seconds; raise th
 FLOCI_SERVICES_LAMBDA_INIT_TIMEOUT_SECONDS=120
 ```
 
+When a function fails before it takes an invocation, Floci starts it once more within the same
+invocation, as Lambda repeats a failed Init phase at the first invocation. That is so whether its
+runtime process exits, or the runtime or an extension reports the error. A second failure is the
+invocation's error, so a function whose module cannot be loaded starts twice before the caller gets
+`Runtime.ImportModuleError`. The runtimes' own client fails when connecting to the Runtime API takes
+more than one second, which can happen on a busy Docker host.
+
 Image pulls and container creation happen before the Init phase and are not counted
 against it. The budget applies only until the runtime first requests an invocation: a warm
 or provisioned container whose runtime stops asking is given its `Timeout` plus 2 seconds.
 SQS event source mappings add the budget to the visibility timeout they receive messages
 with, so a message is not delivered to another consumer while its cold start is still within
 the budget.
+
+### Runtime API listener address
+
+`floci.services.lambda.runtime-api-bind-host`
+(`FLOCI_SERVICES_LAMBDA_RUNTIME_API_BIND_HOST`) selects the local address on which
+Runtime API servers listen. Unset, they listen no wider than Floci's own API:
+on every address when `QUARKUS_HTTP_HOST` is a wildcard, as in the Docker images,
+and otherwise on `127.0.0.1`, the API's host and the `docker0` bridge
+address, where Lambda containers reach `host.docker.internal`. Set it to name
+one address instead; Lambda containers must be able to reach it, and one outside
+loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`. A bridge address
+alone does not provide source network access control.
+
+This setting controls the listener only. The callback address advertised to
+containers still follows Docker host detection and the host override below.
+Configure both consistently when using a specific interface.
+
+### Which callers a Runtime API answers
+
+Each execution environment's Runtime API server answers only that environment's
+runtime: connections from the addresses its container has on its Docker networks
+(a VPC function's helper namespace's, for a function in a VPC), from its pod's
+address on Kubernetes, or from loopback for the process launcher. It closes any
+other connection, so one container can neither take another function's
+invocations, payloads included, nor answer them. A runtime that connects before
+Floci has read its container's addresses waits for them. When they cannot be
+read, the server answers loopback alone, and the environment fails to
+initialize rather than serving another container.
+
+A function's container and pod get no raw sockets (`CAP_NET_RAW` is dropped),
+as AWS Lambda gives a function none, so a function cannot forge another
+container's address. Setting `--privileged` in
+`FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` gives every capability back, raw sockets
+included.
+
+!!! warning "Docker Desktop and rootless engines"
+    Docker Desktop, and rootless Docker or Podman, deliver a container's
+    connection to a natively running Floci through the host's loopback, not from
+    the container's own address. There the server also answers loopback, so
+    containers cannot be told apart by address, and another container could reach
+    a function's Runtime API. On those daemons, run Floci in a container on the
+    same network as its Lambda containers to keep each Runtime API to its own
+    runtime. Floci tells a rootless daemon by the `rootless` security option it
+    reports; one that does not report it, as some rootless Podman setups may not,
+    gets no loopback exception, and its functions' Runtime API connections are
+    refused until Floci runs in a container there.
+
+On Kubernetes, a CNI that masquerades pod traffic to Floci hides the pod's
+address, so Floci refuses the pod's Runtime API connections and its invocations
+fail rather than being served to another pod.
 
 ### Runtime API host override
 
@@ -1078,6 +1483,9 @@ client-certificate/client-key credential with a PKCS#8 private key, or the
 (what `aws eks update-kubeconfig` generates) is supported. `--role-arn`,
 `tokenFile`, any other exec command, and auth-provider credential plugins
 (gcloud, etc.) are not, and fail with a named error.
+
+Pods do not get the execution role's credentials: with IAM enforcement on, a function on the Kubernetes executor gets no
+AWS credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 
 How an invocation works:
 
@@ -1338,6 +1746,35 @@ is a permanent diff rather than a cosmetic omission.
 `LoggingConfig` is replaced wholesale on update, not merged — an update naming only
 `LogFormat` resets `LogGroup` to the default.
 
+`SnapStart` with `ApplyOn=PublishedVersions` is refused with `InvalidParameterValueException`
+(400) on `CreateFunction` and `UpdateFunctionConfiguration` when the function, as the request
+leaves it, uses a runtime the
+[SnapStart guide](https://docs.aws.amazon.com/lambda/latest/dg/snapstart.html) does not list
+(Java 11 and later, Python 3.12 and later, .NET 8 and later), mounts a file system, or has
+ephemeral storage above 512 MB. A container image function has no runtime to check. Provisioned
+concurrency on a SnapStart version is refused where it is configured, as described above. An
+`AWS::Lambda::Function` passes its `SnapStart` on in the same way, and its `Fn::GetAtt` returns
+`SnapStartResponse.ApplyOn` and `SnapStartResponse.OptimizationStatus` (`Off`, as the resource
+is the unpublished function).
+
+Publishing a version of a SnapStart function starts its first execution environment at once and
+runs the function's init, as Lambda does when it takes the snapshot. The version reads
+`State=Pending` (`StateReasonCode=Creating`) until the init has finished, then `Active`, and the
+environment stays idle in the warm pool for the version's first invocation. A version whose init
+fails reads `State=Failed` with `StateReasonCode=FunctionError`, or `FunctionError.InitTimeout`
+when the init does not finish within 130 seconds or the function's timeout, whichever is longer.
+The environment is started through the warm pool, so it counts against the same limits as an
+invocation's cold start: the Docker budget for Lambda, `warm-pool-max-per-function` and
+`warm-pool-max-total`. When the budget is full, or Docker cannot start the container, the
+version turns `Active` without an environment and its first invocation starts one. Nothing is
+started for a function without SnapStart, for `$LATEST`, for a hot-reload function, or when
+`floci.services.lambda.ephemeral` is on. The kept environment is evicted when it is idle for
+`container-idle-timeout-seconds`, like any other, and a version still `Pending` when Floci
+restarts reads `Active`. Lambda answers an `Invoke` of a `Pending` version with
+`ResourceConflictException`; Floci makes the call wait for the environment being initialized and
+runs on it. [Environments ahead of calls](#environments-ahead-of-calls) shows how to start those of
+other functions.
+
 A function's execution environments write their logs, `START`, `END` and `REPORT`
 included, to the `LogGroup` its `LoggingConfig` names, creating the group when it does not
 exist, and `AWS_LAMBDA_LOG_GROUP_NAME` names that group. Once a group is named, which several
@@ -1375,13 +1812,10 @@ on create and on update with `InvalidParameterValueException` ("LogLevel is not 
 LogFormat is set to "Text". Remove LogLevel from your request or change the LogFormat to
 "JSON" and try again."), as Lambda refuses it (measured in eu-west-1, 2026-10-18).
 
-`VpcConfig` accepts placeholder subnet and security-group IDs that are unknown in
-Floci's request account and region. This local compatibility behavior preserves the
-requested IDs but omits `VpcId` whenever any requested resource is unknown. Known
-subnets and security groups must still belong to one VPC, even when the request also
-contains unknown IDs. Mixed known VPCs or specifying only subnets or only security
-groups fail with `InvalidParameterValueException` before the function is mutated.
-A rejected update preserves the configuration and revision. Empty subnet and security
+`VpcConfig` requires existing subnets and security groups in the request's account and
+region, all belonging to one VPC. Missing resources, mixed VPCs, or specifying only
+subnets or only security groups fail with `InvalidParameterValueException`. A rejected
+update preserves the function's configuration and revision. Empty subnet and security
 group lists detach the function, and the response then omits `VpcConfig`. Published
 versions retain their network configuration when `$LATEST` changes.
 
@@ -1389,13 +1823,40 @@ As on AWS, where a function's network interfaces sit in the subnets its `VpcConf
 EC2's `DeleteSubnet` and `DeleteVpc` fail with `DependencyViolation` while a function, or a
 published version of one, names the subnet or is configured in the VPC.
 
-These checks validate the declaration. Function containers still use the configured
-Docker network. With Docker-backed VPC networks (`FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED=true`
-and `FLOCI_SERVICES_EC2_MOCK=false`) and a known `VpcId`, the container also joins that VPC's
-Docker network at an address leased from the first subnet in `SubnetIds`, so it reaches EC2
-instances and `awsvpc` ECS tasks in the VPC at the private addresses they report. The address is
-returned once the container is removed. `VpcConfig` does not yet enforce security-group rules or
-NAT egress, and the other subnets are not used.
+For Docker execution with `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`,
+each VPC-connected execution environment gets an ENI in a declared subnet and a
+protected network namespace. Subnet selection rotates across the declared subnets
+when new environments start. Security-group rules are installed before function
+code starts, and SDK rule changes update warm environments. A missing ingress or
+egress rule drops real packets, leaving the function's own client to time out.
+With `FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED=true`, the namespace also holds
+the ENI's private IP on its VPC network. Same-VPC connections use that address
+at both ends. Policy and DNS ownership track both actual interfaces, and an
+attachment failure prevents the environment from starting.
+
+The namespace permits the exact IP and TCP port of that environment's Runtime API,
+so blocked application traffic does not prevent invocation delivery or results.
+This does not open the emulator's other API ports. EC2 instance metadata is blocked.
+A function in a VPC is refused while `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` carries
+`--privileged`: Docker drops no capability from a privileged container, so security
+groups cannot bind one. Docker network, port, DNS or host overrides cannot be
+combined with protected VPC execution either. Ordinary environment retirement removes the
+container before releasing its helper and ENI. The firewall retires the namespace
+while its helper is still present, and the ENI remains reserved until helper removal
+is confirmed. Concurrent retirements share the peer-policy refresh and wait for its
+result. Startup retires surviving owned helpers and their workloads.
+
+This currently allocates an ENI per execution environment. Hyperplane ENI sharing,
+attachment-time IAM permission checks and NACLs are not emulated by this path.
+The security-group flag is opt-in and applies to Docker execution.
+
+The optional [public VPC routing mode](ec2.md#nat-gateways) adds managed NAT
+destinations. With `FLOCI_NETWORK_VPC_ROUTING_ENABLED=true` and
+`FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API=true`, protected Docker functions receive
+no automatic `AWS_ENDPOINT_URL`. Their SDKs use normal AWS endpoints through the
+configured DNS, TLS and NAT path. Explicit function and Docker environment
+settings retain their precedence. The Runtime API remains reachable when an
+application's API route or security-group egress is blocked.
 
 `RuntimeVersionConfig.RuntimeVersionArn` is returned for managed (non-image)
 runtimes. Its value is derived from the runtime name, so it is stable across
@@ -1486,9 +1947,24 @@ FLOCI_DNS_EXTRA_SUFFIXES=localhost.localstack.cloud
 FLOCI_DNS_EXTRA_SUFFIXES=localhost.localstack.cloud,localhost.example.internal
 ```
 
+On an internal Docker bridge, Docker's embedded resolver does not forward external
+queries. When a Lambda has configured DNS servers, Floci supplies a read-only
+resolver file before the runtime starts. Docker's resolver remains first for
+container aliases; configured servers handle queries Docker cannot forward.
+The runtime retains its image
+user, entrypoint, and filesystem permissions. A small, labelled Docker volume
+holds the file and is removed when the Lambda execution environment is removed.
+Preparation uses Docker APIs, including with a remote daemon; no helper process
+runs and no additional image is needed. Explicit resolver mounts and containers
+sharing another container's network namespace keep their existing DNS setup.
+Failed helper or resolver-volume removal remains queued for the existing cleanup
+sweep. Retrying cleanup does not release the Runtime API port a second time.
+
 ### Real AWS Credentials
 
-By default, a Lambda function whose execution role exists in Floci's IAM store receives temporary credentials for that role. SDK calls made by the function identify as `assumed-role/<role>/<function-name>`, and IAM enforcement evaluates the role's policies. If the role is unknown to Floci, the container keeps the compatibility fallback described below.
+By default, a Lambda function whose execution role exists in Floci's IAM store receives temporary credentials for that role. SDK calls made by the function identify as `assumed-role/<role>/<function-name>`, and IAM enforcement evaluates the role's policies. With IAM enforcement off, a function whose role is unknown to Floci keeps the compatibility fallback described below.
+
+With IAM enforcement enabled, a function's execution role must be one Lambda can assume: a role Floci's IAM store holds in the function's own account, under the ARN the function names, whose trust policy lets `lambda.amazonaws.com` assume it. A role can be passed only to a service of its own account, so another account's role is refused too. `CreateFunction` and `UpdateFunctionConfiguration` refuse any other role, one Floci does not hold included, with `400 InvalidParameterValueException` "The role defined for the function cannot be assumed by Lambda.", as AWS does. The role is read again whenever an execution environment starts, so a function whose role was deleted or no longer trusts Lambda gets the same error and no environment starts. Floci reads the trust policy with the function's unqualified ARN as `aws:SourceArn` and its account as `aws:SourceAccount`; which keys AWS sets when Lambda assumes a function's role has not been measured.
 
 For hybrid local/cloud testing, where some services are emulated and others hit real AWS, you can mount your host `~/.aws` directory into Lambda containers:
 
@@ -1539,7 +2015,7 @@ When unset (default), Floci injects execution-role credentials for a known role.
     `AWS_PROFILE` or an `aws sso login` alone does not do this: those populate config and cache
     files, not the environment. Floci logs a `WARN` carrying the forwarded access-key prefix the
     first time it happens. Give the function a role Floci knows, or set `aws-config-path`, to keep
-    host credentials out of the container.
+    host credentials out of the container. With IAM enforcement on, Floci forwards none of them.
 
 ### Locally built images
 
@@ -1610,6 +2086,8 @@ Connect Lambda to SQS, Kinesis, or DynamoDB Streams. Self-managed Apache Kafka e
 For DynamoDB Streams mappings, Floci retries failed batches with exponential backoff, honors `MaximumRetryAttempts` and `MaximumRecordAgeInSeconds`, and sends discarded batches to configured SQS, SNS, or S3 `DestinationConfig.OnFailure` destinations. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and only function errors split: throttles do not, and a partial batch response retries from the reported record. If the OnFailure destination refuses a discarded batch, Floci logs the failure, drops the batch and advances past it. Whatever `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` says, a mapping never delivers a stream record more than 24 hours old, as on AWS, where the stream has dropped it by then. Such records at the head of a batch are skipped without an OnFailure record, when a batch is first read and when its retry is due, and the records after them follow as a new batch with fresh retries. With the defaults (`-1` or unset), a record that keeps failing holds its shard back until it is 24 hours old, plus at most one retry backoff.
 
 For Kinesis mappings, a function error leaves the shard checkpoint in place and the same batch is retried with exponential backoff. With `FunctionResponseTypes: ["ReportBatchItemFailures"]`, a partial batch response moves the checkpoint up to the lowest reported record and retries from there, and a malformed response retries the whole batch. Each of these retries counts toward `MaximumRetryAttempts`; when a partial batch response moves the checkpoint forward, the attempts count again from the new checkpoint, as they do for DynamoDB Streams. When the attempts run out, or a failed batch is older than `MaximumRecordAgeInSeconds`, Floci discards the batch: it sends one invocation record with a `KinesisBatchInfo` block to the SQS, SNS, or S3 `DestinationConfig.OnFailure` destination, if one is set, moves the checkpoint past the batch and goes on with the next records of the shard. If the destination refuses the record, Floci logs the failure and discards the batch all the same. With the defaults (`-1` or unset) a failing batch is retried until it succeeds. A throttle leaves the checkpoint in place, without a backoff and without using an attempt, until the batch is older than `MaximumRecordAgeInSeconds`: then it is discarded the same way, with an `approximateInvokeCount` of the invocations that ran. The record age is checked only when an invoke fails or is throttled, so records are not dropped before their first invoke. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, as for DynamoDB Streams, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and a batch already older than `MaximumRecordAgeInSeconds` is discarded rather than split. `FunctionResponseTypes` can be set or cleared on an existing mapping with `UpdateEventSourceMapping`.
+
+With IAM enforcement on, Floci writes the record for an S3 `OnFailure` destination of either kind of mapping with the function's execution role, as Lambda does. The role needs `s3:PutObject` on the object and, when the bucket encrypts with a customer managed KMS key, `kms:GenerateDataKey` on the key. Without them the record is not written and the batch is discarded all the same.
 
 For both stream sources, the first retry waits twice `FLOCI_SERVICES_LAMBDA_POLL_INTERVAL_MS` (2 seconds by default), and each later retry waits twice as long as the one before, up to 60 seconds.
 
@@ -1691,6 +2169,68 @@ use `ParallelizationFactor` instead, which is a separate field.
     at a time regardless). Real parallel dispatch capped by
     `MaximumConcurrency` is tracked as a follow-up.
 
+### ProvisionedPollerConfig (SQS and Kafka only)
+
+`CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
+`ProvisionedPollerConfig` with the limits of
+[provisioned mode](https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html#invocation-eventsourcemapping-provisioned-mode),
+and the responses return it with the default of a number that was left out:
+
+| Source | `MinimumPollers` | `MaximumPollers` | `PollerGroupName` |
+|--------|------------------|------------------|-------------------|
+| SQS | 2 to 200, default 2 | 2 to 10,000, default 200 | not supported |
+| Kafka | 1 to 200, default 1 | 1 to 2,000, default 200 | up to 128 letters, digits, `-` and `_` |
+
+`MaximumPollers` may not be less than `MinimumPollers`. An update with an empty
+`ProvisionedPollerConfig` ends provisioned mode. As on AWS, an SQS mapping cannot
+have `ScalingConfig.MaximumConcurrency` at the same time, so an update that sets
+one has to empty the other. Any other value or source is rejected with
+`InvalidParameterValueException`.
+
+!!! note "Enforcement status"
+    Floci stores and returns the setting. Its SQS poller works the same with it,
+    and the limits of a poller group (100 mappings, 2,000 pollers) are not checked.
+
+### LoggingConfig (Kafka only)
+
+A Kafka mapping's `LoggingConfig.SystemLogLevel` may be `DEBUG`, `INFO` or `WARN`. It is
+stored and returned, and an update with an empty `LoggingConfig` removes it. Another level,
+or another kind of source, is rejected with `InvalidParameterValueException`.
+[On AWS](https://docs.aws.amazon.com/lambda/latest/dg/esm-logging.html) event source mapping
+logs also need provisioned mode; Floci takes the setting without it. Floci does not poll
+Kafka, so it writes no such logs.
+
+### MetricsConfig
+
+`CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
+`MetricsConfig.Metrics` list that may name `EventCount`; any other value is
+rejected with `InvalidParameterValueException`. `GetEventSourceMapping` and
+`ListEventSourceMappings` return the list when it is set, and an update that
+passes an empty list clears it. A CloudFormation `AWS::Lambda::EventSourceMapping`
+passes `MetricsConfig` on the same way, and a stack update that drops it clears it.
+
+A mapping that is enabled and names `EventCount` publishes the event count metrics to Floci's
+CloudWatch, namespace `AWS/Lambda`, dimension `EventSourceMappingUUID`, unit `Count`. Each minute carries
+one sample of each metric, zero when nothing happened, as AWS emits them:
+
+| Metric | Source |
+|--------|--------|
+| `PolledEventCount`, `FilteredOutEventCount`, `InvokedEventCount`, `FailedInvokeEventCount` | SQS, Kinesis, DynamoDB Streams |
+| `DeletedEventCount` | SQS |
+| `DroppedEventCount`, `OnFailureDestinationDeliveredEventCount` | Kinesis, DynamoDB Streams |
+
+`FailedInvokeEventCount` counts the events of an invocation that failed, throttled calls excepted, and the
+events a `ReportBatchItemFailures` response names. A retried batch counts again, as in AWS. A disabled mapping
+publishes nothing, and so does one that has not named `EventCount`.
+`FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED=false` switches the publisher off. The published
+resource also appears under `AWS::Lambda::EventSourceMapping` for CloudWatch OTel enrichment.
+
+!!! note "Limits"
+    Only the SQS, Kinesis and DynamoDB Streams pollers are counted: a mapping on another source publishes
+    nothing. `CommittedEventCount`, the `ErrorCount` and `KafkaMetrics` groups and provisioned pollers are not
+    published. On a stream mapping with `ParallelizationFactor` above 1, polled, filtered, dropped and
+    delivered events are counted once per round, not once per shard poll.
+
 ### ParallelizationFactor (Kinesis and DynamoDB Streams only)
 
 `CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
@@ -1711,11 +2251,85 @@ aws lambda create-event-source-mapping \
 Values outside 1 to 10 are rejected with `InvalidParameterValueException`,
 and so is `ParallelizationFactor` on any other event source.
 
-!!! note "Enforcement status"
-    The configured `ParallelizationFactor` is persisted and returned on the
-    wire, but the Kinesis and DynamoDB Streams pollers still process one
-    batch per shard at a time. Concurrent batches per shard are tracked as
-    a follow-up.
+With a factor above 1, Floci delivers up to that many batches of a shard at
+once, as AWS does for
+[Kinesis](https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html) and
+[DynamoDB Streams](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html).
+Records that share a partition key go to the same batch, and a later one waits
+until the earlier ones are done, so each key stays in order. For DynamoDB
+Streams that is the partition key of the table, without the sort key.
+
+- Every poll starts the batches of a shard together, and the shard is polled
+  again when all of them have ended.
+- A failed batch is retried, split or discarded by itself, under the rules
+  above. It keeps its place among the parallel batches while it waits, and the
+  records of its partition keys wait with it. The other batches go on, up to
+  10,000 records past the checkpoint.
+- The checkpoint moves past a batch only when every record before it is done.
+  What is done beyond the checkpoint is kept in memory, so those records can be
+  delivered a second time after a restart of Floci or after the mapping was
+  disabled.
+- With `1`, the default, a shard has one batch at a time.
+- A mapping with a tumbling window delivers one batch of a shard at a time,
+  whatever its factor.
+
+### TumblingWindowInSeconds (Kinesis and DynamoDB Streams only)
+
+`CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
+`TumblingWindowInSeconds` integer between 0 and 900 on Kinesis and DynamoDB
+Streams event sources, and `0` switches the windows off. The responses return it
+once it was set. Other values, and the setting on any other event source, are
+rejected with `InvalidParameterValueException`.
+
+```bash
+aws lambda create-event-source-mapping \
+  --function-name my-function \
+  --event-source-arn $STREAM_ARN \
+  --starting-position TRIM_HORIZON \
+  --tumbling-window-in-seconds 120 \
+  --endpoint-url $AWS_ENDPOINT_URL
+```
+
+The function then keeps a state for each shard and window, as the developer
+guide describes for
+[Kinesis](https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-windows.html)
+and [DynamoDB Streams](https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-windows.html):
+
+- A record belongs to the window its arrival time (Kinesis) or creation time
+  (DynamoDB Streams) is in. Windows start at multiples of their length since the
+  Unix epoch, and a batch never has records of two windows.
+- The event has `window` (`start` and `end`), `state`, `shardId`,
+  `eventSourceARN`, `isFinalInvokeForWindow` and `isWindowTerminatedEarly`
+  beside its `Records`. `state` is `{}` in the first invocation of a window and
+  what the previous invocation returned after that.
+- The response needs a `state` object. Without one the invocation has failed, and
+  the batch is retried under the rules above with the state it had before. With
+  `ReportBatchItemFailures`, a partial batch response keeps the state it returns.
+  A discarded batch leaves the state as it was.
+- When the window is over, the function gets its state in a final invocation with
+  `isFinalInvokeForWindow` true and no records, and the state is dropped. Nothing
+  has to be returned from it. If it fails, the shard waits and the invocation is
+  retried with the usual backoff until it succeeds.
+- A state of more than 1 MB ends the window at once, with
+  `isWindowTerminatedEarly` true in the final invocation. Later records of the
+  same period start again with an empty state.
+
+A window is over when the next record of the shard belongs to a later one, when
+the shard has ended, or when its time has passed and the shard has no more
+records. For the last case AWS waits up to 2 minutes. Floci waits for one
+`FLOCI_SERVICES_LAMBDA_POLL_INTERVAL_MS`, since a record can be read as soon as it
+is written.
+
+The state is stored with the shard's checkpoint, so a Kinesis window goes on after
+a restart of Floci with persistent storage. A DynamoDB Streams window starts over
+when its stream does.
+
+!!! note "Not described by AWS"
+    AWS does not say what happens in the following cases, so this is Floci's
+    choice. A final invocation that fails uses up `MaximumRetryAttempts` when that
+    is set: the state is then dropped without an `OnFailure` record, and the shard
+    goes on. A window of which no batch succeeded has no final invocation.
+    Changing the length of the windows drops the state of the current one.
 
 ### FilterCriteria
 
@@ -1779,11 +2393,14 @@ of `{}` or with an empty `Filters` array clears any existing filters.
 
 !!! warning "SAM event sources"
     CloudFormation `AWS::Lambda::EventSourceMapping` resources forward
-    `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `ScalingConfig` and
-    `DestinationConfig`, so a stack-created mapping behaves as one created
-    through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
+    `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `TumblingWindowInSeconds`,
+    `ScalingConfig`, `ProvisionedPollerConfig`, `LoggingConfig`, `MetricsConfig` and `DestinationConfig`, so a
+    stack-created mapping behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
     forward only the queue or stream, `BatchSize` and `Enabled`, so any other
     event property, `FilterCriteria` included, is dropped.
+
+A CloudFormation `AWS::Lambda::EventSourceMapping` also applies its `Tags` on create and
+reconciles them on update, removing a key the template dropped.
 
 ## Supported Runtimes
 
@@ -1798,7 +2415,11 @@ after extraction and installs the shared delegate in `/var/runtime`. Managed
 runtimes keep their image-provided `/var/runtime` unchanged.
 
 By default, Floci builds each runtime image reference from `floci.services.lambda.ecr-base-uri`
-and the runtime tag. To pin one runtime to a full image reference, set
+and the runtime tag. With the default `public.ecr.aws` registry the reference also carries the
+multi-arch digest of that tag (`public.ecr.aws/lambda/python:3.12@sha256:...`), so a moved tag
+cannot change the image a function runs in. `java8` and `go1.x` are published for amd64 only.
+A different `ecr-base-uri` (a mirror) gets the tag alone, because a mirror may hold a re-pushed copy with another digest.
+To pin one runtime to a full image reference, set
 `floci.services.lambda.runtime-images` in the Floci configuration:
 
 ```yaml
@@ -1825,3 +2446,20 @@ remain in effect.
 
 Environment variables use the quoted map-key form, for example
 `FLOCI_SERVICES_LAMBDA_RUNTIME_IMAGES__JAVA17_LINUX_ARM64__`.
+
+### Provisioned concurrency recovery
+
+Terminal runtime failures, failed leases, alias updates and completed teardown wake
+the serial capacity reconciler. A ten-second repair sweep covers unobserved changes.
+Replacement environments still finish actual initialization and obey account and
+function capacity limits before becoming available.
+
+### Container readiness
+
+The readiness command runs inside each new Lambda container, including provisioned concurrency.
+Use it when a local network controller must finish configuring that namespace before invocation.
+The executable must exist in the runtime image. It is disabled by default and does not modify
+function code or AWS API responses. `/_floci/health` advertises
+`features.lambda_container_readiness: 1` so controllers can reject images without this support.
+When Lambda identity verification is enabled, Floci binds the running identity before
+the probe so initialization retains authenticated access while invocation waits.

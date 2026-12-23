@@ -10,6 +10,7 @@ import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.aws.services.organizations.OrganizationsResourceType;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
@@ -94,7 +95,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String id = id("port");
         ObjectNode portfolio = copy(request);
         portfolio.put("Id", id);
-        portfolio.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, "portfolio/" + id).toString());
+        portfolio.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, ServiceCatalogResourceType.PORTFOLIO.prefix() + id).toString());
         portfolio.put("CreatedTime", nowEpochSeconds());
         portfolioStore.put(id, portfolio);
         return portfolio.deepCopy();
@@ -129,7 +130,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
             ObjectNode portfolio = objectMapper.createObjectNode();
             portfolio.put("Id", CONTROL_TOWER_PORTFOLIO_ID);
             portfolio.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId,
-                    "portfolio/" + CONTROL_TOWER_PORTFOLIO_ID).toString());
+                    ServiceCatalogResourceType.PORTFOLIO.prefix() + CONTROL_TOWER_PORTFOLIO_ID).toString());
             portfolio.put("DisplayName", CONTROL_TOWER_PORTFOLIO_NAME);
             portfolio.put("ProviderName", CONTROL_TOWER_PROVIDER_NAME);
             portfolio.put("Description", "AWS Control Tower Account Factory Portfolio");
@@ -140,7 +141,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
             ObjectNode product = objectMapper.createObjectNode();
             product.put("Id", CONTROL_TOWER_PRODUCT_ID);
             product.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId,
-                    "product/" + CONTROL_TOWER_PRODUCT_ID).toString());
+                    ServiceCatalogResourceType.PRODUCT.prefix() + CONTROL_TOWER_PRODUCT_ID).toString());
             product.put("Name", CONTROL_TOWER_PRODUCT_NAME);
             product.put("Owner", CONTROL_TOWER_PROVIDER_NAME);
             product.put("Type", "CLOUD_FORMATION_TEMPLATE");
@@ -184,7 +185,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String id = id("prod");
         ObjectNode product = copy(request);
         product.put("Id", id);
-        product.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, "product/" + id).toString());
+        product.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, ServiceCatalogResourceType.PRODUCT.prefix() + id).toString());
         product.put("CreatedTime", nowEpochSeconds());
         ArrayNode artifactIds = product.putArray("ProvisioningArtifactIds");
         ArrayNode artifactNames = product.putArray("ProvisioningArtifactNames");
@@ -246,8 +247,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String provisionedId = id("pp");
         ObjectNode provisioned = objectMapper.createObjectNode();
         provisioned.put("Id", provisionedId);
-        provisioned.put("Arn", AwsArnUtils.Arn.of("servicecatalog", region, accountId,
-                "provisionedproduct/" + provisionedId).toString());
+        provisioned.put("Arn", provisionedProductArn(region, accountId, name, provisionedId));
         provisioned.put("Name", name);
         if (CONTROL_TOWER_PRODUCT_ID.equals(productId)) {
             provisioned.put("Type", "CONTROL_TOWER_ACCOUNT");
@@ -261,6 +261,11 @@ public class ServiceCatalogService implements PassedRoleLookup {
         provisioned.put("CreatedTime", nowEpochSeconds());
         provisionedProductStore.put(provisionedId, provisioned);
         return provisionedProductWithRecord(provisioned);
+    }
+
+    private static String provisionedProductArn(String region, String accountId, String name, String id) {
+        return AwsArnUtils.Arn.of("servicecatalog", region, accountId,
+                ServiceCatalogResourceType.STACK.resource(name + "/" + id)).toString();
     }
 
     private synchronized ObjectNode provisionedProductWithRecord(ObjectNode product) {
@@ -600,9 +605,11 @@ public class ServiceCatalogService implements PassedRoleLookup {
             "[0-9]{12}"
             + "|o-[a-z0-9]{10,32}"
             + "|ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}"
-            + "|arn:" + AwsArnUtils.PARTITION_REGEX + ":organizations::[0-9]{12}:organization/o-[a-z0-9]{10,32}"
+            + "|arn:" + AwsArnUtils.PARTITION_REGEX + ":organizations::[0-9]{12}:" + OrganizationsResourceType.ORGANIZATION.prefix()
+            + "o-[a-z0-9]{10,32}"
             + "|arn:" + AwsArnUtils.PARTITION_REGEX
-            + ":organizations::[0-9]{12}:ou/o-[a-z0-9]{10,32}/ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}");
+            + ":organizations::[0-9]{12}:" + OrganizationsResourceType.ORGANIZATIONAL_UNIT.prefix()
+            + "o-[a-z0-9]{10,32}/ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}");
 
     /**
      * Rejects a value botocore does not list in the member's enum. Accepting one leaves the
@@ -772,7 +779,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
      */
     public String copyProduct(JsonNode request, String region, String accountId) {
         String sourceArn = requireText(request, "SourceProductArn");
-        String sourceId = sourceArn.substring(sourceArn.lastIndexOf('/') + 1);
+        String sourceId = AwsArnUtils.afterLastSlash(sourceArn);
         String sourceRegion = region;
         if (AwsArnUtils.isArn(sourceArn)) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(sourceArn);
@@ -789,7 +796,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String newId = id("prod");
         ObjectNode product = source.deepCopy();
         product.put("Id", newId);
-        product.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, "product/" + newId).toString());
+        product.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, ServiceCatalogResourceType.PRODUCT.prefix() + newId).toString());
         product.put("CreatedTime", nowEpochSeconds());
         String targetName = text(request, "TargetProductName");
         if (targetName != null && !targetName.isBlank()) {
@@ -1293,8 +1300,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String provisionedId = id("pp");
         ObjectNode provisioned = objectMapper.createObjectNode();
         provisioned.put("Id", provisionedId);
-        provisioned.put("Arn", AwsArnUtils.Arn.of("servicecatalog", region, accountId,
-                "provisionedproduct/" + provisionedId).toString());
+        provisioned.put("Arn", provisionedProductArn(region, accountId, provisionedProductName, provisionedId));
         provisioned.put("Name", provisionedProductName);
         provisioned.put("Type", "IMPORTED");
         provisioned.put("Status", "AVAILABLE");
@@ -1650,12 +1656,13 @@ public class ServiceCatalogService implements PassedRoleLookup {
         }
         if (product == null && provisionedProductName != null && !provisionedProductName.isBlank()) {
             String identifier = provisionedProductName;
-            if (identifier.contains(":provisionedproduct/")) {
+            if (identifier.contains((":" + ServiceCatalogResourceType.PROVISIONED_PRODUCT.prefix()))) {
                 identifier = identifier.substring(identifier.lastIndexOf('/') + 1);
             }
             final String finalIdentifier = identifier;
             product = provisionedProductStore.scan(key -> true).stream()
-                    .filter(p -> finalIdentifier.equals(text(p, "Name")) || finalIdentifier.equals(text(p, "Id")))
+                    .filter(p -> provisionedProductName.equals(text(p, "Arn"))
+                            || finalIdentifier.equals(text(p, "Name")) || finalIdentifier.equals(text(p, "Id")))
                     .findFirst().orElse(null);
         }
         if (product == null) {

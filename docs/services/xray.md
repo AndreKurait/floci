@@ -87,6 +87,28 @@ refused, as is a 51st tag. `ListTagsForResource` answers every tag in one page a
 `NextToken`. Groups are not served and the `Default` rule is not stored, so their ARNs answer
 `ResourceNotFoundException`.
 
+## Segments Floci records
+
+A REST API stage with `tracingEnabled` and a Lambda function whose tracing mode is `Active` record
+segments in the same store `PutTraceSegments` fills, in the account and Region of the traced resource.
+
+| Source | Segment | Origin |
+|--------|---------|--------|
+| REST stage with tracing on | `{apiName}/{stageName}`: API id, stage, request id, method, URL, status | `AWS::ApiGateway::Stage` |
+| `Active` Lambda function, service side | function name, `resource_arn`, account | `AWS::Lambda` |
+| `Active` Lambda function, function side | function name, `resource_arn`, request id | `AWS::Lambda::Function` |
+
+The trace is the one the incoming `X-Amzn-Trace-Id` header names (the `Invoke` header for Lambda, the
+request header for a stage), and the caller's `Parent` becomes the service segment's parent. Without a
+header a new trace starts. A request that says `Sampled=0` is not recorded. A function invoked while a
+traced stage serves a request on the same thread joins the stage's trace, and the runtime sees an
+`_X_AMZN_TRACE_ID` whose `Parent` is the function segment. A 5xx stage response, or a function error,
+sets `fault`; a 4xx stage response sets `error`, and 429 also `throttle`.
+
+Not recorded: subsegments (`Initialization`, `Invocation`, `Overhead`, integration, authorizer and SDK
+calls made by the function), HTTP and WebSocket APIs, and asynchronous `Event` invocations. Setting
+`floci.services.xray.enabled=false` turns recording off with the service.
+
 ## Not emulated
 
 Floci stores, serves and aggregates traces; it does not analyse them. Insights, trace retrieval
@@ -94,9 +116,9 @@ jobs, indexing rules and groups are not served: their paths are not claimed by t
 a call to them reaches whatever else claims the path (S3's `/{bucket}` routes) rather than answering
 an AWS-shaped error.
 
-The rest of Floci is not instrumented either: the segments are those a client, an SDK or the daemon
-sends. Lambda and API Gateway do not emit segments of their own, so a trace that crosses them shows
-only what the caller recorded.
+Two services write segments of their own, described under [Segments Floci records](#segments-floci-records).
+The rest of Floci is not instrumented: every other segment is one a client, an SDK or the daemon sends,
+so a trace that crosses any other service shows only what the caller recorded.
 
 Sampling is answered, not enforced: the daemon is given a fixed rate and a reservoir quota, but the
 quota is not decremented per report, so a client keeps sampling at the rule's rate for as long as it

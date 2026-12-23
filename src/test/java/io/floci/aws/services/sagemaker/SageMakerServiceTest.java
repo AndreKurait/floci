@@ -13,6 +13,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -120,6 +122,32 @@ class SageMakerServiceTest {
         assertEquals(Map.of("team", "red"), service.storedTags(plain));
         assertEquals(2, service.listTags(mapper.readTree("{\"ResourceArn\":\"" + nested + "\"}"))
                 .path("Tags").size());
+    }
+
+    /** A model and a training job keep the VpcConfig their request gave, and report none without one. */
+    @Test
+    void aModelAndATrainingJobKeepTheirVpcConfig() throws Exception {
+        SageMakerService service = service();
+        JsonNode vpc = mapper.readTree("{\"Subnets\":[\"subnet-1\"],\"SecurityGroupIds\":[\"sg-1\"]}");
+        for (boolean inVpc : new boolean[]{true, false}) {
+            ObjectNode model = (ObjectNode) mapper.readTree("""
+                    {"ModelName":"m-%s","PrimaryContainer":{"Image":"busybox:stable"}}
+                    """.formatted(inVpc));
+            ObjectNode job = (ObjectNode) mapper.readTree("""
+                    {"TrainingJobName":"j-%s","AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                     "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                    """.formatted(inVpc));
+            if (inVpc) {
+                model.set("VpcConfig", vpc);
+                job.set("VpcConfig", vpc);
+            }
+            service.createModel(model, "us-east-1");
+            service.createTrainingJob(job, "us-east-1");
+
+            JsonNode expected = inVpc ? vpc : MissingNode.getInstance();
+            assertEquals(expected, service.describeModel(model, "us-east-1").path("VpcConfig"));
+            assertEquals(expected, service.describeTrainingJob(job, "us-east-1").path("VpcConfig"));
+        }
     }
 
     @Test
@@ -389,6 +417,22 @@ class SageMakerServiceTest {
         assertEquals("bucket", bucketOnly.bucket());
         assertEquals("", bucketOnly.key());
         assertThrows(IllegalArgumentException.class, () -> S3Uri.parse("http://bucket/key"));
+    }
+
+    @Test
+    void aTrainingJobKeepsTheRoleItWasCreatedWithAndDescribeReturnsIt() throws Exception {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerService service = service(jobs);
+
+        service.createTrainingJob(mapper.readTree("""
+                {"TrainingJobName":"with-role","RoleArn":"arn:aws:iam::000000000000:role/train",
+                 "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                """), "us-east-1");
+
+        assertEquals("arn:aws:iam::000000000000:role/train", jobs.scan(key -> true).get(0).roleArn);
+        assertEquals("arn:aws:iam::000000000000:role/train", service.describeTrainingJob(
+                mapper.readTree("{\"TrainingJobName\":\"with-role\"}"), "us-east-1").path("RoleArn").asString());
     }
 
     @Test

@@ -71,9 +71,11 @@ class SsmResourcePolicyIamEnforcementIntegrationTest {
                     SsmException put = assertThrows(SsmException.class,
                             () -> user.putResourcePolicy(r -> r.resourceArn(deniedArn).policy(POLICY)));
                     assertEquals("AccessDeniedException", put.awsErrorDetails().errorCode());
+                    assertEquals(400, put.statusCode());
                     SsmException get = assertThrows(SsmException.class,
                             () -> user.getResourcePolicies(r -> r.resourceArn(deniedArn)));
                     assertEquals("AccessDeniedException", get.awsErrorDetails().errorCode());
+                    assertEquals(400, get.statusCode());
                 }
 
                 // Another action still acts on the parameter its handler reads, whatever ResourceArn it carries.

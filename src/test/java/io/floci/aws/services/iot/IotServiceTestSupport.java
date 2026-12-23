@@ -11,12 +11,15 @@ import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iot.model.IotCertificate;
 import io.floci.aws.services.iot.model.IotPolicy;
+import io.floci.aws.services.iot.model.IotTopicRule;
 import io.floci.aws.services.iot.model.Thing;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import tools.jackson.databind.ObjectMapper;
 
@@ -24,6 +27,7 @@ import java.util.Set;
 
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -36,9 +40,10 @@ final class IotServiceTestSupport {
 
     static final String ACCOUNT = "000000000000";
 
-    final AccountAwareStorageBackend<Thing> things = AccountAwareStorageBackend.inMemory(ACCOUNT);
-    final AccountAwareStorageBackend<IotCertificate> certificates = AccountAwareStorageBackend.inMemory(ACCOUNT);
-    final AccountAwareStorageBackend<IotPolicy> policies = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    final AccountAwareStorageBackend<Thing> things = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
+    final AccountAwareStorageBackend<IotCertificate> certificates = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
+    final AccountAwareStorageBackend<IotPolicy> policies = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
+    final AccountAwareStorageBackend<IotTopicRule> topicRules = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
     final AccountAwareStorageBackend<Set<String>> policyAttachments = AccountAwareStorageBackend.inMemory(ACCOUNT);
     final AccountAwareStorageBackend<Set<String>> thingPrincipals = AccountAwareStorageBackend.inMemory(ACCOUNT);
     final IotService service;
@@ -61,7 +66,7 @@ final class IotServiceTestSupport {
                 accountAware ? policyAttachments : new InMemoryStorage<>(),
                 accountAware ? thingPrincipals : new InMemoryStorage<>(),
                 AccountAwareStorageBackend.inMemory(ACCOUNT),   // shadows
-                AccountAwareStorageBackend.inMemory(ACCOUNT),   // topic rules
+                topicRules,
                 AccountAwareStorageBackend.inMemory(ACCOUNT),   // retained messages
                 AccountAwareStorageBackend.inMemory(ACCOUNT),   // jobs
                 AccountAwareStorageBackend.inMemory(ACCOUNT),   // job executions
@@ -82,6 +87,7 @@ final class IotServiceTestSupport {
                 mock(FirehoseService.class),
                 mock(CloudWatchLogsService.class),
                 certificateAuthority,
-                new IamPolicyEvaluator(objectMapper), () -> fleetIndexing);
+                new IamPolicyEvaluator(objectMapper), () -> fleetIndexing,
+                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class));
     }
 }

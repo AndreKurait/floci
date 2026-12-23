@@ -163,6 +163,17 @@ sidecar speaking another contract major is refused immediately with an `Internal
 naming the image and the variable to change. `floci.services.appsync.graphql-url` points at an
 already-running instance instead (Docker Compose setups) and is checked the same way.
 
+The managed sidecar joins `floci-aws-backend-appsync`, a Docker network only it and Floci are on, never
+the network Lambda functions, ECS tasks or EC2 instances share; see
+[Backend networks](../configuration/docker.md#backend-networks). Natively, it is published on the host's
+loopback address alone and calls Floci back as every container Floci launches reaches it. With Floci in a
+container, it is reached on that network and calls Floci back at Floci's own address there, which Floci's
+API answers on only when it listens on every address, as Floci's images do; on host networking, where Floci
+does not join the network, it calls Floci back as natively. When Floci joins the network but listens on one
+address only, the sidecar's start fails with an error naming the two ways out:
+`floci.services.appsync.graphql-docker-network`, which puts the sidecar on a network Floci's API answers
+on, or `floci.services.appsync.graphql-url`.
+
 The sidecar itself carries no AppSync-specific knowledge: no `@aws_auth`, no IAM, no directive
 semantics, and no AWS scalar vocabulary either. `StartSchemaCreation` sends the SDL (with
 AppSync's directive declarations and the 17 custom scalar types injected, customers never declare
@@ -306,12 +317,14 @@ data source is called, and the field gets the value the code returned. Floci als
 For a `NONE` data source, no IAM service role is needed. When
 `floci.services.iam.enforcement-enabled` is off (the default), existing DynamoDB, Lambda,
 and RDS resolvers are not blocked by local IAM role checks. When it is on, Floci checks the
-configured `serviceRoleArn` before invoking a backing resource. A valid same-account role ARN
-not present in Floci's IAM store remains permissive, as with STS AssumeRole. A known role must
-belong to the data source's account and partition, trust
-the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have identity-policy permission for the requested operation and
-resource. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks both
-`rds-data:ExecuteStatement` on the cluster and `secretsmanager:GetSecretValue` on the secret.
+configured `serviceRoleArn` before invoking a backing resource. The role must exist in Floci's
+IAM store and belong to the data source's account and partition; a role that is not there is
+denied, because a role Floci cannot find cannot be checked. The role must trust
+the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have permission for the requested operation and resource under the
+same rules a direct request meets: its identity policies, the resource's own policy and tags, and
+any Deny in them refuses the call. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks
+`rds-data:ExecuteStatement` on the cluster, and the Data API then checks the role for `secretsmanager:GetSecretValue`
+on the secret and for [its KMS key](secrets-manager.md#the-secrets-kms-key), answering `SecretsErrorException`.
 Missing roles, missing trust, and insufficient permissions fail the field instead of calling
 the underlying service. IAM condition support here is limited to what Floci's trust and policy
 evaluators implement. `aws:SourceArn` and `aws:SourceAccount` trust conditions are checked for
@@ -435,7 +448,7 @@ EventBridge, OpenSearch, and Bedrock data sources are not implemented.
 | `floci.services.appsync.js-runtime.enabled` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_ENABLED` | `true` |
 | `floci.services.appsync.js-runtime.enforce-appsync-subset` | … `_ENFORCE_APPSYNC_SUBSET` | `true` |
 | `floci.services.appsync.js-runtime.url` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_URL` | unset |
-| `floci.services.appsync.js-runtime.image` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_IMAGE` | `node:22-alpine` |
+| `floci.services.appsync.js-runtime.image` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_IMAGE` | `node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400` |
 | `floci.services.appsync.js-runtime.container-name` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_CONTAINER_NAME` | `appsync-js-runtime` |
 | `floci.services.appsync.js-runtime.port` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_PORT` | `0` (Docker picks) |
 | `floci.services.appsync.js-runtime.start-timeout-seconds` | … `_START_TIMEOUT_SECONDS` | `60` |
@@ -690,6 +703,8 @@ These AWS AppSync capabilities are not yet implemented and are tracked in future
 | `FLOCI_SERVICES_APPSYNC_VTL_MAX_LOOPS` | `10000` | Maximum `#foreach` iterations a VTL resolver template may execute |
 | `FLOCI_SERVICES_APPSYNC_VTL_MAX_OUTPUT_CHARS` | `1048576` | Maximum characters a VTL resolver template may render |
 | `FLOCI_SERVICES_APPSYNC_VTL_TIMEOUT_MILLIS` | `5000` | Maximum wall-clock time a VTL resolver template may spend evaluating |
+| `FLOCI_SERVICES_APPSYNC_GRAPHQL_URL` | _(unset)_ | An already-running GraphQL sidecar; Floci then starts none |
+| `FLOCI_SERVICES_APPSYNC_GRAPHQL_DOCKER_NETWORK` | `floci-aws-backend-appsync`, made for it | Docker network for the managed GraphQL sidecar; see [Schema Registry](#schema-registry) |
 
 Request/response mapping templates render inside the same VTL reflection sandbox described for
 API Gateway in [api-gateway.md](api-gateway.md#configuration) (`SecureUberspector`, with `Class`,

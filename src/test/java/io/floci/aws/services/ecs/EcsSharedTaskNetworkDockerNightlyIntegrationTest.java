@@ -17,6 +17,7 @@ import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -29,10 +30,10 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -63,7 +64,7 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
                     "floci.services.ec2.vpc-networks.enabled", "true",
                     "floci.network.security-group-enforcement.enabled", "false",
                     "floci.services.ecs.shared-task-network", "true",
-                    "floci.docker.resource-namespace", "ecs-shared-netns-it");
+                    "floci.docker.resource-namespace", SidecarContainersProfile.namespace());
         }
     }
 
@@ -80,12 +81,12 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
     DockerClient dockerClient;
 
     @BeforeEach
-    void requireDocker() throws InterruptedException {
+    void requireDocker() throws Exception {
         assumeTrue(DockerAvailability.isAvailable(), "Docker must be available for the shared task network test");
     }
 
     @Test
-    void containersOfATaskReachEachOtherOnLocalhostAndAllAnswerAtTheEniAddress() throws InterruptedException {
+    void containersOfATaskReachEachOtherOnLocalhostAndAllAnswerAtTheEniAddress() throws Exception {
         String clusterName = unique("shared-netns");
         ecsService.createCluster(clusterName, REGION);
         EcsTask task = ecsService.runTask(clusterName, registerFrontAndBackend().getTaskDefinitionArn(), 1,
@@ -111,7 +112,8 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
             assertNotEquals(front.getDockerId(), helperId, "a helper holds the namespace, not a task container");
 
             ContainerExec.Result local = ContainerExec.run(dockerClient, front.getDockerId(), new String[] {"sh", "-c",
-                    "for i in 1 2 3 4 5 6 7 8 9 10; do wget -q -O- -T 1 http://127.0.0.1:" + BACKEND_PORT
+                    // Alpine's wget tries only the first address of a name, and the backend listens on IPv4 alone.
+                    "for i in 1 2 3 4 5 6 7 8 9 10; do wget -q -O- -T 1 http://localhost:" + BACKEND_PORT
                             + "/ && exit 0; sleep 0.2; done; exit 1"}, 30);
             assertEquals(0, local.exitCode(), "front must reach backend on localhost: " + local.summary());
             assertEquals("backend", local.stdout().trim());
@@ -136,12 +138,16 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
                     "a peer on the VPC network must reach backend at " + address);
 
             ecsService.stopTask(clusterName, task.getTaskArn(), "shared task network test", REGION);
+            ecsService.awaitPendingStop(task.getTaskArn());
+            assertEquals("STOPPED", ecsService.describeTasks(clusterName, List.of(task.getTaskArn()), REGION)
+                    .getFirst().getLastStatus());
             task = null;
             assertThrows(NotFoundException.class, () -> dockerClient.inspectContainerCmd(helperId).exec(),
                     "a stopped task's helper must be removed");
         } finally {
             if (task != null) {
                 ecsService.stopTask(clusterName, task.getTaskArn(), "test teardown", REGION);
+                ecsService.awaitPendingStop(task.getTaskArn());
             }
             if (probe != null) {
                 dockerClient.removeContainerCmd(probe).withForce(true).exec();
@@ -154,19 +160,22 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
     }
 
     private TaskDefinition registerFrontAndBackend() {
-        ContainerDefinition front = server("front", FRONT_PORT);
+        ContainerDefinition front = server("front", TestImages.PYTHON_ALPINE,
+                "python3 -m http.server -d /www " + FRONT_PORT);
         front.setPortMappings(List.of(new PortMapping(FRONT_PORT)));
-        ContainerDefinition backend = server("backend", BACKEND_PORT);
+        ContainerDefinition backend = server("backend", TestImages.BUSYBOX,
+                "httpd -f -p 0.0.0.0:" + BACKEND_PORT + " -h /www");
         return ecsService.registerTaskDefinition(unique("shared-netns-td"), List.of(front, backend),
                 NetworkMode.awsvpc, null, null, null, null, null, REGION);
     }
 
-    private static ContainerDefinition server(String name, int port) {
+    private static ContainerDefinition server(String name, String image, String serve) {
         ContainerDefinition container = new ContainerDefinition();
         container.setName(name);
-        container.setImage(TestImages.BUSYBOX);
+        container.setImage(image);
         container.setCommand(List.of("sh", "-c", "mkdir -p /www && echo " + name
-                + " > /www/index.html && exec httpd -f -p " + port + " -h /www"));
+                + " > /www/index.html; " + serve + " & server=$!; "
+                + "trap 'kill \"$server\"; wait \"$server\"; exit 0' TERM INT; wait \"$server\""));
         return container;
     }
 
@@ -183,9 +192,5 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
         NetworkConfiguration networkConfiguration = new NetworkConfiguration();
         networkConfiguration.setAwsvpcConfiguration(awsvpc);
         return networkConfiguration;
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 }

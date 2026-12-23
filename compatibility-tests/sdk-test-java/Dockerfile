@@ -12,4 +12,3 @@ ENV FLOCI_ENDPOINT=http://floci:4566
 RUN mkdir -p /results
 COPY run-tests.sh /usr/local/bin/run-sdk-tests
 ENTRYPOINT ["bash", "/usr/local/bin/run-sdk-tests"]
-CMD ["-q"]

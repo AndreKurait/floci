@@ -18,8 +18,8 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -252,9 +252,5 @@ class CloudFormationEventsV2ResourcePolicyIntegrationTest {
 
     private static EventBridgeV2Client events() {
         return AwsTestClients.create(EventBridgeV2Client.builder(), "test", Region.US_EAST_1);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

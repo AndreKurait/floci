@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Ports;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -60,7 +61,7 @@ class ContainerHostNetworkDockerIntegrationTest {
                     "container should sit on the host network, got " + inspect.getNetworkSettings().getNetworks().keySet());
         } finally {
             if (containerId != null) {
-                dockerClient.removeContainerCmd(containerId).withForce(true).exec();
+                DockerRemoval.removeAndAwaitGone(dockerClient, containerId);
             }
         }
     }

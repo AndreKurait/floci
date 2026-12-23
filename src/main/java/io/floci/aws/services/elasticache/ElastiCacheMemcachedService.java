@@ -164,7 +164,7 @@ public class ElastiCacheMemcachedService {
             cluster.setPreferredAvailabilityZone(request.preferredAvailabilityZone() != null
                     && !request.preferredAvailabilityZone().isBlank()
                     ? request.preferredAvailabilityZone() : AvailabilityZones.first(regionResolver.getRegion()));
-            cluster.setArn(regionResolver.buildArn("elasticache", request.region(), "cluster:" + clusterId));
+            cluster.setArn(regionResolver.buildArn("elasticache", request.region(), ElastiCacheResourceType.CLUSTER.prefix() + clusterId));
             cluster.setTags(request.tags());
             if (handle != null) {
                 cluster.setContainerId(handle.getContainerId());
@@ -399,7 +399,15 @@ public class ElastiCacheMemcachedService {
         }
     }
 
+    /**
+     * The address a client reaches the cluster at. Floci has no Memcached listener, so floci.hostname, which names
+     * Floci, is the endpoint only where the cache port is published on Floci's host. With Floci in a container the
+     * port is only exposed on the cache network, and the cache's own address there is the endpoint.
+     */
     private String resolveEndpointHost(ElastiCacheContainerHandle handle) {
+        if (handle != null && containerManager.exposesOnlyToItsNetwork()) {
+            return handle.getHost();
+        }
         return config.hostname().orElse(handle != null ? handle.getHost() : "localhost");
     }
 

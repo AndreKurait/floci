@@ -15,6 +15,7 @@ import java.util.Base64;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 
 /** Kinesis DryRun, as measured on AWS: checked as the call is, answered DryRunOperationException, nothing changed. */
 class KinesisDryRunTest {
@@ -32,7 +33,7 @@ class KinesisDryRunTest {
     @BeforeEach
     void setUp() {
         service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT));
-        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        handler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class), MAPPER, 300_000);
         handler.handle("CreateStream", MAPPER.createObjectNode().put("StreamName", STREAM).put("ShardCount", 1), REGION);
     }
 

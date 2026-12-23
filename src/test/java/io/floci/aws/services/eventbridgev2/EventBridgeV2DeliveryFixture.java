@@ -38,8 +38,9 @@ final class EventBridgeV2DeliveryFixture {
         EventBridgeV2DeliveryRole role = mock(EventBridgeV2DeliveryRole.class);
         when(role.mayCall(any(), any(), any())).thenReturn(true);
         when(role.mayCall(any(), any(), any(), any())).thenReturn(true);
-        when(role.mayCallWithRequestKeys(any(), any(), any(), any())).thenReturn(true);
         when(role.mayPerform(any(), any(), any())).thenReturn(true);
+        when(role.mayUseQueueKey(any(), any())).thenReturn(true);
+        when(role.mayUseTopicKey(any(), any())).thenReturn(true);
         when(role.access(any(), any(), any())).thenReturn(EventBridgeV2DeliveryRole.Access.ALLOWED);
         return role;
     }
@@ -73,7 +74,8 @@ final class EventBridgeV2DeliveryFixture {
             AccountAwareStorageBackend<SubscriberV2> subscribers, AccountAwareStorageBackend<RetainedEventV2> retained) {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
+                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class),
+                mock(WebhookSecretAccess.class), regionResolver, clock,
                 BASE_URL, mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
         return new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT), subscribers, retained,
                 regionResolver, delivery, eventSources, clock, true);

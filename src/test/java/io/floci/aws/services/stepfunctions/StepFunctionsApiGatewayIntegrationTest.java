@@ -16,12 +16,13 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -53,27 +54,27 @@ class StepFunctionsApiGatewayIntegrationTest {
                 "Principal":{"Service":"states.amazonaws.com"},"Action":"sts:AssumeRole"}]}
                 """, null, 3600, Map.of());
         try {
-            api = apiGateway().contentType(ContentType.JSON).body(Map.of("name", name)).post("/restapis")
+            api = api().contentType(ContentType.JSON).body(Map.of("name", name)).post("/restapis")
                     .then().statusCode(201).extract().path("id");
-            String root = apiGateway().get("/restapis/" + api + "/resources")
+            String root = api().get("/restapis/" + api + "/resources")
                     .then().statusCode(200).extract().path("item[0].id");
-            String resource = apiGateway().contentType(ContentType.JSON).body(Map.of("pathPart", "invoke"))
+            String resource = api().contentType(ContentType.JSON).body(Map.of("pathPart", "invoke"))
                     .post("/restapis/" + api + "/resources/" + root)
                     .then().statusCode(201).extract().path("id");
             String method = "/restapis/" + api + "/resources/" + resource + "/methods/POST";
-            apiGateway().contentType(ContentType.JSON).body(Map.of("authorizationType", "AWS_IAM"))
+            api().contentType(ContentType.JSON).body(Map.of("authorizationType", "AWS_IAM"))
                     .put(method).then().statusCode(201);
-            apiGateway().contentType(ContentType.JSON).body(Map.of("responseParameters", Map.of()))
+            api().contentType(ContentType.JSON).body(Map.of("responseParameters", Map.of()))
                     .put(method + "/responses/200").then().statusCode(201);
-            apiGateway().contentType(ContentType.JSON).body(Map.of("type", "MOCK", "requestTemplates",
+            api().contentType(ContentType.JSON).body(Map.of("type", "MOCK", "requestTemplates",
                     Map.of("application/json", "{\"statusCode\":200}")))
                     .put(method + "/integration").then().statusCode(201);
-            apiGateway().contentType(ContentType.JSON).body(Map.of("selectionPattern", "", "responseTemplates",
+            api().contentType(ContentType.JSON).body(Map.of("selectionPattern", "", "responseTemplates",
                     Map.of("application/json", "{\"owned\":true}")))
                     .put(method + "/integration/responses/200").then().statusCode(201);
-            String deployment = apiGateway().contentType(ContentType.JSON).body(Map.of("description", "owned"))
+            String deployment = api().contentType(ContentType.JSON).body(Map.of("description", "owned"))
                     .post("/restapis/" + api + "/deployments").then().statusCode(201).extract().path("id");
-            apiGateway().contentType(ContentType.JSON).body(Map.of("stageName", "gamma", "deploymentId", deployment))
+            api().contentType(ContentType.JSON).body(Map.of("stageName", "gamma", "deploymentId", deployment))
                     .post("/restapis/" + api + "/stages").then().statusCode(201);
             iam.putRolePolicy(name, "invoke", MAPPER.writeValueAsString(Map.of("Version", "2012-10-17",
                     "Statement", List.of(Map.of("Effect", "Allow", "Action", "execute-api:Invoke", "Resource",
@@ -126,7 +127,7 @@ class StepFunctionsApiGatewayIntegrationTest {
                 sfn("DeleteStateMachine", Map.of("stateMachineArn", machine)).then().statusCode(200);
             }
             if (api != null) {
-                apiGateway().delete("/restapis/" + api).then().statusCode(202);
+                api().delete("/restapis/" + api).then().statusCode(202);
             }
             if (taskRole != null) {
                 if (taskPolicy) {
@@ -158,20 +159,18 @@ class StepFunctionsApiGatewayIntegrationTest {
     private static Response execute(String machine) throws Exception {
         String arn = sfn("StartExecution", Map.of("stateMachineArn", machine, "input", "{}"))
                 .then().statusCode(200).extract().path("executionArn");
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (true) {
-            Response response = sfn("DescribeExecution", Map.of("executionArn", arn));
-            response.then().statusCode(200);
-            if (!"RUNNING".equals(response.jsonPath().getString("status"))) {
-                return response;
-            }
-            assertTrue(System.nanoTime() < deadline, "API workflow did not terminate");
-            Thread.sleep(25);
-        }
+        return await("API workflow " + arn + " to terminate")
+                .atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(10))
+                .until(() -> {
+                    Response response = sfn("DescribeExecution", Map.of("executionArn", arn));
+                    response.then().statusCode(200);
+                    return response;
+                }, response -> !"RUNNING".equals(response.jsonPath().getString("status")));
     }
 
-    /** A request to API Gateway's management API, signed as Step Functions' calls are. */
-    private static RequestSpecification apiGateway() {
+    private static RequestSpecification api() {
         return given().filter(AwsRequestSigner.signedAs("000000000000", "test", "apigateway"));
     }
 

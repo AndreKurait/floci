@@ -25,7 +25,7 @@ public class RepositoryAssociation {
     private String s3BucketName;
     private String sourceCodeArtifactsObjectKey;
     private String buildArtifactsObjectKey;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public String getAssociationId() {
         return associationId;

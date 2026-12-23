@@ -3,6 +3,7 @@ package io.floci.aws.services.elasticache.container;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -75,7 +76,8 @@ class ElastiCacheShellLessContainerManagerTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         return new ElastiCacheContainerManager(containerBuilder, lifecycleManager,
-                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config, regionResolver);
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config, regionResolver,
+                mock(BackendNetworks.class));
     }
 
     /** Runs {@code start} against a fake backend that answers the readiness probe. */
@@ -93,7 +95,7 @@ class ElastiCacheShellLessContainerManagerTest {
             });
             acceptor.setDaemon(true);
             acceptor.start();
-            when(lifecycleManager.createAndStart(any(ContainerSpec.class)))
+            when(lifecycleManager.createAndStartEphemeral(any(ContainerSpec.class)))
                     .thenReturn(new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(6379,
                             new ContainerLifecycleManager.EndpointInfo("127.0.0.1", serverSocket.getLocalPort()))));
             manager.start("my-group", "kividb/test", flags, "us-east-1");
@@ -209,8 +211,9 @@ class ElastiCacheShellLessContainerManagerTest {
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         when(docker.inspectContainerCmd(anyString()).exec().getConfig().getWorkingDir()).thenReturn("/data");
         when(lifecycleManager.getDockerClient()).thenReturn(docker);
-        when(lifecycleManager.createAndStart(any(ContainerSpec.class), any(Consumer.class))).thenAnswer(inv -> {
-            Consumer<String> beforeStart = inv.getArgument(1);
+        when(lifecycleManager.createAndStartEphemeral(any(ContainerSpec.class), any(), any(Consumer.class)))
+                .thenAnswer(inv -> {
+            Consumer<String> beforeStart = inv.getArgument(2);
             beforeStart.accept("container-id");
             return new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(6379,
                     new ContainerLifecycleManager.EndpointInfo("127.0.0.1", backend.getLocalPort())));

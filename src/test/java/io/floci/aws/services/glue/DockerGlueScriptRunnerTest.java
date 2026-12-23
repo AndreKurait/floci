@@ -16,6 +16,8 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.glue.model.Connection;
+import io.floci.aws.services.glue.model.PhysicalConnectionRequirements;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
@@ -162,7 +164,8 @@ class DockerGlueScriptRunnerTest {
 
         runner.run(request(Duration.ZERO), progress);
 
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verify(roleCredentials).unregister("000000000000", "ASIAGLUE");
     }
 
@@ -220,13 +223,15 @@ class DockerGlueScriptRunnerTest {
         SessionCreds session = new SessionCreds("ASIAFALLBACK", "secret", "token");
         when(roleCredentials.forRole(ROLE, "000000000000", "jr_1")).thenReturn(Optional.empty());
         when(roleCredentials.forAccount("000000000000")).thenReturn(session);
+        when(glueService.getConnection("rs-conn", true)).thenReturn(connection(null));
         DockerGlueScriptRunner runner = runnerWithConnections(container("script", false, 0L),
                 glueService, connectionResolver);
         inS3("glue-demo", "scripts/job.py", "pass");
 
         runner.run(runWithConnections(List.of("rs-conn")), progress);
 
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verify(connectionResolver).registerSession("ASIAFALLBACK");
         verify(connectionResolver).unregisterSession("ASIAFALLBACK");
         verify(roleCredentials).unregister("000000000000", "ASIAFALLBACK");
@@ -243,8 +248,37 @@ class DockerGlueScriptRunnerTest {
         runner.run(request(Duration.ZERO), progress);
 
         verify(roleCredentials, never()).forAccount(anyString());
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verifyNoInteractions(connectionResolver);
+    }
+
+    // Catches: a run whose job's connection puts it in a VPC taken for one in none, or for one of the VPC that its job
+    // or the connection names by the time the script connects.
+    @Test
+    void aRunIsInTheSubnetsItsConnectionsNameWhenItStarts() {
+        GlueService glueService = mock(GlueService.class);
+        when(glueService.getConnection("public", true)).thenReturn(connection(null));
+        when(glueService.getConnection("orders", true)).thenReturn(connection("subnet-1"), connection("subnet-2"));
+        DockerGlueScriptRunner runner = runnerWithConnections(container("script", false, 0L), glueService,
+                mock(GlueJobConnectionResolver.class));
+        when(roleCredentials.forAccount("000000000000")).thenReturn(new SessionCreds("ASIAGLUE", "secret", "token"));
+        inS3("glue-demo", "scripts/job.py", "pass");
+
+        runner.run(runWithConnections(List.of("public", "orders")), progress);
+
+        verify(spec).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"));
+        verify(glueService).getConnection("orders", true);
+        runner.run(request(Duration.ZERO), progress);
+        verify(spec).inVpcOf("000000000000", "us-east-1", null, List.of());
+    }
+
+    private static Connection connection(String subnetId) {
+        Connection connection = new Connection();
+        PhysicalConnectionRequirements placement = new PhysicalConnectionRequirements();
+        placement.setSubnetId(subnetId);
+        connection.setPhysicalConnectionRequirements(placement);
+        return connection;
     }
 
     private GlueScriptRunner.Run runWithConnections(List<String> connections) {
@@ -454,7 +488,8 @@ class DockerGlueScriptRunnerTest {
         GlueScriptRunner.Outcome outcome = runner.run(request("glue-role", clock.instant(), Duration.ZERO), progress);
 
         assertEquals(0, outcome.exitCode());
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verify(roleCredentials).unregister("000000000000", "ASIAGLUE");
     }
 

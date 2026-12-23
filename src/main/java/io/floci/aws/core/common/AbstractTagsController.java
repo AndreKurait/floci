@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
@@ -22,6 +23,7 @@ import jakarta.ws.rs.core.UriInfo;
  * {@link V1TagsController} (mounted at {@code /v1/tags}).
  */
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
+@RegisterForReflection(fields = false)
 public abstract class AbstractTagsController {
 
     private final TagDispatcher dispatcher;

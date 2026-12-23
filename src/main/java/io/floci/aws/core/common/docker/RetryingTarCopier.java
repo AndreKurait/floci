@@ -4,10 +4,14 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.DockerClientException;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.archivers.tar.TarConstants;
 import org.jboss.logging.Logger;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -42,6 +46,46 @@ public final class RetryingTarCopier {
      * the Docker daemon, not the pipe.
      */
     private static final int TAR_PIPE_BUFFER_BYTES = 16 * 1024 * 1024;
+
+    /**
+     * How much goes into or out of the pipe between two wake-ups of its other end. The JDK's pipe wakes a waiting reader
+     * only once it is full, and a waiting writer only once it is empty, or after a second, so without these the tar was
+     * read from disk and sent to Docker by turns instead of at the same time.
+     */
+    private static final int PIPE_WAKE_BYTES = 64 * 1024;
+
+    private static final class WakingOutput extends FilterOutputStream {
+        WakingOutput(PipedOutputStream pipe) {
+            super(pipe);
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            out.write(bytes, offset, length);
+            out.flush();
+        }
+    }
+
+    private static final class WakingInput extends FilterInputStream {
+        private int sinceWake;
+
+        WakingInput(PipedInputStream pipe) {
+            super(pipe);
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            int read = in.read(bytes, offset, length);
+            sinceWake += read;
+            if (sinceWake >= PIPE_WAKE_BYTES) {
+                sinceWake = 0;
+                synchronized (in) {
+                    in.notifyAll();
+                }
+            }
+            return read;
+        }
+    }
 
     private RetryingTarCopier() {
     }
@@ -124,7 +168,9 @@ public final class RetryingTarCopier {
                  PipedInputStream pis = new PipedInputStream(pos, TAR_PIPE_BUFFER_BYTES)) {
                 Thread streamer = new Thread(() -> {
                     try (pos) {
-                        tarWriter.write(pos);
+                        OutputStream out = new BufferedOutputStream(new WakingOutput(pos), PIPE_WAKE_BYTES);
+                        tarWriter.write(out);
+                        out.flush();
                     } catch (Throwable e) {
                         // Recorded and rechecked below instead of just logged: closing the pipe
                         // here without producing output looks like a clean, empty tar to the
@@ -138,7 +184,7 @@ public final class RetryingTarCopier {
                 streamer.start();
                 docker.copyArchiveToContainerCmd(containerId)
                         .withRemotePath(remotePath)
-                        .withTarInputStream(pis)
+                        .withTarInputStream(new WakingInput(pis))
                         .exec();
                 // Joined before the try-with-resources closes pos/pis on the way out: a real
                 // exec() only returns after consuming the tar to EOF, which the streamer causes
@@ -194,6 +240,27 @@ public final class RetryingTarCopier {
             return out.toByteArray();
         } catch (IOException e) {
             throw new IllegalStateException("Could not build in-memory tar for " + entryName, e);
+        }
+    }
+
+    /** Creates the symbolic link {@code remotePath/linkName} to {@code target}, a path in the container. */
+    public static void copySymlink(DockerClient docker, String containerId, String remotePath,
+                                   String linkName, String target) {
+        copyArchive(docker, containerId, remotePath, linkName, symlinkTar(linkName, target));
+    }
+
+    static byte[] symlinkTar(String linkName, String target) {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (TarArchiveOutputStream tar = newTarStream(out)) {
+                TarArchiveEntry entry = new TarArchiveEntry(linkName, TarConstants.LF_SYMLINK);
+                entry.setLinkName(target);
+                tar.putArchiveEntry(entry);
+                tar.closeArchiveEntry();
+            }
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not build in-memory tar for " + linkName, e);
         }
     }
 

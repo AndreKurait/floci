@@ -2,10 +2,12 @@ package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.Association;
@@ -16,17 +18,20 @@ import software.amazon.awssdk.services.ssm.model.DocumentType;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The AWS-managed {@code AWS-UpdateSSMAgent} document, which Terraform's {@code aws_ssm_association}
- * references by name without any application code creating it. An association resolved its document
+ * The AWS-managed {@code AWS-UpdateSSMAgent} and {@code AmazonInspector-ManageAWSAgent} documents, which Terraform's
+ * {@code aws_ssm_association} references by name without any application code creating it. An association resolved its document
  * through the caller's own document store, so a managed document answered {@code InvalidDocument} even
  * though the built-in documents were already readable through {@code GetDocument} and {@code ListDocuments}.
  *
@@ -37,7 +42,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SsmAwsManagedDocumentIntegrationTest {
 
     private static final String AGENT_DOCUMENT = "AWS-UpdateSSMAgent";
+    private static final String INSPECTOR_DOCUMENT = "AmazonInspector-ManageAWSAgent";
     private static final String SESSION_DOCUMENT = "AWS-StartSSHSession";
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-inspector-agent");
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private SsmClient ssm;
@@ -68,6 +77,7 @@ class SsmAwsManagedDocumentIntegrationTest {
         assertEquals("Amazon", description.owner());
         assertEquals("Command", description.documentTypeAsString());
         assertEquals("1", description.defaultVersion());
+        assertEquals("2.2", description.schemaVersion());
 
         JsonNode content = objectMapper.readTree(ssm.getDocument(r -> r.name(AGENT_DOCUMENT)
                 .documentVersion(description.defaultVersion())).content());
@@ -86,9 +96,80 @@ class SsmAwsManagedDocumentIntegrationTest {
                 f -> f.key("Owner").values("Amazon"),
                 f -> f.key("DocumentType").values("Command"))).documentIdentifiers();
 
-        assertEquals(List.of(AGENT_DOCUMENT), documents.stream().map(DocumentIdentifier::name).toList());
-        assertEquals("Amazon", documents.getFirst().owner());
-        assertEquals("Command", documents.getFirst().documentTypeAsString());
+        assertEquals(List.of(AGENT_DOCUMENT, INSPECTOR_DOCUMENT),
+                documents.stream().map(DocumentIdentifier::name).sorted().toList());
+        assertTrue(documents.stream().allMatch(document -> "Amazon".equals(document.owner())
+                && "Command".equals(document.documentTypeAsString()) && "2.2".equals(document.schemaVersion())),
+                documents::toString);
+    }
+
+    /** Without a document of its own, as a template that installs the agent on the instances of its stack does it. */
+    @Test
+    void aStackAssociatesTheInspectorDocumentWithItsInstances() {
+        stack.create("""
+                {"Resources": {"InspectorAgent": {"Type": "AWS::SSM::Association", "Properties": {
+                  "AssociationName": "%1$s", "Name": "AmazonInspector-ManageAWSAgent",
+                  "Parameters": {"Operation": ["Install"]},
+                  "Targets": [{"Key": "tag:aws:cloudformation:stack-name", "Values": ["%1$s"]}]}}}}
+                """.formatted(stack.name()));
+
+        AssociationDescription association = ssm.describeAssociation(r -> r.associationId(
+                ssm.listAssociations(l -> l.associationFilterList(f -> f.key("AssociationName").value(stack.name())))
+                        .associations().getFirst().associationId())).associationDescription();
+        assertEquals(INSPECTOR_DOCUMENT, association.name());
+        assertEquals(Map.of("Operation", List.of("Install")), association.parameters());
+    }
+
+    @Test
+    void associationAcceptsTheManagedCommandDocumentArn() {
+        String arn = "arn:aws:ssm:us-east-1::document/" + AGENT_DOCUMENT;
+        String associationId = assertDoesNotThrow(() -> ssm.createAssociation(r -> r.name(arn)
+                .targets(t -> t.key("InstanceIds").values("*")))
+                .associationDescription().associationId());
+        try {
+            assertEquals(arn, ssm.describeAssociation(r -> r.associationId(associationId))
+                    .associationDescription().name());
+        } finally {
+            ssm.deleteAssociation(r -> r.associationId(associationId));
+        }
+    }
+
+    @Test
+    void managedCommandParametersAllowAnOmittedVersion() throws Exception {
+        JsonNode content = objectMapper.readTree(ssm.getDocument(r -> r.name(AGENT_DOCUMENT)).content());
+        assertTrue(content.at("/parameters/version").has("default"));
+        assertEquals("", content.at("/parameters/version/default").asString());
+        ObjectNode parameters = SsmCommandDocument.parametersForAgent(objectMapper, content, Map.of());
+        assertTrue(parameters.isEmpty(), "the agent applies the document's defaults");
+    }
+
+    @Test
+    void managedCommandParametersPreserveAnExplicitVersion() throws Exception {
+        JsonNode content = objectMapper.readTree(ssm.getDocument(r -> r.name(AGENT_DOCUMENT)).content());
+        ObjectNode parameters = SsmCommandDocument.parametersForAgent(objectMapper, content,
+                Map.of("version", List.of("3.3.1.0"), "allowDowngrade", List.of("true")));
+        assertEquals("3.3.1.0", parameters.path("version").asString());
+        assertEquals("true", parameters.path("allowDowngrade").asString());
+    }
+
+    @Test
+    void managedSessionMetadataRetainsItsSchemaVersion() {
+        assertEquals("1.0", ssm.describeDocument(r -> r.name(SESSION_DOCUMENT)).document().schemaVersion());
+    }
+
+    @Test
+    void managedCommandArnDoesNotBypassDocumentScopeOrType() {
+        for (String arn : List.of(
+                "arn:aws:ssm:us-west-2::document/" + AGENT_DOCUMENT,
+                "arn:aws:ec2:us-east-1::document/" + AGENT_DOCUMENT,
+                "arn:aws-cn:ssm:us-east-1::document/" + AGENT_DOCUMENT,
+                "arn:aws:ssm:us-east-1:999999999999:document/" + AGENT_DOCUMENT,
+                "arn:aws:ssm:us-east-1::document/" + SESSION_DOCUMENT)) {
+            SsmException failure = assertThrows(SsmException.class,
+                    () -> ssm.createAssociation(r -> r.name(arn)
+                            .targets(t -> t.key("InstanceIds").values("*"))), arn);
+            assertEquals("InvalidDocument", failure.awsErrorDetails().errorCode(), arn);
+        }
     }
 
     @Test

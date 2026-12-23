@@ -54,10 +54,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * #5870: with {@code addresses-in-vpc} on, each Application and Network Load Balancer gets an address in each of its
  * subnets, which Floci's DNS server answers its DNS name with. Two Network Load Balancers both listen on 443, each
  * relaying TCP to its own target, and one also listens on Floci's own port; two Application Load Balancers both listen
- * on 80, each answering with its own fixed response whatever Host header the client sends. A client on the VPC's
- * Docker network, the stand-in for a container in the same VPC, reaches each through each of its addresses, and a
- * deleted listener's port is no longer served there. A client in a peered VPC reaches a Network Load Balancer's node
- * too, through the peering connection's router.
+ * on 80, each answering with its own fixed response whatever Host header the client sends, and one of them with another
+ * to the client a {@code source-ip} rule names. A client on the VPC's Docker network, the stand-in for a container in
+ * the same VPC, reaches each through each of its addresses, and a deleted listener's port is no longer served there. A
+ * client in a peered VPC reaches a Network Load Balancer's node too, through the peering connection's router.
  *
  * <p>A Docker end-to-end check: it runs real relay, target and client containers. The client connects by address, as
  * Floci's DNS server is not reachable from containers on every runner. The tests share the default VPC, whose Docker
@@ -207,15 +207,17 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
                 String vpcId = subnets.getFirst().vpcId();
                 vpcIds.add(vpcId);
                 List<List<String>> served = new ArrayList<>();
+                List<String> listeners = new ArrayList<>();
                 for (String body : List.of("alpha", "beta")) {
                     LoadBalancer lb = elb.createLoadBalancer(r -> r.name("alb-" + body + "-" + suffix())
                             .type(LoadBalancerTypeEnum.APPLICATION).scheme("internal")
                             .subnets(subnets.stream().map(Subnet::subnetId).toList())).loadBalancers().getFirst();
                     loadBalancers.add(lb.loadBalancerArn());
-                    elb.createListener(r -> r.loadBalancerArn(lb.loadBalancerArn()).protocol(ProtocolEnum.HTTP)
-                            .port(80).defaultActions(a -> a.type(ActionTypeEnum.FIXED_RESPONSE)
-                                    .fixedResponseConfig(f -> f.statusCode("200").contentType("text/plain")
-                                            .messageBody(body))));
+                    listeners.add(elb.createListener(r -> r.loadBalancerArn(lb.loadBalancerArn())
+                            .protocol(ProtocolEnum.HTTP).port(80).defaultActions(a -> a
+                                    .type(ActionTypeEnum.FIXED_RESPONSE).fixedResponseConfig(f -> f.statusCode("200")
+                                            .contentType("text/plain").messageBody(body)))).listeners().getFirst()
+                            .listenerArn());
                     served.add(addresses(lb.dnsName()));
                 }
 
@@ -227,6 +229,18 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
                 }
                 for (String address : served.get(1)) {
                     assertTrue(httpGet(client, address).endsWith("beta"));
+                }
+
+                // The relay names the client, so a rule for its address serves it and no other container of the VPC.
+                String neighbour = start(containers, network, "tail", "-f", "/dev/null");
+                String clientBlock = addressOn(client, network) + "/32";
+                elb.createRule(r -> r.listenerArn(listeners.getFirst()).priority(1)
+                        .conditions(c -> c.field("source-ip").sourceIpConfig(s -> s.values(clientBlock)))
+                        .actions(a -> a.type(ActionTypeEnum.FIXED_RESPONSE).fixedResponseConfig(f -> f.statusCode("200")
+                                .contentType("text/plain").messageBody("known"))));
+                for (String address : served.get(0)) {
+                    assertTrue(httpGet(client, address).endsWith("known"));
+                    assertTrue(httpGet(neighbour, address).endsWith("alpha"));
                 }
             } finally {
                 for (String arn : loadBalancers) {

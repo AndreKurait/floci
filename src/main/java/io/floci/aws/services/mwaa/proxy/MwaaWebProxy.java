@@ -2,6 +2,7 @@ package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.mwaa.MwaaEnvironmentManager;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
@@ -39,6 +40,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -96,7 +98,8 @@ public class MwaaWebProxy {
 
     private final Duration restApiTimeout;
 
-    private HttpServer server;
+    /** One server per address, all on one port. */
+    private List<HttpServer> servers = List.of();
     private HttpClient client;
 
     public MwaaWebProxy(String environmentName, Vertx vertx, String backendHost, int backendPort,
@@ -132,19 +135,35 @@ public class MwaaWebProxy {
      * {@code serverKeyCertOptions} the proxy serves HTTPS with that key and certificate.
      */
     public void start(int proxyPort, KeyCertOptions serverKeyCertOptions) throws Exception {
+        start(proxyPort, serverKeyCertOptions, List.of("127.0.0.1"));
+    }
+
+    /** {@link #start(int, KeyCertOptions)} on each of {@code hosts}, one server apiece sharing the handler. */
+    public void start(int proxyPort, KeyCertOptions serverKeyCertOptions, List<String> hosts) throws Exception {
+        start(proxyPort, serverKeyCertOptions, hosts, ConnectionAdmission.ALL);
+    }
+
+    /** {@link #start(int, KeyCertOptions, List)}, serving only the connections {@code admission} admits. */
+    public void start(int proxyPort, KeyCertOptions serverKeyCertOptions, List<String> hosts,
+                      ConnectionAdmission admission) throws Exception {
         client = vertx.createHttpClient(new HttpClientOptions()
                 .setConnectTimeout(5000)
                 .setKeepAlive(true));
-        HttpServerOptions serverOptions = new HttpServerOptions()
-                .setHost("0.0.0.0")
-                .setPort(proxyPort);
-        if (serverKeyCertOptions != null) {
-            serverOptions.setSsl(true).setKeyCertOptions(serverKeyCertOptions);
-        }
-        server = vertx.createHttpServer(serverOptions);
-        server.requestHandler(this::handleRequest);
+        List<HttpServer> created = new ArrayList<>();
+        servers = created;
         try {
-            server.listen().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            for (String host : hosts) {
+                HttpServerOptions serverOptions = new HttpServerOptions()
+                        .setHost(host)
+                        .setPort(proxyPort);
+                if (serverKeyCertOptions != null) {
+                    serverOptions.setSsl(true).setKeyCertOptions(serverKeyCertOptions);
+                }
+                HttpServer server = vertx.createHttpServer(serverOptions);
+                server.requestHandler(ConnectionAdmission.requests(vertx, admission, this::handleRequest));
+                created.add(server);
+                server.listen().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            }
         } catch (ExecutionException e) {
             // The manager only tracks proxies that started, so release what this one holds here.
             stop();
@@ -154,15 +173,20 @@ public class MwaaWebProxy {
             stop();
             throw new IllegalStateException("Timed out binding MWAA web proxy for environment "
                     + environmentName + " on port " + proxyPort, e);
+        } catch (InterruptedException e) {
+            stop();
+            throw e;
+        } catch (RuntimeException e) {
+            // One that throws while it opens leaves none of those before it listening.
+            stop();
+            throw e;
         }
         LOG.infov("MWAA web proxy started for environment {0} on port {1} -> {2}:{3}",
                 environmentName, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
 
     public void stop() {
-        if (server != null) {
-            server.close();
-        }
+        servers.forEach(HttpServer::close);
         if (client != null) {
             client.close();
         }
@@ -246,18 +270,33 @@ public class MwaaWebProxy {
      */
     private Future<List<String>> signInToAirflow(AirflowCall call) {
         return call.open(backendRequest(HttpMethod.GET, AIRFLOW_LOGIN_PATH))
-                .compose(HttpClientRequest::send)
-                .compose(loginPage -> loginPage.body().compose(body -> call.open(backendRequest(HttpMethod.POST,
-                                AIRFLOW_LOGIN_PATH))
+                .compose(get -> send(get, null, loginPage -> loginPage.body()
+                        .map(body -> Map.entry(loginPage, body.toString(StandardCharsets.UTF_8)))))
+                .compose(loginPage -> call.open(backendRequest(HttpMethod.POST, AIRFLOW_LOGIN_PATH))
                         .compose(post -> {
-                            String cookie = sessionCookie(loginPage.cookies());
+                            String cookie = sessionCookie(loginPage.getKey().cookies());
                             if (cookie != null) {
                                 post.putHeader("Cookie", cookie);
                             }
                             post.putHeader("Content-Type", "application/x-www-form-urlencoded");
-                            return post.send(loginForm(csrfToken(body.toString(StandardCharsets.UTF_8)), airflowAccount));
-                        })))
-                .compose(response -> response.body().compose(ignored -> signedInCookies(response)));
+                            return send(post, loginForm(csrfToken(loginPage.getValue()), airflowAccount),
+                                    response -> response.body().compose(ignored -> signedInCookies(response)));
+                        }));
+    }
+
+    /**
+     * Sends the request with its reader already in place. A response's body is lost to a reader attached after it
+     * arrives, which a caller off the event loop can be too late for.
+     */
+    private static <T> Future<T> send(HttpClientRequest request, Buffer body,
+                                      Function<HttpClientResponse, Future<T>> reader) {
+        Future<T> answer = request.response().compose(reader);
+        if (body == null) {
+            request.end();
+        } else {
+            request.end(body);
+        }
+        return answer;
     }
 
     /** An API token for the admin account, from the endpoint Airflow 3's Flask-AppBuilder auth manager serves. */
@@ -266,16 +305,15 @@ public class MwaaWebProxy {
                 .put("username", airflowAccount.username())
                 .put("password", airflowAccount.password());
         return call.open(backendRequest(HttpMethod.POST, AIRFLOW_TOKEN_PATH))
-                .compose(request -> request.putHeader("Content-Type", "application/json")
-                        .send(Buffer.buffer(credentials.toString())))
-                .compose(response -> response.body().compose(body -> {
+                .compose(request -> send(request.putHeader("Content-Type", "application/json"),
+                        Buffer.buffer(credentials.toString()), response -> response.body().compose(body -> {
                     String token = response.statusCode() == 201
                             ? JSON.readTree(body.getBytes()).path("access_token").asString("") : "";
                     return token.isEmpty()
                             ? Future.failedFuture("Airflow did not accept the environment's admin sign-in (HTTP "
                                     + response.statusCode() + ")")
                             : Future.succeededFuture(token);
-                }));
+                })));
     }
 
     /**
@@ -302,14 +340,14 @@ public class MwaaWebProxy {
                         .compose(backend -> {
                             backend.putHeader(credentials.getKey(), credentials.getValue())
                                     .putHeader("Accept", "application/json");
-                            if (isAbsent(request.body())) {
-                                return backend.send();
+                            Buffer body = null;
+                            if (!isAbsent(request.body())) {
+                                backend.putHeader("Content-Type", "application/json");
+                                body = Buffer.buffer(request.body().toString());
                             }
-                            return backend.putHeader("Content-Type", "application/json")
-                                    .send(Buffer.buffer(request.body().toString()));
-                        }))
-                .compose(response -> limitedBody(response)
-                        .map(body -> new AirflowRestResponse(response.statusCode(), jsonOf(body))));
+                            return send(backend, body, response -> limitedBody(response)
+                                    .map(answered -> new AirflowRestResponse(response.statusCode(), jsonOf(answered))));
+                        }));
         try {
             return answer.toCompletionStage().toCompletableFuture()
                     .get(restApiTimeout.toMillis(), TimeUnit.MILLISECONDS);

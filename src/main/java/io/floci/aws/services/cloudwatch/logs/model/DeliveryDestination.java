@@ -15,7 +15,7 @@ public class DeliveryDestination {
     private String deliveryDestinationType;
     private String outputFormat;
     private String destinationResourceArn;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }

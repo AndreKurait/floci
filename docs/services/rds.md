@@ -1,5 +1,7 @@
 # RDS
 
+Set `floci.services.rds.proxy-bind-address` (`FLOCI_SERVICES_RDS_PROXY_BIND_ADDRESS`) to select a local address for database TCP listeners. Unset, the listeners are no wider than Floci's own API: every address when `QUARKUS_HTTP_HOST` is a wildcard, as in the Docker images, and otherwise `127.0.0.1`, the API's host and the `docker0` bridge address, where the containers Floci starts reach them. An address outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`. This is independent of the advertised `endpoint-host` and HTTP bind settings. An address that cannot be resolved or bound fails proxy startup.
+
 **Protocol:** Query (XML) for management API + PostgreSQL / MySQL / SQL Server wire protocol for data plane
 **Management Endpoint:** `POST http://localhost:4566/`
 **Data Endpoint:** `localhost:<proxy-port>` (TCP)
@@ -249,7 +251,7 @@ returned as the key ARN; a key that does not exist or is not enabled is
 `KmsKeyId` encrypts the instance with the account's AWS managed `aws/rds` key, which
 `DescribeDBInstances` returns as its `KmsKeyId`, as AWS does. Only a standalone instance created through
 this request gets the default: an instance in a DB cluster does not, a read replica follows its source,
-and `AWS::RDS::DBInstance` still ignores `KmsKeyId`. The key is stored with the instance as its ARN, so
+and `AWS::RDS::DBInstance` sends the `KmsKeyId` its template declares. The key is stored with the instance as its ARN, so
 when RDS state is persisted but KMS state is not, a restore or copy that reuses the ARN fails with
 `KMSKeyNotAccessibleFault` after a restart, as it does for a key you created. Where AWS picks a random window,
 Floci uses `04:00-06:00` and `mon:00:00-mon:03:00` (or, when the window given on create overlaps the
@@ -441,11 +443,11 @@ they belong to, as the model requires. An omitted `Enabled` activates the subscr
 | `FLOCI_SERVICES_RDS_ENDPOINTS_IN_VPC` | `false` | `true` = a DB instance serves its `Port` at its own address in its VPC, under its RDS endpoint name, a DB cluster's endpoint names resolve to its instances, and a DB proxy's endpoints are served at their own addresses; see [Endpoints in a VPC](#endpoints-in-a-vpc) |
 | `FLOCI_SERVICES_RDS_ENDPOINT_HOST` | _(auto-detected)_ | Hostname advertised in RDS endpoints; when set in Docker, Floci advertises each proxy's published host port |
 | `FLOCI_SERVICES_RDS_IAM_TOKEN_ENDPOINT_BINDING` | `true` | Refuse a PostgreSQL IAM auth token generated for another hostname, port or region than the endpoint publishes, as RDS does; set `false` to accept such tokens. MySQL and MariaDB always refuse them |
-| `FLOCI_SERVICES_RDS_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine` | Docker image for PostgreSQL instances |
+| `FLOCI_SERVICES_RDS_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93` | Docker image for PostgreSQL instances |
 | `FLOCI_SERVICES_RDS_EXPORT_STAGING_BUCKET` | `floci-rds-export-staging` | S3 bucket where snapshot exports stage rows and Parquet; see [Exporting snapshots to Amazon S3](#exporting-snapshots-to-amazon-s3) |
-| `FLOCI_SERVICES_RDS_DEFAULT_MYSQL_IMAGE` | `mysql:8.0` | Docker image for MySQL instances |
-| `FLOCI_SERVICES_RDS_DEFAULT_MARIADB_IMAGE` | `mariadb:11` | Docker image for MariaDB instances |
-| `FLOCI_SERVICES_RDS_DEFAULT_SQL_SERVER_IMAGE` | `mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04` | Docker image for SQL Server instances |
+| `FLOCI_SERVICES_RDS_DEFAULT_MYSQL_IMAGE` | `mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b` | Docker image for MySQL instances |
+| `FLOCI_SERVICES_RDS_DEFAULT_MARIADB_IMAGE` | `mariadb:11@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8` | Docker image for MariaDB instances |
+| `FLOCI_SERVICES_RDS_DEFAULT_SQL_SERVER_IMAGE` | `mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd` | Docker image for SQL Server instances |
 | `FLOCI_SERVICES_RDS_PROXY_HANDSHAKE_TIMEOUT_MILLIS` | `10000` | Max time a client has to complete the startup/auth handshake before the proxy drops it |
 | `FLOCI_SERVICES_RDS_PROXY_BACKEND_CONNECT_TIMEOUT_MILLIS` | `5000` | Max time the proxy waits for the backend TCP connect |
 | `FLOCI_SERVICES_RDS_PROXY_MAX_CONNECTIONS` | `100` | Max concurrent connections per proxy before new ones are refused |
@@ -819,7 +821,7 @@ restores, point-in-time copies and read replicas. It also survives persistent, h
 reloads. Legacy records without the member retain the existing `gp2` fallback.
 
 Storage type changes apply immediately to control-plane metadata; the backing container volume's
-performance is unchanged. `MultiAZ` changes remain unimplemented. `Iops` and `StorageThroughput` are stored from Create and
+performance is unchanged. `Iops` and `StorageThroughput` are stored from Create and
 Modify and described for the storage types that carry them (`Iops` on io1, io2 and gp3, throughput on gp3);
 every other type reports `StorageThroughput` as `0`; a gp3 instance that named neither reports the
 [gp3 baseline](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html#gp3-storage).
@@ -992,7 +994,7 @@ Known gaps, all deliberate:
 ## Pagination
 
 `DescribeDBInstances`, `DescribeDBClusters`, `DescribeDBSubnetGroups`,
-`DescribeDBParameterGroups`, `DescribeDBParameters`,
+`DescribeDBParameterGroups`, `DescribeDBClusterParameterGroups`, `DescribeDBParameters`,
 `DescribeDBClusterParameters`, `DescribeOrderableDBInstanceOptions` and `DescribeOptionGroups`
 return all matching results without a `Marker`. These handlers do not yet split results by
 `MaxRecords` or resume from `Marker`. An absent marker ends pagination, including for an empty
@@ -1005,7 +1007,8 @@ non-empty `Marker` only when another page is available.
 
 `CreateDBInstanceReadReplica` creates a standalone instance with its own container and endpoint.
 As on AWS it inherits the source's engine, version, credentials and database name and, unless the
-request overrides them, the instance class, storage and minor version upgrade setting. A replica
+request overrides them, the instance class, storage and minor version upgrade setting. `Port` is taken
+as `CreateDBInstance` takes it. A replica
 in the source's region also inherits the source's parameter group, option group, subnet group and
 security groups; a replica in another region (source given by ARN, `--region` set to the
 destination) gets that region's defaults. IAM authentication and `CopyTagsToSnapshot` are off
@@ -1194,6 +1197,26 @@ manages its password (`InvalidParameterCombination`, "You must specify MasterUse
 stop managing the master user password..."), and a supplied `MasterUserPassword` shorter than 8 characters
 (`InvalidParameterValue`, "not a valid password because it is shorter than 8 characters") before the managed secret is released; on an unmanaged resource `false` is accepted. Refusals happen before anything is created or changed.
 
+### Managed passwords under IAM enforcement
+
+With [IAM enforcement](iam.md) on, the caller of `CreateDBCluster`, `CreateDBInstance` or `ModifyDBCluster` needs
+[the permissions AWS documents](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html#rds-secrets-manager-permissions)
+for the secret RDS manages, next to those for RDS itself:
+
+- To have RDS manage the password: `secretsmanager:CreateSecret` and `secretsmanager:TagResource` on the secret, and
+  `kms:DescribeKey` on its key, `aws/secretsmanager` when the request names none.
+- To name a customer managed key, on creation or for a password RDS already manages: also `kms:Decrypt`,
+  `kms:GenerateDataKey` and `kms:CreateGrant` on that key.
+- To rotate the password with `RotateMasterUserPassword`: `secretsmanager:RotateSecret` on the secret.
+
+A missing Secrets Manager permission is refused with `AccessDenied` (403), and a key the caller may not use with
+`KMSKeyNotAccessibleFault` (400). A refused request creates and changes nothing. A database of a stack is checked the
+same way, for [the stack's execution role or whoever runs the operation](cloudformation.md#managed-passwords-under-iam-enforcement).
+
+The secret is named `rds!` and the resource ID of the instance (`db-...`) or cluster (`cluster-...`), so a policy for
+`rds!*`, `rds!db-*` or `rds!cluster-*` matches it. AWS's examples have those prefixes; what follows them isn't
+documented.
+
 ## Aurora managed password rotation
 
 `ModifyDBCluster` supports `RotateMasterUserPassword=true` for an existing
@@ -1301,6 +1324,14 @@ source, keeps the replica as `retained`; a stop with nothing replicating to the 
 Parquet, laid out as RDS lays it out, so a reader written against RDS exports (OpenSearch Data
 Prepper's `rds` source, Athena, Glue) reads Floci's. `ExportTaskIdentifier`, `SourceArn`,
 `S3BucketName`, `IamRoleArn` and `KmsKeyId` are required, `S3Prefix` and `ExportOnly` are optional.
+
+With [IAM enforcement](iam.md) on, the export is written as the task's `IamRoleArn`, as on RDS: the role must trust
+`export.rds.amazonaws.com`, with a trust policy condition on `aws:SourceArn` matched against the snapshot exported and
+`aws:SourceAccount` against its account, and its policies, the account's SCPs and the bucket's policy must allow
+`s3:PutObject` on each object of the export. A refused write fails the task with a `FailureCause` naming the role, the
+action and the object. `floci-duck` converts each table with a short-lived session that reaches only that table's
+objects in the staging bucket. With enforcement off, no role is checked. Not changed yet, as a follow-up: the export's
+`KmsKeyId` is not used as the role, so its `kms:` permissions are not checked.
 
 A task reports `STARTING` while the snapshot is restored, `IN_PROGRESS` with a `PercentProgress`
 while its tables are written, then `COMPLETE` or `FAILED` with a `FailureCause`. `CancelExportTask`
@@ -1829,3 +1860,24 @@ legacy records; named lookups use direct account-scoped keys, and generated
 proxy identities only search their owning account. Create-time request tags
 remain separate from existing-resource tags. Resource types without modeled
 storage retain the generated wildcard fallback when no stored identity exists.
+
+## Multi-AZ and port changes
+
+`ModifyDBInstance` turns `MultiAZ` on and off at once. Turning it on needs a DB subnet group that contains
+the primary zone and at least one other. On a cluster member the parameter is ignored, as the cluster places it.
+`DBPortNumber` changes the port the endpoint reports when `FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT` is on. It is
+refused with `InvalidParameterCombination` for a cluster member, for an instance served in its VPC and for a port of
+the auth proxy range, as Floci cannot move those endpoints.
+
+## Network type
+
+`CreateDBInstance` and `ModifyDBInstance` store `NetworkType`, and the instance reports it, `IPV4` when none was given.
+Another value than `IPV4` or `DUAL`, and `DUAL` in a DB subnet group with a subnet that has no IPv6 CIDR block, are
+refused with `NetworkTypeNotSupported` before anything changes. The endpoint is served over IPv4 whatever the type.
+
+## Multi-AZ subnet changes
+
+Moving a standalone Multi-AZ instance to another DB subnet group requires the group to contain
+the primary zone and at least one other zone. Editing an in-use subnet group keeps every primary
+zone and updates standby placement within the remaining zones. A rejected placement change leaves
+the subnet group and instance settings unchanged. Single-AZ instances can still use one-zone groups.

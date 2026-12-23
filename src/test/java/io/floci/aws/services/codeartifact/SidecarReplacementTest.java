@@ -6,6 +6,7 @@ import com.github.dockerjava.api.model.Container;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -58,7 +59,7 @@ class SidecarReplacementTest {
 
     @ParameterizedTest
     @EnumSource(Format.class)
-    void actualStarterKeepsAnAdmittedPredecessorUntilItsUseEnds(Format format) throws Exception {
+    void actualStarterReplacesAnUnhealthyContainerAfterItsAdmittedUseEnds(Format format) throws Exception {
         AtomicBoolean healthy = new AtomicBoolean(true);
         HttpServer first = healthServer(healthy);
         HttpServer replacement = healthServer(new AtomicBoolean(true));
@@ -164,15 +165,15 @@ class SidecarReplacementTest {
             assertTrue(liveNames.containsValue("foreign-namespace"));
             assertEquals(original, manager.ready().apply("repository", "http://localhost:4566"));
             assertEquals(1, created.get(), "Healthy reuse must not create a new container");
+            manager.end().accept("repository");
+            admitted = false;
             healthy.set(false);
             String next = manager.ready().apply("repository", "http://localhost:4566");
 
             assertNotEquals(original, next);
-            assertTrue(liveNames.containsValue("container-1"),
-                    "The actual replacement starter must not remove the admitted predecessor by name");
+            assertFalse(liveNames.containsValue("container-1"),
+                    "An unhealthy predecessor can retire once its admitted use has ended");
             assertNotEquals(createdNames.get("container-1"), createdNames.get("container-2"));
-            manager.end().accept("repository");
-            admitted = false;
             assertFalse(liveNames.containsValue("container-1"));
             assertTrue(liveNames.containsValue("container-2"));
         } finally {
@@ -205,23 +206,27 @@ class SidecarReplacementTest {
                                    ContainerLifecycleManager lifecycle, EmulatorConfig config, RunLabelledContainers runs) {
         return switch (format) {
             case PYPI -> {
-                PypiserverSidecarManager manager = new PypiserverSidecarManager(builder, lifecycle, config, runs);
+                PypiserverSidecarManager manager = new PypiserverSidecarManager(builder, lifecycle, config, runs,
+                        mock(BackendNetworks.class));
                 yield new Manager(manager::ensureReady, manager::registerRepository,
                         manager::beginUse, manager::endUse, manager::stopManagedContainers);
             }
             case NPM -> {
-                VerdaccioSidecarManager manager = spy(new VerdaccioSidecarManager(builder, lifecycle, config, runs));
+                VerdaccioSidecarManager manager = spy(new VerdaccioSidecarManager(builder, lifecycle, config, runs,
+                        mock(BackendNetworks.class)));
                 doNothing().when(manager).copyConfig(anyString(), anyLong());
                 yield new Manager(manager::ensureReady, manager::registerRepository,
                         manager::beginUse, manager::endUse, manager::stopManagedContainers);
             }
             case NUGET -> {
-                BagetterSidecarManager manager = new BagetterSidecarManager(builder, lifecycle, config, runs);
+                BagetterSidecarManager manager = new BagetterSidecarManager(builder, lifecycle, config, runs,
+                        mock(BackendNetworks.class));
                 yield new Manager(manager::ensureReady, manager::registerRepository,
                         manager::beginUse, manager::endUse, manager::stopManagedContainers);
             }
             case CARGO -> {
-                KellnrSidecarManager manager = new KellnrSidecarManager(builder, lifecycle, config, runs);
+                KellnrSidecarManager manager = new KellnrSidecarManager(builder, lifecycle, config, runs,
+                        mock(BackendNetworks.class));
                 yield new Manager(manager::ensureReady, manager::registerRepository,
                         manager::beginUse, manager::endUse, manager::stopManagedContainers);
             }

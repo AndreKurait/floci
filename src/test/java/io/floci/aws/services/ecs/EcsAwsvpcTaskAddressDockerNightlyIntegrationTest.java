@@ -14,6 +14,7 @@ import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -26,10 +27,10 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -60,7 +61,7 @@ class EcsAwsvpcTaskAddressDockerNightlyIntegrationTest {
                     "floci.services.ec2.mock", "false",
                     "floci.services.ec2.vpc-networks.enabled", "true",
                     "floci.network.security-group-enforcement.enabled", "false",
-                    "floci.docker.resource-namespace", "ecs-awsvpc-address-it");
+                    "floci.docker.resource-namespace", SidecarContainersProfile.namespace());
         }
     }
 
@@ -77,12 +78,12 @@ class EcsAwsvpcTaskAddressDockerNightlyIntegrationTest {
     DockerClient dockerClient;
 
     @BeforeEach
-    void requireDocker() throws InterruptedException {
+    void requireDocker() throws Exception {
         assumeTrue(DockerAvailability.isAvailable(), "Docker must be available for the awsvpc address test");
     }
 
     @Test
-    void peerOnTheVpcNetworkReachesTheAddressDescribeTasksReports() throws InterruptedException {
+    void peerOnTheVpcNetworkReachesTheAddressDescribeTasksReports() throws Exception {
         String clusterName = unique("awsvpc-address");
         ecsService.createCluster(clusterName, REGION);
         EcsTask task = ecsService.runTask(clusterName, registerWebServer().getTaskDefinitionArn(), 1,
@@ -116,6 +117,9 @@ class EcsAwsvpcTaskAddressDockerNightlyIntegrationTest {
                     "a peer on the VPC network must reach the task at " + address);
 
             ecsService.stopTask(clusterName, task.getTaskArn(), "awsvpc address test", REGION);
+            ecsService.awaitPendingStop(task.getTaskArn());
+            assertEquals("STOPPED", ecsService.describeTasks(clusterName, List.of(task.getTaskArn()), REGION)
+                    .getFirst().getLastStatus());
             task = null;
             assertFalse(dockerClient.inspectNetworkCmd().withNetworkId(network).exec()
                             .getContainers().containsKey(dockerId),
@@ -123,6 +127,7 @@ class EcsAwsvpcTaskAddressDockerNightlyIntegrationTest {
         } finally {
             if (task != null) {
                 ecsService.stopTask(clusterName, task.getTaskArn(), "test teardown", REGION);
+                ecsService.awaitPendingStop(task.getTaskArn());
             }
             if (probe != null) {
                 dockerClient.removeContainerCmd(probe).withForce(true).exec();
@@ -151,9 +156,5 @@ class EcsAwsvpcTaskAddressDockerNightlyIntegrationTest {
         NetworkConfiguration networkConfiguration = new NetworkConfiguration();
         networkConfiguration.setAwsvpcConfiguration(awsvpc);
         return networkConfiguration;
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 }

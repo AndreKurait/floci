@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.HttpProbes;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MemoizedSupplier;
@@ -20,8 +21,11 @@ import io.floci.aws.core.common.SparkConnectProxy;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
+import io.floci.aws.core.common.docker.SubnetVpcs;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.Placement;
@@ -117,7 +121,8 @@ import java.util.regex.Pattern;
  * BOOTSTRAPPING, and leave the image its steps then run in.
  */
 @ApplicationScoped
-public class EmrService implements Resettable, StoredResourceArns, ContainerTeardown, SparkConnectTargets {
+public class EmrService implements Resettable, StoredResourceArns, ContainerTeardown, SparkConnectTargets,
+        ContainerVpcSource {
 
     private static final Logger LOG = Logger.getLogger(EmrService.class);
     private static final String UPPER_ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -152,9 +157,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // The service a step's driver belongs to, which names it and labels it.
     private static final String SERVICE = "emr";
     // The resource of a cluster's ARN, before its id.
-    static final String CLUSTER_RESOURCE = "cluster/";
+    static final String CLUSTER_RESOURCE = EmrResourceType.CLUSTER.prefix();
     /** What follows a cluster's ARN in the ARN of one of its sessions, the session's id following. */
-    static final String SESSION_SEGMENT = "/session/";
+    static final String SESSION_SEGMENT = EmrResourceType.SESSION.prefix();
     // The reason of a cluster a failed bootstrap action ended, as Terraform reported a real one's
     // (hashicorp/terraform-provider-aws#4378) and the Management Guide's VPC errors page quotes it.
     private static final String BOOTSTRAP_ACTION_FAILED =
@@ -403,6 +408,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // The notebook executions, whose tags this service answers for too; looked up as they are needed.
     @Inject
     Provider<EmrNotebookExecutionService> notebookExecutions;
+
+    /** Finds the VPC of the subnets its containers' requests name; set by CDI. */
+    @Inject
+    SubnetVpcs subnetVpcs;
 
     @Inject
     public EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
@@ -696,7 +705,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             String id = "j-" + randomId(13);
             cluster.setId(id);
             cluster.setRegion(region);
-            cluster.setClusterArn(regionResolver.buildArn("elasticmapreduce", region, "cluster/" + id));
+            cluster.setClusterArn(regionResolver.buildArn("elasticmapreduce", region, EmrResourceType.CLUSTER.prefix() + id));
             if (cluster.getReleaseLabel() == null) {
                 cluster.setReleaseLabel(defaultReleaseLabel);
             }
@@ -2522,7 +2531,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         SecurityConfiguration sc = new SecurityConfiguration();
         sc.setName(name);
         sc.setSecurityConfiguration(json);
-        sc.setCreationDateTime(Instant.now());
+        sc.setCreationDateTime(now());
         secConfigStore.put(key, sc);
         return sc;
     }
@@ -2772,10 +2781,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         run(() -> {
             EmrCluster cluster = requireCluster(resourceId);
             rejectTerminatedTagging(cluster);
-            Map<String, String> updated = new LinkedHashMap<>(cluster.getTags());
-            updated.putAll(tags);
-            cluster.setTags(updated);
-            clusterStore.put(resourceId, cluster);
+            Map<String, String> previous = cluster.getTags();
+            cluster.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(clusterStore, resourceId, cluster, previous, cluster::setTags);
         });
     }
 
@@ -2784,10 +2792,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         run(() -> {
             EmrCluster cluster = requireCluster(resourceId);
             rejectTerminatedTagging(cluster);
-            Map<String, String> updated = new LinkedHashMap<>(cluster.getTags());
-            keys.forEach(updated::remove);
-            cluster.setTags(updated);
-            clusterStore.put(resourceId, cluster);
+            Map<String, String> previous = cluster.getTags();
+            cluster.setTags(TagCommits.without(previous, keys));
+            TagCommits.put(clusterStore, resourceId, cluster, previous, cluster::setTags);
         });
     }
 
@@ -2968,8 +2975,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return blockPublicAccessStore.get(region).orElseGet(() -> {
             EmrBlockPublicAccess setting = new EmrBlockPublicAccess();
             setting.setConfiguration(DEFAULT_BLOCK_PUBLIC_ACCESS);
-            setting.setCreationDateTime(Instant.now());
-            setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", "root"));
+            setting.setCreationDateTime(now());
+            setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
             blockPublicAccessStore.put(region, setting);
             return setting;
         });
@@ -2979,8 +2986,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         validateBlockPublicAccess(configuration);
         EmrBlockPublicAccess setting = new EmrBlockPublicAccess();
         setting.setConfiguration(configuration.toString());
-        setting.setCreationDateTime(Instant.now());
-        setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", "root"));
+        setting.setCreationDateTime(now());
+        setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
         blockPublicAccessStore.put(region, setting);
     }
 
@@ -3750,18 +3757,30 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * The role of the cluster's EC2 instance profile, its {@code JobFlowRole}, given by name or by the profile's own
-     * ARN, as IAM's passed-role check finds it ({@link IamService#instanceProfileNamed}), or null.
+     * ARN, as IAM's passed-role check finds it ({@link IamService#instanceProfileNamed}), or null for a cluster with
+     * no {@code JobFlowRole}. With IAM enforcement off a profile IAM does not hold, one holding no role or several,
+     * and one whose role is gone are null too. Under enforcement each of those is the profile's name instead, which
+     * names no role a session can be minted for, so each workload of the cluster is refused as one naming a role IAM
+     * does not hold is ({@code LambdaExecutionRoleCredentials.forRole}), rather than given the account's fallback
+     * credentials, which IAM enforcement reads as the account's root. The bare name is deliberate: it is a value
+     * forRole refuses under enforcement, never an ARN that could name another role, so null here would be the bug.
+     * It only reaches the workloads this cluster starts, never a step's own {@code ExecutionRoleArn}, so no
+     * DescribeStep or ListSteps answer shows it.
      */
     private String instanceProfileRole(EmrCluster cluster, String accountId) {
         String profile = cluster.getJobFlowRole();
         if (profile == null || iamService == null) {
             return null;
         }
-        return IamService.instanceProfileNamed(iamService, accountId, profile)
+        String role = IamService.instanceProfileNamed(iamService, accountId, profile)
                 .filter(found -> found.getRoleNames() != null && found.getRoleNames().size() == 1)
                 .flatMap(found -> iamService.findRole(accountId, found.getRoleNames().getFirst()))
                 .map(IamRole::getArn)
                 .orElse(null);
+        if (role != null || !iamEnforced) {
+            return role;
+        }
+        return AwsArnUtils.isArn(profile) ? AwsArnUtils.parse(profile).resourceId() : profile;
     }
 
     /**
@@ -5395,7 +5414,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (profile != null && !profile.isBlank()) {
             instance.setIamInstanceProfileArn(AwsArnUtils.looksLikeArn(profile) ? profile
                     : AwsArnUtils.Arn.global(regionResolver.partitionForRegion(cluster.getRegion()), "iam", accountId,
-                            "instance-profile/" + profile).toString());
+                            IamResourceType.INSTANCE_PROFILE.prefix() + profile).toString());
             // As IAM shapes a profile's id, which the metadata reports where IAM holds no such profile.
             instance.setIamInstanceProfileId("AIPA" + instance.getInstanceId().substring(2));
         }
@@ -5413,18 +5432,44 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
+     * The VPC of a cluster's subnet, for the containers of its nodes, steps, sessions and commands: the default one for
+     * a cluster that names no subnet, as EMR launches it.
+     */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, SERVICE).flatMap(named -> {
+            String session = AccountAwareStorageBackend.readInAccount(sessionStore, named.accountId(),
+                    named.resourceId()).map(EmrSession::getClusterId).orElse(null);
+            return AccountAwareStorageBackend.readAllInAccount(clusterStore, named.accountId(), key -> true).stream()
+                    .filter(cluster -> cluster.getId().equals(named.resourceId()) || cluster.getId().equals(session)
+                            || cluster.getWorkRunning().contains(named.resourceId())
+                            || cluster.getSteps().stream().anyMatch(step -> named.resourceId().equals(step.getId())))
+                    .findFirst().map(cluster -> {
+                        String subnetId = ec2Attribute(cluster, "Ec2SubnetId");
+                        return new Told(subnetVpcs.vpcOf(named.accountId(), named.region(), null,
+                                subnetId == null || subnetId.isBlank() ? List.of() : List.of(subnetId)));
+                    });
+        });
+    }
+
+    // RunJobFlow stored them as an object; one an earlier Floci stored may lack the attribute.
+    private static String ec2Attribute(EmrCluster cluster, String name) {
+        if (cluster.getEc2Attributes() == null) {
+            return null;
+        }
+        try {
+            return JsonNodes.asText(SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes()).path(name), null);
+        } catch (JacksonException ignored) {
+            return null;
+        }
+    }
+
+    /**
      * The availability zone a cluster's instances are in: the one DescribeCluster's {@code Ec2InstanceAttributes}
      * gives, else its Region's first.
      */
     static String availabilityZone(EmrCluster cluster) {
-        String recorded = null;
-        if (cluster.getEc2Attributes() != null) {
-            try {
-                recorded = JsonNodes.asText(SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes()).path("Ec2AvailabilityZone"), null);
-            } catch (JacksonException ignored) {
-                // RunJobFlow stored them as an object; one an earlier Floci stored without a zone gets the Region's.
-            }
-        }
+        String recorded = ec2Attribute(cluster, "Ec2AvailabilityZone");
         return recorded != null && !recorded.isBlank() ? recorded : AvailabilityZones.first(cluster.getRegion());
     }
 
@@ -5922,7 +5967,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         });
     }
 
-    private Instant now() {
+    /** The instant on the service's clock, which the handler measures a terminated cluster's retention against. */
+    Instant now() {
+
         return clock.instant().truncatedTo(ChronoUnit.MILLIS);
     }
 

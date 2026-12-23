@@ -14,15 +14,18 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 
 import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A container left under a cluster's fixed name by an earlier Floci process must not make
- * CreateCluster fail with a Docker name conflict.
+ * CreateCluster fail with a Docker name conflict; one Floci did not create keeps its name, and the create fails.
  */
 @QuarkusTest
 class RedshiftStaleContainerIntegrationTest {
@@ -64,8 +67,13 @@ class RedshiftStaleContainerIntegrationTest {
         String image = imageCacheService.ensureImageExists(config.services().redshift().imageVersion());
         // An interrupted earlier run may have left its fixture under the same name
         lifecycleManager.removeIfExists(containerName);
+        // As an earlier process of this Floci left it: its default labels, and the cluster's identity and owner.
+        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
+        labels.putAll(ContainerStorageHelper.ownedIdentityLabels(config, "redshift", CLUSTER_ID,
+                config.defaultAccountId(), null));
         String staleId = dockerClient.createContainerCmd(image)
                 .withName(containerName)
+                .withLabels(labels)
                 .exec()
                 .getId();
         Response created = null;
@@ -88,6 +96,32 @@ class RedshiftStaleContainerIntegrationTest {
             } finally {
                 lifecycleManager.removeIfExists(containerName);
             }
+        }
+    }
+
+    @Test
+    void createClusterLeavesAContainerFlociDidNotCreateUnderItsName() {
+        String containerName = ContainerStorageHelper.dockerName(
+                config, "redshift-" + config.defaultAccountId() + "-" + CLUSTER_ID);
+        String image = imageCacheService.ensureImageExists(config.services().redshift().imageVersion());
+        lifecycleManager.removeIfExists(containerName);
+        // Another tool's container under the same name: no Floci label at all.
+        String foreignId = dockerClient.createContainerCmd(image)
+                .withName(containerName)
+                .exec()
+                .getId();
+        try {
+            Response refused = query("Action", "CreateCluster", "ClusterIdentifier", CLUSTER_ID,
+                    "NodeType", "dc2.large", "MasterUsername", "admin", "MasterUserPassword", "Password123");
+            assertNotEquals(200, refused.statusCode(), "a name a foreign container holds is not taken from it");
+            assertTrue(refused.asString().contains("name held by a container Floci did not create"),
+                    refused.asString());
+            Optional<Container> kept = lifecycleManager.findByName(containerName);
+            assertTrue(kept.isPresent());
+            assertEquals(foreignId, kept.get().getId(), "the foreign container is kept");
+            query("Action", "DescribeClusters", "ClusterIdentifier", CLUSTER_ID).then().statusCode(404);
+        } finally {
+            lifecycleManager.removeIfExists(containerName);
         }
     }
 

@@ -153,6 +153,32 @@ class OpenSearchUpdateDomainConfigDryRunIntegrationTest {
                 .body("DryRunResults.DeploymentType", equalTo(deploymentType));
     }
 
+    /** Updating both master members requires blue/green; individual changes retain the Multi-AZ exception. */
+    @ParameterizedTest
+    @CsvSource({
+        "r6g.large.search,3,false,DynamicUpdate",
+        "m5.large.search,5,false,DynamicUpdate",
+        "r6g.large.search,5,false,Blue/Green",
+        "m5.large.search,3,false,None",
+        "m5.large.search,3,true,Blue/Green"
+    })
+    void masterTypeAndCountChangesAreClassifiedTogether(String type, int count, boolean twoMasterMultiAz,
+                                                        String deploymentType) {
+        int initialCount = twoMasterMultiAz ? 2 : 3;
+        given().contentType("application/json").header("Authorization", AUTH)
+                .body("{\"DomainName\":\"" + DOMAIN + "\",\"ClusterConfig\":{\"DedicatedMasterEnabled\":true,"
+                        + "\"DedicatedMasterType\":\"m5.large.search\",\"DedicatedMasterCount\":" + initialCount
+                        + ",\"ZoneAwarenessEnabled\":" + twoMasterMultiAz + "}}")
+                .when().post(DOMAINS).then().statusCode(200);
+        String before = config();
+        given().contentType("application/json").header("Authorization", AUTH)
+                .body("{\"DryRun\":true,\"ClusterConfig\":{\"DedicatedMasterType\":\"" + type
+                        + "\",\"DedicatedMasterCount\":" + count + "}}")
+                .when().post(DOMAINS + "/" + DOMAIN + "/config").then().statusCode(200)
+                .body("DryRunResults.DeploymentType", equalTo(deploymentType));
+        assertEquals(before, config());
+    }
+
     /** The SDK's own request and response: the dry run results read back, and the domain stays as it was. */
     @Test
     void anSdkDryRunChangesNothing() {
@@ -169,6 +195,58 @@ class OpenSearchUpdateDomainConfigDryRunIntegrationTest {
             assertEquals(1, answer.domainConfig().clusterConfig().options().instanceCount());
         }
         assertEquals(before, config());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "3,false,r6g.large.search,5,Blue/Green",
+            "3,false,r6g.large.search,,DynamicUpdate",
+            "3,false,,5,DynamicUpdate",
+            "3,false,m5.large.search,5,DynamicUpdate",
+            "3,false,r6g.large.search,3,DynamicUpdate",
+            "3,false,m5.large.search,3,None",
+            "3,false,,,None",
+            "2,true,,3,Blue/Green"
+    })
+    void masterChangesUseTheRequiredDeploymentWithoutMutatingTheDomain(int currentCount, boolean multiAz,
+                                                                      String type, Integer count, String expected) {
+        try (OpenSearchClient openSearch = AwsTestClients.create(OpenSearchClient.builder(), "000000000000",
+                Region.US_EAST_1)) {
+            openSearch.createDomain(r -> r.domainName(DOMAIN).engineVersion("OpenSearch_2.19")
+                    .clusterConfig(c -> c.dedicatedMasterEnabled(true).dedicatedMasterType("m5.large.search")
+                            .dedicatedMasterCount(currentCount).zoneAwarenessEnabled(multiAz)));
+            String before = config();
+
+            UpdateDomainConfigResponse answer = openSearch.updateDomainConfig(r -> r.domainName(DOMAIN)
+                    .dryRun(true).dryRunMode(DryRunMode.BASIC)
+                    .clusterConfig(c -> c.dedicatedMasterType(type).dedicatedMasterCount(count)));
+
+            assertEquals(expected, answer.dryRunResults().deploymentType());
+            assertEquals(currentCount, answer.domainConfig().clusterConfig().options().dedicatedMasterCount());
+            assertEquals("m5.large.search", answer.domainConfig().clusterConfig().options().dedicatedMasterTypeAsString());
+            assertEquals(before, config());
+        }
+    }
+
+    @Test
+    void combinedMasterChangesUseBlueGreenThroughTheLegacyApiWithoutMutation() {
+        try (OpenSearchClient openSearch = AwsTestClients.create(OpenSearchClient.builder(), "000000000000",
+                Region.US_EAST_1)) {
+            openSearch.createDomain(r -> r.domainName(DOMAIN).engineVersion("OpenSearch_2.19")
+                    .clusterConfig(c -> c.dedicatedMasterEnabled(true).dedicatedMasterType("m5.large.search")
+                            .dedicatedMasterCount(3).zoneAwarenessEnabled(false)));
+            String before = config();
+
+            given().contentType("application/json").header("Authorization", AUTH).body("""
+                    {"DryRun": true, "ElasticsearchClusterConfig": {
+                     "DedicatedMasterType": "r6g.large.search", "DedicatedMasterCount": 5}}
+                    """).when().post(LEGACY_DOMAINS + "/" + DOMAIN + "/config").then().statusCode(200)
+                    .body("DryRunResults.DeploymentType", equalTo("Blue/Green"))
+                    .body("DryRunResults.Message", equalTo("This change will require a blue/green deployment."))
+                    .body("DomainConfig.ElasticsearchClusterConfig.Options.DedicatedMasterCount", equalTo(3));
+
+            assertEquals(before, config());
+        }
     }
 
     private static void createDomain() {

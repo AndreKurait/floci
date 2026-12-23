@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.ses.model.ArchivingOptions;
 import io.floci.aws.services.ses.model.CloudWatchDimensionConfiguration;
@@ -61,7 +62,7 @@ public class SesConfigurationSetService implements SesTaggable {
 
     private static final String INVALID_SNS_DESTINATION = "InvalidSNSDestination";
     private static final String INVALID_FIREHOSE_DESTINATION = "InvalidFirehoseDestination";
-    private static final String EVENT_BUS_RESOURCE_PREFIX = "event-bus/";
+    private static final String EVENT_BUS_RESOURCE_PREFIX = EventBridgeResourceType.EVENT_BUS.prefix();
     private static final String DEFAULT_EVENT_BUS_RESOURCE = EVENT_BUS_RESOURCE_PREFIX + "default";
     private static final Pattern SNS_TOPIC_NAME = Pattern.compile("[A-Za-z0-9_-]{1,256}(\\.fifo)?");
     // The pattern SES declares for the stored value, quoted in the violation it answers on v2.
@@ -72,6 +73,11 @@ public class SesConfigurationSetService implements SesTaggable {
             "RENDERING_FAILURE", "DELIVERY_DELAY", "SUBSCRIPTION");
 
     private final StorageBackend<String, ConfigurationSet> configSetStore;
+
+    // Held by every write of a stored configuration set (create, remove, the one store behind every update, and the tag
+    // writes) and only around store calls, never around a validation that asks another service, so no write stores the
+    // tags of a tag write that is still being committed and no lock order with another service exists.
+    private final Object mutationLock = new Object();
 
     private final SesEventPublisher eventPublisher;
 
@@ -130,14 +136,16 @@ public class SesConfigurationSetService implements SesTaggable {
     /** The raw duplicate check, timestamp, and write behind the validated create above. */
     public ConfigurationSet create(ConfigurationSet configSet, String region) {
         String key = configSetKey(region, configSet.getName());
-        if (configSetStore.get(key).isPresent()) {
-            throw new AwsException("ConfigurationSetAlreadyExists",
-                    "Configuration set " + configSet.getName() + " already exists.", 400);
+        synchronized (mutationLock) {
+            if (configSetStore.get(key).isPresent()) {
+                throw new AwsException("ConfigurationSetAlreadyExists",
+                        "Configuration set " + configSet.getName() + " already exists.", 400);
+            }
+            if (configSet.getCreatedTimestamp() == null) {
+                configSet.setCreatedTimestamp(Instant.now());
+            }
+            configSetStore.put(key, configSet);
         }
-        if (configSet.getCreatedTimestamp() == null) {
-            configSet.setCreatedTimestamp(Instant.now());
-        }
-        configSetStore.put(key, configSet);
         LOG.infov("Created SES configuration set: {0} in region {1}", configSet.getName(), region);
         return configSet;
     }
@@ -188,7 +196,9 @@ public class SesConfigurationSetService implements SesTaggable {
 
     /** The raw removal; existence and the tenant delete-guard are the facade's orchestration. */
     public void remove(String name, String region) {
-        configSetStore.delete(configSetKey(region, name));
+        synchronized (mutationLock) {
+            configSetStore.delete(configSetKey(region, name));
+        }
         LOG.infov("Deleted SES configuration set: {0} in region {1}", name, region);
     }
 
@@ -410,22 +420,44 @@ public class SesConfigurationSetService implements SesTaggable {
 
     @Override
     public void tag(String name, String region, List<Tag> newTags) {
-        ConfigurationSet cs = requireForTags(name, region);
-        cs.setTags(SesTags.merge(cs.getTags(), newTags));
-        configSetStore.put(configSetKey(region, name), cs);
+        String key = configSetKey(region, name);
+        synchronized (mutationLock) {
+            ConfigurationSet cs = requireForTags(name, region);
+            List<Tag> previous = cs.getTags();
+            cs.setTags(SesTags.merge(previous, newTags));
+            SesTags.commit(() -> configSetStore.put(key, cs), previous, cs::setTags);
+        }
         LOG.infov("Tagged SES configuration set: {0} (region {1}, +{2} tags)", name, region, newTags.size());
     }
 
     @Override
     public void untag(String name, String region, List<String> tagKeys) {
-        ConfigurationSet cs = requireForTags(name, region);
-        Set<String> toRemove = new HashSet<>(tagKeys);
-        // Copy-on-write: the stored list may be immutable, and unlocked readers iterate it.
-        List<Tag> remaining = new ArrayList<>(cs.getTags());
-        remaining.removeIf(t -> toRemove.contains(t.key()));
-        cs.setTags(remaining);
-        configSetStore.put(configSetKey(region, name), cs);
+        String key = configSetKey(region, name);
+        synchronized (mutationLock) {
+            ConfigurationSet cs = requireForTags(name, region);
+            Set<String> toRemove = new HashSet<>(tagKeys);
+            // Copy-on-write: the stored list may be immutable, and unlocked readers iterate it.
+            List<Tag> previous = cs.getTags();
+            List<Tag> remaining = new ArrayList<>(previous);
+            remaining.removeIf(t -> toRemove.contains(t.key()));
+            cs.setTags(remaining);
+            SesTags.commit(() -> configSetStore.put(key, cs), previous, cs::setTags);
+        }
         LOG.infov("Untagged SES configuration set: {0} (region {1}, -{2} keys)", name, region, tagKeys.size());
+    }
+
+    /**
+     * The one write of an updated configuration set, under the mutation lock. The set is read again under it: an
+     * updater that loaded the set before a concurrent delete must not put it back.
+     */
+    private void store(String key, ConfigurationSet configSet) {
+        synchronized (mutationLock) {
+            if (configSetStore.get(key).isEmpty()) {
+                throw new AwsException("ConfigurationSetDoesNotExist",
+                        "Configuration set <" + configSet.getName() + "> does not exist.", 400);
+            }
+            configSetStore.put(key, configSet);
+        }
     }
 
     private ConfigurationSet requireForTags(String name, String region) {
@@ -442,7 +474,7 @@ public class SesConfigurationSetService implements SesTaggable {
 
     /** Persists a configuration set mutated by an orchestration that holds the loaded record. */
     public void save(ConfigurationSet configSet, String region) {
-        configSetStore.put(configSetKey(region, configSet.getName()), configSet);
+        store(configSetKey(region, configSet.getName()), configSet);
     }
 
     /** For guards that must not trip the key derivation's name validation (the tenant gate). */
@@ -455,7 +487,7 @@ public class SesConfigurationSetService implements SesTaggable {
     public void setSendingEnabled(String configSetName, boolean enabled, String region) {
         ConfigurationSet cs = get(configSetName, region);
         cs.setSendingEnabled(enabled);
-        configSetStore.put(configSetKey(region, configSetName), cs);
+        store(configSetKey(region, configSetName), cs);
         LOG.infov("Updated SendingEnabled on configuration set {0} in region {1}: {2}",
                 configSetName, region, enabled);
     }
@@ -463,7 +495,7 @@ public class SesConfigurationSetService implements SesTaggable {
     public void setReputationMetricsEnabled(String configSetName, boolean metricsEnabled, String region) {
         ConfigurationSet cs = get(configSetName, region);
         cs.setReputationMetricsEnabled(metricsEnabled);
-        configSetStore.put(configSetKey(region, configSetName), cs);
+        store(configSetKey(region, configSetName), cs);
         LOG.infov("Updated ReputationMetricsEnabled on configuration set {0} in region {1}: {2}",
                 configSetName, region, metricsEnabled);
     }
@@ -475,14 +507,14 @@ public class SesConfigurationSetService implements SesTaggable {
                     "There are no tracking options for configuration set <" + configSetName + ">", 400);
         }
         cs.setTrackingOptions(null);
-        configSetStore.put(configSetKey(region, configSetName), cs);
+        store(configSetKey(region, configSetName), cs);
         LOG.infov("Deleted TrackingOptions on configuration set {0} in region {1}", configSetName, region);
     }
 
     public void setArchivingOptions(String configSetName, ArchivingOptions options, String region) {
         ConfigurationSet cs = get(configSetName, region);
         cs.setArchivingOptions(options);
-        configSetStore.put(configSetKey(region, configSetName), cs);
+        store(configSetKey(region, configSetName), cs);
         LOG.infov("Updated ArchivingOptions on configuration set {0} in region {1}", configSetName, region);
     }
 
@@ -497,7 +529,7 @@ public class SesConfigurationSetService implements SesTaggable {
             return;
         }
         cs.setMessageSecurityOptions(options);
-        configSetStore.put(configSetKey(region, configSetName), cs);
+        store(configSetKey(region, configSetName), cs);
         LOG.infov("Updated MessageSecurityOptions on configuration set {0} in region {1}",
                 configSetName, region);
     }
@@ -506,7 +538,7 @@ public class SesConfigurationSetService implements SesTaggable {
         ConfigurationSet cs = get(configSetName, region);
         validateVdmOptions(options);
         cs.setVdmOptions(options);
-        configSetStore.put(configSetKey(region, configSetName), cs);
+        store(configSetKey(region, configSetName), cs);
         LOG.infov("Updated VdmOptions on configuration set {0} in region {1}", configSetName, region);
     }
 
@@ -552,7 +584,7 @@ public class SesConfigurationSetService implements SesTaggable {
         SuppressionOptions options = new SuppressionOptions();
         options.setSuppressedReasons(sanitized);
         cs.setSuppressionOptions(options);
-        configSetStore.put(configSetKey(region, configSetName), cs);
+        store(configSetKey(region, configSetName), cs);
         LOG.infov("Updated SuppressionOptions on configuration set {0} in region {1}: {2}",
                 configSetName, region, sanitized);
     }
@@ -607,7 +639,7 @@ public class SesConfigurationSetService implements SesTaggable {
         }
         dest.setName(eventDestinationName);
         cs.getEventDestinations().add(dest);
-        configSetStore.put(configSetKey(region, configSetName), cs);
+        store(configSetKey(region, configSetName), cs);
         LOG.infov("Created SES event destination {0} on configuration set {1} in region {2}",
                 eventDestinationName, configSetName, region);
     }
@@ -630,7 +662,7 @@ public class SesConfigurationSetService implements SesTaggable {
         validateTargets(dest, configSetName, accountId, region, v2);
         dest.setName(eventDestinationName);
         cs.getEventDestinations().set(index, dest);
-        configSetStore.put(configSetKey(region, configSetName), cs);
+        store(configSetKey(region, configSetName), cs);
         LOG.infov("Updated SES event destination {0} on configuration set {1} in region {2}",
                 eventDestinationName, configSetName, region);
     }
@@ -644,7 +676,7 @@ public class SesConfigurationSetService implements SesTaggable {
                     "An event destination with name <" + eventDestinationName
                             + "> does not exist for configuration set <" + configSetName + ">.", 404);
         }
-        configSetStore.put(configSetKey(region, configSetName), cs);
+        store(configSetKey(region, configSetName), cs);
         LOG.infov("Deleted SES event destination {0} on configuration set {1} in region {2}",
                 eventDestinationName, configSetName, region);
     }

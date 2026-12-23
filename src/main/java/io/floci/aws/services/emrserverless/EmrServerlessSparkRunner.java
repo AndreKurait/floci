@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
@@ -25,6 +26,7 @@ import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
@@ -586,6 +588,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private final LambdaExecutionRoleCredentials roleCredentials;
     private final S3Service s3Service;
     private final EcrRegistryManager ecrRegistryManager;
+    private final EcrWorkloadImagePull imagePulls;
     private final EmulatorConfig config;
     private final Clock clock;
     private final Duration pollInterval;
@@ -594,9 +597,18 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     public EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                     ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
                                     LambdaExecutionRoleCredentials roleCredentials, S3Service s3Service,
+                                    EcrRegistryManager ecrRegistryManager, EmulatorConfig config, Clock clock,
+                                    EcrWorkloadImagePull imagePulls) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, s3Service, ecrRegistryManager,
+                config, clock, POLL_INTERVAL, imagePulls);
+    }
+
+    public EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                                    ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
+                                    LambdaExecutionRoleCredentials roleCredentials, S3Service s3Service,
                                     EcrRegistryManager ecrRegistryManager, EmulatorConfig config, Clock clock) {
         this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, s3Service, ecrRegistryManager,
-                config, clock, POLL_INTERVAL);
+                config, clock, POLL_INTERVAL, null);
     }
 
     EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -604,6 +616,15 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                              LambdaExecutionRoleCredentials roleCredentials, S3Service s3Service,
                              EcrRegistryManager ecrRegistryManager, EmulatorConfig config, Clock clock,
                              Duration pollInterval) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, s3Service, ecrRegistryManager,
+                config, clock, pollInterval, null);
+    }
+
+    EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                             ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials roleCredentials, S3Service s3Service,
+                             EcrRegistryManager ecrRegistryManager, EmulatorConfig config, Clock clock,
+                             Duration pollInterval, EcrWorkloadImagePull imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -611,6 +632,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         this.roleCredentials = roleCredentials;
         this.s3Service = s3Service;
         this.ecrRegistryManager = ecrRegistryManager;
+        this.imagePulls = imagePulls;
         this.config = config;
         this.clock = clock;
         this.pollInterval = pollInterval;
@@ -641,12 +663,16 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // the cluster's network, which its container joins too, and its executors get its AWS environment.
             boolean onYarn = onYarn(job);
             String endpoint = onYarn ? job.storage().flociEndpoint() : awsEnv.flociEndpoint();
+            // Its cluster's relay answers its instance metadata where it gave the driver an address on its network.
+            LaunchedContainerAwsEnv.Launch awsLaunch = LaunchedContainerAwsEnv.Launch.of("EMR Serverless")
+                    .withMetadataServed(job.storage() != null && job.storage().metadataAddress() != null);
             List<String> executorEnvironment = onYarn
-                    ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId())
+                    ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId(),
+                            awsLaunch)
                     : List.of();
             List<Archive> archives = archives(job);
             List<String> awsEnvironment = awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), credentials,
-                    job.accountId());
+                    job.accountId(), awsLaunch);
             // Pulled, when it is not the driver's, before the driver starts rather than while it waits for executors.
             String executorImage = job.executors() != null ? executorImage(job, progress) : null;
             String secret = job.executors() != null ? newSecret() : null;
@@ -722,7 +748,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                         SessionCreds instance = job.storage().instanceSession();
                         container.withEnv(FLINK_SITE_VARIABLE, flinkSite(job, endpoint, instance == null
                                 ? executorEnvironment : awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint,
-                                        Optional.of(instance), job.accountId())));
+                                        Optional.of(instance), job.accountId(), awsLaunch)));
                     }
                 }
                 if (job.storage() != null && job.storage().replication() > 0) {
@@ -1255,7 +1281,22 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     private String customImageForLaunch(Job job, WorkerType workerType, String customImage, Progress progress) {
         String image = containerBuilder.resolveImage(ecrRegistryManager.rewriteImageUri(customImage));
-        LaunchImage launched = lifecycleManager.resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, job.platform());
+        LaunchImage launched;
+        if (config.services().iam().enforcementEnabled() && "emr-serverless".equals(job.service())
+                && EcrRegistryManager.ecrImage(image, config).isPresent()) {
+            if (imagePulls == null || !AwsArnUtils.isArnFor(job.imagePullSourceArn(), "emr-serverless")) {
+                throw new AwsException("AccessDeniedException", "The application's image-pull identity is unavailable", 403);
+            }
+            AwsArnUtils.Arn source = AwsArnUtils.parse(job.imagePullSourceArn());
+            if (!source.accountId().equals(job.accountId()) || !source.region().equals(job.region())) {
+                throw new AwsException("AccessDeniedException", "The application's image-pull identity is unavailable", 403);
+            }
+            launched = imagePulls.withEmrServerlessPull(image, job.imagePullSourceArn(),
+                    credentials -> lifecycleManager.resolveImageForLaunchWithCredentials(
+                            image, ImagePullPolicy.DEFAULT, job.platform(), credentials));
+        } else {
+            launched = lifecycleManager.resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, job.platform());
+        }
         if (launched.manifestDigest() != null) {
             progress.imageResolved(workerType, launched.manifestDigest());
         }
@@ -2194,7 +2235,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             try {
                 close();
             } catch (IOException e) {
-                LOG.debugv("Could not close the driver's output: {0}", e.getMessage());
+                LOG.debugv("Could not close the driver''s output: {0}", e.getMessage());
             } finally {
                 deleteFiles();
             }

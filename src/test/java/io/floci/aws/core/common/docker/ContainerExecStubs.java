@@ -18,6 +18,7 @@ import java.util.List;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -78,7 +79,8 @@ public final class ContainerExecStubs {
             commands.add(List.of(cmd));
             return createCmd;
         });
-        when(createCmd.withEnv(anyList())).thenAnswer(invocation -> {
+        // What not every exec asks is stubbed leniently, for tests under Mockito's strict stubs.
+        lenient().when(createCmd.withEnv(anyList())).thenAnswer(invocation -> {
             envs.add(invocation.getArgument(0));
             return createCmd;
         });
@@ -102,6 +104,9 @@ public final class ContainerExecStubs {
 
         InspectExecCmd inspectCmd = mock(InspectExecCmd.class);
         InspectExecResponse inspectResponse = mock(InspectExecResponse.class);
+        lenient().when(inspectResponse.getId()).thenReturn(execId);
+        lenient().when(inspectResponse.getContainerID()).thenReturn(containerId);
+        lenient().when(inspectResponse.isRunning()).thenReturn(false);
         when(inspectResponse.getExitCodeLong())
                 .thenReturn(exitCodes.getFirst(), exitCodes.subList(1, exitCodes.size()).toArray(Long[]::new));
         when(inspectCmd.exec()).thenReturn(inspectResponse);

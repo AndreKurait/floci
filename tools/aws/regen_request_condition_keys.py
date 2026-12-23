@@ -66,9 +66,10 @@ it. Two readings say which, and where:
   - `kms`: a request is checked with the caller's account as `kms:CallerAccount`, where the action takes it, and with
     the key of each encryption context pair as `kms:EncryptionContextKeys`, read where
     `kms:EncryptionContext:${EncryptionContextKey}` is (`EncryptionContext.*()`), each pair's key in place of its
-    value. `callerAccountKeys` names the keys holding the caller's account. The KMS developer guide names the
-    parameter of the keys not named as it (`KeyPairSpec` for `kms:DataKeyPairSpec`), and gives three readings of its
-    own: `kms:RequestAlias` holds the alias name a `KeyId` gives as a name or an ARN (`namePrefixes`),
+    value. A CreateGrant, whose request has no `EncryptionContext`, is checked with both keys from the encryption
+    contexts of the grant's constraints (`shaped_members`). `callerAccountKeys` names the keys holding the caller's
+    account. The KMS developer guide names the parameter of the keys not named as it (`KeyPairSpec` for
+    `kms:DataKeyPairSpec`), and gives three readings of its own: `kms:RequestAlias` holds the alias name a `KeyId` gives as a name or an ARN (`namePrefixes`),
     `kms:GrantConstraintType` the names of the encryption context constraints a grant has (`memberNames`), and
     `kms:EncryptionAlgorithm` and `kms:PolicyName` the value a request giving none takes (`memberDefaults`). The
     guide's page on creating multi-Region primary keys gives `kms:MultiRegionKeyType` on CreateKey the value its
@@ -99,6 +100,11 @@ it. Two readings say which, and where:
     that key's ARN as `s3:x-amz-server-side-encryption-aws-kms-key-id`, read from the header botocore names as the key
     is, which gives the key by its ID, an alias or an ARN: the page gives the key KMS's `key` type (`resources`, with
     KMS's prefix), whose ARN the key holds as KMS finds the key by what the header gives (`arnKeyResources`).
+  - `secretsmanager`: a CreateSecret or UpdateSecret request naming the secret's KMS key is checked with its `KmsKeyId`
+    as `secretsmanager:KmsKeyId`, as it gives it, and with that key's ARN, as KMS finds the key by it, as
+    `secretsmanager:KmsKeyArn` (`resources`), not with the key of a replica Region CreateSecret adds; one replicating
+    a secret with each `Region` of its `AddReplicaRegions` as `secretsmanager:AddReplicaRegions`; and a RotateSecret
+    request with whether it has `RotationRules` as `secretsmanager:ModifyRotationRules` (`presentMembers`).
 - From the vendored tables of the operations a namespace's `Request/` keys are available during
   (`AVAILABLE_KEY_FETCHERS`), where the reference lists those keys on the resource types the namespace's actions act on
   and not on the actions: `apigateway`, whose actions are HTTP methods. A key is read by its name after `Request/`, as
@@ -112,6 +118,8 @@ it. Two readings say which, and where:
   pages name the operation for, is read in a request of those clients' APIs alone (`memberApis`, v2's
   `authorizerType` on CreateAuthorizer). A key no member of an operation's request is named as
   (`apigateway:Request/ApiName`, CreateRestApi's `name`) is not read there.
+
+- `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
 
 The table comes from two sources:
 
@@ -142,7 +150,9 @@ A key read from the stored resource has no member. An operation botocore marks a
 key: the table gives what the caller's identity-based policy is checked with, and no identity-based policy is
 evaluated for a call nobody signs.
 `memberShapes` gives each member's botocore shape, which a service may spell its own way (Route 53's `DNSName`),
-`memberTypes` its botocore type, so a boolean is read as the handler reads one, `omittedPlaces`, for a key read as a
+`memberTypes` its botocore type, so a boolean is read as the handler reads one. `inputMembers` maps a wire member
+whose name differs to its SDK input path, retaining model names for headers, query parameters, path labels, XML
+lists and payload wrappers, for a backend call whose input is a JSON object of SDK members. `omittedPlaces`, for a key read as a
 format, the values of a member that leave its place, and the separator before it, out of the format (`DRAFT`, of a
 guardrail's version), and `protocols` the protocol each action's request is read in, that of the SDK client whose
 model gives its members. `keyTypes` gives each key the types
@@ -186,7 +196,6 @@ import importlib
 import json
 import re
 import sys
-import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
@@ -206,18 +215,22 @@ import fetch_lambda_function_url_permissions
 import fetch_route53_conditions
 import fetch_s3_conditions
 import fetch_s3tables_conditions
+import fetch_secretsmanager_conditions
 import fetch_stepfunctions_version_permissions
 import fetch_sts_source_identity
+import http_fetch
 from regen_dynamodb_condition_keys import member_paths
 from regen_iam_no_auth_operations import served_unsigned
 from regen_iam_request_resources import CREATING_RE, USED_TO_RE, _filling, _lead, stem
 from regen_iam_tag_on_create import _condition_keys, _resource_keys
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
+from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/request-condition-keys.json"
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/"
+SERVICE_NAMESPACES = REPO_ROOT / "src/main/resources/aws/iam-service-namespaces.json"
 FLAT_PROTOCOLS = ("query", "ec2")
 # A `<Member>=<value>` part of a key's format, and a member's place in the format the table writes.
 FORMAT_VALUE_RE = re.compile(r"(?P<member>[A-Za-z]+)=<[a-z-]+>")
@@ -298,7 +311,15 @@ MEMBER_PLACE_RE = re.compile(r"\{(?P<member>[^}]+)}")
 # arn:aws:kms:region:acct-id:key/key-id format" and that "the AWS KMS key ID that Amazon S3 uses for object encryption
 # must match the AWS KMS key ID in the policy", the Service Authorization Reference's list of services gives "AWS Key
 # Management Service (kms)", and that service's table of resource types gives `key` that ARN;
-# tools/aws/fetch_s3_conditions.py vendors the four pages and `vendored_service` reads them. And granted for Step
+# tools/aws/fetch_s3_conditions.py vendors the four pages and `vendored_service` reads them. And granted for Secrets
+# Manager: the Service Authorization Reference's table of the keys Secrets Manager defines gives
+# `secretsmanager:KmsKeyArn` as "the key ARN of the KMS key in the request", `secretsmanager:KmsKeyId` as its "key
+# identifier", `secretsmanager:AddReplicaRegions` as "the list of Regions in which to replicate the secret" and
+# `secretsmanager:ModifyRotationRules` as "whether the rotation rules of the secret are to be modified", and the API
+# reference's page on each operation gives the member holding it, `KmsKeyId` ("The ARN, key ID, or alias of the AWS KMS
+# key that Secrets Manager uses to encrypt the secret value in the secret"), the `Region` of each of
+# `AddReplicaRegions` and `RotationRules`; tools/aws/fetch_secretsmanager_conditions.py vendors them, with the ARN of
+# KMS's `key`, and `vendored_service` reads them. And granted for Step
 # Functions: the developer guide's page on authorizing versions and aliases says "A qualifier refers to a version number
 # or an alias name", shows a state machine ARN that "uses an alias named PROD as the qualifier", names
 # `states:StateMachineQualifier` as the key scoping a version or an alias down, and lists the actions taking it; AWS's
@@ -335,6 +356,9 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
              "fetcher": fetch_ecs_conditions}],
     "s3": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3-condition-keys.json",
             "fetcher": fetch_s3_conditions}],
+    "secretsmanager": [{"model": "secretsmanager",
+                        "source": REPO_ROOT / "tools/aws/sources/secretsmanager-condition-keys.json",
+                        "fetcher": fetch_secretsmanager_conditions}],
     "emr-containers": [{"model": "emr-containers",
                         "source": REPO_ROOT / "tools/aws/sources/emr-containers-condition-keys.json",
                         "fetcher": fetch_emr_containers_conditions}],
@@ -381,8 +405,10 @@ def vendored_service(namespace: str) -> dict:
     resource type the member gives by its ID (`resources`, the type and its ARN) is read from that member, as the ARN
     of the resource of that ID (`arn_key_resources`), or, where its member is a format of members, in place of the
     format's first place, the ID it holds; one it gives as the ARN of another service's resource type
-    (`resources`, with that service's `namespace`) is read from the member botocore names as the key is, as the ARN
-    of the resource that service finds by what the member gives. A namespace may have several pages,
+    (`resources`, with that service's `namespace`) is read from the member botocore names as the key is, or the one
+    the page gives the path of, as the ARN of the resource that service finds by what the member gives. A key the page
+    gives whether the request has a member (`present`, by key, the member and the operations the page names) is read
+    from no member's value. A namespace may have several pages,
     each read in the botocore model of its own SDK client (`models`, by key); a key two pages give is refused. A key's
     member is given by the operation it is read from (`request`, by key, None for every operation taking it): a page
     may give one key another member on each operation it names (EventBridge's `events:source`, PutRule's event pattern
@@ -394,7 +420,7 @@ def vendored_service(namespace: str) -> dict:
     resource the evidence it cites names) is read from what each operation it names names (`qualifier_members`)."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
-    qualifiers = {}
+    qualifiers, present = {}, {}
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
         for key in {entry["key"] for entry in document["keys"]}:
@@ -404,17 +430,18 @@ def vendored_service(namespace: str) -> dict:
         _vendored_entries(document, request, operations, stored, omitted, caller, keys_of,
                           {"names": names, "prefixes": prefixes, "defaults": defaults, "same": same,
                            "since": since, "values": values, "resources": resources, "paths": paths,
-                           "qualifiers": qualifiers})
+                           "qualifiers": qualifiers, "present": present})
     return {"models": models, "request": request, "stored": tuple(stored), "operations": operations,
             "omitted": omitted, "vendored": frozenset(models), "caller": tuple(caller), "keysOf": keys_of,
             "names": names, "prefixes": prefixes, "defaults": defaults, "same": same, "since": since,
-            "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers}
+            "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers,
+            "present": present}
 
 
 def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict,
                       caller: list, keys_of: dict, readings: dict) -> None:
     """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give; `readings` holds its
-    `names`, `prefixes`, `defaults`, `same`, `since`, `values`, `resources`, `paths` and `qualifiers`."""
+    `names`, `prefixes`, `defaults`, `same`, `since`, `values`, `resources`, `paths`, `qualifiers` and `present`."""
     for entry in document["keys"]:
         if "qualifier" in entry:
             readings["qualifiers"][entry["key"]] = {
@@ -434,6 +461,10 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         if entry.get("same"):
             readings["same"][entry["key"]] = frozenset(entry["operations"])
             continue
+        if "present" in entry:
+            readings["present"][entry["key"]] = {"member": entry["present"],
+                                                 "operations": frozenset(entry["operations"])}
+            continue
         if "keysOf" in entry:
             keys_of[entry["key"]] = entry["keysOf"]
             continue
@@ -452,9 +483,11 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         if "type" in entry:
             readings["resources"][entry["key"]] = {"type": entry["type"], "arn": entry["arn"]}
             if "namespace" in entry:
-                # Another service's resource, the key read from the member botocore names as it is.
+                # Another service's resource, the key read from the member botocore names as it is where the page
+                # gives no path.
                 readings["resources"][entry["key"]]["namespace"] = entry["namespace"]
-                continue
+                if "path" not in entry:
+                    continue
         if "stored" in entry:
             stored.append(entry["key"])
             continue
@@ -485,7 +518,13 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
 # that carries it, each key read from the stored resource, and the operations each is read from.
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
-              "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {}}
+              "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
+              "present": {}}
+# Account's key names the target Region, while its API member is RegionName.
+# Preserve this supported mapping alongside the generic same-name resolver.
+SERVICES["account"] = {**NO_SERVICE, "models": {"account:TargetRegion": "account"},
+                       "request": {"account:TargetRegion": {None: "RegionName"}},
+                       "stored": (), "operations": {}, "omitted": {}, "vendored": frozenset()}
 # The namespaces whose key a vendored page gives for the operations it names is read by name, as any other key, on the
 # namespace's other actions taking it; in another namespace, a key a page gives is read from no other action's request.
 # Granted for Lambda: its developer guide gives `lambda:FunctionUrlAuthType` the `AuthType` of CreateFunctionUrlConfig
@@ -501,7 +540,7 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
     only for the operations the page names for it, where it names them."""
     service = SERVICES.get(namespace, NO_SERVICE)
     if key in service.get("caller", ()) or key in service.get("keysOf", {}) or key in service.get("same", {}) \
-            or key in service.get("since", {}):
+            or key in service.get("since", {}) or key in service.get("present", {}):
         return True
     if key in service.get("names", {}) or key in service.get("qualifiers", {}):
         return operation in service["operations"][key]
@@ -563,6 +602,14 @@ QUERY_NAMED_NAMESPACES = ("s3",)
 # access by x-amz-grant-read (read access) header"), and botocore sends PutObjectAcl's ACL and GrantRead as the
 # `x-amz-acl` and `x-amz-grant-read` headers. Another namespace's keys are read under its members' own names alone.
 HEADER_NAMED_NAMESPACES = ("s3",)
+# The namespaces whose hyphenated keys are read from the member spelled as the key is without its hyphens, letter case
+# aside. Granted for ECS: the Service Authorization Reference gives `ecs:task-definition` ("Filters access by the ARN
+# of the task definition that is specified in the request"), `ecs:enable-execute-command`, `ecs:propagate-tags` and
+# `ecs:capacity-provider` among the keys CreateService, UpdateService, CreateTaskSet and the rest take, and the ECS
+# model spells the members they name `taskDefinition`, `enableExecuteCommand`, `propagateTags` and `capacityProvider`.
+# Another namespace's hyphenated keys keep to the member of the key's own spelling: S3's `s3:object-lock-mode` is read
+# from the request's headers by the Object Lock rules themselves.
+HYPHEN_SPELLED_NAMESPACES = ("ecs",)
 # The namespaces whose keys naming a path of request members (`PATH_KEY_RE`) are read: the members joined by `.`,
 # stepped through from the request's top level, letter case aside, and at most one variable after a `/` or a `:`,
 # which the request fills from each entry of the map the key names, its key, or each element of the list, its member
@@ -608,7 +655,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
     ARN, where the action lists it and the page names its operation, one a page gives whether an operation's
     resources are the same one where the action lists
     it and is a part of an operation the page names (`parts`), and one a page gives the time since a date of the
-    resource's record where the action lists it and the page names its operation."""
+    resource's record, or whether the request has a member, where the action lists it and the page names its
+    operation."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
@@ -625,6 +673,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
             | parameter_candidates(namespace, action, resource_keys)
         for key in candidates:
             member = named_member(name, key, models or {}, listed(types.get(key.lower())))
+            if member is None and shaped_members(name, key, models or {}) is not None:
+                keys.add(key)
             if member is not None and (not types.get(key.lower()) or not types[key.lower()] <= BOOLEAN_KEY_TYPES
                                        or named_type(name, member, models or {}) == "boolean"):
                 keys.add(key)
@@ -632,7 +682,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         keys |= {key for key, paired in service["keysOf"].items() if key in own and paired in keys}
         keys |= {key for key in service["names"] if key in own and action["Name"] in service["operations"][key]}
         keys |= {key for key in service["qualifiers"] if key in own and action["Name"] in service["operations"][key]}
-        keys |= {key for key, given in service["since"].items() if key in own and action["Name"] in given["operations"]}
+        keys |= {key for held in ("since", "present") for key, given in service[held].items()
+                 if key in own and action["Name"] in given["operations"]}
         keys |= {key for key, operations in service["same"].items() if key in own
                  and any(operation == f"{namespace}:{named}" for operation in parts().get(name, {})
                          for named in operations)}
@@ -940,8 +991,9 @@ def named_member(action: str, key: str, models: dict[str, dict], listed_key: boo
                 stepped = path_member(model, shape, own)
                 paths = [stepped] if stepped else []
             else:
-                names = {member for member in _member_names(model, shape) if member.lower() == own.lower()}
-                plural = {member for member in _member_names(model, shape) if member.lower() == f"{own}s".lower()} \
+                spelled = (own.replace("-", "") if namespace in HYPHEN_SPELLED_NAMESPACES else own).lower()
+                names = {member for member in _member_names(model, shape) if member.lower() == spelled}
+                plural = {member for member in _member_names(model, shape) if member.lower() == f"{spelled}s"} \
                     if listed_key and not names else set()
                 if query_named:
                     names |= query_named_members(model, shape, local)
@@ -960,6 +1012,40 @@ def named_member(action: str, key: str, models: dict[str, dict], listed_key: boo
         return None
     path = next(iter(found))
     return clients[path], path
+
+
+def shaped_members(action: str, key: str, models: dict[str, dict]) -> tuple[str, list[str]] | None:
+    """The botocore client and the member paths of a key naming a map and its variable
+    (`kms:EncryptionContext:${EncryptionContextKey}`) that the reference lists on an action whose request has no member
+    of the name: each map it holds, at any depth, of the one shape the model's other requests hold a member of the name
+    in. CreateGrant, which has no `EncryptionContext`, holds the contexts of the grant's constraints in that shape, in
+    `Constraints.EncryptionContextEquals` and `Constraints.EncryptionContextSubset`. None where the key names no such
+    map, or the request holds none (RetireGrant's)."""
+    namespace, local = key.split(":", 1)
+    named = PATH_KEY_RE.fullmatch(local) if namespace in PATH_KEY_NAMESPACES else None
+    if named is None or named["variable"] is None or named["tail"] or "." in named["head"]:
+        return None
+    name = named["head"].lower()
+    found = {}
+    for client, model in sorted(models.items()):
+        operation = model["operations"].get(action.split(":", 1)[1])
+        if operation is None or "input" not in operation or served_unsigned(operation):
+            continue
+        request = operation["input"]["shape"]
+        members = _member_names(model, request)
+        shapes = {spec["shape"] for each in model["operations"].values() if "input" in each
+                  for member, spec in model["shapes"][each["input"]["shape"]].get("members", {}).items()
+                  if member.lower() == name}
+        if len(shapes) != 1 or name in {member.lower() for member in members}:
+            continue
+        shape = next(iter(shapes))
+        if model["shapes"][shape].get("type") != "map":
+            continue
+        paths = [f"{path}.*()" for path in member_paths(model, request, members)
+                 if _path_shape(model, request, path) == shape]
+        if paths and all(_named_readable(model, request, path) for path in paths):
+            found[client] = paths
+    return next(iter(found.items())) if len(found) == 1 else None
 
 
 def _part_named(action: str, operation: str, local: str, model: dict) -> str:
@@ -1192,7 +1278,7 @@ def request_members(namespace: str, model: dict | None, actions: dict[str, list[
     """For every action of the namespace and key read from its request, where the request carries the value; only the
     keys a page read in `client`'s model gives, where it is named."""
     found = {}
-    for action, key, path, _ in _located(namespace, model, actions, client):
+    for action, key, path, _, _ in _located(namespace, model, actions, client):
         found.setdefault(action, {}).setdefault(key, []).append(path)
     return found
 
@@ -1202,10 +1288,35 @@ def member_shapes(namespace: str, model: dict | None, actions: dict[str, list[st
     """For every action of the namespace, the botocore shape of each request member a key is read from; only the keys
     a page read in `client`'s model gives, where it is named."""
     found = {}
-    for action, _, path, shape in _located(namespace, model, actions, client):
+    for action, _, path, shape, _ in _located(namespace, model, actions, client):
         if shape is not None:
             found.setdefault(action, {})[path] = shape
     return found
+
+
+def input_members(namespace: str, model: dict | None, actions: dict[str, list[str]],
+                  client: str | None = None) -> dict[str, dict[str, str]]:
+    """The SDK input paths of members a vendored page gives, where their wire names differ."""
+    found = {}
+    for action, _, _, _, inputs in _located(namespace, model, actions, client):
+        for carried, path in inputs.items():
+            if carried != path:
+                _input_member(found, action, carried, path)
+    return found
+
+
+def _input_member(found: dict, action: str, carried: str, path: str) -> None:
+    previous = found.setdefault(action, {}).setdefault(carried, path)
+    if previous != path:
+        raise ValueError(f"{action} carries {carried} from both {previous} and {path}")
+
+
+def _input_path(model: dict, shape: str, path: str) -> str:
+    """A scalar member's SDK input path, each value of a list, retaining payload and variable-filling steps."""
+    for step in uncaptured(path).split("."):
+        spec = model["shapes"][shape]
+        shape = (spec.get("member") or spec["value"])["shape"] if step == "*" else spec["members"][step]["shape"]
+    return path + (".*" if model["shapes"][shape].get("type") == "list" else "")
 
 
 def unsigned(model: dict | None, action: str) -> bool:
@@ -1215,7 +1326,7 @@ def unsigned(model: dict | None, action: str) -> bool:
 
 
 def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], client: str | None = None):
-    """Each (action, key, path, shape) of a key the namespace reads from its requests, the path as `members` gives
+    """Each (action, key, wire path, shape, input paths) of a key the namespace reads from its requests, the path as `members` gives
     it and the shape botocore gives the member; only the keys a page read in `client`'s model gives, where it is
     named."""
     service = SERVICES[namespace]
@@ -1274,6 +1385,7 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                 raise ValueError(f"{action} takes {key} from {', '.join(nested)}, which a flat form does not carry")
             for path in paths:
                 try:
+                    input_path = _input_path(model, operation["input"]["shape"], path)
                     carried, shape = carried_member(model, operation["input"]["shape"], path, protocol == "rest-xml")
                 except KeyError as e:
                     raise ValueError(f"{action} takes {key} from {path}, which its request does not have") from e
@@ -1282,7 +1394,9 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                 if model["shapes"][shape].get("type") == "list" and not document:
                     # Each value of a list of them, as an ArrayOfString key holds them.
                     carried, shape = carried + ".*", model["shapes"][shape]["member"]["shape"]
-                yield action, key, carried + (f"#{document}" if document else ""), shape
+                suffix = f"#{document}" if document else ""
+                wire = carried + suffix
+                yield action, key, wire, shape, {wire: input_path + suffix}
 
 
 def _formatted(action: str, key: str, template: str, model: dict, protocol: str):
@@ -1293,13 +1407,17 @@ def _formatted(action: str, key: str, template: str, model: dict, protocol: str)
     if operation is None or "input" not in operation:
         raise ValueError(f"{action} takes {key} but botocore has no request for it")
 
+    inputs = {}
+
     def carried(found: re.Match) -> str:
         paths = member_paths(model, operation["input"]["shape"], {found.group("member")})
         if len(paths) != 1:
             raise ValueError(f"{action} takes {key} from {found.group('member')}, which its request has "
                              f"{len(paths)} of, not one")
-        return "{" + carried_member(model, operation["input"]["shape"], paths[0], protocol == "rest-xml")[0] + "}"
-    yield action, key, FORMAT_PLACE_RE.sub(carried, template), None
+        wire = carried_member(model, operation["input"]["shape"], paths[0], protocol == "rest-xml")[0]
+        inputs[wire] = paths[0]
+        return "{" + wire + "}"
+    yield action, key, FORMAT_PLACE_RE.sub(carried, template), None, inputs
 
 
 def _in_the_body(model: dict, shape: str, path: str, path_labels: bool) -> bool:
@@ -1382,6 +1500,11 @@ def validate(document: dict) -> list[str]:
             problems.append(f"{section} is missing or empty")
     if problems:
         return problems
+    inputs = document.get("inputMembers", {})
+    if not isinstance(inputs, dict) or any(not isinstance(paths, dict)
+            or any(not isinstance(wire, str) or not wire or not isinstance(path, str) or not path
+                   for wire, path in paths.items()) for paths in inputs.values()):
+        problems.append("inputMembers is not a map of wire names to SDK input paths")
     actions, members = document["actions"], document["members"]
     key_kinds = document.get("keyResourceTypes")
     if not isinstance(key_kinds, dict):
@@ -1448,6 +1571,11 @@ def validate(document: dict) -> list[str]:
     if members.get("kms:Decrypt", {}).get("kms:EncryptionContextKeys") != ["EncryptionContext.*()"]:
         problems.append("kms:Decrypt does not read kms:EncryptionContextKeys from the key of each pair of its "
                         "EncryptionContext")
+    if any(members.get("kms:CreateGrant", {}).get(key) != [
+            "Constraints.EncryptionContextEquals.*()", "Constraints.EncryptionContextSubset.*()"]
+           for key in ("kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys")):
+        problems.append("kms:CreateGrant does not read the encryption context keys from the contexts of its "
+                        "Constraints")
     if "kms:CallerAccount" not in document.get("callerAccountKeys", []) \
             or "kms:CallerAccount" not in actions.get("kms:DescribeKey", []):
         problems.append("kms:DescribeKey does not carry kms:CallerAccount, the caller's account")
@@ -1481,6 +1609,17 @@ def validate(document: dict) -> list[str]:
     for part in ("kms:ReEncryptFrom", "kms:ReEncryptTo"):
         if document.get("sameResourceKeys", {}).get(part) != ["kms:ReEncryptOnSameKey"]:
             problems.append(f"{part} does not take kms:ReEncryptOnSameKey, whether ReEncrypt's keys are one")
+    present = document.get("presentMembers", {})
+    if present.get("secretsmanager:RotateSecret") != {"secretsmanager:ModifyRotationRules": "RotationRules"} or any(
+            key not in actions.get(action, []) or key in members.get(action, {})
+            or not {"Bool"} <= set((document.get("keyTypes") or {}).get(key, [])) or not isinstance(member, str)
+            for action, keys in present.items() for key, member in keys.items()):
+        problems.append("presentMembers is not the boolean keys holding whether a request has a member, "
+                        "secretsmanager:ModifyRotationRules of a RotateSecret's RotationRules among them")
+    if any(members.get(f"secretsmanager:{operation}", {}).get(f"secretsmanager:{key}") != ["KmsKeyId"]
+           for operation in ("CreateSecret", "UpdateSecret") for key in ("KmsKeyArn", "KmsKeyId")):
+        problems.append("secretsmanager:CreateSecret and UpdateSecret do not read secretsmanager:KmsKeyArn and "
+                        "secretsmanager:KmsKeyId from their own KmsKeyId")
     elapsed = document.get("elapsedKeys", {}).get("kms:TrailingDaysWithoutKeyUsage", {})
     if elapsed.get("actions") != ["kms:DisableKey", "kms:ScheduleKeyDeletion"] \
             or (elapsed.get("unit"), elapsed.get("rounding")) != ("day", "down") \
@@ -1561,6 +1700,10 @@ def validate(document: dict) -> list[str]:
             "namespace": "kms", "type": "key"}:
         problems.append("s3:PutObject does not give s3:x-amz-server-side-encryption-aws-kms-key-id the ARN of the KMS "
                         "key it names")
+    elif any(arn_resources.get(f"secretsmanager:{operation}", {}).get("secretsmanager:KmsKeyArn") != {
+            "namespace": "kms", "type": "key"} for operation in ("CreateSecret", "UpdateSecret")):
+        problems.append("secretsmanager:CreateSecret and UpdateSecret do not give secretsmanager:KmsKeyArn the ARN of "
+                        "the KMS key they name")
     elif arn_resources.get("bedrock:Converse", {}).get("bedrock:GuardrailIdentifier") != {
             "type": "guardrail", "place": "guardrailConfig.guardrailIdentifier"}:
         problems.append("bedrock:Converse does not give bedrock:GuardrailIdentifier the ARN of the guardrail its "
@@ -1571,9 +1714,7 @@ def validate(document: dict) -> list[str]:
 def _reference(namespace: str, source_dir: Path | None) -> dict:
     if source_dir is not None:
         return json.loads((source_dir / f"{namespace}.json").read_text(encoding="utf-8"))
-    request = urllib.request.Request(url(namespace), headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    return json.loads(http_fetch.get(url(namespace), headers={"Accept": "application/json"}, timeout=30))
 
 
 @functools.cache
@@ -1603,6 +1744,35 @@ def parameter_model(document: dict) -> dict:
         "String": {"type": "string"}}}
 
 
+def service_reference_index(source_dir: Path | None) -> set[str]:
+    """The IAM namespaces AWS's Service Reference index lists. Read from the index itself; with saved references, from
+    the vendored copy of the index, which `make iam-namespaces-verify` checks against it, since no index is saved with
+    them."""
+    if source_dir is not None:
+        return set(json.loads(SERVICE_NAMESPACES.read_text(encoding="utf-8"))["serviceNamespaces"])
+    index = json.loads(http_fetch.get(REFERENCE, headers={"Accept": "application/json"}, timeout=30))
+    if not isinstance(index, list) or not index or not all(isinstance(entry, dict) and "service" in entry
+                                                           for entry in index):
+        raise http_fetch.FetchError(REFERENCE, None, f"could not fetch {REFERENCE}: its index is not a list of "
+                                                     f"services; the check could not run")
+    return {entry["service"] for entry in index}
+
+
+def unlisted_served(namespaces: Iterable[str], listed: set[str], served: set[str]) -> list[str]:
+    """The namespaces Floci serves that AWS's index does not list: AWS has no page for them, so there is nothing to
+    read. A namespace the index does not list and Floci does not serve is still read, so its refusal fails the check."""
+    return sorted(namespace for namespace in namespaces if namespace in served and namespace not in listed)
+
+
+def skipped_namespaces(namespaces: Iterable[str], source_dir: Path | None) -> set[str]:
+    """The namespaces left unread because AWS's index does not list them (`unlisted_served`), each named on a line of its
+    own."""
+    skipped = unlisted_served(namespaces, service_reference_index(source_dir), set(served_namespaces()))
+    for namespace in skipped:
+        print(f"skipped {namespace}: AWS's Service Reference index does not list it, so there is no page to read")
+    return set(skipped)
+
+
 def _actions(source_dir: Path | None, botocore_data: Path | None) \
         -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, dict[str, list[str]]], dict[str, list[str]]]:
     """The `actions`, `keyTypes`, `keyResourceTypes` and `actionResourceTypes` sections the reference gives: each key
@@ -1615,7 +1785,11 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) \
     candidates: dict[str, set[str]] = {}
     loaded: dict[str, dict[str, dict]] = {}
     references: dict[str, dict] = {}
-    for namespace in sorted(set(SERVICES) | set(named_namespaces()) | set(PARAMETER_SOURCES)):
+    wanted = sorted(set(SERVICES) | set(named_namespaces()) | set(PARAMETER_SOURCES))
+    skipped = skipped_namespaces(wanted, source_dir)
+    for namespace in wanted:
+        if namespace in skipped:
+            continue
         reference = references[namespace] = _reference(namespace, source_dir)
         loaded[namespace] = _models(data, namespace)
         actions.update(action_keys(namespace, reference, loaded[namespace]))
@@ -1922,7 +2096,8 @@ def unread_operations(actions: dict[str, list[str]]) -> list[str]:
     unread = []
     for namespace, service in SERVICES.items():
         for key, operations in [*service["operations"].items(), *service["same"].items(),
-                                *((key, given["operations"]) for key, given in service["since"].items())]:
+                                *((key, given["operations"]) for held in ("since", "present")
+                                  for key, given in service[held].items())]:
             for operation in operations:
                 entry = f"{namespace}:{operation}"
                 each = [part for part, of in parts().items() if entry in of]
@@ -1940,7 +2115,7 @@ def omitted_places(namespace: str, model: dict, actions: dict[str, list[str]],
     `client`'s model gives, where it is named."""
     service = SERVICES[namespace]
     found: dict[str, dict[str, list[str]]] = {}
-    for action, key, _, _ in _located(namespace, model, actions, client):
+    for action, key, _, _, _ in _located(namespace, model, actions, client):
         if key not in service["omitted"]:
             continue
         shape = model["operations"][part_operation(action, model) or action.split(":", 1)[1]]["input"]["shape"]
@@ -1994,7 +2169,10 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
     name or ARN). A page giving the type of a key whose member is a format of members gives it the format's first
     place, the member the page names, which holds the resource's ID or ARN (`bedrock:GuardrailIdentifier`, Converse's
     `{guardrailConfig.guardrailIdentifier}:{guardrailConfig.guardrailVersion}`, a guardrail's ID or ARN and its
-    version). A member the action's resources name two
+    version). A key named for a type of its namespace that the request resources table finds by a member, which no
+    resource fills the variables of, gives it that type as its service finds it by what the member gives
+    (`_own_type_resource`). A member
+    the action's resources name two
     resources by, or name one by in a way this reading does not read, or another than a page gives, and a page's type
     whose ARN the request resources table gives otherwise or with more than one variable, fail the run rather than
     leaving its key no resource."""
@@ -2025,9 +2203,24 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
                 continue
             resource = _key_resource(action, key, paths[0], formats.get(namespace, {}),
                                      operations.get(action, {}).get("resources", []), filled.get(namespace, {}), page)
+            if resource is None:
+                resource = _own_type_resource(namespace, key, operations)
             if resource is not None:
                 found.setdefault(action, {})[key] = resource
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
+def _own_type_resource(namespace: str, key: str, operations: dict[str, dict]) -> dict | None:
+    """The resource of its own namespace a key named for a type of it is the ARN of, where no member fills the type's
+    variables: the type the request resources table finds, in an action of the namespace, by what a member gives
+    (`find`), which its service then finds by what the key's member gives (`ecs:task-definition`, a task definition's
+    ARN of its family and revision, which a request names by its family, by `family:revision`, or by the ARN). None for
+    a key not named for such a type."""
+    own = key.split(":", 1)[1]
+    found = any(resource.get("type") == own and resource.get("find")
+                for action, entry in operations.items() if action.split(":", 1)[0] == namespace
+                for resource in entry.get("resources", []))
+    return {"namespace": namespace, "type": own} if found else None
 
 
 def _placed_resource(action: str, key: str, member: str, formats: dict[str, str], resources: list[dict],
@@ -2176,11 +2369,34 @@ def qualifier_members(action: str, given: dict, model: dict) -> dict:
     return {"type": kind, "arns": arns, "names": names}
 
 
+def present_members(actions: dict[str, list[str]], data: Path) -> dict[str, dict[str, str]]:
+    """For each action, the keys a vendored page gives whether its request has a member (`present`), each with that
+    member of the request's top level: `secretsmanager:ModifyRotationRules`, RotateSecret's `RotationRules`. The reader
+    reads it in a JSON body, so a request of another protocol, or one with no such member in its body, fails the
+    run."""
+    found: dict[str, dict[str, str]] = {}
+    for action, keys in actions.items():
+        namespace, operation = action.split(":", 1)
+        service = SERVICES.get(namespace, NO_SERVICE)
+        for key in keys:
+            given = service["present"].get(key)
+            if given is None:
+                continue
+            model = _model(data, service["models"][key])
+            request = model["operations"].get(operation, {}).get("input", {}).get("shape")
+            member = model["shapes"].get(request, {}).get("members", {}).get(given["member"])
+            if member is None or "location" in member or model["metadata"]["protocol"] not in ("json", "rest-json"):
+                raise ValueError(f"{action} takes {key} from whether its request has a {given['member']}, which its "
+                                 f"JSON body does not carry")
+            found.setdefault(action, {})[key] = given["member"]
+    return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
 def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
-    `memberDefaults`, `memberValues`, `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys` and `elapsedKeys`
-    sections botocore and the vendored pages give, and botocore's provenance. `memberApis` gives the APIs a member is
+    `memberDefaults`, `memberValues`, `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys`, `presentMembers`
+    and `elapsedKeys` sections botocore and the vendored pages give, and botocore's provenance. `memberApis` gives the APIs a member is
     read for where another API serves the operation too (`available_keys`), each its protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it, `memberValues`
@@ -2188,10 +2404,11 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     `memberNames` the names a key takes of the members of its structure, `namePrefixes` the start of the name a key
     takes, `qualifiers` the type each key holds the qualifier of an ARN of, with the members of each action giving a
     name rather than an ARN (`qualifier_members`), `sameResourceKeys` the keys each part of an operation takes whether
-    the operation's parts are checked on the same resource, and `elapsedKeys` the keys holding the time since a date of
+    the operation's parts are checked on the same resource, `presentMembers` the keys holding whether the request has a
+    member (`present_members`), and `elapsedKeys` the keys holding the time since a date of
     the resource's record (`elapsed_keys`)."""
     data, provenance = resolve_botocore_data(botocore_data)
-    members, shapes, types, omitted, protocols, member_apis = {}, {}, {}, {}, {}, {}
+    members, shapes, types, omitted, protocols, inputs, member_apis = {}, {}, {}, {}, {}, {}, {}
     for namespace, service in SERVICES.items():
         for client in sorted(set(service["models"].values())):
             model = _model(data, client)
@@ -2199,6 +2416,9 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             for action, keys in read.items():
                 members.setdefault(action, {}).update(keys)
             omitted.update(omitted_places(namespace, model, actions, client))
+            for action, paths in input_members(namespace, model, actions, client).items():
+                for carried, path in paths.items():
+                    _input_member(inputs, action, carried, path)
             for action, paths in member_shapes(namespace, model, actions, client).items():
                 shapes.setdefault(action, {}).update(paths)
                 types.setdefault(action, {}).update({path: model["shapes"][shape]["type"]
@@ -2236,7 +2456,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 if protocols.setdefault(action, model["metadata"]["protocol"]) != model["metadata"]["protocol"]:
                     raise ValueError(f"{action} is read in {protocols[action]} and in {model['metadata']['protocol']}")
                 continue
-            found = named_member(action, key, models, listed((key_types or {}).get(key)))
+            member = named_member(action, key, models, listed((key_types or {}).get(key)))
+            found = (member[0], [member[1]]) if member is not None else shaped_members(action, key, models)
             if found is None and (key in service["request"] or key in service["stored"]):
                 # A key a page gives for other operations, which this request names no member of, is not read here.
                 continue
@@ -2250,12 +2471,17 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 # as it (`operation_entries`), each request its own.
                 continue
             protocol = model["metadata"]["protocol"]
-            carried, shape = named_carried(model, model["operations"][operation]["input"]["shape"], found[1])
-            members.setdefault(action, {})[key] = [carried]
-            if protocol:
-                # An operation a vendored source gives the parameters of has no botocore shape.
-                shapes.setdefault(action, {})[carried] = shape
-                types.setdefault(action, {})[carried] = model["shapes"][shape]["type"]
+            members.setdefault(action, {})[key] = []
+            for path in found[1]:
+                carried, shape = named_carried(model, model["operations"][operation]["input"]["shape"], path)
+                members[action][key].append(carried)
+                input_path = _input_path(model, model["operations"][operation]["input"]["shape"], path)
+                if carried != input_path:
+                    _input_member(inputs, action, carried, input_path)
+                if protocol:
+                    # An operation a vendored source gives the parameters of has no botocore shape.
+                    shapes.setdefault(action, {})[carried] = shape
+                    types.setdefault(action, {})[carried] = model["shapes"][shape]["type"]
             if protocols.setdefault(action, protocol) != protocol:
                 raise ValueError(f"{action} is read in {protocols[action]} and in {protocol}")
     qualifiers: dict[str, dict] = {}
@@ -2314,6 +2540,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "memberShapes": {action: dict(sorted(read.items())) for action, read in sorted(shapes.items())},
             "memberTypes": {action: dict(sorted(read.items())) for action, read in sorted(types.items())},
             "omittedPlaces": {action: dict(sorted(read.items())) for action, read in sorted(omitted.items())},
+            "inputMembers": {action: dict(sorted(read.items())) for action, read in sorted(inputs.items())},
             "memberApis": {action: dict(sorted(read.items())) for action, read in sorted(member_apis.items())},
             "protocols": {action: protocol for action, protocol in sorted(protocols.items()) if protocol},
             "callerAccountKeys": caller,
@@ -2330,6 +2557,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "sameResourceKeys": {action: same for action, keys in sorted(actions.items())
                                  if (same := sorted(set(keys) & set(SERVICES.get(action.split(":", 1)[0],
                                                                                  NO_SERVICE)["same"])))},
+            "presentMembers": present_members(actions, data),
             "elapsedKeys": elapsed_keys(actions, data),
             "entryLists": entry_lists(members, data, key_types)}, provenance
 
@@ -2591,7 +2819,7 @@ def main(argv: list[str] | None = None) -> int:
     sections["arnKeyResources"] = arn_key_resources(sections["members"], key_types)
     document = {"_source": {"generator": "tools/aws/regen_request_condition_keys.py", "reference": REFERENCE,
                             "botocore": provenance,
-                            "note": "make request-condition-keys-check re-derives members, their shapes and the "
+                            "note": "make request-condition-keys-check re-derives members, their SDK input paths, shapes and "
                                     "protocols from botocore; make request-condition-keys-verify checks actions "
                                     "against AWS."},
                 "actions": actions, "keyTypes": key_types, "keyResourceTypes": key_kinds,
@@ -2607,4 +2835,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

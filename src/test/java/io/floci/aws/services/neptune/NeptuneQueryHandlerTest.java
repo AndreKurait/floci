@@ -7,12 +7,18 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class NeptuneQueryHandlerTest {
@@ -68,6 +74,21 @@ class NeptuneQueryHandlerTest {
     }
 
     @Test
+    void anInstanceIsNotMovedToADbSubnetGroupThatIsNotThere() {
+        doThrow(new AwsException("DBSubnetGroupNotFoundFault", "DBSubnetGroup 'gone' not found.", 404))
+                .when(service).requireInstanceSubnetGroup("gone");
+        MultivaluedMap<String, String> p = new MultivaluedHashMap<>();
+        p.add("DBInstanceIdentifier", "myinstance");
+        p.add("DBSubnetGroupName", "gone");
+
+        Response response = handler.handle("ModifyDBInstance", p);
+
+        assertEquals(404, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("<Code>DBSubnetGroupNotFoundFault</Code>"));
+        verify(service, never()).modifyDbInstance(any(), any(), any(), any());
+    }
+
+    @Test
     void awsExceptionRendersXmlError() {
         when(service.getDbCluster("missing"))
                 .thenThrow(new AwsException("DBClusterNotFoundFault", "DBCluster missing not found.", 404));
@@ -82,6 +103,15 @@ class NeptuneQueryHandlerTest {
         String body = (String) response.getEntity();
         assertTrue(body.contains("<Code>DBClusterNotFoundFault</Code>"), body);
         assertTrue(body.contains("<Type>Sender</Type>"), body);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DescribeDBClusters", "DescribeDBInstances"})
+    void unpagedListDescribesOmitMarker(String action) {
+        Response response = handler.handle(action, new MultivaluedHashMap<>());
+
+        assertEquals(200, response.getStatus(), (String) response.getEntity());
+        assertFalse(((String) response.getEntity()).contains("<Marker"), "A list with no next page must omit Marker");
     }
 
     @Test

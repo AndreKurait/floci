@@ -2,13 +2,17 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.secretsmanager.RoleSecretReader;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ManualClock;
@@ -53,13 +57,20 @@ final class WebhookSourceFixture {
         secrets = new SecretsManagerService(factory, config, regionResolver, null, MAPPER, null);
         clock = new ManualClock(NOW);
         EventBridgeV2EventSources sources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, regionResolver, clock, "http://floci.test:4566",
-                mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
+                AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, unenforced(secrets), regionResolver, clock,
+                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
+                mock(KmsService.class));
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 regionResolver, delivery, sources, clock, true);
-        webhooks = new EventBridgeV2Webhooks(service, sources, secrets, clock);
+        webhooks = new EventBridgeV2Webhooks(service, sources, unenforced(secrets), clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+    }
+
+    /** The secret access of an emulator with IAM enforcement off, which checks nothing. */
+    static WebhookSecretAccess unenforced(SecretsManagerService secrets) {
+        return new WebhookSecretAccess(mock(IamEnforcementFilter.class), mock(RoleSecretReader.class), secrets,
+                mock(SecretKeyAuthorizer.class), mock(ForwardedRequestAuthorizer.class));
     }
 
     EventSourceV2 source(String name, String auth) {

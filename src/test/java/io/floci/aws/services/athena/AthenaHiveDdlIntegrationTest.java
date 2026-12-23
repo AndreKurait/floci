@@ -97,6 +97,18 @@ class AthenaHiveDdlIntegrationTest {
                 .collect(Collectors.toSet());
     }
 
+    /** Without IAM enforcement Floci writes the result wherever the caller points it, creating the bucket as needed. */
+    @Test
+    void withoutIamEnforcementTheResultBucketIsCreatedWhenItIsNotThere() {
+        String absent = "hive-ddl-absent-" + bucket;
+        String id = athena.startQueryExecution(r -> r.queryString("CREATE DATABASE other")
+                .resultConfiguration(c -> c.outputLocation("s3://" + absent + "/out/"))).queryExecutionId();
+
+        QueryExecution execution = athena.getQueryExecution(r -> r.queryExecutionId(id)).queryExecution();
+        assertEquals(QueryExecutionState.SUCCEEDED, execution.status().state(), execution.status().stateChangeReason());
+        assertEquals(1, s3.listObjectsV2(r -> r.bucket(absent).prefix("out/")).keyCount());
+    }
+
     @Test
     void createExternalTableRegistersTheGlueTable() {
         createEventsTable();

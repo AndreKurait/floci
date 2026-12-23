@@ -5,9 +5,11 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.sns.model.SentSms;
 import io.floci.aws.services.sns.model.SmsSandboxPhoneNumber;
 import io.floci.aws.services.sns.model.Topic;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -25,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -200,10 +203,11 @@ class SnsPolicyAndSandboxEditsTest {
     }
 
     private static SnsService service(InMemoryStorage<String, Topic> topics, InMemoryStorage<String, SentSms> texts,
-                                      InMemoryStorage<String, SmsSandboxPhoneNumber> sandbox, ObjectMapper mapper) {
+                                      StorageBackend<String, SmsSandboxPhoneNumber> sandbox, ObjectMapper mapper) {
         return new SnsService(topics, new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 texts, new InMemoryStorage<>(), sandbox, new RegionResolver(REGION, ACCOUNT), null, null, null,
-                BASE_URL, mapper, SnsMessageSigner.inMemory(BASE_URL));
+                BASE_URL, mapper, SnsMessageSigner.inMemory(BASE_URL),
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
     }
 
     private static String onlyCodeTexted(SnsService service) {

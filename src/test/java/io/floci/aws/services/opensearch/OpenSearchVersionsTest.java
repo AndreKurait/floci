@@ -12,6 +12,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.lessThan;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,12 +37,12 @@ class OpenSearchVersionsTest {
         assertDoesNotThrow(() -> OpenSearchVersions.validate("OpenSearch_3.7"));
         assertDoesNotThrow(() -> OpenSearchVersions.validate("OpenSearch_1.1"));
         assertDoesNotThrow(() -> OpenSearchVersions.validate("OpenSearch_1.0"));
-        assertEquals("opensearchproject/opensearch:3.7.0",
-                OpenSearchVersions.imageFor("OpenSearch_3.7"));
-        assertEquals("opensearchproject/opensearch:1.1.0",
-                OpenSearchVersions.imageFor("OpenSearch_1.1"));
-        assertEquals("opensearchproject/opensearch:1.0.0",
-                OpenSearchVersions.imageFor("OpenSearch_1.0"));
+        assertThat(OpenSearchVersions.imageFor("OpenSearch_3.7"),
+                matchesPattern("opensearchproject/opensearch:3\\.7\\.0@sha256:[0-9a-f]{64}"));
+        assertThat(OpenSearchVersions.imageFor("OpenSearch_1.1"),
+                matchesPattern("opensearchproject/opensearch:1\\.1\\.0@sha256:[0-9a-f]{64}"));
+        assertThat(OpenSearchVersions.imageFor("OpenSearch_1.0"),
+                matchesPattern("opensearchproject/opensearch:1\\.0\\.0@sha256:[0-9a-f]{64}"));
     }
 
     @Test
@@ -59,7 +60,15 @@ class OpenSearchVersionsTest {
     @Test
     void imageForResolvesOpenSearch3x() {
         assertThat(OpenSearchVersions.imageFor("OpenSearch_3.6"),
-                equalTo("opensearchproject/opensearch:3.6.0"));
+                matchesPattern("opensearchproject/opensearch:3\\.6\\.0@sha256:[0-9a-f]{64}"));
+    }
+
+    @Test
+    void everyEngineImageIsPinnedByTagAndDigest() {
+        for (String version : OpenSearchVersions.supportedVersions()) {
+            assertThat(version, OpenSearchVersions.imageFor(version),
+                    matchesPattern("[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}"));
+        }
     }
 
     @Test
@@ -133,12 +142,12 @@ class OpenSearchVersionsTest {
 
     @Test
     void elasticsearch71To77AreSupportedWithLaterSevenXAndOpenSearch1xTargets() {
-        assertEquals("docker.elastic.co/elasticsearch/elasticsearch-oss:7.1.1",
-                OpenSearchVersions.imageFor("Elasticsearch_7.1"));
-        assertEquals("docker.elastic.co/elasticsearch/elasticsearch-oss:7.4.2",
-                OpenSearchVersions.imageFor("Elasticsearch_7.4"));
-        assertEquals("docker.elastic.co/elasticsearch/elasticsearch-oss:7.7.1",
-                OpenSearchVersions.imageFor("Elasticsearch_7.7"));
+        assertThat(OpenSearchVersions.imageFor("Elasticsearch_7.1"),
+                matchesPattern("docker\\.elastic\\.co/elasticsearch/elasticsearch-oss:7\\.1\\.1@sha256:[0-9a-f]{64}"));
+        assertThat(OpenSearchVersions.imageFor("Elasticsearch_7.4"),
+                matchesPattern("docker\\.elastic\\.co/elasticsearch/elasticsearch-oss:7\\.4\\.2@sha256:[0-9a-f]{64}"));
+        assertThat(OpenSearchVersions.imageFor("Elasticsearch_7.7"),
+                matchesPattern("docker\\.elastic\\.co/elasticsearch/elasticsearch-oss:7\\.7\\.1@sha256:[0-9a-f]{64}"));
         assertEquals(List.of("Elasticsearch_7.4", "Elasticsearch_7.7", "Elasticsearch_7.8",
                 "Elasticsearch_7.9", "Elasticsearch_7.10", "OpenSearch_1.0", "OpenSearch_1.1",
                 "OpenSearch_1.2", "OpenSearch_1.3"),
@@ -263,7 +272,7 @@ class OpenSearchVersionsTest {
     @Test
     void resolveImageFallsBackToVersionMapWhenOverrideUnset() {
         assertThat(OpenSearchVersions.resolveImage(Optional.empty(), "OpenSearch_3.6"),
-                equalTo("opensearchproject/opensearch:3.6.0"));
+                matchesPattern("opensearchproject/opensearch:3\\.6\\.0@sha256:[0-9a-f]{64}"));
         assertThat(OpenSearchVersions.resolveImage(Optional.empty(), "Elasticsearch_7.10"),
                 startsWith("docker.elastic.co/elasticsearch/elasticsearch-oss:"));
     }

@@ -13,6 +13,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The shared machinery behind floci's REST tag paths: resolve the owning service from the
@@ -84,11 +85,18 @@ public class TagDispatcher {
         String region = regionResolver.resolveRegion(headers);
         String effectiveBody = (body == null || body.isBlank()) ? "{}" : body;
         try {
-            JsonNode node = handler.strictTagValidation()
-                    ? objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(effectiveBody)
-                    : objectMapper.readTree(effectiveBody);
-            handler.checkTagRequest(arn, node);
-            Map<String, String> tags = parseTags(handler, node);
+            Optional<Map<String, String>> parsed = handler.parseTagResourceBody(arn, body);
+            Map<String, String> tags;
+            if (parsed.isPresent()) {
+                tags = parsed.get();
+            } else {
+                JsonNode node = handler.strictTagValidation()
+                        ? objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                                .readTree(effectiveBody)
+                        : objectMapper.readTree(effectiveBody);
+                handler.checkTagRequest(arn, node);
+                tags = parseTags(handler, node);
+            }
             handler.tagResource(region, arn, tags);
             return successResponse;
         } catch (AwsException e) {

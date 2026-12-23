@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -25,104 +27,126 @@ import static org.mockito.Mockito.when;
  */
 class CfnIgnoredPropertiesTest {
 
-    private static final String VAULT = "AWS::Backup::BackupVault";
+    private static final String TRAIL = "AWS::CloudTrail::Trail";
+    private static final String EIP = "AWS::EC2::EIP";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void theListHoldsThePropertiesFlociIgnoresAndLeavesOutTheOnesItRejects() {
-        assertTrue(CfnIgnoredProperties.of("AWS::S3::Bucket").contains("AccelerateConfiguration"));
-        assertEquals(Set.of("AccessPolicy", "LockConfiguration", "Notifications"), CfnIgnoredProperties.of(VAULT));
+        assertTrue(CfnIgnoredProperties.of("AWS::S3::Bucket").contains("DefaultStorageClass"));
+        assertEquals(Set.of("AggregationConfigurations", "InsightSelectors", "RecursiveLogging"), CfnIgnoredProperties.of(TRAIL));
         assertTrue(CfnIgnoredProperties.of("AWS::Events::EventBus").isEmpty());
         assertTrue(CfnIgnoredProperties.of("AWS::Fake::Thing").isEmpty());
     }
 
     @Test
     void aPropertyCountsAsSetWhenItIsPresentAndNotNull() {
-        ObjectNode properties = mapper.createObjectNode().put("BackupVaultName", "vault");
-        properties.putObject("Notifications");
-        properties.putObject("AccessPolicy");
-        properties.putNull("LockConfiguration");
+        ObjectNode properties = mapper.createObjectNode().put("TrailName", "trail");
+        properties.putObject("InsightSelectors");
+        properties.putObject("AggregationConfigurations");
+        properties.putNull("RecursiveLogging");
 
-        assertEquals(List.of("AccessPolicy", "Notifications"), CfnIgnoredProperties.setIn(VAULT, properties));
-        assertEquals(List.of(), CfnIgnoredProperties.setIn(VAULT, null));
+        assertEquals(List.of("AggregationConfigurations", "InsightSelectors"),
+                CfnIgnoredProperties.setIn(TRAIL, properties));
+        assertEquals(List.of(), CfnIgnoredProperties.setIn(TRAIL, null));
         assertEquals(List.of(), CfnIgnoredProperties.setIn("AWS::Fake::Thing", properties));
     }
 
     @Test
     void aResourceThatSetsThemIsProvisionedAndItsStatusReasonNamesThem() {
-        Recording vault = new Recording(null);
-        ObjectNode properties = mapper.createObjectNode().put("BackupVaultName", "vault");
-        properties.putObject("Notifications");
-        properties.putObject("AccessPolicy");
+        Recording trail = new Recording(null);
+        ObjectNode properties = mapper.createObjectNode().put("TrailName", "trail");
+        properties.putObject("InsightSelectors");
+        properties.putObject("AggregationConfigurations");
 
-        StackResource resource = dispatcher(vault, config(true)).provision("Vault", VAULT, properties, null,
+        StackResource resource = dispatcher(trail, config(true)).provision("Trail", TRAIL, properties, null,
                 "us-east-1", "000000000000", "my-stack");
 
-        assertTrue(vault.provisioned);
+        assertTrue(trail.provisioned);
         assertEquals("CREATE_COMPLETE", resource.getStatus());
-        assertEquals("Floci does not apply these properties of AWS::Backup::BackupVault: AccessPolicy, "
-                + "Notifications. They were accepted and have no effect.", resource.getStatusReason());
+        assertEquals("Floci does not apply these properties of AWS::CloudTrail::Trail: "
+                + "AggregationConfigurations, InsightSelectors. They were accepted and have no effect.", resource.getStatusReason());
     }
 
     @Test
     void aReasonTheProvisionerGaveComesFirst() {
         ObjectNode properties = mapper.createObjectNode();
-        properties.putObject("AccessPolicy");
+        properties.putObject("AggregationConfigurations");
 
-        StackResource resource = dispatcher(new Recording("Created at once."), config(true)).provision("Vault", VAULT,
+        StackResource resource = dispatcher(new Recording("Created at once."), config(true)).provision("Trail", TRAIL,
                 properties, null, "us-east-1", "000000000000", "my-stack");
 
-        assertEquals("Created at once. Floci does not apply this property of AWS::Backup::BackupVault: "
-                + "AccessPolicy. It was accepted and has no effect.", resource.getStatusReason());
+        assertEquals("Created at once. Floci does not apply this property of AWS::CloudTrail::Trail: "
+                + "AggregationConfigurations. It was accepted and has no effect.", resource.getStatusReason());
     }
 
     @Test
     void withTheSettingOffTheResourceFailsBeforeItIsProvisioned() {
-        Recording vault = new Recording(null);
-        ObjectNode properties = mapper.createObjectNode().put("BackupVaultName", "vault");
-        properties.putObject("AccessPolicy");
+        Recording trail = new Recording(null);
+        ObjectNode properties = mapper.createObjectNode().put("TrailName", "trail");
+        properties.putObject("AggregationConfigurations");
 
-        StackResource resource = dispatcher(vault, config(false)).provision("Vault", VAULT, properties, null,
+        StackResource resource = dispatcher(trail, config(false)).provision("Trail", TRAIL, properties, null,
                 "us-east-1", "000000000000", "my-stack");
 
-        assertFalse(vault.provisioned);
+        assertFalse(trail.provisioned);
         assertEquals("CREATE_FAILED", resource.getStatus());
-        assertEquals("Floci does not apply this property of AWS::Backup::BackupVault: AccessPolicy.",
+        assertEquals("Floci does not apply this property of AWS::CloudTrail::Trail: AggregationConfigurations.",
                 resource.getStatusReason());
         assertNull(resource.getPhysicalId());
     }
 
     @Test
     void withTheSettingOffAResourceThatSetsNoneIsProvisionedAsBefore() {
-        Recording vault = new Recording(null);
+        Recording trail = new Recording(null);
 
-        StackResource resource = dispatcher(vault, config(false)).provision("Vault", VAULT,
-                mapper.createObjectNode().put("BackupVaultName", "vault"), null, "us-east-1", "000000000000",
+        StackResource resource = dispatcher(trail, config(false)).provision("Trail", TRAIL,
+                mapper.createObjectNode().put("TrailName", "trail"), null, "us-east-1", "000000000000",
                 "my-stack");
 
-        assertTrue(vault.provisioned);
+        assertTrue(trail.provisioned);
         assertEquals("CREATE_COMPLETE", resource.getStatus());
         assertNull(resource.getStatusReason());
     }
 
     @Test
-    void cloudControlCreatesTheResourceWithoutNamingOrRefusingThem() {
-        Recording vault = new Recording(null);
-        ObjectNode properties = mapper.createObjectNode().put("BackupVaultName", "vault");
-        properties.putObject("AccessPolicy");
+    void aValueThatChangesNothingIsNeitherNamedNorRefused() {
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone("000000000000", "us-east-1",
+                "my-stack", mapper, value -> value);
+        ObjectNode properties = mapper.createObjectNode().put("Domain", "vpc");
 
-        StackResource resource = dispatcher(vault, config(false)).provisionStandalone(VAULT, properties, "us-east-1",
+        StackResource resource = dispatcher(new Recording(null, EIP), config(false)).provision("Address", EIP,
+                properties, engine, "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("CREATE_COMPLETE", resource.getStatus());
+        assertNull(resource.getStatusReason());
+
+        properties.put("PublicIpv4Pool", "pool");
+        resource = dispatcher(new Recording(null, EIP), config(true)).provision("Address", EIP, properties, engine,
+                "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("Floci does not apply this property of AWS::EC2::EIP: PublicIpv4Pool. It was accepted and has "
+                + "no effect.", resource.getStatusReason());
+    }
+
+    @Test
+    void cloudControlCreatesTheResourceWithoutNamingOrRefusingThem() {
+        Recording trail = new Recording(null);
+        ObjectNode properties = mapper.createObjectNode().put("TrailName", "trail");
+        properties.putObject("AggregationConfigurations");
+
+        StackResource resource = dispatcher(trail, config(false)).provisionStandalone(TRAIL, properties, "us-east-1",
                 "000000000000");
 
-        assertTrue(vault.provisioned);
+        assertTrue(trail.provisioned);
         assertEquals("CREATE_COMPLETE", resource.getStatus());
         assertNull(resource.getStatusReason());
     }
 
     private CfnResourceDispatcher dispatcher(CfnResourceProvisioner provisioner, EmulatorConfig config) {
         return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
-                mock(CfnDynamicReferences.class), config);
+                mock(CfnDynamicReferences.class), config, CfnResourceAccesses.unchecked());
     }
 
     private static EmulatorConfig config(boolean allowIgnoredProperties) {
@@ -131,24 +155,30 @@ class CfnIgnoredPropertiesTest {
         return config;
     }
 
-    /** A provisioner of {@value #VAULT} that records whether it ran, and gives the reason it is handed, if any. */
+    /** A provisioner that records whether it ran, and gives the reason it is handed, if any. */
     private static final class Recording implements CfnResourceProvisioner {
         private final String reason;
+        private final String type;
         private boolean provisioned;
 
         private Recording(String reason) {
+            this(reason, TRAIL);
+        }
+
+        private Recording(String reason, String type) {
             this.reason = reason;
+            this.type = type;
         }
 
         @Override
         public Set<String> resourceTypes() {
-            return Set.of(VAULT);
+            return Set.of(type);
         }
 
         @Override
         public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
             provisioned = true;
-            resource.setPhysicalId("vault");
+            resource.setPhysicalId("trail");
             resource.setStatusReason(reason);
         }
     }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -31,8 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 /**
  * Provisions an {@code AWS::ServiceDiscovery::PrivateDnsNamespace} with a named and an unnamed
  * {@code AWS::ServiceDiscovery::Service} through a stack, checks Ref and Fn::GetAtt against Cloud
- * Map, that a Number parameter TTL is stored as a number, that Description and TTL update in place,
- * that a later resource failing the update puts those in-place changes back, that renaming the
+ * Map, that a Number parameter TTL is stored as a number, that Description, TTL and the namespace's
+ * SOA TTL update in place, that a later resource failing the update puts those in-place changes back, that renaming the
  * service replaces it, and that deleting the stack removes everything.
  */
 @QuarkusTest
@@ -54,6 +55,7 @@ class CloudMapCfnIntegrationTest {
           "Parameters": {
             "NsDescription": {"Type": "String", "Default": "d1"},
             "Ttl": {"Type": "Number", "Default": 60},
+            "SoaTtl": {"Type": "Number", "Default": 30},
             "Fail": {"Type": "String", "Default": "false"}
           },
           "Conditions": {
@@ -66,6 +68,7 @@ class CloudMapCfnIntegrationTest {
                 "Name": "%s",
                 "Vpc": "vpc-0123456789abcdef0",
                 "Description": {"Ref": "NsDescription"},
+                "Properties": {"DnsProperties": {"SOA": {"TTL": {"Ref": "SoaTtl"}}}},
                 "Tags": [{"Key": "k1", "Value": "v1"}]
               }
             },
@@ -147,6 +150,7 @@ class CloudMapCfnIntegrationTest {
         // A bare Route 53 zone id (no /hostedzone/ prefix); AWS ids vary in length, so none is pinned.
         assertThat(hostedZoneId, matchesPattern("Z[A-Z0-9]+"));
         assertEquals(hostedZoneId, outputValue(outputs, "NsHz"));
+        assertEquals(30, soaTtl(namespaceId));
         assertEquals("main", outputValue(outputs, "SvcName"));
         assertThat(outputValue(outputs, "NoNameName"), matchesPattern("SvcNoName-[0-9a-f]{12}"));
 
@@ -160,11 +164,12 @@ class CloudMapCfnIntegrationTest {
 
     @Test
     @Order(2)
-    void updatingDescriptionAndTtlKeepsTheIds() {
-        cloudFormation("UpdateStack", "main", Map.of("NsDescription", "d2", "Ttl", "120"));
+    void updatingDescriptionAndTtlKeepsTheIds() throws Exception {
+        cloudFormation("UpdateStack", "main", Map.of("NsDescription", "d2", "Ttl", "120", "SoaTtl", "45"));
         assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(STACK).status());
         String outputs = describeStacks();
 
+        assertEquals(45, soaTtl(namespaceId));
         assertEquals(namespaceId, outputValue(outputs, "NsId"));
         assertEquals(serviceId, outputValue(outputs, "SvcId"));
         cloudMap("GetNamespace", "{\"Id\":\"" + namespaceId + "\"}")
@@ -177,11 +182,12 @@ class CloudMapCfnIntegrationTest {
 
     @Test
     @Order(3)
-    void aFailedUpdateRestoresTheInPlaceChanges() {
-        cloudFormation("UpdateStack", "main", Map.of("NsDescription", "d3", "Ttl", "90", "Fail", "true"));
+    void aFailedUpdateRestoresTheInPlaceChanges() throws Exception {
+        cloudFormation("UpdateStack", "main", Map.of("NsDescription", "d3", "Ttl", "90", "SoaTtl", "99", "Fail", "true"));
         assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(STACK).status());
         String outputs = describeStacks();
 
+        assertEquals(45, soaTtl(namespaceId));
         assertEquals(namespaceId, outputValue(outputs, "NsId"));
         assertEquals(serviceId, outputValue(outputs, "SvcId"));
         cloudMap("GetNamespace", "{\"Id\":\"" + namespaceId + "\"}")
@@ -195,7 +201,7 @@ class CloudMapCfnIntegrationTest {
     @Test
     @Order(4)
     void renamingTheServiceReplacesIt() {
-        cloudFormation("UpdateStack", "main2", Map.of("NsDescription", "d2", "Ttl", "120"));
+        cloudFormation("UpdateStack", "main2", Map.of("NsDescription", "d2", "Ttl", "120", "SoaTtl", "45"));
         assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(STACK).status());
         String outputs = describeStacks();
 
@@ -241,6 +247,13 @@ class CloudMapCfnIntegrationTest {
             index++;
         }
         request.when().post("/").then().statusCode(200);
+    }
+
+    private static int soaTtl(String id) throws Exception {
+        String body = cloudMap("GetNamespace", "{\"Id\":\"" + id + "\"}")
+            .then().statusCode(200).extract().asString();
+        return JsonNodes.asInt(MAPPER.readTree(body).path("Namespace").path("Properties")
+                .path("DnsProperties").path("SOA").path("TTL"), -1);
     }
 
     private static String describeStacks() {

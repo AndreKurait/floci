@@ -9,6 +9,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
+import java.util.List;
+
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
@@ -390,12 +393,73 @@ class CognitoCfnIntegrationTest {
             .body("__type", equalTo("ResourceNotFoundException"));
     }
 
+    private static String clientSettingsTemplate(String settings) {
+        return """
+            {
+              "Resources": {
+                "Pool": {"Type": "AWS::Cognito::UserPool", "Properties": {"UserPoolName": "cognito-cfn-settings-it"}},
+                "Client": {
+                  "Type": "AWS::Cognito::UserPoolClient",
+                  "Properties": {"UserPoolId": {"Ref": "Pool"}, "ClientName": "web", "GenerateSecret": true%s}
+                }
+              },
+              "Outputs": {
+                "PoolId": {"Value": {"Ref": "Pool"}},
+                "ClientId": {"Value": {"Ref": "Client"}}
+              }
+            }
+            """.formatted(settings);
+    }
+
+    private static void assertClientSettings(String poolId, String clientId, int authSessionValidity,
+            boolean propagateAdditionalUserContextData) {
+        cognitoAction("DescribeUserPoolClient", "{\"UserPoolId\": \"" + poolId + "\", \"ClientId\": \"" + clientId + "\"}")
+            .then()
+            .statusCode(200)
+            .body("UserPoolClient.AuthSessionValidity", equalTo(authSessionValidity))
+            .body("UserPoolClient.EnablePropagateAdditionalUserContextData", equalTo(propagateAdditionalUserContextData));
+    }
+
+    @Test
+    void theSessionValidityAndTheContextDataSettingAreAppliedInPlaceAndResetWhenDropped() throws Exception {
+        String stack = "cognito-cfn-settings-it";
+        cloudFormation(stack, "CreateStack", clientSettingsTemplate(
+                ", \"AuthSessionValidity\": 10, \"EnablePropagateAdditionalUserContextData\": true"));
+
+        String stacks = describeStacks(stack, "CREATE_COMPLETE");
+        String poolId = outputValue(stacks, "PoolId");
+        String clientId = outputValue(stacks, "ClientId");
+        assertClientSettings(poolId, clientId, 10, true);
+
+        cloudFormation(stack, "UpdateStack", clientSettingsTemplate(
+                ", \"AuthSessionValidity\": 12, \"EnablePropagateAdditionalUserContextData\": false"));
+
+        stacks = describeStacks(stack, "UPDATE_COMPLETE");
+        assertEquals(clientId, outputValue(stacks, "ClientId"), "the settings are updated in place");
+        assertClientSettings(poolId, clientId, 12, false);
+
+        cloudFormation(stack, "UpdateStack", clientSettingsTemplate(
+                ", \"AuthSessionValidity\": 9, \"EnablePropagateAdditionalUserContextData\": true"));
+        describeStacks(stack, "UPDATE_COMPLETE");
+        assertClientSettings(poolId, clientId, 9, true);
+
+        cloudFormation(stack, "UpdateStack", clientSettingsTemplate(""));
+
+        stacks = describeStacks(stack, "UPDATE_COMPLETE");
+        assertEquals(clientId, outputValue(stacks, "ClientId"));
+        assertClientSettings(poolId, clientId, 3, false);
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
     private static void assertClientInPool(String poolId, String clientId, String name) {
         cognitoAction("DescribeUserPoolClient", "{\"UserPoolId\": \"" + poolId + "\", \"ClientId\": \"" + clientId + "\"}")
             .then()
             .statusCode(200)
             .body("UserPoolClient.UserPoolId", equalTo(poolId))
-            .body("UserPoolClient.ClientName", equalTo(name));
+            .body("UserPoolClient.ClientName", equalTo(name))
+            .body("UserPoolClient.SupportedIdentityProviders", equalTo(List.of("COGNITO")));
     }
 
     private static void assertClientIsGone(String poolId, String clientId) {

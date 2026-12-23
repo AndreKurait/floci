@@ -32,6 +32,12 @@ public record RdsProxyBinding(String advertisedHost, int publishedPort, String r
         this(advertisedHost, publishedPort, region, accountId, resourceId, tokensBoundToEndpoint, NO_OTHER_NAMES);
     }
 
+    /** This endpoint once it is published on {@code port}, as a change of the instance's port has it. */
+    RdsProxyBinding withPublishedPort(int port) {
+        return new RdsProxyBinding(advertisedHost, port, region, accountId, resourceId, tokensBoundToEndpoint,
+                otherNames);
+    }
+
     /**
      * Whether a token generated for {@code host} names this endpoint. Besides the advertised
      * host, the loopback names count: Floci advertises the name containers reach it by

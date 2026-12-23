@@ -194,6 +194,31 @@ public class Cluster {
     @JsonProperty("deletionProtection")
     private boolean deletionProtection;
 
+    @JsonProperty("zonalShiftConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ZonalShiftConfig zonalShiftConfig;
+
+    @JsonProperty("remoteNetworkConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private RemoteNetworkConfig remoteNetworkConfig;
+
+    @JsonProperty("controlPlaneScalingConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ControlPlaneScalingConfig controlPlaneScalingConfig;
+
+    public ZonalShiftConfig getZonalShiftConfig() { return zonalShiftConfig; }
+    public void setZonalShiftConfig(ZonalShiftConfig zonalShiftConfig) { this.zonalShiftConfig = zonalShiftConfig; }
+
+    public RemoteNetworkConfig getRemoteNetworkConfig() { return remoteNetworkConfig; }
+    public void setRemoteNetworkConfig(RemoteNetworkConfig remoteNetworkConfig) {
+        this.remoteNetworkConfig = remoteNetworkConfig;
+    }
+
+    public ControlPlaneScalingConfig getControlPlaneScalingConfig() { return controlPlaneScalingConfig; }
+    public void setControlPlaneScalingConfig(ControlPlaneScalingConfig controlPlaneScalingConfig) {
+        this.controlPlaneScalingConfig = controlPlaneScalingConfig;
+    }
+
     public boolean isDeletionProtection() { return deletionProtection; }
     public void setDeletionProtection(boolean deletionProtection) { this.deletionProtection = deletionProtection; }
 
@@ -375,6 +400,9 @@ public class Cluster {
         c.storageConfig = this.storageConfig;
         c.upgradePolicy = this.upgradePolicy;
         c.deletionProtection = this.deletionProtection;
+        c.zonalShiftConfig = this.zonalShiftConfig;
+        c.remoteNetworkConfig = this.remoteNetworkConfig;
+        c.controlPlaneScalingConfig = this.controlPlaneScalingConfig;
         return c;
     }
 }

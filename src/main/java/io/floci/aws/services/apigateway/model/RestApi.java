@@ -36,7 +36,27 @@ public class RestApi {
      * compression is off, which is AWS's default.
      */
     private Integer minimumCompressionSize;
+    /** The caller's version identifier for the API, returned as sent. */
+    private String version;
+    /** Whether clients are barred from the default execute-api endpoint; GetRestApi returns it as sent. */
+    private boolean disableExecuteApiEndpoint;
     private List<String> warnings = new ArrayList<>();
+
+    public String getVersion() {
+        return version;
+    }
+
+    public void setVersion(String version) {
+        this.version = version;
+    }
+
+    public boolean isDisableExecuteApiEndpoint() {
+        return disableExecuteApiEndpoint;
+    }
+
+    public void setDisableExecuteApiEndpoint(boolean disableExecuteApiEndpoint) {
+        this.disableExecuteApiEndpoint = disableExecuteApiEndpoint;
+    }
 
     public Integer getMinimumCompressionSize() {
         return minimumCompressionSize;

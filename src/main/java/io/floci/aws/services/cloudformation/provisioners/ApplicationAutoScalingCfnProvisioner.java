@@ -95,7 +95,8 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
     private SuspendedState suspendedState(JsonNode props, ProvisionContext ctx) {
         JsonNode node = ctx.engine().resolveNode(props.path("SuspendedState"));
         if (node == null || !node.isObject()) {
-            return null;
+            // RegisterScalableTarget leaves what it does not get, so a dropped state is sent with nothing suspended.
+            return ctx.previouslyDeclared("SuspendedState") ? new SuspendedState() : null;
         }
         SuspendedState state = new SuspendedState();
         if (node.hasNonNull("DynamicScalingInSuspended")) {

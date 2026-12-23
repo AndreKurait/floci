@@ -13,6 +13,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
@@ -48,6 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static io.floci.aws.services.eventbridgev2.JsonataTransformers.jsonata;
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -117,7 +119,8 @@ class EventBridgeV2QueueRetryTest {
         jsonata = spy(new JsonataEvaluator(MAPPER));
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         clock = new ManualClock(Instant.parse(INGESTED));
-        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService,
+                new SqsJsonHandler(sqsService, allowQueueKeys(), JacksonConfig.jsonMapper()), mock(SnsService.class),
                 mock(LambdaService.class), config, clock, jsonata, role, (duration, scope) -> {
                     sleeping.incrementAndGet();
                     if (waitOnScope) {
@@ -848,7 +851,8 @@ class EventBridgeV2QueueRetryTest {
             }
         };
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
-        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService,
+                new SqsJsonHandler(sqsService, allowQueueKeys(), JacksonConfig.jsonMapper()), mock(SnsService.class),
                 mock(LambdaService.class), config, ticking, new JsonataEvaluator(MAPPER), role,
                 (duration, scope) -> false, () -> service);
         SubscriberV2 subscriber = new SubscriberV2();
@@ -1044,6 +1048,32 @@ class EventBridgeV2QueueRetryTest {
         String requestId = record(0).at("/failedMessages/0/targetRequestId").asString();
         assertEquals(requestId, UUID.fromString(requestId).toString());
         assertRecord(record(0), subscriber, "ACCESS_DENIED", accessDenied("target"), "MaximumRetryAttempts", 0);
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void refusedKey_existingQueue_isAccessDeniedAndSendsNothing() {
+        when(role.mayUseQueueKey(any(), eq(QUEUE_ARN_PREFIX + "target"))).thenReturn(false);
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        assertRecord(record(0), subscriber, "ACCESS_DENIED", accessDenied("target"), "MaximumRetryAttempts", 0);
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void refusedKey_forTheDeadLetterQueue_retriesTheSendFiveTimesThenDropsIt() {
+        refuse("target");
+        when(role.mayUseQueueKey(any(), eq(QUEUE_ARN_PREFIX + "dead"))).thenReturn(false);
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> verify(role, times(6))
+                .mayUseQueueKey(any(), eq(QUEUE_ARN_PREFIX + "dead")));
+        assertEquals(List.of(), deadLetters);
         assertEquals(List.of(), delivered);
     }
 

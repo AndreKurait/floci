@@ -94,6 +94,10 @@ class CloudFormationIntegrationTest {
         clock.reset();
     }
 
+    private static void awaitStackDeleted(String stackNameOrArn) {
+        CfnStackWaits.awaitStackDeleted(stackNameOrArn);
+    }
+
     private static String firstPhysicalResourceId(String xml) {
         assertThat(xml, containsString("<PhysicalResourceId>"));
         String startMarker = "<PhysicalResourceId>";
@@ -1495,6 +1499,7 @@ class CloudFormationIntegrationTest {
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
             .formParam("StackName", stackName)
+            .formParam("LogicalResourceId", "MyFunction")
         .when()
             .post("/")
         .then()
@@ -1576,6 +1581,18 @@ class CloudFormationIntegrationTest {
         return """
             {
               "Resources": {
+                "Vpc": {
+                  "Type": "AWS::EC2::VPC",
+                  "Properties": {"CidrBlock": "10.92.0.0/16"}
+                },
+                "Subnet": {
+                  "Type": "AWS::EC2::Subnet",
+                  "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.92.1.0/24"}
+                },
+                "SecurityGroup": {
+                  "Type": "AWS::EC2::SecurityGroup",
+                  "Properties": {"VpcId": {"Ref": "Vpc"}, "GroupDescription": "Lambda test network"}
+                },
                 "MyFunction": {
                   "Type": "AWS::Lambda::Function",
                   "Properties": {
@@ -1584,8 +1601,8 @@ class CloudFormationIntegrationTest {
                     "Handler": "index.handler",
                     "Role": "arn:aws:iam::000000000000:role/cfn-test-lambda-role",
                     "VpcConfig": {
-                      "SubnetIds": ["subnet-0123456789abcdef0"],
-                      "SecurityGroupIds": ["sg-0123456789abcdef0"]
+                      "SubnetIds": [{"Ref": "Subnet"}],
+                      "SecurityGroupIds": [{"Ref": "SecurityGroup"}]
                     }
                     %s
                   }
@@ -2213,6 +2230,8 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
+            .body(containsString("<StackId>" + stackArn + "</StackId>"))
+            .body(containsString("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>"))
             .body("DescribeStackEventsResponse.DescribeStackEventsResult.StackEvents.member"
                     + ".find { it.ResourceType.text() == 'AWS::CloudFormation::Stack'"
                     + " && it.ResourceStatus.text() == 'DELETE_COMPLETE' }?.StackId?.text()",
@@ -2381,15 +2400,6 @@ class CloudFormationIntegrationTest {
             .body(containsString("does not exist"));
     }
 
-    private static ValidatableResponse readStackResources(String action, String stackArn) {
-        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action).formParam("StackName", stackArn);
-        if ("DescribeStackResource".equals(action)) {
-            request.formParam("LogicalResourceId", "MyBucket");
-        }
-        return request.post("/").then();
-    }
-
     @Test
     void describeDeletedStack_byArn_reportsItsDeletionTime() {
         String stackArn = createAndDeleteStack("deleted-deletion-time-stack",
@@ -2478,6 +2488,15 @@ class CloudFormationIntegrationTest {
         clock.advance(Duration.ofSeconds(31));
 
         assertThat(listStacksXml(null), not(containsString("<StackId>" + stackArn + "</StackId>")));
+    }
+
+    private ValidatableResponse readStackResources(String action, String stackArn) {
+        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", action).formParam("StackName", stackArn);
+        if ("DescribeStackResource".equals(action)) {
+            request.formParam("LogicalResourceId", "MyBucket");
+        }
+        return request.when().post("/").then();
     }
 
     /** Returns the stack ID after deletion has removed the stack from lookups by name. */
@@ -4745,6 +4764,108 @@ class CloudFormationIntegrationTest {
               }
             }
             """.formatted(targetLogicalId);
+    }
+
+    @Test
+    void updateStack_appliesThePipeKeyAndLogConfiguration() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-pipe-settings-stack-" + suffix;
+        String pipeName = "cfn-pipe-settings-pipe-" + suffix;
+        String keyProperty = "\"KmsKeyIdentifier\": {\"Fn::GetAtt\": [\"PipeKey\", \"Arn\"]},";
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", pipeSettingsTemplate(pipeName, suffix, keyProperty, "INFO"))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+
+        given()
+            .contentType("application/json")
+        .when()
+            .get("/v1/pipes/" + pipeName)
+        .then()
+            .statusCode(200)
+            .body("KmsKeyIdentifier", containsString(":key/"))
+            .body("LogConfiguration.Level", equalTo("INFO"))
+            .body("LogConfiguration.IncludeExecutionData", hasItem("ALL"))
+            .body("LogConfiguration.CloudwatchLogsLogDestination.LogGroupArn", containsString(":log-group:"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "UpdateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", pipeSettingsTemplate(pipeName, suffix, "", "ERROR"))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        // The dropped key puts the pipe back on the AWS owned key; the new log configuration replaces the old.
+        given()
+            .contentType("application/json")
+        .when()
+            .get("/v1/pipes/" + pipeName)
+        .then()
+            .statusCode(200)
+            .body("KmsKeyIdentifier", nullValue())
+            .body("LogConfiguration.Level", equalTo("ERROR"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DeleteStack")
+            .formParam("StackName", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        awaitStackDeleted(stackName);
+    }
+
+    private static String pipeSettingsTemplate(String pipeName, String suffix, String keyProperty, String level) {
+        return """
+            {
+              "Resources": {
+                "PipeKey": {
+                  "Type": "AWS::KMS::Key",
+                  "Properties": {"Description": "pipe settings key"}
+                },
+                "PipeLogs": {
+                  "Type": "AWS::Logs::LogGroup",
+                  "Properties": {"LogGroupName": "/cfn-pipe-settings/%2$s"}
+                },
+                "SourceQueue": {
+                  "Type": "AWS::SQS::Queue",
+                  "Properties": {"QueueName": "cfn-pipe-settings-source-%2$s"}
+                },
+                "TargetQueue": {
+                  "Type": "AWS::SQS::Queue",
+                  "Properties": {"QueueName": "cfn-pipe-settings-target-%2$s"}
+                },
+                "MyPipe": {
+                  "Type": "AWS::Pipes::Pipe",
+                  "Properties": {
+                    "Name": "%1$s",
+                    "Source": {"Fn::GetAtt": ["SourceQueue", "Arn"]},
+                    "Target": {"Fn::GetAtt": ["TargetQueue", "Arn"]},
+                    "RoleArn": "arn:aws:iam::000000000000:role/pipe-role",
+                    "DesiredState": "STOPPED",
+                    %3$s
+                    "LogConfiguration": {
+                      "Level": "%4$s",
+                      "IncludeExecutionData": ["ALL"],
+                      "CloudwatchLogsLogDestination": {"LogGroupArn": {"Fn::GetAtt": ["PipeLogs", "Arn"]}}
+                    }
+                  }
+                }
+              }
+            }
+            """.formatted(pipeName, suffix, keyProperty, level);
     }
 
     /**
@@ -7381,21 +7502,15 @@ class CloudFormationIntegrationTest {
             .formParam("TemplateBody", parentTemplate)
         .when().post("/").then().statusCode(200);
 
-        String xml = null;
-        long deadline = System.currentTimeMillis() + 20_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = given()
+        String xml = CfnStackWaits.lastStateWithin(Duration.ofSeconds(20), () -> given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStacks")
                 .formParam("StackName", stackName)
             .when().post("/")
             .then().statusCode(200)
-            .extract().asString();
-            if (xml.contains("<StackStatus>ROLLBACK_COMPLETE</StackStatus>")
-                    || xml.contains("<StackStatus>CREATE_COMPLETE</StackStatus>")) {
-                break;
-            }
-        }
+            .extract().asString(),
+                state -> state.contains("<StackStatus>ROLLBACK_COMPLETE</StackStatus>")
+                        || state.contains("<StackStatus>CREATE_COMPLETE</StackStatus>"));
 
         assertThat(xml, containsString("<StackStatus>ROLLBACK_COMPLETE</StackStatus>"));
         assertThat(xml, not(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>")));
@@ -7922,6 +8037,17 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
+        // The revision this stack registered, described after the delete.
+        String taskDefArn = physicalIdByLogicalId(given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackResources")
+            .formParam("StackName", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().asString(), "TaskDef");
+
         // Sanity: cluster exists before delete
         given()
             .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeClusters")
@@ -7955,16 +8081,41 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body("clusters", Matchers.empty());
 
-        // Task definition is deregistered (INACTIVE); a family alone names only an ACTIVE revision
+        // The stack's revision is deregistered (INACTIVE). A family alone names the latest ACTIVE
+        // revision, so the revision is described by its ARN, and the family alone has none left.
         given()
             .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeTaskDefinition")
             .contentType(ECS_CONTENT_TYPE)
-            .body("{\"taskDefinition\": \"cfn-ecs-delete-taskdef:1\"}")
+            .body("{\"taskDefinition\": \"" + taskDefArn + "\"}")
         .when()
             .post("/")
         .then()
             .statusCode(200)
+            .body("taskDefinition.taskDefinitionArn", equalTo(taskDefArn))
             .body("taskDefinition.status", equalTo("INACTIVE"));
+
+        // The explicit family:revision spelling keeps addressing that same deleted revision.
+        String taskDefRevision = taskDefArn.substring(taskDefArn.lastIndexOf('/') + 1);
+        given()
+            .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeTaskDefinition")
+            .contentType(ECS_CONTENT_TYPE)
+            .body("{\"taskDefinition\": \"" + taskDefRevision + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("taskDefinition.taskDefinitionArn", equalTo(taskDefArn))
+            .body("taskDefinition.status", equalTo("INACTIVE"));
+
+        given()
+            .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeTaskDefinition")
+            .contentType(ECS_CONTENT_TYPE)
+            .body("{\"taskDefinition\": \"cfn-ecs-delete-taskdef\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ClientException"));
     }
 
     // ── Issue #924: ELBv2 provisioning via CloudFormation ────────────────────

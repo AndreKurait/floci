@@ -241,6 +241,11 @@ class EventBridgeAppSyncSidecarIntegrationTest {
                 "TypeName":"Mutation","FieldName":"publish","Kind":"UNIT","DataSourceName":{"Fn::GetAtt":["Data","Name"]},
                 "ResponseMappingTemplate":"$util.toJson($ctx.result)"}},
               "Queue":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":{"Fn::Sub":"${RuleName}-dlq"}}},
+              "QueuePolicy":{"Type":"AWS::SQS::QueuePolicy","Properties":{"Queues":[{"Ref":"Queue"}],
+                "PolicyDocument":{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"Service":"events.amazonaws.com"},"Action":"sqs:SendMessage",
+                  "Resource":{"Fn::GetAtt":["Queue","Arn"]},
+                  "Condition":{"ArnEquals":{"aws:SourceArn":{"Fn::GetAtt":["Rule","Arn"]}}}}]}}},
               "Rule":{"Type":"AWS::Events::Rule","DependsOn":"Resolver","Properties":{"Name":{"Ref":"RuleName"},
                 "EventPattern":{"source":["test.appsync"]},"Targets":[{"Id":"mutation","Arn":{"Fn::GetAtt":["Api","GraphQLEndpointArn"]},
                   "RoleArn":{"Ref":"TargetRole"},"DeadLetterConfig":{"Arn":{"Fn::GetAtt":["Queue","Arn"]}}}]}}}}

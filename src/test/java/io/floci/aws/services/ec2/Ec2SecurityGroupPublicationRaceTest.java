@@ -75,19 +75,26 @@ class Ec2SecurityGroupPublicationRaceTest {
         }
     }
 
+    /** AWS refuses a rule naming a group of the account that does not exist. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void unknownGroupReferenceKeepsExistingCompatibility(boolean egress) {
+    void anUnknownGroupReferenceIsRefusedAndNothingIsAuthorized(boolean egress) {
         Ec2Service service = service(new TestStores());
         String region = "us-east-1";
         String vpc = service.createVpc(region, "10.0.0.0/16", false).getVpcId();
         String source = service.createSecurityGroup(region, "source", "source", vpc).getGroupId();
-        List<SecurityGroupRule> rules = egress
-                ? service.authorizeSecurityGroupEgress(region, source, List.of(groupPermission("sg-unknown")))
-                : service.authorizeSecurityGroupIngress(region, source, List.of(groupPermission("sg-unknown")));
-        assertEquals("sg-unknown", rules.getFirst().getReferencedGroupInfo().getGroupId());
-        assertTrue(service.describeSecurityGroupRules(region, List.of(source), List.of()).stream()
-                .anyMatch(rule -> rules.getFirst().getSecurityGroupRuleId().equals(rule.getSecurityGroupRuleId())));
+        int before = service.describeSecurityGroupRules(region, List.of(source), List.of()).size();
+        AwsException failure = assertThrows(AwsException.class, () -> {
+            if (egress) {
+                service.authorizeSecurityGroupEgress(region, source, List.of(groupPermission("sg-unknown")));
+            } else {
+                service.authorizeSecurityGroupIngress(region, source, List.of(groupPermission("sg-unknown")));
+            }
+        });
+        assertEquals("InvalidGroup.NotFound", failure.getErrorCode());
+        assertEquals("The security group 'sg-unknown' does not exist", failure.getMessage());
+        assertEquals(400, failure.getHttpStatus());
+        assertEquals(before, service.describeSecurityGroupRules(region, List.of(source), List.of()).size());
     }
 
     private static IpPermission groupPermission(String target) {
@@ -1202,6 +1209,7 @@ class Ec2SecurityGroupPublicationRaceTest {
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.defaultAccountId()).thenReturn("000000000000");
         when(config.services()).thenReturn(services);
+        when(services.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(services.ec2()).thenReturn(ec2);
         when(ec2.mock()).thenReturn(true);
         when(ec2.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.NONE);

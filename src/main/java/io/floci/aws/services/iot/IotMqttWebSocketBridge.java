@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.ServerWebSocket;
@@ -237,9 +238,13 @@ public class IotMqttWebSocketBridge {
         }
     }
 
-    /** The broker binds {@code 0.0.0.0} by default, which is not a connect target; loopback is. */
+    /**
+     * The broker listens on loopback unless its host names one address, and a wildcard is not a connect target, so
+     * the bridge dials loopback unless the host names another address.
+     */
     private String brokerHost() {
-        String host = config.services().iot().mqtt().host();
-        return "0.0.0.0".equals(host) ? "127.0.0.1" : host;
+        return config.services().iot().mqtt().host().map(String::strip).filter(host -> !host.isEmpty())
+                .filter(host -> !NetworkExposureGuard.isWildcard(host)).map(NetworkExposureGuard::unbracket)
+                .orElse("127.0.0.1");
     }
 }

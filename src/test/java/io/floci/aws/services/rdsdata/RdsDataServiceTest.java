@@ -7,8 +7,10 @@ import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizers;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.aws.testing.TestTime;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -33,6 +35,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.TestCallers.SIGNER;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -57,6 +61,10 @@ class RdsDataServiceTest {
     private static final String UNKNOWN_RESOURCE_ARN = "arn:aws:rds:us-east-1:000000000000:cluster:missing";
     private static final String SECRET_ARN = "arn:aws:secretsmanager:us-east-1:000000000000:secret:local/rds-data";
     private static final String REGION = "us-east-1";
+    // floci.services.rds-data.transaction-ttl-seconds as shipped, and the sweep interval it gives.
+    private static final Duration DEFAULT_TRANSACTION_TTL = Duration.ofSeconds(180);
+    private static final Duration CLEANUP_INTERVAL = Duration.ofSeconds(60);
+    private static final Duration ONE_NANO = Duration.ofNanos(1);
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
@@ -69,7 +77,7 @@ class RdsDataServiceTest {
                        cast(null as integer array)
                 """);
         request.put("includeResultMetadata", true);
-        ObjectNode response = harness.service.executeStatement(request, REGION);
+        ObjectNode response = harness.service.executeStatement(request, REGION, SIGNER);
 
         assertEquals(objectMapper.readTree("""
                 [[{"arrayValue":{"longValues":[1,2,3]}},
@@ -89,7 +97,7 @@ class RdsDataServiceTest {
         ObjectNode request = harness.request("select 1");
         request.put("database", injected);
 
-        harness.service.executeStatement(request, REGION);
+        harness.service.executeStatement(request, REGION, SIGNER);
 
         assertEquals(List.of(injected), harness.databasesOpened);
     }
@@ -100,7 +108,8 @@ class RdsDataServiceTest {
         ObjectNode request = harness.request("select 1");
         request.put("database", "d".repeat(65));
 
-        AwsException error = assertThrows(AwsException.class, () -> harness.service.executeStatement(request, REGION));
+        AwsException error = assertThrows(AwsException.class, () ->
+                harness.service.executeStatement(request, REGION, SIGNER));
 
         assertEquals("BadRequestException", error.getErrorCode());
         assertEquals("database must be at most 64 characters.", error.getMessage());
@@ -117,9 +126,9 @@ class RdsDataServiceTest {
         ObjectNode tooLong = harness.request("select 1");
         tooLong.put("database", " ".repeat(65));
 
-        harness.service.executeStatement(spaces, REGION);
+        harness.service.executeStatement(spaces, REGION, SIGNER);
         AwsException lengthError = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(tooLong, REGION));
+                () -> harness.service.executeStatement(tooLong, REGION, SIGNER));
 
         assertEquals(List.of("   "), harness.databasesOpened);
         assertEquals("database must be at most 64 characters.", lengthError.getMessage());
@@ -131,7 +140,7 @@ class RdsDataServiceTest {
         ObjectNode request = harness.request("select 1");
         request.put("database", "orders-db_2");
 
-        harness.service.executeStatement(request, REGION);
+        harness.service.executeStatement(request, REGION, SIGNER);
 
         assertEquals(1, harness.connectionsOpened.get());
     }
@@ -140,7 +149,7 @@ class RdsDataServiceTest {
     void rejectsMultidimensionalArrayResultsThroughTheJdbcExecutionPath() throws Exception {
         TestHarness harness = new TestHarness(DatabaseEngine.POSTGRES);
         AwsException error = assertThrows(AwsException.class, () -> harness.service.executeStatement(
-                harness.request("select array[array[1,2],array[3,4]]"), REGION));
+                harness.request("select array[array[1,2],array[3,4]]"), REGION, SIGNER));
 
         assertEquals("UnsupportedResultException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
@@ -154,7 +163,7 @@ class RdsDataServiceTest {
 
         AwsException error = assertThrows(AwsException.class, () -> harness.service.executeStatement(harness.request(
                 "insert into data_api_events(name) values ('first'); insert into data_api_events(name) values ('second')"),
-                REGION));
+                REGION, SIGNER));
 
         assertEquals("ValidationException", error.getErrorCode());
         assertEquals("Multistatements aren't supported.", error.getMessage());
@@ -166,18 +175,18 @@ class RdsDataServiceTest {
     void rejectsMultipleStatementsInsideATransactionWithoutChangingItsData() throws Exception {
         TestHarness harness = new TestHarness(DatabaseEngine.POSTGRES);
         harness.createEventsTable();
-        String transactionId = harness.service.beginTransaction(harness.beginRequest(), REGION)
+        String transactionId = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
                 .path("transactionId").asString();
         ObjectNode request = harness.request(
                 "insert into data_api_events(name) values ('first'); insert into data_api_events(name) values ('second')");
         request.put("transactionId", transactionId);
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(request, REGION));
+                () -> harness.service.executeStatement(request, REGION, SIGNER));
         assertEquals("ValidationException", error.getErrorCode());
         assertEquals("Multistatements aren't supported.", error.getMessage());
 
-        harness.service.commitTransaction(harness.transactionRequest(transactionId), REGION);
+        harness.service.commitTransaction(harness.transactionRequest(transactionId), REGION, SIGNER);
         assertEquals(0, harness.countEvents());
     }
 
@@ -191,7 +200,7 @@ class RdsDataServiceTest {
             request.set("parameterSets", parameterSets("first"));
 
             AwsException error = assertThrows(AwsException.class,
-                    () -> harness.service.batchExecuteStatement(request, REGION));
+                    () -> harness.service.batchExecuteStatement(request, REGION, SIGNER));
             assertEquals("ValidationException", error.getErrorCode());
             assertEquals("Multistatements aren't supported.", error.getMessage());
             assertEquals(0, harness.countEvents());
@@ -202,7 +211,7 @@ class RdsDataServiceTest {
     void executesSingleStatementsContainingLiteralAndCommentSemicolons() throws Exception {
         TestHarness harness = new TestHarness(DatabaseEngine.POSTGRES);
         ObjectNode response = harness.service.executeStatement(harness.request(
-                "select ';' as separator /* ignored; statement */; -- trailing; comment\n"), REGION);
+                "select ';' as separator /* ignored; statement */; -- trailing; comment\n"), REGION, SIGNER);
 
         assertEquals(";", response.path("records").get(0).get(0).path("stringValue").asString());
     }
@@ -214,7 +223,7 @@ class RdsDataServiceTest {
                 "select repeat('x', 20000) as c from system_range(1, 100)");
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(request, REGION));
+                () -> harness.service.executeStatement(request, REGION, SIGNER));
         assertEquals("UnsupportedResultException", error.getErrorCode());
         assertEquals("Database response exceeded size limit", error.getMessage());
     }
@@ -223,7 +232,7 @@ class RdsDataServiceTest {
     void executeStatementAllowsAResponseUnderOneMebibyte() throws Exception {
         TestHarness harness = new TestHarness();
         ObjectNode response = harness.service.executeStatement(harness.request(
-                "select repeat('x', 20000) as c from system_range(1, 10)"), REGION);
+                "select repeat('x', 20000) as c from system_range(1, 10)"), REGION, SIGNER);
 
         assertEquals(10, response.get("records").size());
     }
@@ -235,13 +244,13 @@ class RdsDataServiceTest {
         int exactLength = 41922;
         TestHarness harness = new TestHarness();
         ObjectNode exact = harness.service.executeStatement(harness.request(
-                "select repeat('x', " + exactLength + ") as c from system_range(1, " + rows + ")"), REGION);
+                "select repeat('x', " + exactLength + ") as c from system_range(1, " + rows + ")"), REGION, SIGNER);
         assertEquals(rows, exact.get("records").size());
 
         ObjectNode over = harness.request(
                 "select repeat('x', " + (exactLength + 1) + ") as c from system_range(1, " + rows + ")");
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(over, REGION));
+                () -> harness.service.executeStatement(over, REGION, SIGNER));
         assertEquals("UnsupportedResultException", error.getErrorCode());
         assertEquals("Database response exceeded size limit", error.getMessage());
     }
@@ -251,12 +260,12 @@ class RdsDataServiceTest {
         int limit = 64 * 1024;
         TestHarness harness = new TestHarness();
         ObjectNode exact = harness.service.executeStatement(harness.request(
-                "select repeat('x', " + (limit - 1) + ") as a, 'y' as b"), REGION);
+                "select repeat('x', " + (limit - 1) + ") as a, 'y' as b"), REGION, SIGNER);
         assertEquals(1, exact.get("records").size());
 
         ObjectNode over = harness.request("select repeat('x', " + limit + ") as a, 'y' as b");
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(over, REGION));
+                () -> harness.service.executeStatement(over, REGION, SIGNER));
         assertEquals("UnsupportedResultException", error.getErrorCode());
         assertEquals("Packet for query is too large", error.getMessage());
         assertEquals(400, error.getHttpStatus());
@@ -268,11 +277,11 @@ class RdsDataServiceTest {
         int size = 60 * 1024;
         TestHarness harness = new TestHarness();
         ObjectNode quotes = harness.service.executeStatement(harness.request(
-                "select repeat('\"', " + size + ") as c"), REGION);
+                "select repeat('\"', " + size + ") as c"), REGION, SIGNER);
         assertEquals(size, quotes.get("records").get(0).get(0).get("stringValue").asString().length());
 
         ObjectNode binary = harness.service.executeStatement(harness.request(
-                "select cast(repeat('x', " + size + ") as varbinary) as c"), REGION);
+                "select cast(repeat('x', " + size + ") as varbinary) as c"), REGION, SIGNER);
         assertEquals(1, binary.get("records").size());
         assertTrue(binary.get("records").get(0).get(0).has("blobValue"));
     }
@@ -314,7 +323,7 @@ class RdsDataServiceTest {
                 insert into data_api_items(id, title, score, payload, active, created_at)
                 values ('s1', 'First', 42, X'010203', true, timestamp '2026-06-09 12:34:56.123456789')
                 """);
-        ObjectNode insertResponse = harness.service.executeStatement(insert, REGION);
+        ObjectNode insertResponse = harness.service.executeStatement(insert, REGION, SIGNER);
         assertEquals(1L, insertResponse.get("numberOfRecordsUpdated").asLong());
 
         ObjectNode select = harness.request("""
@@ -323,7 +332,7 @@ class RdsDataServiceTest {
                 from data_api_items where id = 's1'
                 """);
         select.put("includeResultMetadata", true);
-        ObjectNode selectResponse = harness.service.executeStatement(select, REGION);
+        ObjectNode selectResponse = harness.service.executeStatement(select, REGION, SIGNER);
 
         ArrayNode metadata = (ArrayNode) selectResponse.get("columnMetadata");
         assertEquals("title", metadata.get(0).get("name").asString().toLowerCase());
@@ -344,12 +353,12 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness();
         harness.createTables();
         harness.service.executeStatement(harness.request(
-                "insert into data_api_items(id, title, score) values ('meta', 'Meta', 3)"), REGION);
+                "insert into data_api_items(id, title, score) values ('meta', 'Meta', 3)"), REGION, SIGNER);
 
         ObjectNode select = harness.request(
                 "select title as aliased_title, score from data_api_items where id = 'meta'");
         select.put("includeResultMetadata", true);
-        ObjectNode response = harness.service.executeStatement(select, REGION);
+        ObjectNode response = harness.service.executeStatement(select, REGION, SIGNER);
 
         ArrayNode metadata = (ArrayNode) response.get("columnMetadata");
         JsonNode aliased = metadata.get(0);
@@ -382,7 +391,7 @@ class RdsDataServiceTest {
         harness.createTables();
 
         ObjectNode response = harness.service.executeStatement(
-                harness.request("insert into data_api_events(name) values ('created')"), REGION);
+                harness.request("insert into data_api_events(name) values ('created')"), REGION, SIGNER);
 
         assertEquals(1L, response.get("numberOfRecordsUpdated").asLong());
         ArrayNode generatedFields = (ArrayNode) response.get("generatedFields");
@@ -401,7 +410,7 @@ class RdsDataServiceTest {
                 "update data_api_items set title = 'Renamed' where id = 'omit'",
                 "delete from data_api_items where id = 'omit'",
                 "update data_api_items set title = 'Nobody' where id = 'no-such-row'"}) {
-            ObjectNode response = harness.service.executeStatement(harness.request(sql), REGION);
+            ObjectNode response = harness.service.executeStatement(harness.request(sql), REGION, SIGNER);
 
             assertFalse(response.has("records"), sql);
             assertFalse(response.has("columnMetadata"), sql);
@@ -416,7 +425,7 @@ class RdsDataServiceTest {
         harness.createTables();
 
         ObjectNode response = harness.service.executeStatement(
-                harness.request("select title from data_api_items where id = 'no-such-row'"), REGION);
+                harness.request("select title from data_api_items where id = 'no-such-row'"), REGION, SIGNER);
 
         ArrayNode records = (ArrayNode) response.get("records");
         assertTrue(records.isEmpty());
@@ -432,7 +441,7 @@ class RdsDataServiceTest {
         ObjectNode batch = harness.request("insert into data_api_events(name) values (:name)");
         batch.set("parameterSets", parameterSets("first", "second"));
 
-        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION);
+        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION, SIGNER);
 
         ArrayNode updateResults = (ArrayNode) response.get("updateResults");
         assertEquals(2, updateResults.size());
@@ -459,7 +468,7 @@ class RdsDataServiceTest {
                 .add(stringParam("second", "two-b")));
         batch.set("parameterSets", sets);
 
-        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION);
+        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION, SIGNER);
 
         ArrayNode updateResults = (ArrayNode) response.get("updateResults");
         assertEquals(2, updateResults.size());
@@ -477,14 +486,14 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness();
         harness.createTables();
 
-        String transactionId = harness.service.beginTransaction(harness.beginRequest(), REGION)
+        String transactionId = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
                 .get("transactionId").asString();
         ObjectNode batch = harness.request("insert into data_api_events(name) values (:name)");
         batch.set("parameterSets", parameterSets("rolled", "back"));
         batch.put("transactionId", transactionId);
-        harness.service.batchExecuteStatement(batch, REGION);
+        harness.service.batchExecuteStatement(batch, REGION, SIGNER);
 
-        harness.service.rollbackTransaction(harness.transactionRequest(transactionId), REGION);
+        harness.service.rollbackTransaction(harness.transactionRequest(transactionId), REGION, SIGNER);
 
         assertEquals(0L, harness.countEvents());
     }
@@ -499,7 +508,7 @@ class RdsDataServiceTest {
         batch.put("formatRecordsAs", "JSON");
         batch.set("resultSetOptions", objectMapper.createObjectNode().put("decimalReturnType", "STRING"));
 
-        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION);
+        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION, SIGNER);
 
         assertEquals(1, response.get("updateResults").size());
         assertEquals(1L, harness.countEvents());
@@ -511,11 +520,11 @@ class RdsDataServiceTest {
         harness.createTables();
 
         ObjectNode absent = harness.request("insert into data_api_events(name) values ('no-sets')");
-        ObjectNode absentResponse = harness.service.batchExecuteStatement(absent, REGION);
+        ObjectNode absentResponse = harness.service.batchExecuteStatement(absent, REGION, SIGNER);
 
         ObjectNode empty = harness.request("insert into data_api_events(name) values ('no-sets')");
         empty.set("parameterSets", objectMapper.createArrayNode());
-        ObjectNode emptyResponse = harness.service.batchExecuteStatement(empty, REGION);
+        ObjectNode emptyResponse = harness.service.batchExecuteStatement(empty, REGION, SIGNER);
 
         assertEquals(0, absentResponse.get("updateResults").size());
         assertEquals(0, emptyResponse.get("updateResults").size());
@@ -530,7 +539,7 @@ class RdsDataServiceTest {
         ObjectNode batch = harness.request("insert into data_api_events(name) values ('empty-set')");
         batch.set("parameterSets", objectMapper.createArrayNode().add(objectMapper.createArrayNode()));
 
-        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION);
+        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION, SIGNER);
 
         assertEquals(1, response.get("updateResults").size());
         assertEquals(1L, harness.countEvents());
@@ -541,12 +550,12 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness();
         harness.createTables();
         harness.service.executeStatement(
-                harness.request("insert into data_api_events(name) values ('kept')"), REGION);
+                harness.request("insert into data_api_events(name) values ('kept')"), REGION, SIGNER);
 
         ObjectNode select = harness.request("select id from data_api_events where name = :name");
         select.set("parameterSets", parameterSets("kept", "kept"));
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.batchExecuteStatement(select, REGION));
+                () -> harness.service.batchExecuteStatement(select, REGION, SIGNER));
 
         assertEquals("BadRequestException", error.getErrorCode());
         assertTrue(error.getMessage().contains("returns a result set"));
@@ -564,7 +573,7 @@ class RdsDataServiceTest {
                 """);
         batch.set("parameterSets", parameterSets("commented-one", "commented-two"));
 
-        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION);
+        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION, SIGNER);
 
         assertEquals(2, response.get("updateResults").size());
         assertEquals(2L, harness.countEvents());
@@ -578,7 +587,7 @@ class RdsDataServiceTest {
         ObjectNode batch = harness.request("insert into data_api_events(name) values (:name)");
         batch.set("parameterSets", parameterSets("first", "second"));
 
-        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION);
+        ObjectNode response = harness.service.batchExecuteStatement(batch, REGION, SIGNER);
 
         ArrayNode updateResults = (ArrayNode) response.get("updateResults");
         assertEquals(2, updateResults.size());
@@ -595,7 +604,7 @@ class RdsDataServiceTest {
         ObjectNode select = harness.request("select id from data_api_events where name = :name");
         select.set("parameterSets", parameterSets("first", "second"));
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.batchExecuteStatement(select, REGION));
+                () -> harness.service.batchExecuteStatement(select, REGION, SIGNER));
 
         assertEquals("BadRequestException", error.getErrorCode());
         assertTrue(error.getMessage().contains("returns a result set"));
@@ -608,21 +617,21 @@ class RdsDataServiceTest {
 
         ObjectNode missingSql = harness.beginRequest();
         AwsException missingSqlError = assertThrows(AwsException.class,
-                () -> harness.service.batchExecuteStatement(missingSql, REGION));
+                () -> harness.service.batchExecuteStatement(missingSql, REGION, SIGNER));
         assertEquals("BadRequestException", missingSqlError.getErrorCode());
         assertEquals("sql is required.", missingSqlError.getMessage());
 
         ObjectNode notAnArray = harness.request("insert into data_api_events(name) values (:name)");
         notAnArray.set("parameterSets", objectMapper.createObjectNode());
         AwsException notAnArrayError = assertThrows(AwsException.class,
-                () -> harness.service.batchExecuteStatement(notAnArray, REGION));
+                () -> harness.service.batchExecuteStatement(notAnArray, REGION, SIGNER));
         assertEquals("BadRequestException", notAnArrayError.getErrorCode());
 
         ObjectNode setNotAnArray = harness.request("insert into data_api_events(name) values (:name)");
         setNotAnArray.set("parameterSets",
                 objectMapper.createArrayNode().add(objectMapper.createObjectNode()));
         AwsException setNotAnArrayError = assertThrows(AwsException.class,
-                () -> harness.service.batchExecuteStatement(setNotAnArray, REGION));
+                () -> harness.service.batchExecuteStatement(setNotAnArray, REGION, SIGNER));
         assertEquals("BadRequestException", setNotAnArrayError.getErrorCode());
     }
 
@@ -643,7 +652,7 @@ class RdsDataServiceTest {
         insertParams.add(booleanParam("active", true));
         insertParams.add(hintedStringParam("created_at", "2026-06-09 12:34:56", "TIMESTAMP"));
         insert.set("parameters", insertParams);
-        ObjectNode insertResponse = harness.service.executeStatement(insert, REGION);
+        ObjectNode insertResponse = harness.service.executeStatement(insert, REGION, SIGNER);
         assertEquals(1L, insertResponse.get("numberOfRecordsUpdated").asLong());
 
         ObjectNode select = harness.request(
@@ -651,7 +660,7 @@ class RdsDataServiceTest {
         ArrayNode selectParams = objectMapper.createArrayNode();
         selectParams.add(stringParam("id", "p1"));
         select.set("parameters", selectParams);
-        ObjectNode selectResponse = harness.service.executeStatement(select, REGION);
+        ObjectNode selectResponse = harness.service.executeStatement(select, REGION, SIGNER);
 
         ArrayNode row = (ArrayNode) selectResponse.get("records").get(0);
         assertEquals("Param", row.get(0).get("stringValue").asString());
@@ -671,7 +680,7 @@ class RdsDataServiceTest {
         select.set("parameters", params);
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(select, REGION));
+                () -> harness.service.executeStatement(select, REGION, SIGNER));
         assertEquals("BadRequestException", error.getErrorCode());
     }
 
@@ -683,7 +692,7 @@ class RdsDataServiceTest {
         ObjectNode select = harness.request("select 1 from data_api_items where id = :id");
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(select, REGION));
+                () -> harness.service.executeStatement(select, REGION, SIGNER));
         assertEquals("BadRequestException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
         assertTrue(error.getMessage().contains(":id"));
@@ -698,7 +707,7 @@ class RdsDataServiceTest {
         ArrayNode fractionParams = objectMapper.createArrayNode();
         fractionParams.add(hintedStringParam("t", "14:30:15.123", "TIME"));
         withFraction.set("parameters", fractionParams);
-        ObjectNode fractionResponse = harness.service.executeStatement(withFraction, REGION);
+        ObjectNode fractionResponse = harness.service.executeStatement(withFraction, REGION, SIGNER);
         assertEquals("14:30:15",
                 ((ArrayNode) fractionResponse.get("records").get(0)).get(0).get("stringValue").asString());
 
@@ -706,7 +715,7 @@ class RdsDataServiceTest {
         ArrayNode plainParams = objectMapper.createArrayNode();
         plainParams.add(hintedStringParam("t", "09:05:07", "TIME"));
         withoutFraction.set("parameters", plainParams);
-        ObjectNode plainResponse = harness.service.executeStatement(withoutFraction, REGION);
+        ObjectNode plainResponse = harness.service.executeStatement(withoutFraction, REGION, SIGNER);
         assertEquals("09:05:07",
                 ((ArrayNode) plainResponse.get("records").get(0)).get(0).get("stringValue").asString());
     }
@@ -723,7 +732,7 @@ class RdsDataServiceTest {
         select.set("parameters", params);
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(select, REGION));
+                () -> harness.service.executeStatement(select, REGION, SIGNER));
         assertEquals("BadRequestException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
         assertTrue(error.getMessage().contains(":ts"));
@@ -740,7 +749,7 @@ class RdsDataServiceTest {
         select.set("parameters", params);
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(select, REGION));
+                () -> harness.service.executeStatement(select, REGION, SIGNER));
         assertEquals("BadRequestException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
     }
@@ -757,7 +766,7 @@ class RdsDataServiceTest {
         select.set("parameters", params);
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(select, REGION));
+                () -> harness.service.executeStatement(select, REGION, SIGNER));
         assertEquals("BadRequestException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
         assertTrue(error.getMessage().contains(":id"));
@@ -768,58 +777,61 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness();
         harness.createTables();
 
-        String committedTx = harness.service.beginTransaction(harness.beginRequest(), REGION).get("transactionId").asString();
+        String committedTx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
+                .get("transactionId").asString();
         ObjectNode insertCommitted = harness.request("insert into data_api_items(id, title, score) values ('commit', 'Commit', 1)");
         insertCommitted.put("transactionId", committedTx);
-        harness.service.executeStatement(insertCommitted, REGION);
+        harness.service.executeStatement(insertCommitted, REGION, SIGNER);
         ObjectNode commitResponse = harness.service.commitTransaction(
-                harness.transactionRequest(committedTx), REGION);
+                harness.transactionRequest(committedTx), REGION, SIGNER);
         assertEquals("Transaction Committed", commitResponse.get("transactionStatus").asString());
         assertEquals(1L, harness.countById("commit"));
 
-        String rolledBackTx = harness.service.beginTransaction(harness.beginRequest(), REGION).get("transactionId").asString();
+        String rolledBackTx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
+                .get("transactionId").asString();
         ObjectNode insertRolledBack = harness.request("insert into data_api_items(id, title, score) values ('rollback', 'Rollback', 1)");
         insertRolledBack.put("transactionId", rolledBackTx);
-        harness.service.executeStatement(insertRolledBack, REGION);
+        harness.service.executeStatement(insertRolledBack, REGION, SIGNER);
         ObjectNode rollbackResponse = harness.service.rollbackTransaction(
-                harness.transactionRequest(rolledBackTx), REGION);
+                harness.transactionRequest(rolledBackTx), REGION, SIGNER);
         assertEquals("Rollback Complete", rollbackResponse.get("transactionStatus").asString());
         assertEquals(0L, harness.countById("rollback"));
 
         ObjectNode unknownTxRequest = harness.request("select 1");
         unknownTxRequest.put("transactionId", "missing");
         AwsException unknownTx = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(unknownTxRequest, REGION));
+                () -> harness.service.executeStatement(unknownTxRequest, REGION, SIGNER));
         assertEquals("TransactionNotFoundException", unknownTx.getErrorCode());
 
-        String mismatchTx = harness.service.beginTransaction(harness.beginRequest(), REGION).get("transactionId").asString();
+        String mismatchTx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
+                .get("transactionId").asString();
         ObjectNode mismatchedResource = harness.request("select 1");
         mismatchedResource.put("transactionId", mismatchTx);
         mismatchedResource.put("resourceArn", OTHER_RESOURCE_ARN);
         AwsException resourceMismatch = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(mismatchedResource, REGION));
+                () -> harness.service.executeStatement(mismatchedResource, REGION, SIGNER));
         assertEquals("TransactionNotFoundException", resourceMismatch.getErrorCode());
 
         ObjectNode unresolvableResource = harness.request("select 1");
         unresolvableResource.put("transactionId", mismatchTx);
         unresolvableResource.put("resourceArn", UNKNOWN_RESOURCE_ARN);
         AwsException unresolvableResourceMismatch = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(unresolvableResource, REGION));
+                () -> harness.service.executeStatement(unresolvableResource, REGION, SIGNER));
         assertEquals("TransactionNotFoundException", unresolvableResourceMismatch.getErrorCode());
 
         ObjectNode mismatchedDatabase = harness.request("select 1");
         mismatchedDatabase.put("transactionId", mismatchTx);
         mismatchedDatabase.put("database", "other");
         AwsException databaseMismatch = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(mismatchedDatabase, REGION));
+                () -> harness.service.executeStatement(mismatchedDatabase, REGION, SIGNER));
         assertEquals("TransactionNotFoundException", databaseMismatch.getErrorCode());
 
         AwsException signedRegionMismatch = assertThrows(AwsException.class,
                 () -> harness.service.commitTransaction(
-                        harness.transactionRequest(mismatchTx), "us-west-2"));
+                        harness.transactionRequest(mismatchTx), "us-west-2", SIGNER));
         assertEquals("TransactionNotFoundException", signedRegionMismatch.getErrorCode());
 
-        harness.service.rollbackTransaction(harness.transactionRequest(mismatchTx), REGION);
+        harness.service.rollbackTransaction(harness.transactionRequest(mismatchTx), REGION, SIGNER);
     }
 
     @Test
@@ -827,15 +839,15 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness();
         harness.createTables();
 
-        String tx = harness.service.beginTransaction(harness.beginRequest(FALLBACK_RESOURCE_ARN), REGION)
+        String tx = harness.service.beginTransaction(harness.beginRequest(FALLBACK_RESOURCE_ARN), REGION, SIGNER)
                 .get("transactionId").asString();
         ObjectNode insert = harness.request(FALLBACK_RESOURCE_ARN,
                 "insert into data_api_items(id, title, score) values ('fallback', 'Fallback', 1)");
         insert.put("transactionId", tx);
-        harness.service.executeStatement(insert, REGION);
+        harness.service.executeStatement(insert, REGION, SIGNER);
 
         ObjectNode commitResponse = harness.service.commitTransaction(
-                harness.transactionRequest(FALLBACK_RESOURCE_ARN, tx), REGION);
+                harness.transactionRequest(FALLBACK_RESOURCE_ARN, tx), REGION, SIGNER);
 
         assertEquals("Transaction Committed", commitResponse.get("transactionStatus").asString());
         assertEquals(1L, harness.countById("fallback"));
@@ -846,18 +858,19 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness();
         harness.createTables();
 
-        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION).get("transactionId").asString();
+        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER).get("transactionId")
+                .asString();
         ObjectNode insert = harness.request("""
                 insert into data_api_items(id, title, score)
                 values ('deleted-resource', 'Deleted', 1)
                 """);
         insert.put("transactionId", tx);
-        harness.service.executeStatement(insert, REGION);
+        harness.service.executeStatement(insert, REGION, SIGNER);
         doThrow(new AwsException("BadRequestException", "resource is gone", 400))
                 .when(harness.resolver).resolve(RESOURCE_ARN, REGION);
 
         ObjectNode commitResponse = harness.service.commitTransaction(
-                harness.transactionRequest(tx), REGION);
+                harness.transactionRequest(tx), REGION, SIGNER);
 
         assertEquals("Transaction Committed", commitResponse.get("transactionStatus").asString());
         doReturn(harness.target).when(harness.resolver).resolve(RESOURCE_ARN, REGION);
@@ -871,7 +884,8 @@ class RdsDataServiceTest {
         // them, is refused, and the transaction is left open.
         TestHarness harness = new TestHarness(onlySecret(SECRET_ARN));
         harness.createTables();
-        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION).get("transactionId").asString();
+        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER).get("transactionId")
+                .asString();
         ObjectNode commit = harness.transactionRequest(tx);
         commit.put("secretArn", OTHER_RESOURCE_ARN);
         ObjectNode rollback = commit.deepCopy();
@@ -880,12 +894,13 @@ class RdsDataServiceTest {
         statement.put("secretArn", OTHER_RESOURCE_ARN);
 
         assertEquals("SecretsErrorException", assertThrows(AwsException.class,
-                () -> harness.service.commitTransaction(commit, REGION)).getErrorCode());
+                () -> harness.service.commitTransaction(commit, REGION, SIGNER)).getErrorCode());
         assertEquals("SecretsErrorException", assertThrows(AwsException.class,
-                () -> harness.service.rollbackTransaction(rollback, REGION)).getErrorCode());
+                () -> harness.service.rollbackTransaction(rollback, REGION, SIGNER)).getErrorCode());
         assertEquals("SecretsErrorException", assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(statement, REGION)).getErrorCode());
-        assertEquals("Transaction Committed", harness.service.commitTransaction(harness.transactionRequest(tx), REGION)
+                () -> harness.service.executeStatement(statement, REGION, SIGNER)).getErrorCode());
+        assertEquals("Transaction Committed",
+                harness.service.commitTransaction(harness.transactionRequest(tx), REGION, SIGNER)
                 .get("transactionStatus").asString());
     }
 
@@ -897,32 +912,33 @@ class RdsDataServiceTest {
         ObjectNode executeMissingSecret = harness.request("select 1");
         executeMissingSecret.remove("secretArn");
         AwsException missingExecuteSecret = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(executeMissingSecret, REGION));
+                () -> harness.service.executeStatement(executeMissingSecret, REGION, SIGNER));
         assertEquals("BadRequestException", missingExecuteSecret.getErrorCode());
         assertEquals("secretArn is required.", missingExecuteSecret.getMessage());
 
         ObjectNode beginMissingSecret = harness.beginRequest();
         beginMissingSecret.remove("secretArn");
         AwsException missingBeginSecret = assertThrows(AwsException.class,
-                () -> harness.service.beginTransaction(beginMissingSecret, REGION));
+                () -> harness.service.beginTransaction(beginMissingSecret, REGION, SIGNER));
         assertEquals("BadRequestException", missingBeginSecret.getErrorCode());
         assertEquals("secretArn is required.", missingBeginSecret.getMessage());
 
-        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION).get("transactionId").asString();
+        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER).get("transactionId")
+                .asString();
         ObjectNode commitMissingResource = harness.transactionRequest(tx);
         commitMissingResource.remove("resourceArn");
         AwsException missingCommitResource = assertThrows(AwsException.class,
-                () -> harness.service.commitTransaction(commitMissingResource, REGION));
+                () -> harness.service.commitTransaction(commitMissingResource, REGION, SIGNER));
         assertEquals("BadRequestException", missingCommitResource.getErrorCode());
         assertEquals("resourceArn is required.", missingCommitResource.getMessage());
 
         ObjectNode rollbackMismatchedResource = harness.transactionRequest(tx);
         rollbackMismatchedResource.put("resourceArn", OTHER_RESOURCE_ARN);
         AwsException rollbackMismatch = assertThrows(AwsException.class,
-                () -> harness.service.rollbackTransaction(rollbackMismatchedResource, REGION));
+                () -> harness.service.rollbackTransaction(rollbackMismatchedResource, REGION, SIGNER));
         assertEquals("TransactionNotFoundException", rollbackMismatch.getErrorCode());
 
-        harness.service.rollbackTransaction(harness.transactionRequest(tx), REGION);
+        harness.service.rollbackTransaction(harness.transactionRequest(tx), REGION, SIGNER);
     }
 
     @Test
@@ -930,7 +946,7 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness(missingSecrets());
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(harness.request("select 1"), REGION));
+                () -> harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER));
 
         assertEquals("SecretsErrorException", error.getErrorCode());
     }
@@ -940,7 +956,7 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness(secretWith("not-json"));
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(harness.request("select 1"), REGION));
+                () -> harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER));
 
         assertEquals("InvalidSecretException", error.getErrorCode());
     }
@@ -950,7 +966,7 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness(secretWith(" "));
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(harness.request("select 1"), REGION));
+                () -> harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER));
 
         assertEquals("InvalidSecretException", error.getErrorCode());
     }
@@ -960,7 +976,7 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness(secretWith("{\"username\":\"sa\"}"));
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(harness.request("select 1"), REGION));
+                () -> harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER));
 
         assertEquals("InvalidSecretException", error.getErrorCode());
     }
@@ -973,13 +989,13 @@ class RdsDataServiceTest {
         ObjectNode formattedRecords = harness.request("select 1");
         formattedRecords.put("formatRecordsAs", "JSON");
         AwsException formattedRecordsError = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(formattedRecords, REGION));
+                () -> harness.service.executeStatement(formattedRecords, REGION, SIGNER));
         assertEquals("BadRequestException", formattedRecordsError.getErrorCode());
 
         ObjectNode malformedParameters = harness.request("select 1");
         malformedParameters.set("parameters", objectMapper.createObjectNode());
         AwsException malformedParametersError = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(malformedParameters, REGION));
+                () -> harness.service.executeStatement(malformedParameters, REGION, SIGNER));
         assertEquals("BadRequestException", malformedParametersError.getErrorCode());
 
         ObjectNode resultSetOptions = harness.request("select 1");
@@ -987,28 +1003,89 @@ class RdsDataServiceTest {
         options.put("decimalReturnType", "STRING");
         resultSetOptions.set("resultSetOptions", options);
         AwsException resultSetOptionsError = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(resultSetOptions, REGION));
+                () -> harness.service.executeStatement(resultSetOptions, REGION, SIGNER));
         assertEquals("BadRequestException", resultSetOptionsError.getErrorCode());
     }
 
     @Test
     void rollsBackExpiredTransactionsDuringCleanup() throws Exception {
-        TestHarness harness = new TestHarness(Duration.ofMillis(50));
+        TestTime time = TestTime.create();
+        TestHarness harness = new TestHarness(time);
         harness.createTables();
 
-        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION).get("transactionId").asString();
+        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER).get("transactionId")
+                .asString();
         ObjectNode insert = harness.request("insert into data_api_items(id, title, score) values ('expired', 'Expired', 1)");
         insert.put("transactionId", tx);
-        harness.service.executeStatement(insert, REGION);
-        Thread.sleep(500);
+        harness.service.executeStatement(insert, REGION, SIGNER);
+        time.advance(DEFAULT_TRANSACTION_TTL.plus(ONE_NANO));
 
         ObjectNode nextTxRequest = harness.request("select 1");
         nextTxRequest.put("transactionId", tx);
         AwsException expired = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(nextTxRequest, REGION));
+                () -> harness.service.executeStatement(nextTxRequest, REGION, SIGNER));
 
         assertEquals("TransactionNotFoundException", expired.getErrorCode());
         assertEquals(0L, harness.countById("expired"));
+    }
+
+    @Test
+    void aTransactionIsStillUsableAtTheInstantItsIdleTimeoutEnds() throws Exception {
+        TestTime time = TestTime.create();
+        TestHarness harness = new TestHarness(time);
+        harness.createTables();
+        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER).get("transactionId")
+                .asText();
+        ObjectNode insert = harness.request("insert into data_api_items(id, title, score) values ('kept', 'Kept', 1)");
+        insert.put("transactionId", tx);
+
+        time.advance(DEFAULT_TRANSACTION_TTL);
+        harness.service.executeStatement(insert, REGION, SIGNER);
+        // The statement restarted the idle timeout, so the transaction lives a whole one from here.
+        time.advance(DEFAULT_TRANSACTION_TTL);
+        harness.service.commitTransaction(harness.transactionRequest(tx), REGION, SIGNER);
+
+        assertEquals(1L, harness.countById("kept"));
+    }
+
+    @Test
+    void theCleanupSweepRollsBackAnIdleTransactionNobodyAsksAbout() throws Exception {
+        TestTime time = TestTime.create();
+        TestHarness harness = new TestHarness(time);
+        harness.createTables();
+        harness.service.startTransactionCleanup();
+        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER).get("transactionId")
+                .asText();
+        ObjectNode insert = harness.request("insert into data_api_items(id, title, score) values ('idle', 'Idle', 1)");
+        insert.put("transactionId", tx);
+        harness.service.executeStatement(insert, REGION, SIGNER);
+
+        // Sweeps run every minute. The one at three minutes finds the transaction at the very end
+        // of its idle timeout, which is not past it; the next one is a nanosecond away.
+        time.advance(DEFAULT_TRANSACTION_TTL.plus(CLEANUP_INTERVAL).minus(ONE_NANO));
+        assertEquals(1, harness.gate.held.get(), "no sweep has seen the transaction expired yet");
+
+        time.advance(ONE_NANO);
+        assertEquals(0, harness.gate.held.get());
+        assertEquals(0L, harness.countById("idle"));
+        harness.service.shutdown();
+        assertEquals(0, time.pendingTasks());
+    }
+
+    @Test
+    void theCleanupSweepRunsOnTheRealSchedulerWithoutARequestToTriggerIt() throws Exception {
+        // Real-time wiring check: the one-second interval is the shortest the service schedules.
+        TestHarness harness = new TestHarness(Duration.ofSeconds(1));
+        harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER);
+        assertEquals(1, harness.gate.held.get());
+        harness.service.startTransactionCleanup();
+        try {
+
+            await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(20))
+                    .until(() -> harness.gate.held.get() == 0);
+        } finally {
+            harness.service.shutdown();
+        }
     }
 
     @Test
@@ -1016,10 +1093,11 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness();
         harness.createTables();
 
-        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION).get("transactionId").asString();
+        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER).get("transactionId")
+                .asString();
         ObjectNode insert = harness.request("insert into data_api_items(id, title, score) values ('shutdown', 'Shutdown', 1)");
         insert.put("transactionId", tx);
-        harness.service.executeStatement(insert, REGION);
+        harness.service.executeStatement(insert, REGION, SIGNER);
 
         harness.service.shutdown();
 
@@ -1031,7 +1109,7 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness();
         harness.createTables();
 
-        harness.service.executeStatement(harness.request("select 1"), REGION);
+        harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER);
 
         assertEquals(List.of(RESOURCE_ARN), harness.gate.entered);
         assertEquals(0, harness.gate.held.get());
@@ -1042,33 +1120,36 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness();
         harness.createTables();
 
-        String committed = harness.service.beginTransaction(harness.beginRequest(), REGION)
+        String committed = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
                 .get("transactionId").asString();
         ObjectNode insert = harness.request("insert into data_api_items(id, title, score) values ('held', 'Held', 1)");
         insert.put("transactionId", committed);
-        harness.service.executeStatement(insert, REGION);
+        harness.service.executeStatement(insert, REGION, SIGNER);
         assertEquals(1, harness.gate.held.get(), "an open transaction keeps the cluster from pausing");
-        harness.service.commitTransaction(harness.transactionRequest(committed), REGION);
+        harness.service.commitTransaction(harness.transactionRequest(committed), REGION, SIGNER);
         assertEquals(0, harness.gate.held.get());
 
-        String rolledBack = harness.service.beginTransaction(harness.beginRequest(), REGION)
+        String rolledBack = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
                 .get("transactionId").asString();
         assertEquals(1, harness.gate.held.get());
-        harness.service.rollbackTransaction(harness.transactionRequest(rolledBack), REGION);
+        harness.service.rollbackTransaction(harness.transactionRequest(rolledBack), REGION, SIGNER);
         assertEquals(0, harness.gate.held.get());
         assertEquals(2, harness.gate.entered.size(), "statements in a transaction reuse its hold");
     }
 
     @Test
     void expiredTransactionLetsTheClusterPause() throws Exception {
-        TestHarness harness = new TestHarness(Duration.ofMillis(50));
-        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION)
+        TestTime time = TestTime.create();
+        TestHarness harness = new TestHarness(time);
+        String tx = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
                 .get("transactionId").asString();
-        Thread.sleep(200);
+        time.advance(DEFAULT_TRANSACTION_TTL);
+        assertEquals(1, harness.gate.held.get());
+        time.advance(ONE_NANO);
 
         ObjectNode next = harness.request("select 1");
         next.put("transactionId", tx);
-        assertThrows(AwsException.class, () -> harness.service.executeStatement(next, REGION));
+        assertThrows(AwsException.class, () -> harness.service.executeStatement(next, REGION, SIGNER));
 
         assertEquals(0, harness.gate.held.get());
     }
@@ -1079,7 +1160,7 @@ class RdsDataServiceTest {
         harness.gate.failure = new IllegalStateException("Could not resume auto-paused RDS container");
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(harness.request("select 1"), REGION));
+                () -> harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER));
 
         assertEquals("InternalServerErrorException", error.getErrorCode());
         assertEquals(500, error.getHttpStatus());
@@ -1093,9 +1174,9 @@ class RdsDataServiceTest {
         EndpointInfo second = new EndpointInfo("198.18.200.11", 3306);
         harness.currentEndpoint.set(first);
 
-        harness.service.executeStatement(harness.request("select 1"), REGION);
+        harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER);
         harness.currentEndpoint.set(second);
-        harness.service.executeStatement(harness.request("select 1"), REGION);
+        harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER);
 
         assertEquals(2, harness.endpointsResolved.get());
         assertEquals(List.of(first, second), harness.endpointsOpened);
@@ -1108,21 +1189,21 @@ class RdsDataServiceTest {
         EndpointInfo first = new EndpointInfo("198.18.200.10", 3306);
         EndpointInfo second = new EndpointInfo("198.18.200.11", 3306);
         harness.currentEndpoint.set(first);
-        String firstTransaction = harness.service.beginTransaction(harness.beginRequest(), REGION)
+        String firstTransaction = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
                 .path("transactionId").asString();
         harness.currentEndpoint.set(second);
 
         ObjectNode inTransaction = harness.request("select 1");
         inTransaction.put("transactionId", firstTransaction);
-        harness.service.executeStatement(inTransaction, REGION);
-        harness.service.executeStatement(harness.request("select 1"), REGION);
-        String secondTransaction = harness.service.beginTransaction(harness.beginRequest(), REGION)
+        harness.service.executeStatement(inTransaction, REGION, SIGNER);
+        harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER);
+        String secondTransaction = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
                 .path("transactionId").asString();
 
         assertEquals(3, harness.endpointsResolved.get());
         assertEquals(List.of(first, second, second), harness.endpointsOpened);
-        harness.service.rollbackTransaction(harness.transactionRequest(firstTransaction), REGION);
-        harness.service.rollbackTransaction(harness.transactionRequest(secondTransaction), REGION);
+        harness.service.rollbackTransaction(harness.transactionRequest(firstTransaction), REGION, SIGNER);
+        harness.service.rollbackTransaction(harness.transactionRequest(secondTransaction), REGION, SIGNER);
     }
 
     @Test
@@ -1131,7 +1212,7 @@ class RdsDataServiceTest {
         harness.endpointFailure = new IllegalStateException("Docker inspect failed");
 
         AwsException error = assertThrows(AwsException.class,
-                () -> harness.service.executeStatement(harness.request("select 1"), REGION));
+                () -> harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER));
 
         assertEquals("InternalServerErrorException", error.getErrorCode());
         assertEquals(500, error.getHttpStatus());
@@ -1155,9 +1236,11 @@ class RdsDataServiceTest {
             }
         };
         RdsDataService service = new RdsDataService(
-                resolver, secrets, objectMapper, failingFactory, Duration.ofSeconds(60), endpointResolver());
+                resolver, SecretKeyAuthorizers.unchecked(secrets), objectMapper, failingFactory,
+                Duration.ofSeconds(60), endpointResolver());
 
-        AwsException error = assertThrows(AwsException.class, () -> service.beginTransaction(beginRequest(), REGION));
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.beginTransaction(beginRequest(), REGION, SIGNER));
 
         assertEquals("DatabaseErrorException", error.getErrorCode());
         assertTrue(closed.get());
@@ -1320,7 +1403,7 @@ class RdsDataServiceTest {
         assertEquals(1, harness.connectionsOpened.get());
         if ("BatchExecuteStatement".equals(operation)) {
             assertEquals(1, harness.service.executeStatement(
-                    harness.request("select count(*) from data_api_events"), REGION)
+                    harness.request("select count(*) from data_api_events"), REGION, SIGNER)
                     .path("records").get(0).get(0).path("longValue").asInt());
         }
         harness.service.shutdown();
@@ -1332,7 +1415,7 @@ class RdsDataServiceTest {
         TestHarness harness = new TestHarness();
         harness.gate.resuming = true;
 
-        assertEquals(1, harness.service.executeStatement(harness.request("select 1"), REGION)
+        assertEquals(1, harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER)
                 .path("records").get(0).get(0).path("longValue").asInt());
         assertEquals(0, harness.gate.held.get());
         harness.service.shutdown();
@@ -1340,13 +1423,13 @@ class RdsDataServiceTest {
 
     private void call(TestHarness harness, String operation) {
         switch (operation) {
-            case "ExecuteStatement" -> harness.service.executeStatement(harness.request("select 1"), REGION);
+            case "ExecuteStatement" -> harness.service.executeStatement(harness.request("select 1"), REGION, SIGNER);
             case "BatchExecuteStatement" -> {
                 ObjectNode request = harness.request("insert into data_api_events(name) values ('retry')");
                 request.set("parameterSets", objectMapper.createArrayNode().add(objectMapper.createArrayNode()));
-                harness.service.batchExecuteStatement(request, REGION);
+                harness.service.batchExecuteStatement(request, REGION, SIGNER);
             }
-            case "BeginTransaction" -> harness.service.beginTransaction(harness.beginRequest(), REGION);
+            case "BeginTransaction" -> harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER);
             default -> throw new AssertionError(operation);
         }
     }
@@ -1415,6 +1498,11 @@ class RdsDataServiceTest {
             this(DatabaseEngine.MYSQL, transactionTtl);
         }
 
+        /** The default transaction idle timeout, on a timeline the test moves. */
+        private TestHarness(TestTime time) {
+            this(defaultSecrets(), DatabaseEngine.MYSQL, DEFAULT_TRANSACTION_TTL, false, time);
+        }
+
         private TestHarness(DatabaseEngine engine, Duration transactionTtl) {
             this(defaultSecrets(), engine, transactionTtl);
         }
@@ -1425,6 +1513,11 @@ class RdsDataServiceTest {
 
         private TestHarness(SecretsManagerService secrets, DatabaseEngine engine, Duration transactionTtl,
                             boolean resumingExceptionEnabled) {
+            this(secrets, engine, transactionTtl, resumingExceptionEnabled, null);
+        }
+
+        private TestHarness(SecretsManagerService secrets, DatabaseEngine engine, Duration transactionTtl,
+                            boolean resumingExceptionEnabled, TestTime time) {
             jdbcUrl = "jdbc:h2:mem:rdsdata_" + UUID.randomUUID() + ";MODE=" + h2Mode(engine)
                     + ";DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
             resolver = mock(RdsDataResourceResolver.class);
@@ -1452,8 +1545,12 @@ class RdsDataServiceTest {
                     return getConnection();
                 }
             };
-            service = new RdsDataService(resolver, secrets, objectMapper, connectionFactory,
-                    transactionTtl, gate, backendEndpointResolver, resumingExceptionEnabled);
+            service = time == null
+                    ? new RdsDataService(resolver, SecretKeyAuthorizers.unchecked(secrets), objectMapper,
+                            connectionFactory, transactionTtl, gate, backendEndpointResolver, resumingExceptionEnabled)
+                    : new RdsDataService(resolver, SecretKeyAuthorizers.unchecked(secrets), objectMapper,
+                            connectionFactory, transactionTtl, gate, backendEndpointResolver, resumingExceptionEnabled,
+                            time.clock(), time.scheduler());
         }
 
         private Connection getConnection() throws SQLException {
@@ -1545,13 +1642,13 @@ class RdsDataServiceTest {
 
         private long countEvents() {
             ObjectNode request = request("select count(*) as count from data_api_events");
-            ObjectNode response = service.executeStatement(request, REGION);
+            ObjectNode response = service.executeStatement(request, REGION, SIGNER);
             return response.get("records").get(0).get(0).get("longValue").asLong();
         }
 
         private long countById(String id) {
             ObjectNode request = request("select count(*) as count from data_api_items where id = '" + id + "'");
-            ObjectNode response = service.executeStatement(request, REGION);
+            ObjectNode response = service.executeStatement(request, REGION, SIGNER);
             return response.get("records").get(0).get(0).get("longValue").asLong();
         }
     }

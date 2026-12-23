@@ -5,8 +5,10 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
 
@@ -18,6 +20,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 /** Publishes SNS actions once per state transition, independently of scaling action retries. */
@@ -29,13 +33,16 @@ public class AlarmSnsNotifier {
             .ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.ROOT).withZone(ZoneOffset.UTC);
     private final SnsService snsService;
     private final ObjectMapper objectMapper;
+    private final SnsKeyAuthorizer keyAuthorizer;
 
-    public AlarmSnsNotifier(SnsService snsService, ObjectMapper objectMapper) {
+    @Inject
+    public AlarmSnsNotifier(SnsService snsService, ObjectMapper objectMapper, SnsKeyAuthorizer keyAuthorizer) {
         this.snsService = snsService;
         this.objectMapper = objectMapper;
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
     }
 
-    record Notification(String topicArn, String message, String subject, String region) {}
+    record Notification(String topicArn, String message, String subject, String region, String alarmArn) {}
 
     List<Notification> prepareTransition(MetricAlarm alarm, String oldState) {
         if (!alarm.isActionsEnabled() || alarm.getStateValue().equals(oldState)) {
@@ -87,7 +94,8 @@ public class AlarmSnsNotifier {
                 if (subject.length() > 100) {
                     subject = subject.substring(0, 100);
                 }
-                notifications.add(new Notification(action, message.get(), subject, topic.region()));
+                notifications.add(new Notification(action, message.get(), subject, topic.region(),
+                        alarm.getAlarmArn()));
             } catch (Exception e) {
                 LOG.warnv(e, "Unable to publish alarm {0} state {1} to SNS action {2}",
                         alarm.getAlarmName(), state, action);
@@ -99,6 +107,12 @@ public class AlarmSnsNotifier {
     void publish(List<Notification> notifications) {
         for (Notification notification : notifications) {
             try {
+                Optional<String> refusal = keyRefusal(notification);
+                if (refusal.isPresent()) {
+                    LOG.warnv("Alarm transition {0} not published to SNS action {1}: {2}",
+                            notification.subject(), notification.topicArn(), refusal.get());
+                    continue;
+                }
                 snsService.publish(notification.topicArn(), null, notification.message(),
                         notification.subject(), notification.region());
             } catch (Exception error) {
@@ -106,6 +120,17 @@ public class AlarmSnsNotifier {
                         notification.subject(), notification.topicArn());
             }
         }
+    }
+
+    /**
+     * Why the CloudWatch service principal may not use the key an encrypted topic is encrypted with, for the alarm that
+     * notifies it: the key's policy has to allow {@code cloudwatch.amazonaws.com}, as the Amazon SNS Developer Guide
+     * says for an alarm that publishes to an encrypted topic.
+     */
+    private Optional<String> keyRefusal(Notification notification) {
+        AwsArnUtils.Arn alarm = AwsArnUtils.parse(notification.alarmArn());
+        return keyAuthorizer.serviceRefusal("cloudwatch", notification.topicArn(), notification.alarmArn(),
+                alarm.accountId());
     }
 
     private String message(MetricAlarm alarm, String oldState) {

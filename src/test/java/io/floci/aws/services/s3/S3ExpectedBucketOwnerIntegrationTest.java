@@ -1,0 +1,183 @@
+package io.floci.aws.services.s3;
+
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.Test;
+
+import java.util.UUID;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+
+/**
+ * The bucket owner condition covers every object operation and most bucket operations, not only PutObject:
+ * a request whose {@code x-amz-expected-bucket-owner} is not the bucket's owner is refused with 403 AccessDenied.
+ * Requests here are unsigned, so the bucket's owner is the default account.
+ */
+@QuarkusTest
+class S3ExpectedBucketOwnerIntegrationTest {
+    private static final String OWNER = "000000000000";
+    private static final String OTHER = "111111111111";
+    private static final String EXPECTED = "x-amz-expected-bucket-owner";
+    private static final String SOURCE_EXPECTED = "x-amz-source-expected-bucket-owner";
+
+    @Test
+    void getObject_otherOwner_403AndRightOwnerServes() {
+        String bucket = createBucket("owner-get");
+        putObject(bucket, "k.txt", "body");
+
+        given().header(EXPECTED, OTHER).when().get("/" + bucket + "/k.txt")
+        .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+        given().header(EXPECTED, OWNER).when().get("/" + bucket + "/k.txt")
+        .then().statusCode(200).body(equalTo("body"));
+    }
+
+    @Test
+    void headObject_otherOwner_403() {
+        String bucket = createBucket("owner-head");
+        putObject(bucket, "k.txt", "body");
+
+        given().header(EXPECTED, OTHER).when().head("/" + bucket + "/k.txt").then().statusCode(403);
+        given().header(EXPECTED, OWNER).when().head("/" + bucket + "/k.txt").then().statusCode(200);
+    }
+
+    @Test
+    void deleteObject_otherOwner_403AndTheObjectStays() {
+        String bucket = createBucket("owner-delete");
+        putObject(bucket, "k.txt", "body");
+
+        given().header(EXPECTED, OTHER).when().delete("/" + bucket + "/k.txt")
+        .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+        assertObjectBody(bucket, "k.txt", "body");
+    }
+
+    @Test
+    void listObjectsV2_otherOwner_403() {
+        String bucket = createBucket("owner-list");
+
+        given().header(EXPECTED, OTHER).queryParam("list-type", "2").when().get("/" + bucket)
+        .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+        given().header(EXPECTED, OWNER).queryParam("list-type", "2").when().get("/" + bucket)
+        .then().statusCode(200);
+    }
+
+    @Test
+    void headBucket_otherOwner_403() {
+        String bucket = createBucket("owner-headbucket");
+
+        given().header(EXPECTED, OTHER).when().head("/" + bucket).then().statusCode(403);
+        given().header(EXPECTED, OWNER).when().head("/" + bucket).then().statusCode(200);
+    }
+
+    @Test
+    void bucketSubresource_otherOwner_403() {
+        String bucket = createBucket("owner-tagging");
+
+        given().header(EXPECTED, OTHER).queryParam("tagging").when().get("/" + bucket)
+        .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    @Test
+    void deleteBucket_otherOwner_403AndTheBucketStays() {
+        String bucket = createBucket("owner-deletebucket");
+
+        given().header(EXPECTED, OTHER).when().delete("/" + bucket)
+        .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+        given().when().head("/" + bucket).then().statusCode(200);
+    }
+
+    @Test
+    void createBucketAndListBuckets_ignoreTheExpectedOwner() {
+        String bucket = "owner-create-" + UUID.randomUUID().toString().substring(0, 8);
+
+        given().header(EXPECTED, OTHER).when().put("/" + bucket).then().statusCode(200);
+        given().header(EXPECTED, OTHER).when().get("/").then().statusCode(200);
+    }
+
+    @Test
+    void missingBucket_otherOwner_stillNoSuchBucket() {
+        String bucket = "owner-missing-" + UUID.randomUUID().toString().substring(0, 8);
+
+        given().header(EXPECTED, OTHER).when().get("/" + bucket + "/k.txt")
+        .then().statusCode(404).body("Error.Code", equalTo("NoSuchBucket"));
+    }
+
+    @Test
+    void copyObject_otherDestinationOwner_403AndNothingCopied() {
+        String bucket = createBucket("owner-copy-dest");
+        putObject(bucket, "src.txt", "source");
+
+        copy(bucket, "src.txt").header(EXPECTED, OTHER)
+        .when().put("/" + bucket + "/dst.txt")
+        .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+        given().when().head("/" + bucket + "/dst.txt").then().statusCode(404);
+    }
+
+    @Test
+    void copyObject_otherSourceOwner_403AndRightSourceOwnerCopies() {
+        String bucket = createBucket("owner-copy-source");
+        putObject(bucket, "src.txt", "source");
+
+        copy(bucket, "src.txt").header(SOURCE_EXPECTED, OTHER)
+        .when().put("/" + bucket + "/dst.txt")
+        .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+        given().when().head("/" + bucket + "/dst.txt").then().statusCode(404);
+
+        copy(bucket, "src.txt").header(SOURCE_EXPECTED, OWNER).header(EXPECTED, OWNER)
+        .when().put("/" + bucket + "/dst.txt")
+        .then().statusCode(200);
+        assertObjectBody(bucket, "dst.txt", "source");
+    }
+
+    @Test
+    void uploadPartCopy_otherSourceOwner_403AndRightSourceOwnerCopies() {
+        String bucket = createBucket("owner-part-copy");
+        putObject(bucket, "src.txt", "source");
+        String uploadId = given().when().post("/" + bucket + "/big.bin?uploads")
+                .then().statusCode(200).extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+
+        copy(bucket, "src.txt").header(SOURCE_EXPECTED, OTHER)
+        .queryParam("partNumber", 1).queryParam("uploadId", uploadId)
+        .when().put("/" + bucket + "/big.bin")
+        .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+
+        copy(bucket, "src.txt").header(SOURCE_EXPECTED, OWNER)
+        .queryParam("partNumber", 1).queryParam("uploadId", uploadId)
+        .when().put("/" + bucket + "/big.bin")
+        .then().statusCode(200);
+    }
+
+    @Test
+    void refusal_namesTheObjectOrBucketAsItsResource() {
+        String bucket = createBucket("owner-resource");
+        putObject(bucket, "k.txt", "body");
+
+        given().header(EXPECTED, OTHER).body("new").when().put("/" + bucket + "/new.txt")
+        .then().statusCode(403).body("Error.Message", equalTo("Access Denied"))
+                .body("Error.Resource", equalTo("/" + bucket + "/new.txt"));
+        given().header(EXPECTED, OTHER).when().get("/" + bucket + "/k.txt")
+        .then().statusCode(403).body("Error.Resource", equalTo("/" + bucket + "/k.txt"));
+        given().header(EXPECTED, OTHER).queryParam("tagging").when().get("/" + bucket)
+        .then().statusCode(403).body("Error.Resource", equalTo("/" + bucket));
+        copy(bucket, "k.txt").header(SOURCE_EXPECTED, OTHER).when().put("/" + bucket + "/dst.txt")
+        .then().statusCode(403).body("Error.Resource", equalTo("/" + bucket + "/k.txt"));
+    }
+
+    private static RequestSpecification copy(String bucket, String sourceKey) {
+        return given().header("x-amz-copy-source", "/" + bucket + "/" + sourceKey);
+    }
+
+    private static String createBucket(String label) {
+        String bucket = label + "-" + UUID.randomUUID().toString().substring(0, 8);
+        given().when().put("/" + bucket).then().statusCode(200);
+        return bucket;
+    }
+
+    private static void putObject(String bucket, String key, String body) {
+        given().body(body).when().put("/" + bucket + "/" + key).then().statusCode(200);
+    }
+
+    private static void assertObjectBody(String bucket, String key, String body) {
+        given().when().get("/" + bucket + "/" + key).then().statusCode(200).body(equalTo(body));
+    }
+}

@@ -7,6 +7,7 @@ import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +20,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -39,7 +41,8 @@ class SnsSqsSubscriptionDlqIntegrationTest {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         sqsService = SqsServiceFactory.createInMemory(BASE_URL, regionResolver);
         snsService = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                regionResolver, sqsService, null);
+                regionResolver, sqsService, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
     }
 
     @Test

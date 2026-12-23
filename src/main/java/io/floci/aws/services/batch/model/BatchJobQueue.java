@@ -21,7 +21,7 @@ public class BatchJobQueue {
     private int priority;
     private String jobQueueType;
     private List<BatchComputeEnvironmentOrder> computeEnvironmentOrder = new ArrayList<>();
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private String schedulingPolicyArn;
     private long createdAt;
     private String region;

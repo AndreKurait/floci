@@ -13,13 +13,17 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
+import software.amazon.awssdk.services.elasticache.model.CacheCluster;
 import software.amazon.awssdk.services.elasticache.model.DestinationType;
 import software.amazon.awssdk.services.elasticache.model.ElastiCacheException;
+import software.amazon.awssdk.services.elasticache.model.IpDiscovery;
 import software.amazon.awssdk.services.elasticache.model.LogDeliveryConfiguration;
 import software.amazon.awssdk.services.elasticache.model.LogDeliveryConfigurationRequest;
 import software.amazon.awssdk.services.elasticache.model.LogDeliveryConfigurationStatus;
 import software.amazon.awssdk.services.elasticache.model.LogFormat;
 import software.amazon.awssdk.services.elasticache.model.LogType;
+import software.amazon.awssdk.services.elasticache.model.NetworkType;
+import software.amazon.awssdk.services.elasticache.model.ReplicationGroup;
 import software.amazon.awssdk.services.elasticache.model.ReplicationGroupNotFoundException;
 
 import java.net.URI;
@@ -101,6 +105,72 @@ class ElastiCacheLogDeliveryIntegrationTest {
             assertEquals(List.of(expected), client.describeReplicationGroups(r -> r.replicationGroupId(groupId))
                     .replicationGroups().getFirst().logDeliveryConfigurations());
             assertEquals(List.of(), logs.describeLogGroups(r -> r.logGroupNamePrefix(logGroup)).logGroups());
+            client.deleteReplicationGroup(r -> r.replicationGroupId(groupId));
+        }
+    }
+
+    @Test
+    void modifyReplacesTheLogDeliveryOfTheTypesItNamesAndKeepsTheOthers() {
+        String groupId = "log-modify-" + UUID.randomUUID().toString().substring(0, 8);
+        try (ElastiCacheClient client = client()) {
+            client.createReplicationGroup(r -> r.replicationGroupId(groupId).replicationGroupDescription("modify")
+                    .engine("redis").logDeliveryConfigurations(
+                            c -> c.logType(LogType.SLOW_LOG).destinationType(DestinationType.KINESIS_FIREHOSE)
+                                    .destinationDetails(d -> d.kinesisFirehoseDetails(k -> k.deliveryStream("slow")))
+                                    .logFormat(LogFormat.TEXT).enabled(true),
+                            c -> c.logType(LogType.ENGINE_LOG).destinationType(DestinationType.KINESIS_FIREHOSE)
+                                    .destinationDetails(d -> d.kinesisFirehoseDetails(k -> k.deliveryStream("engine")))
+                                    .logFormat(LogFormat.TEXT).enabled(true)));
+
+            List<LogDeliveryConfiguration> modified = client.modifyReplicationGroup(r -> r
+                    .replicationGroupId(groupId).logDeliveryConfigurations(
+                            c -> c.logType(LogType.SLOW_LOG).enabled(false)
+                                    .destinationType(DestinationType.KINESIS_FIREHOSE).logFormat(LogFormat.TEXT),
+                            c -> c.logType(LogType.ENGINE_LOG).destinationType(DestinationType.KINESIS_FIREHOSE)
+                                    .destinationDetails(d -> d.kinesisFirehoseDetails(k -> k.deliveryStream("audit")))
+                                    .logFormat(LogFormat.JSON).enabled(true)))
+                    .replicationGroup().logDeliveryConfigurations();
+
+            LogDeliveryConfiguration expected = LogDeliveryConfiguration.builder().logType(LogType.ENGINE_LOG)
+                    .destinationType(DestinationType.KINESIS_FIREHOSE)
+                    .destinationDetails(d -> d.kinesisFirehoseDetails(k -> k.deliveryStream("audit")))
+                    .logFormat(LogFormat.JSON).status(LogDeliveryConfigurationStatus.ACTIVE).build();
+            assertEquals(List.of(expected), modified);
+            assertEquals(List.of(expected), client.describeReplicationGroups(r -> r.replicationGroupId(groupId))
+                    .replicationGroups().getFirst().logDeliveryConfigurations());
+            client.deleteReplicationGroup(r -> r.replicationGroupId(groupId));
+        }
+    }
+
+    @Test
+    void maintenanceNotificationAndNetworkSettingsRoundTripThroughCreateAndModify() {
+        String groupId = "settings-" + UUID.randomUUID().toString().substring(0, 8);
+        String topic = "arn:aws:sns:us-east-1:000000000000:cache-alerts";
+        try (ElastiCacheClient client = client()) {
+            ReplicationGroup created = client.createReplicationGroup(r -> r.replicationGroupId(groupId)
+                    .replicationGroupDescription("settings").engine("redis").autoMinorVersionUpgrade(false)
+                    .preferredMaintenanceWindow("sun:23:00-mon:01:30").notificationTopicArn(topic)
+                    .ipDiscovery(IpDiscovery.IPV6).networkType(NetworkType.DUAL_STACK)).replicationGroup();
+            assertEquals(false, created.autoMinorVersionUpgrade());
+            assertEquals("dual_stack", created.networkTypeAsString());
+            assertEquals("ipv6", created.ipDiscoveryAsString());
+
+            CacheCluster member = client.describeCacheClusters(r -> r.cacheClusterId(created.memberClusters()
+                    .getFirst())).cacheClusters().getFirst();
+            assertEquals(false, member.autoMinorVersionUpgrade());
+            assertEquals("sun:23:00-mon:01:30", member.preferredMaintenanceWindow());
+            assertEquals(topic, member.notificationConfiguration().topicArn());
+            assertEquals("active", member.notificationConfiguration().topicStatus());
+
+            ReplicationGroup modified = client.modifyReplicationGroup(r -> r.replicationGroupId(groupId)
+                    .autoMinorVersionUpgrade(true).ipDiscovery(IpDiscovery.IPV4)).replicationGroup();
+            assertEquals(true, modified.autoMinorVersionUpgrade());
+            assertEquals("ipv4", modified.ipDiscoveryAsString());
+            assertEquals("dual_stack", modified.networkTypeAsString());
+
+            ElastiCacheException refused = assertThrows(ElastiCacheException.class, () -> client
+                    .modifyReplicationGroup(r -> r.replicationGroupId(groupId).notificationTopicArn("not-an-arn")));
+            assertEquals("InvalidParameterValue", refused.awsErrorDetails().errorCode());
             client.deleteReplicationGroup(r -> r.replicationGroupId(groupId));
         }
     }

@@ -25,12 +25,8 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class ApiGatewayTagHandler implements TagHandler {
 
-    private static final String API_KEYS = "/apikeys/";
-    private static final String DOMAIN_NAMES = "/domainnames/";
-    private static final String REST_APIS = "/restapis/";
-    private static final String USAGE_PLANS = "/usageplans/";
-    private static final String VPC_LINKS = "/vpclinks/";
-    private static final Pattern STAGE_RESOURCE = Pattern.compile("/restapis/[^/]+/stages/([^/]+)");
+    private static final Pattern STAGE_RESOURCE = Pattern.compile(
+            ApiGatewayResourceType.REST_API.prefix() + "[^/]+" + ApiGatewayResourceType.STAGE.prefix() + "([^/]+)");
 
     private final ApiGatewayService service;
 
@@ -52,19 +48,19 @@ public class ApiGatewayTagHandler implements TagHandler {
     @Override
     public Map<String, String> listTags(String region, String arn) {
         rejectAccountOrOtherRegion(region, arn);
-        String domainName = topLevelIdFromArn(arn, DOMAIN_NAMES);
+        String domainName = topLevelIdFromArn(arn, ApiGatewayResourceType.DOMAIN_NAME);
         if (domainName != null) {
             return service.getDomainNameTags(region, domainName);
         }
-        String apiKeyId = topLevelIdFromArn(arn, API_KEYS);
+        String apiKeyId = topLevelIdFromArn(arn, ApiGatewayResourceType.API_KEY);
         if (apiKeyId != null) {
             return service.getApiKey(region, apiKeyId).getTags();
         }
-        String usagePlanId = topLevelIdFromArn(arn, USAGE_PLANS);
+        String usagePlanId = topLevelIdFromArn(arn, ApiGatewayResourceType.USAGE_PLAN);
         if (usagePlanId != null) {
             return service.getUsagePlan(region, usagePlanId).getTags();
         }
-        String vpcLinkId = topLevelIdFromArn(arn, VPC_LINKS);
+        String vpcLinkId = topLevelIdFromArn(arn, ApiGatewayResourceType.VPC_LINK);
         if (vpcLinkId != null) {
             return service.getVpcLink(region, vpcLinkId).getTags();
         }
@@ -77,10 +73,10 @@ public class ApiGatewayTagHandler implements TagHandler {
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
         rejectAccountOrOtherRegion(region, arn);
-        String domainName = topLevelIdFromArn(arn, DOMAIN_NAMES);
-        String apiKeyId = topLevelIdFromArn(arn, API_KEYS);
-        String usagePlanId = topLevelIdFromArn(arn, USAGE_PLANS);
-        String vpcLinkId = topLevelIdFromArn(arn, VPC_LINKS);
+        String domainName = topLevelIdFromArn(arn, ApiGatewayResourceType.DOMAIN_NAME);
+        String apiKeyId = topLevelIdFromArn(arn, ApiGatewayResourceType.API_KEY);
+        String usagePlanId = topLevelIdFromArn(arn, ApiGatewayResourceType.USAGE_PLAN);
+        String vpcLinkId = topLevelIdFromArn(arn, ApiGatewayResourceType.VPC_LINK);
         String stageName = stageNameFromArn(arn);
         if (domainName != null) {
             service.tagDomainName(region, domainName, tags);
@@ -100,10 +96,10 @@ public class ApiGatewayTagHandler implements TagHandler {
     @Override
     public void untagResource(String region, String arn, List<String> tagKeys) {
         rejectAccountOrOtherRegion(region, arn);
-        String domainName = topLevelIdFromArn(arn, DOMAIN_NAMES);
-        String apiKeyId = topLevelIdFromArn(arn, API_KEYS);
-        String usagePlanId = topLevelIdFromArn(arn, USAGE_PLANS);
-        String vpcLinkId = topLevelIdFromArn(arn, VPC_LINKS);
+        String domainName = topLevelIdFromArn(arn, ApiGatewayResourceType.DOMAIN_NAME);
+        String apiKeyId = topLevelIdFromArn(arn, ApiGatewayResourceType.API_KEY);
+        String usagePlanId = topLevelIdFromArn(arn, ApiGatewayResourceType.USAGE_PLAN);
+        String vpcLinkId = topLevelIdFromArn(arn, ApiGatewayResourceType.VPC_LINK);
         String stageName = stageNameFromArn(arn);
         if (domainName != null) {
             service.untagDomainName(region, domainName, tagKeys);
@@ -143,7 +139,7 @@ public class ApiGatewayTagHandler implements TagHandler {
     }
 
     private static String apiIdFromArn(String arn) {
-        String[] parts = arn.split("/restapis/");
+        String[] parts = arn.split(ApiGatewayResourceType.REST_API.prefix());
         if (parts.length < 2) {
             throw new AwsException("BadRequestException", "Invalid resource ARN: " + arn, 400);
         }
@@ -155,7 +151,7 @@ public class ApiGatewayTagHandler implements TagHandler {
      * nested under a REST API, is rejected as AWS rejects it rather than tagging the REST API.
      */
     private static String restApiIdFromArn(String arn) {
-        String apiId = topLevelIdFromArn(arn, REST_APIS);
+        String apiId = topLevelIdFromArn(arn, ApiGatewayResourceType.REST_API);
         if (apiId == null) {
             throw new AwsException("BadRequestException", "Invalid ARN specified in the request", 400);
         }
@@ -181,11 +177,12 @@ public class ApiGatewayTagHandler implements TagHandler {
      * including one that nests the prefix under another resource. A base path mapping ARN continues
      * past the domain, so it falls through to the REST API parse and its "invalid ARN" answer.
      */
-    private static String topLevelIdFromArn(String arn, String prefix) {
+    private static String topLevelIdFromArn(String arn, ApiGatewayResourceType resourceType) {
         if (!AwsArnUtils.isArn(arn)) {
             return null;
         }
         String resource = AwsArnUtils.parse(arn).resource();
+        String prefix = resourceType.prefix();
         if (!resource.startsWith(prefix)) {
             return null;
         }

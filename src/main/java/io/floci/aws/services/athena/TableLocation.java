@@ -50,11 +50,11 @@ record TableLocation(String bucket, String prefix) {
     /**
      * Whether no object the read of the location reaches holds data: there is none, or only files Athena treats as
      * hidden, such as {@code _SUCCESS}, and the zero-byte folder markers (keys ending in a slash) the S3 console
-     * creates. A location with {@code *} in it, a projected table's read path, is listed from the literal prefix before its first {@code *}, an object counting when its
-     * key matches, each {@code *} taking part or all of one folder name. False when the location holds a glob
-     * character this does not model ({@code ?}, a bracket or brace expression, an escape), which the read keeps, and
-     * when the bucket does not exist, which reading the location reports as it did. The location is listed in one
-     * scan, as every page of a listing scans the whole prefix.
+     * creates. A location with {@code *} in it, a projected table's read path, is listed from the literal prefix
+     * before its first {@code *}, an object counting when its key matches, each {@code *} taking part or all of one
+     * folder name. False when the location holds a glob character this does not model ({@code ?}, a bracket or brace
+     * expression, an escape), which the read keeps, and when the bucket does not exist, which reading the location
+     * reports as it did. The location is listed in one scan, as every page of a listing scans the whole prefix.
      */
     boolean holdsNoData(S3Service s3) {
         if (UNMODELED_GLOB.matcher(prefix).find()) {
@@ -66,7 +66,8 @@ record TableLocation(String bucket, String prefix) {
                 .map(Pattern::quote).collect(Collectors.joining("[^/]*")) + ".+");
         try {
             return s3.listObjects(bucket, listed, null, Integer.MAX_VALUE).stream().map(S3Object::getKey)
-                    .noneMatch(key -> GlueTableResolver.isVisibleFile(key) && (reached == null || reached.matcher(key).matches()));
+                    .noneMatch(key -> GlueTableResolver.isVisibleFile(key)
+                            && (reached == null || reached.matcher(key).matches()));
         } catch (AwsException e) {
             if ("NoSuchBucket".equals(e.getErrorCode())) {
                 return false;

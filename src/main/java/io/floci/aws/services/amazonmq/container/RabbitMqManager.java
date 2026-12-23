@@ -2,6 +2,7 @@ package io.floci.aws.services.amazonmq.container;
 
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -175,7 +176,7 @@ public class RabbitMqManager implements ShutdownHook {
         ContainerInfo info;
         try {
             if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-                ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager,
+                ContainerStorageHelper.applyOwnedNamedVolume(specBuilder, lifecycleManager,
                         resolveVolumeName(broker), "/var/lib/rabbitmq");
             } else {
                 String hostDataPath = ContainerStorageHelper.hostResourcePath(config, "amazonmq", broker.getBrokerId())
@@ -368,15 +369,13 @@ public class RabbitMqManager implements ShutdownHook {
         if (!containerIds.isEmpty()) {
             LOG.infov("Stopping {0} RabbitMQ container(s) on shutdown", containerIds.size());
         }
-        for (String brokerId : new ArrayList<>(containerIds.keySet())) {
+        ContainerTeardowns.stopContainers(new ArrayList<>(containerIds.keySet()), brokerId -> {
             String containerId = containerIds.remove(brokerId);
             releaseHostPorts(brokerId);
-            if (containerId == null) {
-                continue;
+            if (containerId != null) {
+                lifecycleManager.stopAndRemove(containerId, logStreams.remove(brokerId));
             }
-            Closeable logHandle = logStreams.remove(brokerId);
-            lifecycleManager.stopAndRemove(containerId, logHandle);
-        }
+        }, "Could not stop every RabbitMQ container");
     }
 
     /**
@@ -415,7 +414,7 @@ public class RabbitMqManager implements ShutdownHook {
     }
 
     public void removeBrokerStorage(Broker broker) {
-        ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, resolveVolumeName(broker));
+        ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, resolveVolumeName(broker));
     }
 
     /**

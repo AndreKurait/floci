@@ -133,6 +133,12 @@ aws kinesisanalyticsv2 create-application \
 `DescribeApplication` echoes them back under
 `ApplicationConfigurationDescription.EnvironmentPropertyDescriptions.PropertyGroupDescriptions`.
 
+### VPC configuration
+
+An application keeps the `ApplicationConfiguration.VpcConfigurations` it is created with, and `DescribeApplication`
+returns it with the VPC of its subnets under `VpcConfigurationDescriptions`. Its containers join no network of that VPC,
+and `AddApplicationVpcConfiguration`, `DeleteApplicationVpcConfiguration` and an update of it are not supported.
+
 ### Snapshots (savepoints)
 
 `CreateApplicationSnapshot` triggers a real Flink [savepoint](https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/state/savepoints/)
@@ -246,6 +252,10 @@ The set mirrors the runtimes AWS Managed Service for Apache Flink offers; `FLINK
 are not offered by AWS and are rejected. The SQL (`SQL-1_0`) and Studio (`ZEPPELIN-FLINK-*`) runtimes
 have no plain Flink image and are also rejected with `InvalidArgumentException`.
 
+Each image is pinned to the digest of its tag, so a runtime always starts the image Floci was tested with.
+The `apache/flink` 1.15, 1.18 and 1.19 images are published for amd64 only, so on arm64 hosts Docker runs
+them under emulation. `FLOCI_SERVICES_KINESIS_ANALYTICS_DEFAULT_IMAGE` replaces the images as you set it.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -253,6 +263,9 @@ have no plain Flink image and are also rejected with `InvalidArgumentException`.
 | `FLOCI_SERVICES_KINESIS_ANALYTICS_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_KINESIS_ANALYTICS_MOCK` | `false` | Skip the Flink container; `StartApplication` comes up `RUNNING` immediately (useful without a Docker daemon) |
 | `FLOCI_SERVICES_KINESIS_ANALYTICS_DEFAULT_IMAGE` | _(unset)_ | Optional override pinning **every** application to one image regardless of `RuntimeEnvironment`. When unset, the image is chosen from the runtime (see above) |
+
+The application's `ServiceExecutionRole` is not vended: with IAM enforcement on, its Flink containers get no AWS
+credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 
 ## Example
 

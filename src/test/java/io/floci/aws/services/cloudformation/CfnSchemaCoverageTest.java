@@ -69,13 +69,15 @@ class CfnSchemaCoverageTest {
             Path.of("src/main/resources/cloudformation/writable-property-gaps.tsv");
     private static final Path ROLLBACK_POLICY =
             Path.of("src/main/resources/cloudformation/rollback-policy.tsv");
-    private static final int UNCHECKED_ROLLBACK_POLICIES = 39;
+    private static final int UNCHECKED_ROLLBACK_POLICIES = 37;
     private static final Path REPLACEMENT_POLICY =
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
-    // These three counts only go down: a type moves to the engine, or its row is read.
-    private static final int PROVISIONER_ROWS = 48;
-    private static final int INLINE_ROWS = 20;
-    private static final int UNCHECKED_ROWS = 72;
+    // These three counts only go down: a type moves to the engine, or its row is read. They start from the rows
+    // of the upstream table plus the types only this tree provisions (14 provisioner and 2 inline rows, each read
+    // against its provisioner).
+    private static final int PROVISIONER_ROWS = 63;
+    private static final int INLINE_ROWS = 21;
+    private static final int UNCHECKED_ROWS = 71;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final Path SCHEMA_SURFACE =
@@ -83,9 +85,10 @@ class CfnSchemaCoverageTest {
     private static final Path PROVISIONERS = MainSources.packageDir(CfnResourceProvisioner.class);
 
     /**
-     * Inventory types with no registry schema, the same set as {@code TYPES_WITHOUT_SCHEMA} in
-     * {@link CfnResourceInventoryTest} plus {@code Custom::DynamoDBReplica}, a {@code Custom::} type
-     * with no registry schema. Any other type without a schema file fails the scan by name.
+     * Inventory types that are not registry resources, the same set as {@code SCHEMALESS} in
+     * tools/aws/regen_cfn_schema_surface.py: {@code AWS::CDK::Metadata}, the CDK toolchain's analytics
+     * marker, and {@code Custom::DynamoDBReplica}, a {@code Custom::} type. Any other type without a
+     * schema row fails the scan by name.
      */
     private static final Set<String> TYPES_WITHOUT_SCHEMA =
             Set.of("AWS::CDK::Metadata", "Custom::DynamoDBReplica");
@@ -139,9 +142,20 @@ class CfnSchemaCoverageTest {
      * Properties read by a helper class outside the provisioner source, credited to every type whose
      * reachable code calls the helper. Explicit on purpose: a row must never say "read elsewhere".
      * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location}.
+     * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.of(
-            "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"));
+            "DynamoDbCfnTableSettings.declared(", Set.of("ContributorInsightsSpecification", "OnDemandThroughput",
+                    "TableClass"),
+            "ElbClassicCfnPolicies.prepare(", Set.of("Policies"),
+            "ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes"),
+            "ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes"),
+            "ElbV2CfnListenerAttributes.declared(", Set.of("ListenerAttributes"),
+            "ElbV2CfnHealthCheck.declared(", Set.of("HealthCheckEnabled", "HealthCheckIntervalSeconds",
+                    "HealthCheckPath", "HealthCheckPort", "HealthCheckProtocol", "HealthCheckTimeoutSeconds",
+                    "HealthyThresholdCount", "Matcher", "UnhealthyThresholdCount"),
+            "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
+            "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable
      * property of the type counts as read without a name appearing in the source. Explicit, one entry
@@ -163,7 +177,7 @@ class CfnSchemaCoverageTest {
      * The call that makes an arm decide what a dropped property means, see {@code drop-policy.tsv}:
      * the engine's statement, {@code ctx.changes(type, props).dropped()}. An arm reaching it counts.
      */
-    private static final List<String> DROP_CALLS = List.of(".dropped()");
+    private static final List<String> DROP_CALLS = List.of(".dropped()", "ctx.droppedProperties(");
     /** A call on the context, so {@code Ec2CfnMetadataOptions.changes(} does not count. */
     private static final String ENGINE_CHANGES_CALL = "ctx.changes(";
 

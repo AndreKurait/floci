@@ -64,6 +64,9 @@ public class ApiGatewayResourcePolicyProvider implements ResourcePolicyProvider 
     private String expanded(String policy, AwsArnUtils.Arn call, String apiId) {
         try {
             JsonNode root = objectMapper.readTree(policy);
+            if (root == null || root.isNull()) {
+                return policy;
+            }
             JsonNode statements = root.path("Statement");
             boolean changed = false;
             for (JsonNode statement : statements.isArray() ? statements : List.of(statements)) {

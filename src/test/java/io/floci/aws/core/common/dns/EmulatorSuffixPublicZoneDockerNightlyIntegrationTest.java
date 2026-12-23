@@ -5,15 +5,16 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.services.dsql.DsqlClusterFixture;
 import io.floci.aws.services.dsql.dataplane.DsqlEndpoint;
 import io.floci.aws.services.route53.Route53DnsRecordSource;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.TestImages;
-import io.floci.core.docker.DockerHostResolver;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
 import io.vertx.core.datagram.DatagramSocket;
@@ -124,7 +125,7 @@ class EmulatorSuffixPublicZoneDockerNightlyIntegrationTest {
     private String startGuest() {
         images.ensureImageExists(TestImages.PYTHON_ALPINE);
         String id = docker.createContainerCmd(TestImages.PYTHON_ALPINE).withCmd("sleep", "300").exec().getId();
-        cleanup.register(() -> docker.removeContainerCmd(id).withForce(true).exec());
+        cleanup.register(() -> DockerRemoval.removeAndAwaitGone(docker, id));
         docker.startContainerCmd(id).exec();
         return id;
     }

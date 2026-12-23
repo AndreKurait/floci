@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.LambdaCfnProvisioner;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testutil.LogCapture;
@@ -17,12 +18,14 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -47,9 +50,9 @@ class CloudFormationLambdaLegacyNameModeTest {
     @BeforeEach
     void setUp() {
         lambdaService = mock(LambdaService.class);
-        when(lambdaService.updateFunctionConfiguration(anyString(), anyString(), anyMap()))
+        when(lambdaService.updateFunctionConfiguration(anyString(), anyString(), anyMap(), nullable(Caller.class)))
                 .thenAnswer(inv -> lambdaFunction(inv.getArgument(1)));
-        when(lambdaService.updateFunctionCode(anyString(), anyString(), anyMap()))
+        when(lambdaService.updateFunctionCode(anyString(), anyString(), anyMap(), nullable(Caller.class)))
                 .thenAnswer(inv -> lambdaFunction(inv.getArgument(1)));
         provisioner = CfnProvisionerFixture.builder()
                 .lambda(lambdaService)
@@ -61,7 +64,7 @@ class CloudFormationLambdaLegacyNameModeTest {
     void legacyExplicitFunctionNameWithNoRecordedMode_replacesWhenNameIsRemoved() {
         String legacyExplicitName = "my-hand-chosen-function";
         when(lambdaService.getFunction(REGION, legacyExplicitName)).thenReturn(lambdaFunction(legacyExplicitName));
-        when(lambdaService.createFunction(anyString(), anyMap()))
+        when(lambdaService.createFunction(anyString(), anyMap(), nullable(Caller.class)))
                 .thenAnswer(inv -> lambdaFunction((String) ((Map<?, ?>) inv.getArgument(1)).get("FunctionName")));
 
         StackResource result = provision("{}", legacyExplicitName, Map.of());
@@ -82,7 +85,7 @@ class CloudFormationLambdaLegacyNameModeTest {
 
         assertEquals("CREATE_COMPLETE", result.getStatus());
         assertEquals(legacyGeneratedName, result.getPhysicalId());
-        verify(lambdaService, never()).createFunction(anyString(), anyMap());
+        verify(lambdaService, never()).createFunction(anyString(), anyMap(), nullable(Caller.class));
         verify(lambdaService, never()).deleteFunction(anyString(), anyString());
     }
 
@@ -104,7 +107,7 @@ class CloudFormationLambdaLegacyNameModeTest {
 
         assertEquals("CREATE_COMPLETE", result.getStatus());
         assertEquals(legacyGeneratedName, result.getPhysicalId());
-        verify(lambdaService, never()).createFunction(anyString(), anyMap());
+        verify(lambdaService, never()).createFunction(anyString(), anyMap(), nullable(Caller.class));
         verify(lambdaService, never()).deleteFunction(anyString(), anyString());
     }
 
@@ -134,7 +137,7 @@ class CloudFormationLambdaLegacyNameModeTest {
         // fire for what is actually the safe, unambiguous, common case.
         String legacyExplicitName = "my-hand-chosen-function";
         when(lambdaService.getFunction(REGION, legacyExplicitName)).thenReturn(lambdaFunction(legacyExplicitName));
-        when(lambdaService.createFunction(anyString(), anyMap()))
+        when(lambdaService.createFunction(anyString(), anyMap(), nullable(Caller.class)))
                 .thenAnswer(inv -> lambdaFunction((String) ((Map<?, ?>) inv.getArgument(1)).get("FunctionName")));
 
         List<String> messages = provisionerLogMessages(() -> provision("{}", legacyExplicitName, Map.of()));
@@ -172,13 +175,5 @@ class CloudFormationLambdaLegacyNameModeTest {
                 ACCOUNT_ID, REGION, STACK_NAME, "stack/id",
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), mapper,
                 (Function<String, String>) name -> null);
-    }
-
-    private JsonNode props(String json) {
-        try {
-            return mapper.readTree(json);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
     }
 }

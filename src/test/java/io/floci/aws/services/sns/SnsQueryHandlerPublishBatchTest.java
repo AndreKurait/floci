@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tests that SnsQueryHandler.handle("PublishBatch", ...) parses per-entry
@@ -32,7 +33,7 @@ class SnsQueryHandlerPublishBatchTest {
 
     @BeforeEach
     void setUp() {
-        handler = new SnsQueryHandler(fixture.snsService);
+        handler = new SnsQueryHandler(fixture.snsService, mock(SnsKeyAuthorizer.class));
     }
 
     @Test
@@ -52,7 +53,7 @@ class SnsQueryHandlerPublishBatchTest {
                 attr("count", "Number", "43"));
 
         // Act
-        Response response = handler.handle("PublishBatch", params, REGION);
+        Response response = handler.handle("PublishBatch", params, REGION, null);
 
         // Assert
         assertEquals(200, response.getStatus());
@@ -88,7 +89,7 @@ class SnsQueryHandlerPublishBatchTest {
         params.add("PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Value.BinaryValue", "Y");
         putBatchEntry(params, 2, "good", "valid-message");
 
-        Response response = handler.handle("PublishBatch", params, REGION);
+        Response response = handler.handle("PublishBatch", params, REGION, null);
 
         assertEquals(400, response.getStatus());
         String body = (String) response.getEntity();
@@ -109,7 +110,7 @@ class SnsQueryHandlerPublishBatchTest {
         params.add("PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Value.BinaryValue",
                 "YW !Jj");
 
-        Response response = handler.handle("PublishBatch", params, REGION);
+        Response response = handler.handle("PublishBatch", params, REGION, null);
 
         assertEquals(200, response.getStatus());
         assertEquals("abc", new String(fixture.receive("lenient").get(0).getMessageAttributes().get("blob")
@@ -124,7 +125,7 @@ class SnsQueryHandlerPublishBatchTest {
         putBatchEntry(params, 1, "e1", "{\"default\":\"d\",\"sqs\":\"for sqs\"}");
         params.add("PublishBatchRequestEntries.member.1.MessageStructure", "json");
 
-        Response response = handler.handle("PublishBatch", params, REGION);
+        Response response = handler.handle("PublishBatch", params, REGION, null);
 
         assertEquals(200, response.getStatus());
         List<Message> messages = fixture.receive("structure");
@@ -139,7 +140,7 @@ class SnsQueryHandlerPublishBatchTest {
         params.add("TopicArn", topicArn);
         params.add("PublishBatchRequestEntries.member.1.Message", "m");
 
-        Response response = handler.handle("PublishBatch", params, REGION);
+        Response response = handler.handle("PublishBatch", params, REGION, null);
 
         assertEquals(400, response.getStatus());
         String body = (String) response.getEntity();
@@ -155,7 +156,7 @@ class SnsQueryHandlerPublishBatchTest {
         putBatchEntry(params, 1, "e1", "m");
         params.add("PublishBatchRequestEntries.member.2", "");
 
-        Response response = handler.handle("PublishBatch", params, REGION);
+        Response response = handler.handle("PublishBatch", params, REGION, null);
 
         assertEquals(400, response.getStatus());
         String body = (String) response.getEntity();
@@ -172,7 +173,7 @@ class SnsQueryHandlerPublishBatchTest {
         putBatchEntry(params, 1, "e1", "m");
         putBatchEntry(params, 3, "e3", "m");
 
-        Response response = handler.handle("PublishBatch", params, REGION);
+        Response response = handler.handle("PublishBatch", params, REGION, null);
 
         assertEquals(400, response.getStatus());
         String body = (String) response.getEntity();
@@ -191,7 +192,7 @@ class SnsQueryHandlerPublishBatchTest {
         putBatchEntry(params, 1, "e1", "m");
         putBatchEntry(params, 12, "e12", "m");
 
-        Response response = handler.handle("PublishBatch", params, REGION);
+        Response response = handler.handle("PublishBatch", params, REGION, null);
 
         assertEquals(400, response.getStatus());
         String body = (String) response.getEntity();
@@ -206,7 +207,7 @@ class SnsQueryHandlerPublishBatchTest {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("TopicArn", topicArn);
 
-        Response response = handler.handle("PublishBatch", params, REGION);
+        Response response = handler.handle("PublishBatch", params, REGION, null);
 
         assertEquals(400, response.getStatus());
         String body = (String) response.getEntity();
@@ -222,7 +223,7 @@ class SnsQueryHandlerPublishBatchTest {
         params.add("TopicArn", topicArn);
         params.add("PublishBatchRequestEntries", "");
 
-        Response response = handler.handle("PublishBatch", params, REGION);
+        Response response = handler.handle("PublishBatch", params, REGION, null);
 
         assertEquals(400, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("<Code>EmptyBatchRequest</Code>"));
@@ -239,7 +240,7 @@ class SnsQueryHandlerPublishBatchTest {
         putBatchEntry(params, 2, "without", "no-attrs");
 
         // Act
-        handler.handle("PublishBatch", params, REGION);
+        handler.handle("PublishBatch", params, REGION, null);
 
         // Assert
         List<Message> messages = fixture.receive("mixed-attrs");

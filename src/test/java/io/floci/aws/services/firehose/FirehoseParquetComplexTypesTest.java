@@ -76,7 +76,8 @@ class FirehoseParquetComplexTypesTest {
         duckClient = mock(FlociDuckClient.class);
         s3Service = mock(S3Service.class);
         converter = new FirehoseParquetConverter(glueService, duckClient, s3Service, mapper,
-                new RegionResolver("us-east-1", "000000000000"), STAGING);
+                new RegionResolver("us-east-1", "000000000000"), STAGING,
+                mock(FirehoseDeliveryAccess.class));
         when(s3Service.getObject(eq(STAGING), anyString())).thenReturn(new S3Object(STAGING,
                 "staged.parquet", "PAR1staged".getBytes(StandardCharsets.UTF_8),
                 "application/octet-stream"));

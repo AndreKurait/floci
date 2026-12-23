@@ -3,9 +3,12 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -18,7 +21,6 @@ import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.core.docker.ContainerTeardown;
-import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -26,6 +28,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.List;
@@ -33,6 +37,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -41,7 +46,8 @@ import java.util.stream.Collectors;
  * each of its subnets, the "one IP address per enabled Availability Zone" its DNS name resolves to. A relay at each
  * address listens on every listener port of the load balancer and forwards each connection to the listener's own
  * socket on Floci ({@link ElbV2DataPlane#dedicatedPort}), so two load balancers can both listen on 443, even when
- * Floci holds 443 on its own address.
+ * Floci holds 443 on its own address. The relay names the client to that socket in a PROXY preface, where the socket
+ * can tell the relay from any other peer ({@link #relaysNameClients}).
  *
  * <p>A node's relay id follows from the load balancer and the subnet, so nothing but the node's address is kept: on
  * the load balancer's Availability Zone entry, so a restart serves the node again at the address it had.
@@ -62,7 +68,13 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
     private final RegionResolver regionResolver;
     private final DockerHostResolver dockerHostResolver;
     private final VpcAddressRelays relays;
+
+    @Inject
+    void relayLogs(RelayLogs logs) {
+        relays.relayLogs(logs);
+    }
     private final VpcAddressRelays.Placements placements;
+    private final Supplier<String> listenerHost;
     /** Locks by load balancer, striped so they stay bounded: one load balancer's nodes change one way at a time. */
     private final Object[] locks = new Object[LOCK_STRIPES];
 
@@ -85,20 +97,83 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
         this(config, regionResolver, dockerHostResolver, new VpcAddressRelays(
                 new VpcContainerLeases(ec2Service, "ELBv2", lifecycleManager::getDockerClient),
                 containerBuilder, lifecycleManager, config, SERVICE, config.services().ec2().socatImage(), null,
-                placements, routes), placements);
+                placements, routes), placements, () -> listenerHost(dockerHostResolver,
+                        containerBuilder.resolveDockerNetwork(Optional.empty()).orElse(null), lifecycleManager));
     }
 
     ElbV2LoadBalancerAddresses(EmulatorConfig config, RegionResolver regionResolver,
                                DockerHostResolver dockerHostResolver, VpcAddressRelays relays,
                                VpcAddressRelays.Placements placements) {
+        this(config, regionResolver, dockerHostResolver, relays, placements, () -> "127.0.0.1");
+    }
+
+    private ElbV2LoadBalancerAddresses(EmulatorConfig config, RegionResolver regionResolver,
+                                      DockerHostResolver dockerHostResolver, VpcAddressRelays relays,
+                                      VpcAddressRelays.Placements placements, Supplier<String> listenerHost) {
         this.config = config;
         this.regionResolver = regionResolver;
         this.dockerHostResolver = dockerHostResolver;
         this.relays = relays;
         this.placements = placements;
+        this.listenerHost = listenerHost;
         for (int i = 0; i < LOCK_STRIPES; i++) {
             locks[i] = new Object();
         }
+    }
+
+    String dedicatedListenerHost() {
+        return listenerHost.get();
+    }
+
+    /**
+     * Whether a listener's own socket on {@code listenerHost} can tell a relay from every other peer, so that a relay
+     * names its clients there and the socket believes it. On loopback, where Docker Desktop delivers what containers
+     * send to {@code host.docker.internal}, each of them and each process of the host has the same address.
+     */
+    static boolean relaysNameClients(String listenerHost) {
+        try {
+            return !InetAddress.getByName(listenerHost).isLoopbackAddress();
+        } catch (UnknownHostException failure) {
+            throw new IllegalStateException("ELBv2 node control-network address cannot be resolved", failure);
+        }
+    }
+
+    /** Whether the container is the relay of a node that forwards to {@code port} and names its clients there. */
+    boolean isNodeRelay(String containerId, int port) {
+        return relays.namesClientsTo(containerId, port);
+    }
+
+    static String listenerHost(DockerHostResolver resolver, String network, ContainerLifecycleManager lifecycle) {
+        Optional<String> attached = resolver.attachedAddressOn(network);
+        if (attached.isPresent()) {
+            return requireListenerAddress(attached.get());
+        }
+        if (network == null) {
+            Optional<String> container = resolver.resolveContainerIp();
+            if (container.isPresent()) {
+                return requireListenerAddress(container.get());
+            }
+        }
+        if (!resolver.isLinuxHost()) {
+            return "127.0.0.1";
+        }
+        String gateway = BridgeGatewayRelay.gatewayOf(lifecycle.getDockerClient().inspectNetworkCmd()
+                .withNetworkId("bridge").exec());
+        if (gateway == null) {
+            throw new IllegalStateException("ELBv2 node listeners need the Docker bridge gateway");
+        }
+        return requireListenerAddress(gateway);
+    }
+
+    private static String requireListenerAddress(String address) {
+        try {
+            if (address == null || address.isBlank() || InetAddress.getByName(address).isAnyLocalAddress()) {
+                throw new IllegalStateException("ELBv2 node listeners need a specific control-network address");
+            }
+        } catch (UnknownHostException failure) {
+            throw new IllegalStateException("ELBv2 node control-network address cannot be resolved", failure);
+        }
+        return address;
     }
 
     /**

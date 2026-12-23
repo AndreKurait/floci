@@ -9,6 +9,7 @@ import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.ExtraCaConfigs;
@@ -32,6 +33,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static io.floci.aws.testing.LocalHttpsServer.hookUrl;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -108,7 +110,8 @@ class EventBridgeInvokerApiDestinationTest {
     @Test
     void acquireRatePermit_neverGrantsMoreThanTheLimitToConcurrentDeliveries() throws Exception {
         EventBridgeInvoker invoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class),
-                mock(SnsService.class), JacksonConfig.jsonMapper(), mock(EmulatorConfig.class));
+                mock(SnsService.class), allowing(RedshiftTargetAuthorizer.class), JacksonConfig.jsonMapper(),
+                mock(EmulatorConfig.class));
         // More than the sweep threshold, so the sweep runs while the deliveries below are counting
         for (int i = 0; i < 300; i++) {
             invoker.acquireRatePermit(rateLimited("filler-" + i, 1));
@@ -199,7 +202,8 @@ class EventBridgeInvokerApiDestinationTest {
                 new ApiDestination("tls", DESTINATION_ARN, CONNECTION_ARN, endpoint, "POST", null, null));
         when(eventBridgeService.findConnectionByArn(CONNECTION_ARN, REGION)).thenReturn(new Connection());
         return new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
-                null, null, eventBridgeService, null, null, null, null, null, null, null, JacksonConfig.jsonMapper(), config,
+                null, null, eventBridgeService, null, null, null, null, allowing(RedshiftTargetAuthorizer.class), null,
+                null, JacksonConfig.jsonMapper(), config,
                 (AppSyncTargetInvoker) null);
     }
 

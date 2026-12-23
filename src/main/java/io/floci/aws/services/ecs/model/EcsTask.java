@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -21,6 +22,8 @@ public class EcsTask {
      * caller-supplied label and therefore cannot be trusted to establish ownership.
      */
     private String owningServiceArn;
+    /** Launched in the background for its service, which has not counted how the launch ended yet. */
+    private boolean launchToCount;
     /** Cloud Map service ids this task actually registered in, independent of later service updates. */
     private List<String> serviceDiscoveryServiceIds = List.of();
     /**
@@ -42,6 +45,21 @@ public class EcsTask {
     private String stoppedReason;
     private volatile List<Container> containers;
     private String containerInstanceArn;
+    /** The EC2 instance behind {@link #containerInstanceArn}; Floci's own, not part of the ECS Task shape. */
+    @JsonIgnore
+    private String ec2InstanceId;
+    /**
+     * The instance profile of the container instance the task was placed on, from its
+     * {@code floci.iam-instance-profile} attribute; Floci's own, not part of the ECS Task shape.
+     */
+    @JsonIgnore
+    private String iamInstanceProfileArn;
+    /** {@link ContainerInstance#isSelfRegistered} of that instance: the task may use its network and directories. */
+    @JsonIgnore
+    private boolean onSelfRegisteredInstance;
+    /** Whether its containers run in that instance's own network namespace, as a {@code host} task's do. */
+    @JsonIgnore
+    private boolean onInstanceNetwork;
     private boolean protectionEnabled;
     private Instant protectedUntil;
     private volatile Map<String, String> tags = new HashMap<>();
@@ -148,6 +166,9 @@ public class EcsTask {
 
     public String getGroup() { return group; }
     public void setGroup(String group) { this.group = group; }
+
+    public boolean isLaunchToCount() { return launchToCount; }
+    public void setLaunchToCount(boolean launchToCount) { this.launchToCount = launchToCount; }
 
     public String getOwningServiceArn() { return owningServiceArn; }
     public void setOwningServiceArn(String owningServiceArn) { this.owningServiceArn = owningServiceArn; }
@@ -296,4 +317,28 @@ public class EcsTask {
 
     /** Advances the version AWS bumps on every task state transition. */
     public void bumpVersion() { this.version++; }
+
+    @JsonIgnore
+    public String getEc2InstanceId() { return ec2InstanceId; }
+
+    @JsonIgnore
+    public void setEc2InstanceId(String ec2InstanceId) { this.ec2InstanceId = ec2InstanceId; }
+
+    @JsonIgnore
+    public boolean isOnSelfRegisteredInstance() { return onSelfRegisteredInstance; }
+
+    @JsonIgnore
+    public void setOnSelfRegisteredInstance(boolean onSelfRegisteredInstance) { this.onSelfRegisteredInstance = onSelfRegisteredInstance; }
+
+    @JsonIgnore
+    public boolean isOnInstanceNetwork() { return onInstanceNetwork; }
+
+    @JsonIgnore
+    public void setOnInstanceNetwork(boolean onInstanceNetwork) { this.onInstanceNetwork = onInstanceNetwork; }
+
+    @JsonIgnore
+    public String getIamInstanceProfileArn() { return iamInstanceProfileArn; }
+
+    @JsonIgnore
+    public void setIamInstanceProfileArn(String iamInstanceProfileArn) { this.iamInstanceProfileArn = iamInstanceProfileArn; }
 }

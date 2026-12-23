@@ -9,6 +9,8 @@ import software.amazon.awssdk.services.ec2.model.DescribeVolumesResponse;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.Filter;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -33,14 +35,9 @@ class Ec2DescribeVolumesFilterNameIntegrationTest {
         }
     }
 
-    /**
-     * Documented filter names the volume matcher falls through to {@code default -> true}, i.e. it
-     * accepts them but does not narrow anything. They must stay accepted; rejecting them would be
-     * stricter than the emulator's own matching. {@code attachment.device} is deliberately not in
-     * this list: the matcher does evaluate it against each attachment.
-     */
+    /** Documented filter names, whatever value they are given, are accepted and not refused as unknown. */
     @Test
-    void documentedNamesTheEmulatorDoesNotEvaluateAreStillAccepted() {
+    void documentedNamesAreAccepted() {
         try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
             Filter attachTime = Filter.builder().name("attachment.attach-time").values("2024-01-01T00:00:00Z").build();
             Filter managed = Filter.builder().name("operator.managed").values("false").build();
@@ -50,6 +47,30 @@ class Ec2DescribeVolumesFilterNameIntegrationTest {
                     request -> request.filters(attachTime, managed, zoneId));
 
             assertEquals(200, response.sdkHttpResponse().statusCode());
+        }
+    }
+
+    /**
+     * No volume Floci makes is managed by an AWS service or restored with fast snapshot restore, so asking for one
+     * returns none, not every volume.
+     */
+    @Test
+    void filtersForManagedAndFastRestoredVolumesMatchNone() {
+        try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
+            String volumeId = client.createVolume(
+                    request -> request.availabilityZone("us-east-1a").size(1).volumeType("gp3")).volumeId();
+            try {
+                for (Filter filter : List.of(
+                        Filter.builder().name("operator.managed").values("true").build(),
+                        Filter.builder().name("operator.principal").values("*").build(),
+                        Filter.builder().name("fast-restored").values("true").build())) {
+                    DescribeVolumesResponse response = client.describeVolumes(request -> request.filters(filter));
+
+                    assertEquals(List.of(), response.volumes(), filter.name());
+                }
+            } finally {
+                client.deleteVolume(request -> request.volumeId(volumeId));
+            }
         }
     }
 
