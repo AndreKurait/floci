@@ -5,6 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectProxy;
+import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
@@ -21,6 +23,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.core.docker.ContainerTeardown;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -44,7 +47,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
+import static io.floci.aws.core.common.docker.ContainerStorageHelper.resourceIdentityLabels;
 import static io.floci.aws.services.emr.EmrServiceFixture.ACCOUNT;
 import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
 import static io.floci.aws.services.emr.EmrServiceFixture.cluster;
@@ -2446,6 +2451,29 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of(Optional.empty()), reachedWhileRunning);
         assertEquals(List.of(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, id, "WAITING", 8999,
                 null))), hostedWhileRunning);
+    }
+
+    // Catches: a running server that no record of its cluster names taken for a container left of a cluster long gone.
+    @Test
+    void aLivyServersContainerIsInItsClustersVpcWhileItRuns() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        withLivy.subnetVpcs = new NamedVpcs();
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}]");
+        requested.setEc2Attributes("{\"Ec2SubnetId\":\"subnet-1\"}");
+        withLivy.runJobFlow(requested, REGION);
+        Supplier<Optional<Told>> vpc = () -> withLivy.vpcOfContainer("c",
+                resourceIdentityLabels("emr", runner.jobs.getFirst().runId(), ACCOUNT, REGION));
+        List<Optional<Told>> whileRunning = new ArrayList<>();
+        runner.whileRunning = () -> whileRunning.add(vpc.get());
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        assertEquals(List.of(Optional.of(new Told(new VpcNetworkOwner(ACCOUNT, REGION, "of subnet-1")))),
+                whileRunning);
+        assertEquals(Optional.of(Told.UNKNOWN), vpc.get());
     }
 
     @Test

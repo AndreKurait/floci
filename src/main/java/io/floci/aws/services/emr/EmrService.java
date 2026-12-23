@@ -205,7 +205,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final ReleaseImages releaseImages;
     private final Executor stepExecutor;
     // The commands other EMR services run on a cluster ({@link #runOnCluster}), by run id, with their cluster's id.
-    private final Map<String, String> clusterRuns = new HashMap<>();
+    private final Map<String, String> clusterRuns = new ConcurrentHashMap<>();
     // The clusters whose primary node an application UI link is starting, by account and id, and how many it has.
     private final Set<String> primaryNodeStarts = ConcurrentHashMap.newKeySet();
     private final AtomicLong primaryNodeStartCount = new AtomicLong();
@@ -5440,8 +5440,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return ContainerVpcSource.labelled(labels, SERVICE).map(named -> {
             String session = AccountAwareStorageBackend.readInAccount(sessionStore, named.accountId(),
                     named.resourceId()).map(EmrSession::getClusterId).orElse(null);
+            // A command that is no work of the cluster's, such as its Livy server, is in no record.
+            String command = clusterRuns.get(named.resourceId());
             return AccountAwareStorageBackend.readAllInAccount(clusterStore, named.accountId(), key -> true).stream()
                     .filter(cluster -> cluster.getId().equals(named.resourceId()) || cluster.getId().equals(session)
+                            || cluster.getId().equals(command)
                             || cluster.getWorkRunning().contains(named.resourceId())
                             || cluster.getSteps().stream().anyMatch(step -> named.resourceId().equals(step.getId())))
                     .findFirst().map(cluster -> {
