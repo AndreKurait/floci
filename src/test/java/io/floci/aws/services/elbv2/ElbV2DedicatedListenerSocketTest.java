@@ -39,6 +39,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -67,7 +68,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -75,6 +78,7 @@ import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRun
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -511,14 +515,18 @@ class ElbV2DedicatedListenerSocketTest {
     /** An internet-facing load balancer's listener, whose target answers with the client it was told. */
     private void relayedListener() throws Exception {
         guard();
-        int target = vertx.createHttpServer().requestHandler(request ->
-                        request.response().end(request.getHeader("X-Forwarded-For"))).listen(0, "127.0.0.1")
-                .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).actualPort();
-        TargetGroup group = targetGroup("relayed", target);
+        TargetGroup group = targetGroup("relayed", clientEchoingTarget());
         group.setProtocol("HTTP");
         Listener listener = listener("relayed", "HTTP");
         placed(listener, "internet-facing");
         publishRuntime(plane, listener, REGION, null, List.of(forward(listener, group)));
+    }
+
+    /** A target that answers with the client it was told. */
+    private int clientEchoingTarget() throws Exception {
+        return vertx.createHttpServer().requestHandler(request ->
+                        request.response().end(request.getHeader("X-Forwarded-For"))).listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).actualPort();
     }
 
     // Catches: a rule for an address range that serves every client, or none in the range.
@@ -559,6 +567,189 @@ class ElbV2DedicatedListenerSocketTest {
                 fromSource(selected, "everyone", "10.0.0.0/8", "0.0.0.0/0"), fixedResponse(selected, "other")));
 
         assertTrue(httpGet(plane.dedicatedPort(selected.getListenerArn(), port -> false), "open").endsWith("everyone"));
+    }
+
+    // Catches: a rule for an address range that takes the node's relay, whose address is another, for the client.
+    @Test
+    void aSourceIpRuleServesTheClientsThatTheNodesRelayNames() throws Exception {
+        nodeRelaysNameClients();
+        Listener selected = listener("named", "HTTP");
+        publishRuntime(plane, selected, REGION, null, List.of(
+                fromSource(selected, "in range", "10.0.1.0/24", "2001:db8::/32"), fixedResponse(selected, "other")));
+        int port = plane.dedicatedPort(selected.getListenerArn(), taken -> false);
+
+        assertTrue(plane.readsPreface(selected.getListenerArn(), port));
+        assertFalse(plane.readsPreface(selected.getListenerArn(), port + 1));
+        assertTrue(through(RELAY, port, preface("10.0.1.9") + GET).endsWith("in range"));
+        assertTrue(through(RELAY, port, preface("10.0.2.9") + GET).endsWith("other"));
+        assertTrue(through(RELAY, port, "PROXY TCP6 2001:db8::9 2001:db8::20 4000 80\r\n" + GET).endsWith("in range"));
+        verify(plane.elbV2Service, atLeastOnce()).isNodeRelay(RELAY, port);
+    }
+
+    // Catches: a target told the relay's address, or whatever the client's own header says, in place of the client's.
+    @Test
+    void aTargetSeesTheClientThatTheNodesRelayNames() throws Exception {
+        nodeRelaysNameClients();
+        TargetGroup group = targetGroup("seen", clientEchoingTarget());
+        group.setProtocol("HTTP");
+        Listener selected = listener("seen", "HTTP");
+        publishRuntime(plane, selected, REGION, null, List.of(forward(selected, group)));
+
+        assertTrue(through(RELAY, plane.dedicatedPort(selected.getListenerArn(), taken -> false),
+                preface("10.0.1.9") + GET).endsWith("\r\n\r\n10.0.1.9"));
+    }
+
+    // Catches: a client that chooses its own address, by a preface it sends to a listener's own socket itself: one
+    // that claims an address in a rule's range, or to be the relay itself.
+    @ParameterizedTest
+    @CsvSource({"HTTP,10.0.1.9", "HTTP,127.0.0.3", "TCP,10.0.1.9", "TCP,127.0.0.3"})
+    void aPrefaceFromAnyPeerButTheNodesRelayIsNotBelieved(String protocol, String claimed) throws Exception {
+        nodeRelaysNameClients();
+        AtomicInteger reached = new AtomicInteger();
+        NetServer target = vertx.createNetServer(new NetServerOptions().setHost("127.0.0.1").setPort(0));
+        target.connectHandler(socket -> {
+            reached.incrementAndGet();
+            socket.handler(request ->
+                    socket.end(Buffer.buffer("HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nreached")));
+        });
+        TargetGroup group = targetGroup("forged", target.listen().toCompletionStage().toCompletableFuture()
+                .get(10, TimeUnit.SECONDS).actualPort());
+        group.setProtocol(protocol);
+        Listener selected = listener("forged", protocol);
+        publishRuntime(plane, selected, REGION, null, List.of(forward(selected, group)));
+        int port = plane.dedicatedPort(selected.getListenerArn(), taken -> false);
+
+        assertEquals("", through(WORKLOAD, port, preface(claimed) + GET));
+        assertEquals("", through(WORKLOAD, port, "PROXY TCP4 " + claimed + " 127.0.0.1 4000 " + port + "\r\n" + GET));
+        assertEquals("", through(WORKLOAD, port, "PROXY UNKNOWN\r\n" + GET));
+        assertEquals("", through(WORKLOAD, port, GET));
+        assertEquals(0, reached.get());
+
+        assertTrue(through(RELAY, port, preface("10.0.1.9") + GET).endsWith("reached"));
+        assertEquals(1, reached.get());
+    }
+
+    // Catches: a client behind the relay that chooses its address by sending a preface of its own after the relay's.
+    @Test
+    void aClientsOwnPrefaceIsNoneOfTheNodesRelays() throws Exception {
+        nodeRelaysNameClients();
+        Listener selected = listener("twice", "HTTP");
+        publishRuntime(plane, selected, REGION, null, List.of(
+                fromSource(selected, "in range", "10.0.1.0/24"), fixedResponse(selected, "other")));
+
+        assertFalse(through(RELAY, plane.dedicatedPort(selected.getListenerArn(), taken -> false),
+                preface("172.16.0.9") + preface("10.0.1.9") + GET).contains("in range"));
+    }
+
+    // Catches: a client that turns into the relay as it upgrades its connection to HTTP/2.
+    @Test
+    void aClientThatUpgradesToHttp2IsStillTheOneTheNodesRelayNames() throws Exception {
+        nodeRelaysNameClients();
+        Listener selected = listener("upgraded", "HTTP");
+        publishRuntime(plane, selected, REGION, null, List.of(
+                fromSource(selected, "in range", "10.0.1.0/24"), fixedResponse(selected, "other")));
+
+        String answer = through(RELAY, plane.dedicatedPort(selected.getListenerArn(), taken -> false),
+                preface("10.0.1.9") + "GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade, HTTP2-Settings\r\n"
+                        + "Upgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQAAP__\r\n\r\n", "in range");
+
+        assertTrue(answer.contains("in range"), answer);
+    }
+
+    // Catches: TLS taken to begin the connection, before the relay's preface.
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTPS", "TLS"})
+    void aNodesRelayNamesItsClientAheadOfTheTlsHandshake(String protocol) throws Exception {
+        nodeRelaysNameClients();
+        when(plane.config.services().elbv2().addressesInVpc()).thenReturn(true);
+        String arn = "arn:aws:acm:us-east-1:000000000000:certificate/named";
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(arn)))
+                .thenReturn(material("named", certificate("named.example.test")));
+        Listener selected = listener("secure", protocol);
+        selected.setDefaultCertificate(arn);
+        publishRuntime(plane, selected, REGION, null, "HTTPS".equals(protocol)
+                ? List.of(fromSource(selected, "in range", "10.0.1.0/24"), fixedResponse(selected, "other"))
+                : List.of(forward(selected, targetGroup("secure", target("in range")))));
+        int port = plane.dedicatedPort(selected.getListenerArn(), taken -> false);
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, new TrustManager[] {new TrustingManager()}, null);
+
+        try (Socket raw = connect(RELAY, port)) {
+            raw.getOutputStream().write(preface("10.0.1.9").getBytes(StandardCharsets.US_ASCII));
+            try (Socket socket = context.getSocketFactory().createSocket(raw, "named.example.test", port, true)) {
+                socket.getOutputStream().write(GET.getBytes(StandardCharsets.US_ASCII));
+                assertTrue(new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8)
+                        .endsWith("in range"));
+            }
+        }
+    }
+
+    private static final String GET = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    /** The container that relays a node of each load balancer, and one that relays none, by the loopback address each has. */
+    private static final String RELAY = "127.0.0.3";
+    private static final String WORKLOAD = "127.0.0.4";
+
+    /** Has the listeners' own sockets on an address where Docker tells which container a connection is from. */
+    private void nodeRelaysNameClients() {
+        when(plane.elbV2Service.dedicatedListenerHost()).thenReturn("127.0.0.1");
+        when(plane.elbV2Service.relaysNameClients("127.0.0.1")).thenReturn(true);
+        when(plane.elbV2Service.isNodeRelay(eq(RELAY), anyInt())).thenReturn(true);
+        plane.listenerAddresses = new HostListenerAddresses(null, () -> "127.0.0.1", null, null, address -> false) {
+            @Override
+            public List<String> resolve(Optional<String> configured, HostListenerAddresses.Listener listener) {
+                return List.of("127.0.0.1");
+            }
+
+            @Override
+            public ConnectionAdmission forContainers(Predicate<String> container) {
+                return new ConnectionAdmission() {
+                    @Override
+                    public Verdict verdict(InetAddress local, InetAddress peer) {
+                        return Verdict.READ_DOCKER;
+                    }
+
+                    @Override
+                    public boolean admits(InetAddress local, InetAddress peer) {
+                        return container.test(peer.getHostAddress());
+                    }
+                };
+            }
+        };
+    }
+
+    /** A relay's preface for a connection of {@code client} to the node. */
+    private static String preface(String client) {
+        return "PROXY TCP4 " + client + " 10.0.1.20 4000 80\r\n";
+    }
+
+    private static Socket connect(String from, int port) throws IOException {
+        Socket socket = new Socket();
+        socket.bind(new InetSocketAddress(from, 0));
+        socket.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+        socket.setSoTimeout(5000);
+        return socket;
+    }
+
+    /** What the port answers {@code sent} on a connection from {@code from}; empty when it closes unanswered. */
+    private static String through(String from, int port, String sent) throws IOException {
+        return through(from, port, sent, null);
+    }
+
+    /** As above, reading until the answer holds {@code awaited} on a connection that stays open. */
+    private static String through(String from, int port, String sent, String awaited) throws IOException {
+        StringBuilder answer = new StringBuilder();
+        try (Socket socket = connect(from, port)) {
+            socket.getOutputStream().write(sent.getBytes(StandardCharsets.US_ASCII));
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((awaited == null || answer.indexOf(awaited) < 0)
+                    && (read = socket.getInputStream().read(buffer)) >= 0) {
+                answer.append(new String(buffer, 0, read, StandardCharsets.ISO_8859_1));
+            }
+        } catch (SocketException closed) {
+            return answer.toString();
+        }
+        return answer.toString();
     }
 
     /** "The condition is satisfied if one of them is found in the query string" (QueryStringConditionConfig). */

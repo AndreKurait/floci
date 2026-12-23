@@ -127,6 +127,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.IntPredicate;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -256,23 +257,30 @@ public class ElbV2DataPlane implements Resettable {
      * A listener's own socket, which the relays of its load balancer's nodes forward to: it serves that listener
      * alone, so a request needs no Host header to find it and a TCP listener needs no port of its own on Floci's
      * address. It listens on a free port, which no client is told about.
+     *
+     * <p>With {@code readsPreface} each connection begins with a PROXY preface that names its client, which the socket
+     * believes: only the relays that forward to its port are admitted, by the address they connect from and not the one
+     * they name.
      */
     private static final class DedicatedSocket {
         private final int port;
         private final Object owner;
         private final boolean secure;
         private final boolean tcp;
+        private final boolean readsPreface;
         private final Supplier<Future<Void>> close;
         /** The HTTPS socket's certificates, which a change to the listener's reloads; null otherwise. */
         private final ReloadingKeyManager keyManager;
         private volatile List<CertificateMaterial> certificates;
 
-        private DedicatedSocket(int port, boolean secure, boolean tcp, Supplier<Future<Void>> close,
-                                ReloadingKeyManager keyManager, List<CertificateMaterial> certificates, Object owner) {
+        private DedicatedSocket(int port, boolean secure, boolean tcp, boolean readsPreface,
+                                Supplier<Future<Void>> close, ReloadingKeyManager keyManager,
+                                List<CertificateMaterial> certificates, Object owner) {
             this.port = port;
             this.owner = owner;
             this.secure = secure;
             this.tcp = tcp;
+            this.readsPreface = readsPreface;
             this.close = close;
             this.keyManager = keyManager;
             this.certificates = certificates;
@@ -825,6 +833,12 @@ public class ElbV2DataPlane implements Resettable {
         }
     }
 
+    /** Whether the listener's own socket on {@code port} expects each connection to begin with a PROXY preface. */
+    boolean readsPreface(String listenerArn, int port) {
+        DedicatedSocket socket = dedicatedSockets.get(listenerArn);
+        return socket != null && socket.port == port && socket.readsPreface;
+    }
+
     void closeDedicatedSocketsForLoadBalancer(String loadBalancerArn) {
         for (Map.Entry<String, ListenerBinding> entry : listenerBindings.entrySet()) {
             if (loadBalancerArn.equals(entry.getValue().loadBalancerArn())) {
@@ -876,10 +890,25 @@ public class ElbV2DataPlane implements Resettable {
         return chosen;
     }
 
+    /**
+     * Who connects to a listener's own socket on {@code port}: with {@code readsPreface} its load balancer's node
+     * relays alone, and otherwise whoever reaches the load balancer in its VPC. Null in unit tests without VPCs.
+     */
+    private ConnectionAdmission dedicatedAdmission(String listenerArn, boolean readsPreface, IntSupplier port) {
+        return readsPreface
+                ? listenerAddresses.forContainers(container -> elbV2Service.isNodeRelay(container, port.getAsInt()))
+                : loadBalancerAdmission(listenerArn, false);
+    }
+
     private DedicatedSocket listenDedicated(String listenerArn, ListenerBinding binding) {
         Object owner = new Object();
+        String host = dedicatedListenerHost();
+        // Without anything to tell a relay from another peer, a preface would be anyone's to forge.
+        boolean readsPreface = listenerAddresses != null && elbV2Service != null
+                && elbV2Service.relaysNameClients(host);
         if (binding.tcp()) {
-            NetServerOptions options = new NetServerOptions().setHost(dedicatedListenerHost()).setPort(0).setTcpKeepAlive(true);
+            NetServerOptions options = new NetServerOptions().setHost(host).setPort(0).setTcpKeepAlive(true)
+                    .setUseProxyProtocol(readsPreface);
             ReloadingKeyManager keyManager = null;
             if (binding.secure()) {
                 keyManager = new ReloadingKeyManager(
@@ -888,7 +917,7 @@ public class ElbV2DataPlane implements Resettable {
                         .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
             }
             NetServer server = vertx.createNetServer(options);
-            server.connectHandler(admittedSockets(loadBalancerAdmission(listenerArn, false), socket -> {
+            Handler<NetSocket> handler = socket -> {
                 socket.pause();
                 socket.exceptionHandler(err -> socket.close());
                 RoutedListener listener = routedListener(listenerArn);
@@ -897,13 +926,18 @@ public class ElbV2DataPlane implements Resettable {
                     return;
                 }
                 relayTcpConnection(socket, listener, binding);
-            }));
+            };
+            ConnectionAdmission admission = dedicatedAdmission(listenerArn, readsPreface, server::actualPort);
+            server.connectHandler(admission == null ? handler
+                    : ConnectionAdmission.prefacedSockets(vertx, admission, handler));
             int port = awaitListening(server.listen().map(NetServer::actualPort), server::close);
-            return new DedicatedSocket(port, binding.secure(), true, server::close, keyManager, binding.certificates(), owner);
+            return new DedicatedSocket(port, binding.secure(), true, readsPreface, server::close, keyManager,
+                    binding.certificates(), owner);
         }
         HttpServerOptions options = new HttpServerOptions()
-                .setHost(dedicatedListenerHost())
+                .setHost(host)
                 .setPort(0)
+                .setUseProxyProtocol(readsPreface)
                 .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
                 .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
         ReloadingKeyManager keyManager = null;
@@ -915,16 +949,20 @@ public class ElbV2DataPlane implements Resettable {
                     .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
         }
         HttpServer server = vertx.createHttpServer(options);
-        server.requestHandler(admitted(loadBalancerAdmission(listenerArn, false), req -> {
+        Handler<HttpServerRequest> handler = req -> {
             RoutedListener listener = routedListener(listenerArn);
             if (listener == null || !currentDedicatedSocket(listenerArn, owner)) {
                 req.response().setStatusCode(502).end("No listener");
                 return;
             }
-            routeNodeRequest(req, listener);
-        }));
+            routeNodeRequest(req, listener, readsPreface);
+        };
+        ConnectionAdmission admission = dedicatedAdmission(listenerArn, readsPreface, server::actualPort);
+        server.requestHandler(admission == null ? handler
+                : ConnectionAdmission.prefacedRequests(vertx, admission, handler));
         int port = awaitListening(server.listen().map(HttpServer::actualPort), server::close);
-        return new DedicatedSocket(port, binding.secure(), false, server::close, keyManager, binding.certificates(), owner);
+        return new DedicatedSocket(port, binding.secure(), false, readsPreface, server::close, keyManager,
+                binding.certificates(), owner);
     }
 
     private static int awaitListening(Future<Integer> listening, Supplier<Future<Void>> close) {
@@ -2333,15 +2371,16 @@ public class ElbV2DataPlane implements Resettable {
                 () -> dispatchListener(req, client, client, listener));
     }
 
-    /** A request through a load balancer node's relay, from whose connection Floci cannot tell the client. */
-    private void routeNodeRequest(HttpServerRequest req, RoutedListener listener) {
+    /** A request through a load balancer node's relay, which hides the client unless {@code namesClient}. */
+    private void routeNodeRequest(HttpServerRequest req, RoutedListener listener, boolean namesClient) {
+        SocketAddress client = req.remoteAddress();
         RequestScopes.runAs(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
-                () -> dispatchListener(req, req.remoteAddress(), null, listener));
+                () -> dispatchListener(req, client, namesClient ? client : null, listener));
     }
 
     /**
-     * {@code source} is the client {@code source-ip} conditions are checked against, null for one a node's relay hides,
-     * which is on IPv4, as the relay listens on that alone.
+     * {@code source} is the client {@code source-ip} conditions are checked against, null for one a node's relay hides
+     * ({@link ElbV2LoadBalancerAddresses#relaysNameClients}), which is on IPv4, as the relay listens on that alone.
      */
     private void dispatchListener(HttpServerRequest req, SocketAddress client, SocketAddress source,
                                   RoutedListener listener) {

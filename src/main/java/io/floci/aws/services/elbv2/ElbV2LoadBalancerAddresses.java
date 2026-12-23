@@ -46,7 +46,8 @@ import java.util.stream.Collectors;
  * each of its subnets, the "one IP address per enabled Availability Zone" its DNS name resolves to. A relay at each
  * address listens on every listener port of the load balancer and forwards each connection to the listener's own
  * socket on Floci ({@link ElbV2DataPlane#dedicatedPort}), so two load balancers can both listen on 443, even when
- * Floci holds 443 on its own address.
+ * Floci holds 443 on its own address. The relay names the client to that socket in a PROXY preface, where the socket
+ * can tell the relay from any other peer ({@link #relaysNameClients}).
  *
  * <p>A node's relay id follows from the load balancer and the subnet, so nothing but the node's address is kept: on
  * the load balancer's Availability Zone entry, so a restart serves the node again at the address it had.
@@ -122,6 +123,24 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
 
     String dedicatedListenerHost() {
         return listenerHost.get();
+    }
+
+    /**
+     * Whether a listener's own socket on {@code listenerHost} can tell a relay from every other peer, so that a relay
+     * names its clients there and the socket believes it. On loopback, where Docker Desktop delivers what containers
+     * send to {@code host.docker.internal}, each of them and each process of the host has the same address.
+     */
+    static boolean relaysNameClients(String listenerHost) {
+        try {
+            return !InetAddress.getByName(listenerHost).isLoopbackAddress();
+        } catch (UnknownHostException failure) {
+            throw new IllegalStateException("ELBv2 node control-network address cannot be resolved", failure);
+        }
+    }
+
+    /** Whether the container is the relay of a node that forwards to {@code port} and names its clients there. */
+    boolean isNodeRelay(String containerId, int port) {
+        return relays.namesClientsTo(containerId, port);
     }
 
     static String listenerHost(DockerHostResolver resolver, String network, ContainerLifecycleManager lifecycle) {

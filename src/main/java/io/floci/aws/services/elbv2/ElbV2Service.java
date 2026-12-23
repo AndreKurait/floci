@@ -114,6 +114,16 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return addresses == null ? "127.0.0.1" : addresses.dedicatedListenerHost();
     }
 
+    /** {@link ElbV2LoadBalancerAddresses#relaysNameClients}, for a listener's own socket on {@code host}. */
+    boolean relaysNameClients(String host) {
+        return addresses != null && ElbV2LoadBalancerAddresses.relaysNameClients(host);
+    }
+
+    /** {@link ElbV2LoadBalancerAddresses#isNodeRelay}. */
+    boolean isNodeRelay(String containerId, int port) {
+        return addresses != null && addresses.isNodeRelay(containerId, port);
+    }
+
     @Inject
     ElbV2DataPlane dataPlane;
 
@@ -498,7 +508,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 try {
                     int port = dataPlane.dedicatedPort(listener.getListenerArn(), addresses::targetsPort);
                     if (port > 0) {
-                        forwards.add(new VpcAddressRelays.Forward(listener.getPort(), port));
+                        forwards.add(new VpcAddressRelays.Forward(listener.getPort(), port, null,
+                                dataPlane.readsPreface(listener.getListenerArn(), port)));
                     }
                 } catch (RuntimeException e) {
                     LOG.warnv(e, "ELBv2 listener {0} is not served at its load balancer''s addresses",

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.SocatProxyPreface;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.testing.SideBySideStops;
@@ -15,6 +16,7 @@ import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -146,6 +148,73 @@ class VpcAddressRelaysTest {
                 "TCP:172.30.0.2:7002,nodelay"));
     }
 
+    // Catches: a relay that hides its clients from a target that reads their names, or one that names them to a target
+    // of another service, whose server takes the preface for the client's first bytes.
+    @Test
+    void onlyAPortThatNamesItsClientsPrecedesTheirConnectionsWithAPreface() {
+        relays.serve(relay("lb1", new VpcAddressRelays.Forward(80, 7001, null, true),
+                new VpcAddressRelays.Forward(443, 7002)), null);
+
+        verify(builder).withEntrypoint(List.of("sh", "-c"));
+        verify(builder).withCmd(List.of("printf '%s' \"${1}\" > /tmp/floci-preface.sh; "
+                        + "FLOCI_RELAY_TARGET=\"${4}\" socat \"${3}\" \"${2}\" & socat \"${5}\" \"${6}\" & wait", "sh",
+                SocatProxyPreface.script("\"$FLOCI_RELAY_TARGET\""),
+                "EXEC:'sh /tmp/floci-preface.sh',nofork",
+                "TCP-LISTEN:80,fork,reuseaddr,nodelay,backlog=4096", "TCP:host.docker.internal:7001,nodelay",
+                "TCP-LISTEN:443,fork,reuseaddr,nodelay,backlog=4096", "TCP:host.docker.internal:7002,nodelay"));
+    }
+
+    // Catches: a server that believes the preface of a container that is none of its relays, or refuses the first
+    // connections of one that is, as those come while Docker still answers the start.
+    @Test
+    void aRelayNamesItsClientsToItsTargetFromBeforeItStartsUntilItIsRemoved() {
+        List<Boolean> beforeTheStart = new ArrayList<>();
+        doAnswer(invocation -> {
+            invocation.<Consumer<String>>getArgument(1).accept("relay-1");
+            beforeTheStart.add(relays.namesClientsTo("relay-1", 7001));
+            fixture.present.add("relay-1");
+            return new ContainerLifecycleManager.ContainerInfo("relay-1", Map.of());
+        }).when(lifecycleManager).createAndStart(any(ContainerSpec.class), any(Consumer.class));
+
+        relays.serve(relay("lb1", new VpcAddressRelays.Forward(80, 7001, null, true),
+                new VpcAddressRelays.Forward(443, 7002)), null);
+
+        assertEquals(List.of(true), beforeTheStart);
+        assertTrue(relays.namesClientsTo("relay-1", 7001));
+        assertFalse(relays.namesClientsTo("relay-1", 7002), "that port's target reads no preface");
+        assertFalse(relays.namesClientsTo("relay-1", 80));
+        assertFalse(relays.namesClientsTo("another", 7001));
+
+        relays.stop("lb1");
+
+        assertFalse(relays.namesClientsTo("relay-1", 7001));
+    }
+
+    @Test
+    void aRelayThatDidNotStartNamesNoClients() {
+        doAnswer(invocation -> {
+            invocation.<Consumer<String>>getArgument(1).accept("relay-x");
+            throw new IllegalStateException("start refused");
+        }).when(lifecycleManager).createAndStart(any(ContainerSpec.class), any(Consumer.class));
+
+        assertThrows(IllegalStateException.class, () -> relays.serve(
+                relay("lb1", new VpcAddressRelays.Forward(80, 7001, null, true)), null));
+
+        assertFalse(relays.namesClientsTo("relay-x", 7001));
+    }
+
+    // Catches: a relay kept that sends no preface to a target that waits for one.
+    @Test
+    void aRelayThatHidItsClientsIsReplacedByOneThatNamesThem() {
+        relays.serve(relay("lb1", new VpcAddressRelays.Forward(80, 7001)), null);
+
+        assertEquals("10.0.1.20",
+                relays.serve(relay("lb1", new VpcAddressRelays.Forward(80, 7001, null, true)), null));
+
+        verify(lifecycleManager).removeIfExistsStrict("relay-1");
+        assertTrue(relays.namesClientsTo("relay-2", 7001));
+    }
+
     @Test
     void aRelayOfNoPortHoldsItsAddressWithNothingListening() {
         assertEquals("10.0.1.20", relays.serve(relay("lb1"), null));
@@ -185,8 +254,8 @@ class VpcAddressRelaysTest {
     void aRelayOfSeveralPortsReadsBackAsItWasWritten() throws Exception {
         ObjectMapper mapper = StorageJson.mapper();
         VpcAddressRelays.Placement placement = new VpcAddressRelays.Placement(relay("lb1",
-                new VpcAddressRelays.Forward(80, 7001), new VpcAddressRelays.Forward(443, 7002, "172.30.0.2")),
-                "10.0.1.20");
+                new VpcAddressRelays.Forward(80, 7001), new VpcAddressRelays.Forward(443, 7002, "172.30.0.2"),
+                new VpcAddressRelays.Forward(8443, 7003, null, true)), "10.0.1.20");
 
         assertEquals(placement, mapper.readValue(mapper.writeValueAsString(placement),
                 VpcAddressRelays.Placement.class));

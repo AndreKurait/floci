@@ -313,9 +313,10 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 - `PathPatternConfig.RegexValues` supports regex conditions in `CreateRule`, `ModifyRule`, `DescribeRules`, and CloudFormation `ListenerRule`. Each expression is 1 to 128 characters; a condition accepts either glob `Values` or `RegexValues`. Rules containing path regexes allow at most three match evaluations per condition and five across the rule. Expressions match the whole request path, excluding its query string, and multiple expressions are ORed. Matching uses RE2/J with bounded, linear-time execution. Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines, and Unicode character classes are rejected. Escaped or quoted literal text remains valid. Existing `Values` glob matching is unchanged.
 - A `source-ip` condition matches when one of its blocks holds the client's address, the one Floci adds to `X-Forwarded-For`.
   A client on the Docker host that connects to a published port has the Docker network's gateway as its address, and so has
-  every client on Docker Desktop. With [addresses in a VPC](#addresses-in-a-vpc), the relay of a load balancer's node hides the
-  client from Floci. There the condition matches every request with `0.0.0.0/0`, as the relay's clients are on IPv4, and none
-  with any other block: a rule that allows a range doesn't apply, and one that blocks a range doesn't either.
+  every client on Docker Desktop. With [addresses in a VPC](#addresses-in-a-vpc), it is the client that connects to the load
+  balancer's node. Only when Floci runs natively on a Docker Desktop host does the node's relay hide that client. There the
+  condition matches every request with `0.0.0.0/0`, as the relay's clients are on IPv4, and none with any other block: a rule
+  that allows a range doesn't apply, and one that blocks a range doesn't either.
 - `CreateRule` and `ModifyRule` refuse a condition whose `Field` is missing or isn't one of Elastic Load Balancing's with
   `ValidationError`. A rule stored with one by an earlier version matches no request.
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.
@@ -507,8 +508,8 @@ Differences from AWS:
 - The processing times measure Floci's own proxy, and the node address is the load balancer's
   [address in a VPC](#addresses-in-a-vpc) when it has one, else the address the request reached. A
   load balancer with addresses in several subnets logs every request under its first node's
-  address, in that node's file, and its client field holds the relay's address, as
-  `X-Forwarded-For` does.
+  address, in that node's file. Its client field holds the same address as `X-Forwarded-For`, which
+  is the relay's when Floci runs natively on a Docker Desktop host.
 - A request Floci cannot parse as HTTP, or whose client disconnects before the response, leaves
   no entry. AWS logs both, the second with status 460.
 - The `classification` and `classification_reason` fields, the transform fields and the HTTP/2
@@ -732,8 +733,15 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   load balancer's relays at the same addresses, which ends the connections open through them on its
   other listeners.
 - A relay is on the VPC's network and on Floci's Docker network (`FLOCI_DOCKER_NETWORK`,
-  else Floci's own), and reaches Floci there. Floci sees the relay as the client, so an Application
-  Load Balancer's `X-Forwarded-For` carries the relay's address rather than the client's.
+  else Floci's own), and reaches Floci there. It begins each connection with a PROXY protocol
+  preface that names the client, so an Application Load Balancer's `X-Forwarded-For`, access logs and
+  `source-ip` conditions see the address the client has in the VPC. A listener's own socket takes a
+  connection only from the relays that forward to it: for each one Floci asks Docker which running
+  container holds the peer's address, and closes it when that is any other container, so nothing
+  else can name a client. Relays that an earlier version left are replaced when Floci starts.
+- When Floci runs natively on a Docker Desktop host, every container and every process of the host
+  reaches the socket from the same loopback address, so a relay can't be told from the others. There
+  the relay sends no preface, and Floci sees the relay as the client.
 - A relay gets the routes of its subnet's route table, as an EC2 instance does (with
   `FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, on by default), and again whenever a route or an
   association of its VPC changes, or a peering connection's or a transit gateway's router does. A

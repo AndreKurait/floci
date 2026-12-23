@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RelayLogs;
+import io.floci.aws.core.common.docker.SocatProxyPreface;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.RouteTable;
@@ -50,6 +51,9 @@ public final class VpcAddressRelays {
 
     private static final Logger LOG = Logger.getLogger(VpcAddressRelays.class);
     private static final int LOCK_STRIPES = 64;
+    /** Where a relay that names its clients keeps the script that does, and what tells the script the target. */
+    private static final String PREFACE_SCRIPT = "/tmp/floci-preface.sh";
+    private static final String PREFACE_TARGET = "FLOCI_RELAY_TARGET";
 
     private final VpcContainerLeases leases;
     private final ContainerBuilder containerBuilder;
@@ -66,6 +70,8 @@ public final class VpcAddressRelays {
     private final VpcAddressRelayRoutes routes;
     /** The relay serving each endpoint, by the endpoint's relay id. */
     private final Map<String, Served> served = new ConcurrentHashMap<>();
+    /** The relays this Floci started, by container id, each from just before it starts until Docker has removed it. */
+    private final Map<String, Relay> started = new ConcurrentHashMap<>();
     /** Locks by endpoint, striped so they stay bounded: a serve and a stop of one endpoint never interleave. */
     private final Object[] locks = new Object[LOCK_STRIPES];
     private volatile RelayLogs relayLogs;
@@ -123,15 +129,31 @@ public final class VpcAddressRelays {
     /**
      * A port a relay listens on at its address, and what it forwards each connection to.
      *
-     * @param targetPort the port of the target
-     * @param targetHost the target, null for the one the relay names for all its ports
+     * @param targetPort  the port of the target
+     * @param targetHost  the target, null for the one the relay names for all its ports
+     * @param namesClient whether a PROXY preface that names the client precedes each connection
+     *                    ({@link SocatProxyPreface}). Only for a target that reads one, and that takes it from no one
+     *                    but these relays ({@link #namesClientsTo}): it would believe anyone else's too
      */
     @RegisterForReflection
-    public record Forward(int port, int targetPort, String targetHost) {
+    public record Forward(int port, int targetPort, String targetHost, boolean namesClient) {
 
         /** A port forwarded to the relay's own target. */
         public Forward(int port, int targetPort) {
             this(port, targetPort, null);
+        }
+
+        /** A port whose target sees the relay as its client. */
+        public Forward(int port, int targetPort, String targetHost) {
+            this(port, targetPort, targetHost, false);
+        }
+
+        /** Reads a port as it was written down, also one from before a relay could name its clients. */
+        @JsonCreator
+        static Forward read(@JsonProperty("port") int port, @JsonProperty("targetPort") int targetPort,
+                            @JsonProperty("targetHost") String targetHost,
+                            @JsonProperty("namesClient") Boolean namesClient) {
+            return new Forward(port, targetPort, targetHost, Boolean.TRUE.equals(namesClient));
         }
 
         @Override
@@ -292,6 +314,7 @@ public final class VpcAddressRelays {
                 joinedContainer.set(created);
                 address.set(lease.address());
                 placements.put(new Placement(relay, lease.address()));
+                started.put(created, relay);
             }).containerId();
             served.put(relay.id(), new Served(relay, containerId, address.get()));
             RelayLogs logs = relayLogs;
@@ -307,6 +330,7 @@ public final class VpcAddressRelays {
             if (joined != null) {
                 try {
                     lifecycleManager.removeIfExistsStrict(joined);
+                    started.remove(joined);
                     leases.releaseIfGone(joined);
                     placements.remove(new Placement(relay, address.get()));
                 } catch (RuntimeException removal) {
@@ -324,11 +348,13 @@ public final class VpcAddressRelays {
      * What the relay runs: socat for its one port, as the image's entrypoint, or a shell starting one socat per port
      * and ending once none is left; with no port, a process that only keeps the container, and so the address, held.
      * The shell's script names its positional parameters only, and each socat address follows it as an argument of
-     * its own, so no value is ever read as shell syntax.
+     * its own, so no value is ever read as shell syntax. For ports that name their clients the shell first writes down
+     * the script each of their connections runs, which reads its target from the environment.
      */
     private static void command(ContainerBuilder.Builder builder, Relay relay) {
         List<Forward> forwards = relay.forwards();
-        if (forwards.size() == 1) {
+        boolean namesClients = forwards.stream().anyMatch(Forward::namesClient);
+        if (forwards.size() == 1 && !namesClients) {
             builder.withEntrypoint(List.of("socat"))
                     .withCmd(List.of(SocatTcpRelay.listen(forwards.getFirst().port()),
                             connect(relay, forwards.getFirst())));
@@ -336,17 +362,35 @@ public final class VpcAddressRelays {
             builder.withEntrypoint(List.of("tail")).withCmd(List.of("-f", "/dev/null"));
         } else {
             StringBuilder script = new StringBuilder();
-            List<String> addresses = new ArrayList<>();
+            List<String> arguments = new ArrayList<>();
+            String preface = null;
+            if (namesClients) {
+                script.append("printf '%s' ").append(argument(arguments,
+                        SocatProxyPreface.script("\"$" + PREFACE_TARGET + "\""))).append(" > ").append(PREFACE_SCRIPT)
+                        .append("; ");
+                preface = argument(arguments, SocatProxyPreface.run(PREFACE_SCRIPT));
+            }
             for (Forward forward : forwards) {
-                addresses.add(SocatTcpRelay.listen(forward.port()));
-                addresses.add(connect(relay, forward));
-                script.append("socat \"${").append(addresses.size() - 1).append("}\" \"${").append(addresses.size())
-                        .append("}\" & ");
+                String listen = argument(arguments, SocatTcpRelay.listen(forward.port()));
+                String connect = argument(arguments, connect(relay, forward));
+                if (forward.namesClient()) {
+                    script.append(PREFACE_TARGET).append('=').append(connect).append(" socat ").append(listen)
+                            .append(' ').append(preface);
+                } else {
+                    script.append("socat ").append(listen).append(' ').append(connect);
+                }
+                script.append(" & ");
             }
             List<String> cmd = new ArrayList<>(List.of(script.append("wait").toString(), "sh"));
-            cmd.addAll(addresses);
+            cmd.addAll(arguments);
             builder.withEntrypoint(List.of("sh", "-c")).withCmd(cmd);
         }
+    }
+
+    /** Adds {@code value} to the script's {@code arguments} and returns the parameter that expands to it. */
+    private static String argument(List<String> arguments, String value) {
+        arguments.add(value);
+        return "\"${" + arguments.size() + "}\"";
     }
 
     private static String connect(Relay relay, Forward forward) {
@@ -393,6 +437,7 @@ public final class VpcAddressRelays {
         }
         if (current != null) {
             served.remove(id, current);
+            started.remove(current.containerId());
             leases.releaseIfGone(current.containerId());
         }
         routes.forget(id);
@@ -574,6 +619,17 @@ public final class VpcAddressRelays {
     public boolean targetsPort(int port) {
         return placements.all().stream().flatMap(placement -> placement.relay().forwards().stream())
                 .anyMatch(forward -> forward.targetPort() == port);
+    }
+
+    /**
+     * Whether the container is a relay that this Floci started to forward to {@code port} and that names its clients
+     * there: what a server on the port may believe a PROXY preface from. True from just before the relay starts, so its
+     * first connection is taken, until it is removed.
+     */
+    public boolean namesClientsTo(String containerId, int port) {
+        Relay relay = started.get(containerId);
+        return relay != null && relay.forwards().stream()
+                .anyMatch(forward -> forward.namesClient() && forward.targetPort() == port);
     }
 
     /** The address the endpoint is served at, while a relay serves it. */

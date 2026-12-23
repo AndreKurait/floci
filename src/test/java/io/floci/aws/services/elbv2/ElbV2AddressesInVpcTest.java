@@ -172,6 +172,38 @@ class ElbV2AddressesInVpcTest {
         assertEquals(List.of("10.0.1.20", "10.0.1.21"), addresses.addresses(lb, null));
     }
 
+    // Catches: a relay that sends no preface to a socket that waits for one, as one an earlier version started does.
+    @Test
+    void aRestartReplacesTheRelaysThatHideTheirClientsFromASocketThatReadsTheirNames() {
+        LoadBalancer lb = createLoadBalancer("web", "application");
+        Listener listener = createListener(lb, "HTTP", 80);
+        int port = dedicatedPorts.get(listener.getListenerArn());
+        assertEquals(List.of(new VpcAddressRelays.Forward(80, port)), forwardsOf(lb, "subnet-a"));
+        List<String> hiding = List.copyOf(fixture.present);
+        when(dataPlane.readsPreface(listener.getListenerArn(), port)).thenReturn(true);
+
+        service.restorePersistedRuntime();
+
+        assertEquals(List.of(new VpcAddressRelays.Forward(80, port, null, true)), forwardsOf(lb, "subnet-a"));
+        assertEquals(2, fixture.present.size());
+        for (String relay : fixture.present) {
+            assertFalse(hiding.contains(relay));
+            assertTrue(service.isNodeRelay(relay, port));
+            assertFalse(service.isNodeRelay(relay, port + 1));
+        }
+        assertFalse(service.isNodeRelay(hiding.getFirst(), port));
+    }
+
+    // Catches: a relay believed on loopback, where every container of Docker Desktop has its address.
+    @Test
+    void aRelayNamesItsClientsOnlyWhereItCanBeToldFromOtherPeers() {
+        assertTrue(service.relaysNameClients("172.17.0.1"));
+        assertTrue(service.relaysNameClients("172.18.0.2"));
+        assertFalse(service.relaysNameClients("127.0.0.1"));
+        assertFalse(service.relaysNameClients("::1"));
+        assertFalse(new ElbV2Service().relaysNameClients("172.17.0.1"));
+    }
+
     @Test
     void twoLoadBalancersListenOnTheSamePortEachAtItsOwnAddresses() {
         LoadBalancer first = createLoadBalancer("first", "network");
