@@ -160,10 +160,24 @@ class VpcResourcesTest {
 
         assertEquals(Optional.of(new Told(owner(vpc))), resources.vpcOfContainer("container", labels));
         assertEquals(Optional.empty(), resources.vpcOfContainer("container", ContainerStorageHelper
-                .resourceIdentityLabels("ec2", "i-gone", ACCOUNT, REGION)));
-        assertEquals(Optional.empty(), resources.vpcOfContainer("container", ContainerStorageHelper
                 .resourceIdentityLabels("rds", instance.getInstanceId(), ACCOUNT, REGION)));
         assertEquals(Optional.empty(), resources.vpcOfContainer("container", Map.of()));
+
+        instance.setVpcId(null);
+        instance.setSubnetId(null);
+        assertEquals(Optional.of(Told.NO_VPC), resources.vpcOfContainer("container", labels));
+    }
+
+    // Catches: a container that outlived its instance's record taken for one in no VPC, which is admitted everywhere.
+    @Test
+    void theVpcOfAnInstancesContainerWithoutARecordCannotBeTold() {
+        String instanceId = service.runInstances(REGION, "ami-12345678", "t3.micro", 1, 1, null, List.of(), subnet,
+                null, List.of(), null, null).getInstances().getFirst().getInstanceId();
+
+        assertEquals(Optional.of(Told.UNKNOWN), resources.vpcOfContainer("container", ContainerStorageHelper
+                .resourceIdentityLabels("ec2", "i-gone", ACCOUNT, REGION)));
+        assertEquals(Optional.of(Told.UNKNOWN), resources.vpcOfContainer("container", ContainerStorageHelper
+                .resourceIdentityLabels("ec2", instanceId, OTHER_ACCOUNT, REGION)));
     }
 
     private static VpcNetworkOwner owner(String vpc) {

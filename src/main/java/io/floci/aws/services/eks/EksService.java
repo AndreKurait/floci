@@ -1352,15 +1352,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     /** The VPC of a node's cluster, for what its pods may reach. */
     @Override
     public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
-        return ContainerVpcSource.labelled(labels, "eks").flatMap(named -> vpcOfCluster(named.accountId(),
+        return ContainerVpcSource.labelled(labels, "eks").map(named -> vpcOfCluster(named.accountId(),
                 named.region(), named.resourceId()));
     }
 
-    /** The VPC of {@code accountId}'s cluster {@code name} in {@code region}; empty when there is none. */
-    public Optional<ContainerVpcSource.Told> vpcOfCluster(String accountId, String region, String name) {
-        return findAuthenticationCluster(accountId, region, name).map(cluster -> cluster.getResourcesVpcConfig() == null
-                ? ContainerVpcSource.Told.UNKNOWN : ContainerVpcSource.Told.of(subnetVpcs, accountId, region,
-                        cluster.getResourcesVpcConfig().getVpcId(), cluster.getResourcesVpcConfig().getSubnetIds()));
+    /** The VPC of {@code accountId}'s cluster {@code name} in {@code region}; one that is not there cannot be told. */
+    public ContainerVpcSource.Told vpcOfCluster(String accountId, String region, String name) {
+        return findAuthenticationCluster(accountId, region, name).map(Cluster::getResourcesVpcConfig)
+                .map(vpc -> ContainerVpcSource.Told.of(subnetVpcs, accountId, region, vpc.getVpcId(),
+                        vpc.getSubnetIds()))
+                .orElse(ContainerVpcSource.Told.UNKNOWN);
     }
 
     /** The Region of {@code cluster}, from its ARN. */

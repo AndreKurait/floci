@@ -110,10 +110,10 @@ public class VpcResources implements SubnetVpcs, ContainerVpcSource {
     /** An instance's own VPC, whichever others its further interfaces are in. */
     @Override
     public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
-        return ContainerVpcSource.labelled(labels, "ec2").flatMap(named -> ec2.findInstanceForAccount(
+        return ContainerVpcSource.labelled(labels, "ec2").map(named -> ec2.findInstanceForAccount(
                         named.accountId(), named.region(), named.resourceId())
                 .map(instance -> Told.of(this, named.accountId(), named.region(), instance.getVpcId(),
-                        named(Collections.singleton(instance.getSubnetId())))));
+                        named(Collections.singleton(instance.getSubnetId())))).orElse(Told.UNKNOWN));
     }
 
     private static List<String> named(Collection<String> subnetIds) {

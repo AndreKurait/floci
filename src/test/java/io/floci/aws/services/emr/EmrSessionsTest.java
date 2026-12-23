@@ -313,9 +313,21 @@ class EmrSessionsTest {
         assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", REGION, NamedVpcs.DEFAULT))),
                 service.vpcOfContainer("c", resourceIdentityLabels("emr", unplaced.getId(), "000000000000", REGION)));
         assertEquals(Optional.empty(), service.vpcOfContainer("c",
-                resourceIdentityLabels("emr", "j-GONE", "000000000000", REGION)));
-        assertEquals(Optional.empty(), service.vpcOfContainer("c",
-                resourceIdentityLabels("emr", placed.getId(), "111111111111", REGION)));
+                resourceIdentityLabels("rds", placed.getId(), "000000000000", REGION)));
+    }
+
+    // Catches: a container that outlived its cluster's record taken for one in no VPC, which is admitted everywhere.
+    @Test
+    void theVpcOfAContainerWithoutAClusterRecordCannotBeTold() {
+        service.subnetVpcs = new NamedVpcs();
+        String clusterId = service.runJobFlow(clusterSpec(RELEASE, SPARK, true), REGION).getId();
+
+        for (String gone : List.of("j-GONE", "s-GONE")) {
+            assertEquals(Optional.of(Told.UNKNOWN), service.vpcOfContainer("c",
+                    resourceIdentityLabels("emr", gone, "000000000000", REGION)), gone);
+        }
+        assertEquals(Optional.of(Told.UNKNOWN), service.vpcOfContainer("c",
+                resourceIdentityLabels("emr", clusterId, "111111111111", REGION)));
     }
 
     private static EmrCluster clusterSpec(String releaseLabel, String applications, boolean sessionEnabled) {

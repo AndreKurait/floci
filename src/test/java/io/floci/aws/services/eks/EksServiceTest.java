@@ -637,15 +637,24 @@ class EksServiceTest {
         vpc.setVpcId(null);
         assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", "us-east-1", "of subnet-1+subnet-2"))),
                 eksService.vpcOfContainer("node", node));
+        vpc.setSubnetIds(List.of());
+        assertEquals(Optional.of(Told.NO_VPC), eksService.vpcOfContainer("node", node));
         stored.setResourcesVpcConfig(null);
         assertEquals(Optional.of(Told.UNKNOWN), eksService.vpcOfContainer("node", node));
 
         assertEquals(Optional.empty(), eksService.vpcOfContainer("node",
-                resourceIdentityLabels("eks", "gone", "000000000000", "us-east-1")));
-        assertEquals(Optional.empty(), eksService.vpcOfContainer("node",
-                resourceIdentityLabels("eks", "placed", "111111111111", "us-east-1")));
-        assertEquals(Optional.empty(), eksService.vpcOfContainer("node",
                 resourceIdentityLabels("rds", "placed", "000000000000", "us-east-1")));
+    }
+
+    // Catches: a node that outlived its cluster's record taken for one in no VPC, which is admitted everywhere.
+    @Test
+    void theVpcOfANodeWithoutAClusterRecordCannotBeTold() {
+        createTestCluster("placed");
+
+        assertEquals(Optional.of(Told.UNKNOWN), eksService.vpcOfContainer("node",
+                resourceIdentityLabels("eks", "gone", "000000000000", "us-east-1")));
+        assertEquals(Optional.of(Told.UNKNOWN), eksService.vpcOfContainer("node",
+                resourceIdentityLabels("eks", "placed", "111111111111", "us-east-1")));
     }
 
     @Test

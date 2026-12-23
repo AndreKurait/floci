@@ -12,10 +12,12 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.emrserverless.model.AutoStartConfiguration;
 import io.floci.aws.services.emrserverless.model.CreateApplicationRequest;
 import io.floci.aws.services.emrserverless.model.InteractiveConfiguration;
+import io.floci.aws.services.emrserverless.model.JobDriver;
 import io.floci.aws.services.emrserverless.model.NetworkConfiguration;
 import io.floci.aws.services.emrserverless.model.Session;
 import io.floci.aws.services.emrserverless.model.SessionRecord;
 import io.floci.aws.services.emrserverless.model.SessionSummary;
+import io.floci.aws.services.emrserverless.model.StartJobRunRequest;
 import io.floci.aws.services.emrserverless.model.StartSessionRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -58,6 +60,7 @@ class EmrServerlessSessionServiceTest {
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private EmrServerlessService applications;
+    private EmrServerlessJobRunService jobRuns;
     private EmrServerlessSessionService sessions;
     private AccountAwareStorageBackend<SessionRecord> sessionStore;
     private MutableClock clock;
@@ -73,7 +76,7 @@ class EmrServerlessSessionServiceTest {
         applications = new EmrServerlessService(config, new InMemoryStorageFactory(ACCOUNT_ID), regionResolver, clock);
         iamService = mock(IamService.class);
         when(iamService.resolveCallerArn(any())).thenReturn(Optional.empty());
-        EmrServerlessJobRunService jobRuns = new EmrServerlessJobRunService(AccountAwareStorageBackend.inMemory(
+        jobRuns = new EmrServerlessJobRunService(AccountAwareStorageBackend.inMemory(
                 ACCOUNT_ID), applications, iamService, regionResolver, null, objectMapper, 0, clock);
         sessionStore = spy(AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
         sessions = new EmrServerlessSessionService(sessionStore, applications,
@@ -418,7 +421,40 @@ class EmrServerlessSessionServiceTest {
         assertEquals(Optional.of(Told.NO_VPC),
                 sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", inNone, ACCOUNT_ID, REGION)));
         assertEquals(Optional.empty(),
-                sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", "gone", ACCOUNT_ID, REGION)));
+                sessions.vpcOfContainer("c", resourceIdentityLabels("emr", placed, ACCOUNT_ID, REGION)));
+    }
+
+    // Catches: a container that outlived its run's or session's record taken for one in no VPC, which is admitted
+    // everywhere, or a job run's taken for one, as its labels are those of a session's.
+    @Test
+    void theVpcOfAContainerCannotBeToldOnlyWhenNeitherASessionNorAJobRunHasARecord() {
+        jobRuns.subnetVpcs = new NamedVpcs();
+        CreateApplicationRequest inVpc = applicationRequest("emr-7.13.0", "SPARK", null);
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setSubnetIds(List.of("subnet-1"));
+        inVpc.setNetworkConfiguration(network);
+        String placed = jobRun(applications.createApplication(inVpc).getApplicationId());
+        String inNone = jobRun(application("emr-7.13.0", "SPARK", null));
+
+        Map<String, Told> expected = Map.of(placed, new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "of subnet-1")),
+                inNone, Told.NO_VPC, "gone", Told.UNKNOWN);
+
+        expected.forEach((id, told) -> assertEquals(Optional.of(told),
+                sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", id, ACCOUNT_ID, REGION)), id));
+        assertEquals(Optional.of(Told.UNKNOWN), sessions.vpcOfContainer("c",
+                resourceIdentityLabels("emr-serverless", placed, "111111111111", REGION)));
+    }
+
+    private String jobRun(String applicationId) {
+        JobDriver.SparkSubmit sparkSubmit = new JobDriver.SparkSubmit();
+        sparkSubmit.setEntryPoint("s3://bucket/jobs/app.jar");
+        JobDriver driver = new JobDriver();
+        driver.setSparkSubmit(sparkSubmit);
+        StartJobRunRequest request = new StartJobRunRequest();
+        request.setClientToken(UUID.randomUUID().toString());
+        request.setExecutionRoleArn(ROLE);
+        request.setJobDriver(driver);
+        return jobRuns.startJobRun(applicationId, request).getJobRunId();
     }
 
     private String application(String releaseLabel, String type, Boolean sessionEnabled) {
