@@ -2578,6 +2578,91 @@ class Ec2ContainerManagerTest {
         assertEquals(List.of("hook while pending, user data started: false"), events);
     }
 
+    /** What an instance and its first boot tell, each with whether the instance still launches. */
+    private static List<String> bootEvents(LaunchHarness harness) {
+        List<String> events = new CopyOnWriteArrayList<>();
+        harness.manager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
+            @Override
+            public void namespaceReady(Instance instance, boolean mayHoldRoutes) {
+                events.add("network, launching " + harness.manager.isLaunching(instance));
+            }
+
+            @Override
+            public void namespaceGone(Instance instance) {
+                events.add("gone");
+            }
+
+            @Override
+            public void booted(Instance instance) {
+                events.add("booted, launching " + harness.manager.isLaunching(instance));
+            }
+        });
+        return events;
+    }
+
+    @Test
+    void aNewInstanceHasBootedOnceItsUserDataHasRun() throws Exception {
+        LaunchHarness harness = launchHarness();
+        CountDownLatch userDataStarted = new CountDownLatch(1);
+        CountDownLatch finishUserData = new CountDownLatch(1);
+        harness.stubSuccessfulExecs(userDataStarted, finishUserData);
+        InspectContainerResponse response = inspectResponse("192.168.215.42");
+        inspects(harness.dockerClient, TEST_CONTAINER_ID, response);
+        List<String> events = bootEvents(harness);
+        Instance instance = instance("i-boot");
+        instance.setUserData("#!/bin/sh\necho ready\n");
+
+        harness.manager.launch(instance, ResolvedAmiImage.minimal("ubuntu:24.04"), null, "us-west-2");
+
+        assertTrue(userDataStarted.await(2, TimeUnit.SECONDS));
+        assertEquals(List.of("network, launching true"), events);
+        finishUserData.countDown();
+        awaitUntil(() -> events.size() == 2, Duration.ofSeconds(5));
+        assertEquals("booted, launching false", events.getLast());
+    }
+
+    @Test
+    void anInstanceThatStopsDuringItsUserDataHasNotBooted() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(5));
+        CountDownLatch userDataStarted = new CountDownLatch(1);
+        CountDownLatch finishUserData = new CountDownLatch(1);
+        harness.stubSuccessfulExecs(userDataStarted, finishUserData);
+        InspectContainerResponse response = inspectResponse("192.168.215.42");
+        inspects(harness.dockerClient, TEST_CONTAINER_ID, response);
+        List<String> events = bootEvents(harness);
+        Instance instance = instance("i-stopped-in-boot");
+        instance.setUserData("#!/bin/sh\necho ready\n");
+
+        harness.manager.launch(instance, ResolvedAmiImage.minimal("ubuntu:24.04"), null, "us-west-2");
+        assertTrue(userDataStarted.await(2, TimeUnit.SECONDS));
+        instance.setState(InstanceState.stopped());
+        finishUserData.countDown();
+        executor.shutdown();
+
+        assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        assertEquals(List.of("network, launching true"), events);
+    }
+
+    @Test
+    void aGuestThatRunsItsUserDataItselfHasBootedWhenItsCloudInitIsDone() throws Exception {
+        LaunchHarness harness = launchHarness();
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        InspectContainerResponse response = inspectResponse("192.168.215.42");
+        inspects(harness.dockerClient, TEST_CONTAINER_ID, response);
+        inspects(harness.dockerClient, TEST_HELPER_ID, response);
+        List<String> events = bootEvents(harness);
+        Instance instance = instance("i-cloud-init-boot");
+        instance.setUserData("#!/bin/sh\necho ready\n");
+
+        harness.manager.launch(instance, new ResolvedAmiImage("test/native-guest:1", "image", true, null), null, "us-west-2");
+
+        awaitUntil(() -> events.size() == 2, Duration.ofSeconds(5));
+        assertEquals("booted, launching false", events.getLast());
+        assertTrue(commandIndex(harness.executedCommands, command -> Arrays.equals(command,
+                new String[]{"cloud-init", "status", "--wait"})) >= 0);
+    }
+
     @Test
     void launchCombinesPreparationAndBothHooksBeforeUserData() throws Exception {
         LaunchHarness harness = launchHarness();

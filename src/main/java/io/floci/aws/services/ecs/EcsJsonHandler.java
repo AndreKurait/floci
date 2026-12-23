@@ -6,6 +6,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.ecs.container.EcsInstanceVolumes;
 import io.floci.aws.services.ecs.container.EcsRequestShapes;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.Attribute;
@@ -70,6 +71,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BooleanSupplier;
 
 @ApplicationScoped
 public class EcsJsonHandler {
@@ -306,7 +308,8 @@ public class EcsJsonHandler {
         request.setExecutionRoleArn(req.hasNonNull("executionRoleArn")
                 ? JsonNodes.asText(req.path("executionRoleArn")) : null);
         request.setRequiresCompatibilities(parseCompatibilities(req.path("requiresCompatibilities")));
-        request.setVolumes(parseVolumes(req.path("volumes")));
+        request.setVolumes(parseVolumes(req.path("volumes"),
+                () -> !request.isFargate() && service.canRunTasksOnInstances()));
         validateMountSources(request.getContainerDefinitions(), request.getVolumes());
         request.setRuntimePlatform(parseRuntimePlatform(req.path("runtimePlatform")));
         request.setEphemeralStorage(parseEphemeralStorage(req.path("ephemeralStorage")));
@@ -1556,7 +1559,7 @@ public class EcsJsonHandler {
                 node.hasNonNull("restartAttemptPeriod") ? JsonNodes.asInt(node.path("restartAttemptPeriod"), 0) : null);
     }
 
-    private List<Volume> parseVolumes(JsonNode node) {
+    private List<Volume> parseVolumes(JsonNode node, BooleanSupplier onInstances) {
         List<Volume> result = new ArrayList<>();
         if (!node.isArray()) {
             return result;
@@ -1565,7 +1568,12 @@ public class EcsJsonHandler {
             validateVolume(item);
             String hostSourcePath = JsonNodes.asText(item.path("host").path("sourcePath"), null);
             if (hostSourcePath != null && !hostSourcePath.isBlank()) {
-                hostVolumePolicy.validate(hostSourcePath);
+                if (onInstances.getAsBoolean() && EcsInstanceVolumes.holds(hostSourcePath)) {
+                    // Where its tasks run decides whose directory this is. A launch on the Docker host asks the policy.
+                    hostVolumePolicy.validateOnInstance(hostSourcePath);
+                } else {
+                    hostVolumePolicy.validate(hostSourcePath);
+                }
             }
             EfsVolumeConfiguration efs = parseEfsVolumeConfiguration(item.path("efsVolumeConfiguration"));
             // "host" stays out of the consumed set so that a volume declaring an empty one reads

@@ -18,6 +18,10 @@ public interface Ec2InstanceNetworkListener {
      */
     void instanceNetworkReady(Instance instance, String flociHost);
 
+    /** The running instance is about to reboot, which ends what runs on it; {@link #instanceNetworkReady} follows. */
+    default void instanceNetworkRestarting(Instance instance) {
+    }
+
     /** The instance stopped, so its namespace and what it held are gone. */
     default void instanceNetworkGone(Instance instance) {
     }

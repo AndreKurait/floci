@@ -359,6 +359,13 @@ public class EcsLoadBalancerRegistrar {
         if (group == null || !"instance".equals(group.getTargetType())) {
             return Optional.empty();
         }
+        if (task.isOnInstanceNetwork()) {
+            // Its container listens on the instance itself, where the load balancer reaches every process of it.
+            TargetDescription target = new TargetDescription();
+            target.setId(ec2InstanceId);
+            target.setPort(binding.hostPort());
+            return Optional.of(target);
+        }
         String accountId = AwsArnUtils.parse(tgArn).accountId();
         Ec2InstancePorts.Endpoint endpoint = new Ec2InstancePorts.Endpoint(containerTarget.getId(),
                 containerTarget.getPort());
