@@ -84,7 +84,8 @@ class VpcRoutesTest {
                 new VpcRoutes.Entry("10.98.0.0/16", "10.0.3.2", null, true)), "");
 
         assertEquals(0, run.exit(), run.output());
-        assertEquals(List.of("ip -4 route replace 10.98.0.0/16 dev flp0a000302 src 10.0.0.9 proto 252",
+        assertEquals(List.of("ip link add flp0a000302 mtu 1430 type ipip local 10.0.0.9 remote 10.0.3.2",
+                "ip -4 route replace 10.98.0.0/16 dev flp0a000302 src 10.0.0.9 proto 252",
                 "ip -4 route replace blackhole 10.0.3.0/31 proto 252",
                 "ip -4 route replace blackhole 10.0.3.3/32 proto 252"), run.set());
     }
@@ -192,7 +193,9 @@ class VpcRoutesTest {
         Run run = run(due, "");
 
         assertEquals(0, run.exit(), run.output());
+        // As large as the network's 1450 bytes take with the router's IP header around them.
         List<String> expected = new ArrayList<>(List.of(
+                "ip link add flp0a00000c mtu 1430 type ipip local 10.0.0.9 remote 10.0.0.12",
                 "ip -4 route replace 10.98.0.0/16 dev flp0a00000c src 10.0.0.9 proto 252"));
         expected.addAll(blackholes("10.0.0.8/30", "10.0.0.13/32", "10.0.0.14/31"));
         assertEquals(expected, run.set());
@@ -238,6 +241,8 @@ class VpcRoutesTest {
                         "-4 route show match 10.0."*) echo 'default via 10.0.0.1 dev eth0'
                             echo '10.0.0.0/16 dev eth0 proto kernel scope link src 10.0.0.9' ;;
                         "-4 route get "*) echo 'RTNETLINK answers: Invalid argument' >&2; return 2 ;;
+                        "link show dev eth0") echo '2: eth0@if5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 qdisc noqueue' ;;
+                        "link add "*) printf 'ip %s\n' "$*" >> "$FLOCI_TEST_CALLS" ;;
                         "route replace $FLOCI_TEST_REFUSED proto 252") return 2 ;;
                         "route replace "*) printf 'ip -4 %s\n' "$*" >> "$FLOCI_TEST_CALLS" ;;
                     esac
@@ -258,6 +263,6 @@ class VpcRoutesTest {
         }
     }
 
-    /** A run of the script: its exit code, the routes it set in order, and its output. */
+    /** A run of the script: its exit code, the tunnels and routes it set in order, and its output. */
     private record Run(int exit, List<String> set, String output) {}
 }
