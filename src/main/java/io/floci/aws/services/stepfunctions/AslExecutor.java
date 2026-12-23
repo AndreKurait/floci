@@ -882,7 +882,8 @@ public class AslExecutor {
     private void doExecute(StateMachine sm, Execution exec, List<HistoryEvent> history, DataKeyRenewal dataKey,
                            long dataKeyGrantedAtNanos, BiConsumer<Execution, List<HistoryEvent>> onUpdate,
                            long maxExecutionDeadlineNanos) {
-        HistoryChain chain = HistoryChain.of(history, clock, dataKey, dataKeyGrantedAtNanos);
+        HistoryChain chain = HistoryChain.of(exec.getExecutionArn(), history, clock, dataKey,
+                dataKeyGrantedAtNanos);
         long executionDeadlineNanos = maxExecutionDeadlineNanos;
         try {
             JsonNode definition = objectMapper.readTree(sm.getDefinition());
@@ -1317,7 +1318,7 @@ public class AslExecutor {
         boolean isWaitForToken = StatesIntegration.isCallback(resource);
         String effectiveResource = StatesIntegration.withoutCallback(resource);
         boolean isActivity = isActivityArn(effectiveResource);
-        MockedTaskInvocation mockedInvocation = findMockedInvocation(context, stateName);
+        MockedTaskInvocation mockedInvocation = findMockedInvocation(chain.executionArn(), stateName);
         // A mocked task never calls the integrated service, so it neither registers a task token
         // nor waits for one; the mocked response stands in for the whole interaction.
         boolean needsToken = mockedInvocation == null && (isWaitForToken || isActivity);
@@ -1371,8 +1372,7 @@ public class AslExecutor {
         // Registered after the input template resolved, so a template failure leaves no token behind.
         CompletableFuture<JsonNode> tokenFuture = needsToken ? sfnService.get().registerPendingToken(taskToken,
                 AwsArnUtils.parse(sm.getStateMachineArn()).accountId(),
-                isActivity ? effectiveResource : sm.getStateMachineArn(),
-                JsonNodes.asText(context.path("Execution").path("Id"), null)) : null;
+                isActivity ? effectiveResource : sm.getStateMachineArn(), chain.executionArn()) : null;
         CompletableFuture<Long> activityPickup = isActivity && needsToken
                 ? sfnService.get().activityPickup(taskToken) : null;
         CompletableFuture<Long> activityPickupClock = activityPickup != null
@@ -1405,8 +1405,7 @@ public class AslExecutor {
                         ? mockedTaskResult(mockedInvocation.steps(), stateName, mockedInvocation.responseIndex())
                         : RequestScopes.callAsChecked(taskAccount, () -> invokeResource(
                                 effectiveResource, resourceInput, sm, resourceToken,
-                                JsonNodes.asText(context.path("Execution").path("Id"), null),
-                                executionDeadlineNanos, taskDeadlineNanos,
+                                chain.executionArn(), executionDeadlineNanos, taskDeadlineNanos,
                                 jsonata ? null : stateDef.path("Parameters"), taskCredentials, resourceAccount,
                                 jobResponse -> RequestScopes.runAs(
                                         AwsArnUtils.parse(sm.getStateMachineArn()).accountId(),
@@ -1503,12 +1502,8 @@ public class AslExecutor {
         }
     }
 
-    private MockedTaskInvocation findMockedInvocation(JsonNode context, String stateName) {
-        if (activeMocks.isEmpty()) {
-            return null;
-        }
-        String executionArn = JsonNodes.asText(context.path("Execution").path("Id"), null);
-        if (executionArn == null) {
+    private MockedTaskInvocation findMockedInvocation(String executionArn, String stateName) {
+        if (activeMocks.isEmpty() || executionArn == null) {
             return null;
         }
         ActiveMockExecution activeMock = activeMocks.get(executionArn);
@@ -4046,10 +4041,9 @@ public class AslExecutor {
                 context, variables);
 
         chain.publish("MapStateStarted", Map.of("length", itemCount));
-        MapRunIdentity mapRun = null;
+        MapRunIdentity mapRun = distributed ? newMapRunIdentity(stateDef, sm, context) : null;
         MapRun mapRunRecord = null;
         if (distributed) {
-            mapRun = newMapRunIdentity(stateDef, sm, context);
             mapRunRecord = newMapRun(mapRun, context, itemCount, childCount, requestedConcurrency);
             mapRunRecord.setToleratedFailureCount(tolerated.declaredCount());
             mapRunRecord.setToleratedFailurePercentage(tolerated.declaredPercentage());
@@ -4124,7 +4118,7 @@ public class AslExecutor {
                 // Same rule as the Parallel branches above: an ItemProcessor state declaring no
                 // QueryLanguage runs as the state machine's, never as this Map's.
                 branchOutput = distributed
-                        ? executeChild(startAt, iteratorStates, iterInput, iterationChain, sm,
+                        ? executeChild(mapRun.child(childNames[i]), startAt, iteratorStates, iterInput, iterationChain, sm,
                                 topLevelQueryLanguage, iterContext, variables.deepCopy())
                         : executeBranch(startAt, iteratorStates, iterInput, iterationChain, sm,
                                 topLevelQueryLanguage, iterContext, variables.deepCopy());
@@ -4559,6 +4553,14 @@ public class AslExecutor {
         /** In the format of the guide's ResultWriter example, which does not name its children's execution type. */
         String childExecutionArn(String childName) {
             return arn(StepFunctionsResourceType.EXECUTION, ":" + childName);
+        }
+
+        /** The child execution of that name, before it starts. */
+        Execution child(String childName) {
+            Execution child = new Execution();
+            child.setExecutionArn(childExecutionArn(childName));
+            child.setName(childName);
+            return child;
         }
 
         private String arn(StepFunctionsResourceType type, String suffix) {
@@ -5081,15 +5083,16 @@ public class AslExecutor {
     }
 
     /**
-     * Runs a child execution of a Distributed Map, whose history begins and ends as that of any execution does. One
-     * its Map cuts records no end.
+     * Runs a child execution of a Distributed Map, whose history begins and ends as that of any execution does, and
+     * whose Context Object, {@code context}, describes it as its {@code Execution} rather than the one that started
+     * it. One its Map cuts records no end.
      */
-    private JsonNode executeChild(String startAt, JsonNode states, JsonNode input, HistoryChain chain,
-                                  StateMachine sm, String topLevelQueryLanguage, JsonNode context,
-                                  ObjectNode variables) throws Exception {
-        Execution child = new Execution();
+    private JsonNode executeChild(Execution child, String startAt, JsonNode states, JsonNode input,
+                                  HistoryChain chain, StateMachine sm, String topLevelQueryLanguage,
+                                  ObjectNode context, ObjectNode variables) throws Exception {
         child.setStartDate(EpochSeconds.fromMillis(clock.millis()));
         child.setInput(input.toString());
+        context.set("Execution", executionContext(child, sm));
         chain.startChild(StepFunctionsService.startedEvent(child, sm));
         try {
             JsonNode output = executeBranch(startAt, states, input, chain, sm, topLevelQueryLanguage, context,
@@ -5176,15 +5179,7 @@ public class AslExecutor {
      */
     private JsonNode buildContext(Execution exec, StateMachine sm) {
         ObjectNode context = objectMapper.createObjectNode();
-        ObjectNode execution = objectMapper.createObjectNode();
-        execution.put("Id", exec.getExecutionArn());
-        execution.put("Name", exec.getName());
-        execution.put("RoleArn", sm.getRoleArn());
-        execution.put("StartTime", Instant.ofEpochMilli((long) (exec.getStartDate() * 1000)).toString());
-        if (exec.getInput() != null) {
-            execution.set("Input", parseInput(exec.getInput()));
-        }
-        context.set("Execution", execution);
+        context.set("Execution", executionContext(exec, sm));
         ObjectNode stateMachine = objectMapper.createObjectNode();
         stateMachine.put("Id", sm.getStateMachineArn());
         stateMachine.put("Name", sm.getName());
@@ -5194,6 +5189,18 @@ public class AslExecutor {
         task.putNull("Token");
         context.set("Task", task);
         return context;
+    }
+
+    private ObjectNode executionContext(Execution exec, StateMachine sm) {
+        ObjectNode execution = objectMapper.createObjectNode();
+        execution.put("Id", exec.getExecutionArn());
+        execution.put("Name", exec.getName());
+        execution.put("RoleArn", sm.getRoleArn());
+        execution.put("StartTime", Instant.ofEpochMilli((long) (exec.getStartDate() * 1000)).toString());
+        if (exec.getInput() != null) {
+            execution.set("Input", parseInput(exec.getInput()));
+        }
+        return execution;
     }
 
     private void updateStateContext(JsonNode execContext, String stateName) {

@@ -381,6 +381,16 @@ the Map state fails promptly, cancels its active sibling iterations, and does no
 iterations. A cancelled iteration whose `Task` was waiting on a `.sync` job stops that job, the
 way a cut `Parallel` branch does.
 
+## Distributed Map child executions
+
+Each item, or batch, of a Distributed `Map` runs as an execution of its own, and that is the one its states read in the
+Context Object. `$$.Execution.Id` and `$$.Execution.Name` are the ARN and name a `ResultWriter` gives the child, as
+[AWS's evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite) expects, `$$.Execution.Input` is the
+child's input and `$$.Execution.StartTime` its start. The fields of the Map state itself, `ItemSelector` among them,
+read the parent execution, and `$$.StateMachine` is the parent's in both. Floci does not store the children, so
+`DescribeExecution`, `GetExecutionHistory` and `StopExecution` find none by its ARN. Stopping the parent stops the tasks
+its children wait on.
+
 ## Distributed Map ItemReader
 
 `ItemReader` reads a dataset from S3. The resource decides how the dataset is found, and
