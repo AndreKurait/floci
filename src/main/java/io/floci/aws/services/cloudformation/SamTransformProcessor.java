@@ -145,13 +145,16 @@ class SamTransformProcessor {
         expandServerlessLayers(expanded, expandedResources, globals, parameterValues);
         samLogicalIds.removeIf(id -> !expandedResources.has(id));
 
-        // Collect implicit-API routes from function Api events before the functions are expanded.
-        List<ApiRoute> apiRoutes = collectApiRoutes(samLogicalIds, resources);
+        // Read before the functions are expanded.
+        List<SamFunctionEvent> events = samLogicalIds.stream()
+                .filter(id -> "AWS::Serverless::Function".equals(JsonNodes.asText(resources.path(id).path("Type"))))
+                .flatMap(id -> SamFunctionEvent.of(id, resources.get(id)).stream()).toList();
+        List<ApiRoute> apiRoutes = collectApiRoutes(events);
 
         // Collect HttpApi routes (Function Events of Type HttpApi) before either side is expanded,
         // so expansion order between the Function and the HttpApi resource doesn't matter.
         UnaryOperator<JsonNode> parameters = node -> resolveParameterRefs(node, expanded, parameterValues);
-        List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(samLogicalIds, resources, parameters);
+        List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(events, resources, parameters);
         SamConditions conditions = new SamConditions(objectMapper, expanded);
         Set<JsonNode> sharingFunctions = httpApiRoutes.stream()
                 .filter(route -> SamImplicitHttpApi.ID.equals(route.apiLogicalId()))
@@ -450,37 +453,25 @@ class SamTransformProcessor {
 
     private record ApiRoute(String functionLogicalId, String path, String httpMethod, String authorizerName) {}
 
-    private List<ApiRoute> collectApiRoutes(List<String> samLogicalIds, JsonNode resources) {
+    private List<ApiRoute> collectApiRoutes(List<SamFunctionEvent> events) {
         List<ApiRoute> routes = new ArrayList<>();
-        for (String logicalId : samLogicalIds) {
-            JsonNode resDef = resources.get(logicalId);
-            if (!"AWS::Serverless::Function".equals(JsonNodes.asText(resDef.path("Type")))) {
+        for (SamFunctionEvent event : events) {
+            if (!"Api".equals(event.type())) {
                 continue;
             }
-            JsonNode events = resDef.path("Properties").path("Events");
-            if (!events.isObject()) {
-                continue;
+            JsonNode p = event.properties();
+            JsonNode restApiId = p.path("RestApiId");
+            if (!restApiId.isMissingNode() && !restApiId.isNull()) {
+                continue; // bound to an explicit API — not an implicit-API route (null == implicit)
             }
-            Iterator<Map.Entry<String, JsonNode>> it = events.properties().iterator();
-            while (it.hasNext()) {
-                JsonNode ev = it.next().getValue();
-                if (!"Api".equals(JsonNodes.asText(ev.path("Type")))) {
-                    continue;
-                }
-                JsonNode p = ev.path("Properties");
-                JsonNode restApiId = p.path("RestApiId");
-                if (!restApiId.isMissingNode() && !restApiId.isNull()) {
-                    continue; // bound to an explicit API — not an implicit-API route (null == implicit)
-                }
-                JsonNode pathNode = p.path("Path");
-                if (!pathNode.isString()) {
-                    continue; // implicit routing needs a literal path; skip intrinsics (Ref/Fn::Sub)
-                }
-                JsonNode methodNode = p.path("Method");
-                String method = methodNode.isString() ? JsonNodes.asText(methodNode) : "ANY";
-                String authorizerName = JsonNodes.asText(p.path("Auth").path("Authorizer"), null);
-                routes.add(new ApiRoute(logicalId, JsonNodes.asText(pathNode), method, authorizerName));
+            JsonNode pathNode = p.path("Path");
+            if (!pathNode.isString()) {
+                continue; // implicit routing needs a literal path; skip intrinsics (Ref/Fn::Sub)
             }
+            JsonNode methodNode = p.path("Method");
+            String method = methodNode.isString() ? JsonNodes.asText(methodNode) : "ANY";
+            String authorizerName = JsonNodes.asText(p.path("Auth").path("Authorizer"), null);
+            routes.add(new ApiRoute(event.functionId(), JsonNodes.asText(pathNode), method, authorizerName));
         }
         return routes;
     }
@@ -502,46 +493,42 @@ class SamTransformProcessor {
      * Collects the HttpApi-typed Function events with the {@code AWS::Serverless::HttpApi} each is bound to: the one
      * its {@code ApiId} refers to, or for an event without one the API that all of these share.
      */
-    private List<HttpApiRoute> collectHttpApiRoutes(List<String> samLogicalIds, JsonNode resources,
+    private List<HttpApiRoute> collectHttpApiRoutes(List<SamFunctionEvent> events, JsonNode resources,
                                                     UnaryOperator<JsonNode> parameters) {
         List<HttpApiRoute> routes = new ArrayList<>();
-        for (String logicalId : samLogicalIds) {
-            JsonNode resDef = resources.get(logicalId);
-            if (!"AWS::Serverless::Function".equals(JsonNodes.asText(resDef.path("Type")))) {
+        for (SamFunctionEvent event : events) {
+            if (!"HttpApi".equals(event.type())) {
                 continue;
             }
-            JsonNode events = resDef.path("Properties").path("Events");
-            if (!events.isObject()) {
-                continue;
+            JsonNode p = event.properties();
+            String apiLogicalId = httpApiOf(p.path("ApiId"), resources);
+            if (apiLogicalId == null) {
+                throw event.invalid("ApiId must be a valid reference to an 'AWS::Serverless::HttpApi' resource in "
+                        + "same template.");
             }
-            Iterator<Map.Entry<String, JsonNode>> it = events.properties().iterator();
-            while (it.hasNext()) {
-                Map.Entry<String, JsonNode> entry = it.next();
-                JsonNode ev = entry.getValue();
-                if (!"HttpApi".equals(JsonNodes.asText(ev.path("Type")))) {
-                    continue;
-                }
-                JsonNode p = ev.path("Properties");
-                String apiLogicalId = httpApiOf(p.path("ApiId"), resources);
-                if (apiLogicalId == null) {
-                    throw invalidResource(logicalId, "Event with id [" + entry.getKey() + "] is invalid. ApiId must be "
-                            + "a valid reference to an 'AWS::Serverless::HttpApi' resource in same template.");
-                }
-                JsonNode path = parameters.apply(p.path("Path"));
-                JsonNode method = parameters.apply(p.path("Method"));
-                if (!isTruthy(path) && !isTruthy(method)) {
-                    path = StringNode.valueOf(DEFAULT_ROUTE);
-                } else if (!path.isString()) {
-                    throw invalidResource(logicalId, "Event with id [" + entry.getKey()
-                            + "] is invalid. Property 'Path' should be a string.");
-                }
-                String httpMethod = method.isString() && !ANY_METHOD.equalsIgnoreCase(JsonNodes.asText(method))
-                        ? JsonNodes.asText(method) : "ANY";
-                routes.add(new HttpApiRoute(logicalId, SamConditions.of(resDef), entry.getKey(), apiLogicalId,
-                        JsonNodes.asText(path), httpMethod, p));
+            JsonNode path = parameters.apply(p.path("Path"));
+            JsonNode method = parameters.apply(p.path("Method"));
+            if (!isTruthy(path) && !isTruthy(method)) {
+                path = StringNode.valueOf(DEFAULT_ROUTE);
+                method = StringNode.valueOf(ANY_METHOD);
             }
+            String routePath = requiredText(event, "Path", path);
+            String httpMethod = requiredText(event, "Method", method);
+            routes.add(new HttpApiRoute(event.functionId(), SamConditions.of(resources.get(event.functionId())),
+                    event.id(), apiLogicalId, routePath,
+                    ANY_METHOD.equalsIgnoreCase(httpMethod) ? "ANY" : httpMethod, p));
         }
         return routes;
+    }
+
+    private static String requiredText(SamFunctionEvent event, String property, JsonNode value) {
+        if (!isTruthy(value)) {
+            throw event.invalid("Property '" + property + "' is required.");
+        }
+        if (!value.isString()) {
+            throw event.invalid("Property '" + property + "' should be a string.");
+        }
+        return JsonNodes.asText(value);
     }
 
     /** The logical ID of the API an event is bound to, or {@code null} when its {@code ApiId} refers to none. */

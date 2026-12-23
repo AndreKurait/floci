@@ -492,21 +492,33 @@ class ApiGatewayV2CfnProvisionerTest {
         verify(apiGatewayV2Service).deleteAuthorizer(REGION, API_ID, "second-authorizer");
     }
 
-    @Test
-    void rejectsUnrepresentableSecurityOrAlternativesInsteadOfChoosingOne() throws Exception {
+    /** "Attempting to model multiple security requirements results in an error", also when one of them is empty. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"First\":[]},{\"Second\":[]}", "{\"First\":[]},{}", "{},{\"First\":[]}"})
+    void rejectsSeveralSecurityRequirementsInsteadOfChoosingOne(String requirements) throws Exception {
+        Authorizer first = new Authorizer();
+        first.setAuthorizerId("first-authorizer");
+        when(apiGatewayV2Service.createAuthorizer(eq(REGION), eq(API_ID), anyMap())).thenReturn(first);
+
         StackResource resource = provision(body("""
                 {
-                  "security":[{"First":[]},{"Second":[]}],
+                  "components":{"securitySchemes":{"First":{"x-amazon-apigateway-authorizer":{
+                    "type":"jwt","jwtConfiguration":{"issuer":"https://first.example.com"}
+                  }}}},
+                  "security":[%s],
                   "paths":{"/protected":{"get":{}}}
                 }
-                """), null, Map.of());
+                """.formatted(requirements)), null, Map.of());
 
         assertEquals("CREATE_FAILED", resource.getStatus());
+        assertEquals("HTTP API routes do not support OR security requirements with multiple alternatives",
+                resource.getStatusReason());
         verify(apiGatewayV2Service, never()).createRoute(eq(REGION), eq(API_ID), anyMap());
+        verify(apiGatewayV2Service).deleteAuthorizer(REGION, API_ID, "first-authorizer");
     }
 
     @Test
-    void honorsAnonymousAlternativeInSecurityOrList() throws Exception {
+    void anEmptySecurityRequirementAloneLeavesTheOperationOpen() throws Exception {
         Authorizer authorizer = new Authorizer();
         authorizer.setAuthorizerId("optional-authorizer");
         when(apiGatewayV2Service.createAuthorizer(eq(REGION), eq(API_ID), anyMap()))
@@ -521,8 +533,8 @@ class ApiGatewayV2CfnProvisionerTest {
                       "type":"jwt","jwtConfiguration":{"issuer":"https://issuer.example.com"}
                     }
                   }}},
-                  "security":[{"JwtAuth":[]},{}],
-                  "paths":{"/optional":{"get":{}}}
+                  "security":[{"JwtAuth":[]}],
+                  "paths":{"/optional":{"get":{"security":[{}]}}}
                 }
                 """), null, Map.of());
 

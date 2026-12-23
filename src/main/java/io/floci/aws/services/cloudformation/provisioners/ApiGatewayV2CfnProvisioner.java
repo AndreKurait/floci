@@ -808,7 +808,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         // AND requirement. A V2 route can attach only one authorizer, so accepting a multi-name
         // object would silently weaken its authentication contract; AWS classifies multiple
         // security requirements as an HTTP API import error. Validate every alternative before
-        // selecting a representable one.
+        // selecting a representable one. An empty one next to another would open the route, so the
+        // number of alternatives is checked first.
+        if (security.size() > 1) {
+            throw invalidOpenApiSecurity(
+                    "HTTP API routes do not support OR security requirements with multiple alternatives");
+        }
         for (JsonNode requirement : security) {
             if (!requirement.isObject()) {
                 throw invalidOpenApiSecurity("security requirements must be objects");
@@ -821,10 +826,6 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 throw invalidOpenApiSecurity(
                         "HTTP API routes do not support AND security requirements with multiple schemes");
             }
-        }
-        if (security.size() > 1) {
-            throw invalidOpenApiSecurity(
-                    "HTTP API routes do not support OR security requirements with multiple alternatives");
         }
 
         String unsupportedScheme = null;

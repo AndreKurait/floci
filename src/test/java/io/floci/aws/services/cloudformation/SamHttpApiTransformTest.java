@@ -358,6 +358,38 @@ class SamHttpApiTransformTest {
         assertTrue(refused.getMessage().contains(message), refused.getMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "{\"Fn::If\":[\"On\",{\"Type\":\"HttpApi\"},{\"Type\":\"HttpApi\"}]} "
+                + "| invalid value for key Type. Event Type is: None",
+        "\"HttpApi\" | invalid value for key Type. Event Type is: None",
+        "{\"Type\":\"httpApi\"} | Event Type is: httpApi",
+        "{\"Type\":\"HttpApi\",\"Properties\":null} | [E] is invalid. Properties should be a map",
+        "{\"Type\":\"HttpApi\",\"Properties\":{\"Fn::If\":[\"On\",{\"Path\":\"/a\",\"Method\":\"GET\"},{}]}} "
+                + "| id [FnE] is invalid. property Fn::If not defined for resource of type HttpApi",
+        "{\"Type\":\"HttpApi\",\"Properties\":{\"Path\":\"/a\",\"Method\":\"GET\",\"auth\":{\"Authorizer\":\"Jwt\"}}} "
+                + "| property auth not defined for resource of type HttpApi",
+        "{\"Type\":\"HttpApi\",\"Properties\":{\"Path\":\"/a\"}} | [E] is invalid. Property 'Method' is required",
+        "{\"Type\":\"HttpApi\",\"Properties\":{\"Method\":\"GET\"}} | [E] is invalid. Property 'Path' is required",
+        "{\"Type\":\"HttpApi\",\"Properties\":{\"Path\":\"/a\",\"Method\":{\"Fn::Sub\":\"GET\"}}} "
+                + "| [E] is invalid. Property 'Method' should be a string",
+        "{\"Type\":\"Api\",\"Properties\":{\"Path\":\"/a\",\"Method\":\"GET\",\"auth\":{\"Authorizer\":\"AWS_IAM\"}}} "
+                + "| property auth not defined for resource of type Api",
+    })
+    void anEventThatSamDoesNotKnowIsRefused(String event, String message) {
+        AwsException refused = assertThrows(AwsException.class, () -> expand("\"Name\":\"a\"", "\"E\":" + event));
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains(message), refused.getMessage());
+    }
+
+    @Test
+    void eventsWrittenAsAnIntrinsicAreRefused() {
+        AwsException refused = assertThrows(AwsException.class, () -> expandAll("""
+                "Fn":{"Type":"AWS::Serverless::Function","Properties":{%s"Events":{"Fn::If":["On",
+                  {"E":{"Type":"HttpApi"}},{"Ref":"AWS::NoValue"}]}}}""".formatted(CODE)));
+        assertTrue(refused.getMessage().contains("Event with id [Fn::If] is invalid"), refused.getMessage());
+    }
+
     private JsonNode expand(String apiProperties, String events) throws Exception {
         return expandAll("""
                 "Api":{"Type":"AWS::Serverless::HttpApi","Properties":{%s}},
