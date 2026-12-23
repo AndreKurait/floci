@@ -136,6 +136,22 @@ class Ec2TerminationPhaseProgressTest {
         }
     }
 
+    /** EC2 takes the interfaces from the instance once the guest has stopped, some time before it is terminated. */
+    @Test
+    void theInterfacesAreFreeOnceTheGuestIsGone() throws Exception {
+        try (Harness harness = new Harness("freed-interfaces")) {
+            harness.blockBridge = true;
+            harness.terminate(null);
+            assertTrue(harness.bridgeEntered.await(2, TimeUnit.SECONDS));
+            assertEquals(false, harness.facts.get("freedBeforeTheGuestWasGone"));
+            assertEquals("shutting-down", harness.instance.getState().getName());
+            assertTrue(harness.instance.isInterfacesFreed());
+            harness.finishBridge.countDown();
+            harness.drain("complete");
+            harness.assertCompleted(1);
+        }
+    }
+
     @Test
     void standaloneShutdownFailureKeepsSuccessfulProgressForItsNextCall() throws Exception {
         try (Harness harness = new Harness("standalone-shutdown")) {
@@ -286,6 +302,9 @@ class Ec2TerminationPhaseProgressTest {
         }
 
         private void step(String phase) throws InterruptedException {
+            if ("workload".equals(phase)) {
+                facts.put("freedBeforeTheGuestWasGone", instance.isInterfacesFreed());
+            }
             int count = attempts.computeIfAbsent(phase, ignored -> new AtomicInteger()).incrementAndGet();
             event(phase + "-attempt", count);
             if (blockBridge && "metadata-bridge".equals(phase) && count == 1) {

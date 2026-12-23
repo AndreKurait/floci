@@ -4279,6 +4279,7 @@ public class Ec2ContainerManager {
                 if (!containerGone) {
                     return;
                 }
+                instance.setInterfacesFreed(true);
                 metadataServer.suspendDns(instance);
                 // iptables/veth teardown lags behind successful removal; prevents port-reuse conflicts.
                 if (removedWorkload) {
