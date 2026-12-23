@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
@@ -60,7 +61,7 @@ import java.util.stream.Stream;
 
 /** Owns a protected interface, firewall namespace and listener in each selected Classic subnet. */
 @ApplicationScoped
-public class ElbClassicFrontendManager implements ContainerTeardown {
+public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(ElbClassicFrontendManager.class);
     private static final String SERVICE = "elb-classic";
     private static final String ENI_LABEL = "io.floci.elb-classic.network-interface";
@@ -737,12 +738,23 @@ public class ElbClassicFrontendManager implements ContainerTeardown {
         stopManagedContainers();
     }
 
+    /** Removes the frontends of the account's load balancers. */
     @Override
-    public void stopManagedContainers() {
+    public void purgeAccount(String accountId) {
+        AccountPurgeable.purgeEach(keys().stream().filter(key -> key.startsWith(accountId + "/")).toList(),
+                this::remove);
+    }
+
+    private Set<String> keys() {
         Set<String> keys = Stream.concat(frontends.keySet().stream(),
                 pendingCleanups.values().stream().map(PendingCleanup::key)).collect(Collectors.toSet());
         keys.addAll(pendingAllocations.values().stream().map(Ownership::key).toList());
-        for (String key : keys) {
+        return keys;
+    }
+
+    @Override
+    public void stopManagedContainers() {
+        for (String key : keys()) {
             try {
                 remove(key);
             } catch (RuntimeException failure) {
