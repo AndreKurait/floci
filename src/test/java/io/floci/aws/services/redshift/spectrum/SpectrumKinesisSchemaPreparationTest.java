@@ -47,7 +47,8 @@ class SpectrumKinesisSchemaPreparationTest {
         when(backend.permitsCachePublication()).thenReturn(true);
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
         preparation = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, materializer,
-                new ExternalStatementParser(), mock(GlueService.class), metadata, new ExternalCatalogLocks(),
+                new ExternalStatementParser(), mock(GlueService.class), mock(SpectrumGlueAccess.class), metadata,
+                new ExternalCatalogLocks(),
                 (accountId, clusterIdentifier) -> null);
     }
 
@@ -251,7 +252,8 @@ class SpectrumKinesisSchemaPreparationTest {
     void aGlueSchemaCannotTakeTheNameOfAKinesisSchemaAndLeavesGlueUntouched() {
         GlueService glue = mock(GlueService.class);
         SpectrumQueryPreparation withGlue = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, materializer,
-                new ExternalStatementParser(), glue, new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()),
+                new ExternalStatementParser(), glue, mock(SpectrumGlueAccess.class),
+                new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()),
                 new ExternalCatalogLocks(), (accountId, clusterIdentifier) -> null);
         preparation.prepare(CREATE, SESSION, backend);
 

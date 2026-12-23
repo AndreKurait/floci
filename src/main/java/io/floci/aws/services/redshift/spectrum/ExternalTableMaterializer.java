@@ -19,6 +19,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lakeformation.LakeFormationAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import io.floci.aws.services.redshift.proxy.S3CopySimulator;
+import io.floci.aws.services.redshift.spectrum.SpectrumGlueAccess.GlueRequest;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3ScratchSpace;
 import io.floci.aws.services.s3.S3Service;
@@ -94,6 +95,7 @@ public class ExternalTableMaterializer {
     private final IamService iamService;
     private final EmulatorConfig config;
     private final LakeFormationAuthorizer lakeFormation;
+    private final SpectrumGlueAccess glueAccess;
     private final ExternalCatalogLocks catalogLocks;
     private final ConcurrentHashMap<String, String> fingerprints = new ConcurrentHashMap<>();
     /** Column definitions each loaded table was created with, to tell a data reload from a schema change. */
@@ -198,20 +200,23 @@ public class ExternalTableMaterializer {
 
     public ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
                                      IamService iamService, EmulatorConfig config,
-                                     LakeFormationAuthorizer lakeFormation) {
-        this(duckClient, glueService, s3Service, iamService, config, lakeFormation, new ExternalCatalogLocks());
+                                     LakeFormationAuthorizer lakeFormation, SpectrumGlueAccess glueAccess) {
+        this(duckClient, glueService, s3Service, iamService, config, lakeFormation, glueAccess,
+                new ExternalCatalogLocks());
     }
 
     @Inject
     public ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
                                      IamService iamService, EmulatorConfig config,
-                                     LakeFormationAuthorizer lakeFormation, ExternalCatalogLocks catalogLocks) {
+                                     LakeFormationAuthorizer lakeFormation, SpectrumGlueAccess glueAccess,
+                                     ExternalCatalogLocks catalogLocks) {
         this.duckClient = duckClient;
         this.glueService = glueService;
         this.s3Service = s3Service;
         this.iamService = iamService;
         this.config = config;
         this.lakeFormation = lakeFormation;
+        this.glueAccess = glueAccess;
         this.catalogLocks = catalogLocks;
     }
 
@@ -250,6 +255,8 @@ public class ExternalTableMaterializer {
 
     private Outcome ensureCurrentLocked(BackendSql backend, SpectrumSession session, ExternalSchemaBinding binding,
                                         String tableName, String sql, List<String> parameters) {
+        // Asked on every query, ahead of the cache probe below, so a revoke takes effect on data already loaded.
+        glueAccess.require(session, binding.iamRoleArn(), GlueRequest.getTable(binding.glueDatabase(), tableName));
         Table table;
         try {
             table = RequestScopes.callAs(session.accountId(), () -> glueService.getTable(binding.glueDatabase(), tableName));
@@ -269,7 +276,7 @@ public class ExternalTableMaterializer {
             Location location = Location.parse(table);
             authorizeIcebergMetadata(session.accountId(), binding, roleSession, table, location);
             IcebergPin pin = authorizeIcebergManifests(session.accountId(), binding, roleSession, table, location);
-            List<Partition> partitions = partitions(session.accountId(), binding, table);
+            List<Partition> partitions = partitions(session, binding, table);
             if (holdsPartitions(table, session, backend, partitions)) {
                 return ensurePartitions(backend, session, binding, roleSession, table, location, partitions, sql,
                         parameters);
@@ -887,11 +894,14 @@ public class ExternalTableMaterializer {
         return tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), tableName);
     }
 
-    private List<Partition> partitions(String accountId, ExternalSchemaBinding binding, Table table) {
-        if (GlueTableResolver.isIcebergTable(table)) {
+    /** The table's partitions. One without partition keys has none to read, so its role needs no leave to read them. */
+    private List<Partition> partitions(SpectrumSession session, ExternalSchemaBinding binding, Table table) {
+        if (!hasPartitionKeys(table)) {
             return List.of();
         }
-        List<Partition> partitions = RequestScopes.callAs(accountId,
+        glueAccess.require(session, binding.iamRoleArn(),
+                GlueRequest.getPartitions(binding.glueDatabase(), table.getName()));
+        List<Partition> partitions = RequestScopes.callAs(session.accountId(),
                 () -> glueService.getPartitions(binding.glueDatabase(), table.getName()));
         return partitions == null ? List.of() : partitions;
     }
