@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
@@ -28,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -387,6 +389,20 @@ class LogsCfnProvisionerTest {
 
         assertEquals("bad policy", e.getMessage());
         verify(logs).deleteLogGroup("g", REGION);
+    }
+
+    @Test
+    void aRefusedResourcePolicyOnAProtectedGroupSwitchesTheProtectionOffBeforeRemovingIt() {
+        when(logs.putResourcePolicy(isNull(), anyString(), eq(GROUP_ARN), isNull(), eq(REGION)))
+                .thenThrow(new AwsException("InvalidParameterException", "bad policy", 400));
+
+        assertThrows(AwsException.class, () -> provision("{\"LogGroupName\": \"g\", "
+                + "\"DeletionProtectionEnabled\": true, \"ResourcePolicyDocument\": " + POLICY + "}", null, Map.of()));
+
+        InOrder order = inOrder(logs);
+        order.verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(true), isNull(), isNull(), eq(REGION));
+        order.verify(logs).putLogGroupDeletionProtection("g", false, REGION);
+        order.verify(logs).deleteLogGroup("g", REGION);
     }
 
     @Test
