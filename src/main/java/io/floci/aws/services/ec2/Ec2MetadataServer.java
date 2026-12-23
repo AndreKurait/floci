@@ -42,6 +42,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -1316,7 +1317,8 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     }
 
     /**
-     * {@code defaultAvailabilityZone} answers for an instance with no placement, the same
+     * The document with every field AWS gives it, those without a value as null: the AWS SDK for Java 1 reads none that
+     * lacks one. {@code defaultAvailabilityZone} answers for an instance with no placement, the same
      * zone {@code /latest/meta-data/placement/availability-zone} reports for it.
      */
     public static String instanceIdentityDocument(Instance inst, String accountId, String defaultAvailabilityZone) {
@@ -1328,10 +1330,17 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
                 .put("accountId", accountId)
                 .put("architecture", architecture)
                 .put("availabilityZone", az)
+                .putNull("billingProducts")
+                .putNull("devpayProductCodes")
                 .put("imageId", inst.getImageId())
                 .put("instanceId", inst.getInstanceId())
                 .put("instanceType", inst.getInstanceType())
+                .putNull("kernelId")
+                .putNull("marketplaceProductCodes")
+                .put("pendingTime", inst.getLaunchTime() == null ? null
+                        : inst.getLaunchTime().truncatedTo(ChronoUnit.SECONDS).toString())
                 .put("privateIp", nvl(inst.getPrivateIpAddress()))
+                .putNull("ramdiskId")
                 .put("region", inst.getRegion())
                 .put("version", "2017-09-30").encodePrettily();
     }
