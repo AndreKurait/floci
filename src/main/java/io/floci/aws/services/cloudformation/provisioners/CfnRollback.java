@@ -277,6 +277,12 @@ public final class CfnRollback {
     public static final String BACKUP_VAULT_UPDATE_SNAPSHOT_ATTR = "__FlociBackupVaultUpdateSnapshot";
 
     /**
+     * The resource policy a log group held before an in-place update wrote or dropped the one its template
+     * declares, so a failed stack update can put it back. Written and spent by {@code LogsCfnProvisioner}.
+     */
+    public static final String LOG_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociLogGroupUpdateSnapshot";
+
+    /**
      * An ECR repository's {@code EmptyOnDelete}, kept for the stack delete, which no longer has the
      * template's properties. It describes the live repository, so a revert puts the prior value back.
      */

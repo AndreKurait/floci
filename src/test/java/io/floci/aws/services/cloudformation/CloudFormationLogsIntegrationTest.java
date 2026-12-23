@@ -18,6 +18,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -620,6 +621,42 @@ class CloudFormationLogsIntegrationTest {
         stackAction("UpdateStack", stackName, logGroupTemplate(logGroupName, 7));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
         assertEquals(List.of(), resourcePolicies(logGroupName));
+    }
+
+    @Test
+    void aFailedUpdatePutsBackTheLogGroupsResourcePolicyAndRetention() {
+        // Catches: a failed update leaving the policy that decides who may act on the group, and its new
+        // retention, in place after the stack reports the rollback.
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/policy-rollback-" + suffix;
+        String stackName = "cfn-logs-policy-rollback-" + suffix;
+        stackAction("CreateStack", stackName, policyAndRetentionTemplate(logGroupName, "logs:PutLogEvents", 7, ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+        stackAction("UpdateStack", stackName, policyAndRetentionTemplate(logGroupName, "logs:CreateLogStream", 14,
+                ",\"ZFail\":{\"Type\":\"AWS::CloudFormation::Stack\",\"DependsOn\":\"LogGroup\",\"Properties\":{}}"));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
+
+        List<Map<String, Object>> policies = resourcePolicies(logGroupName);
+        assertEquals(1, policies.size());
+        String document = (String) policies.get(0).get("policyDocument");
+        assertTrue(document.contains("logs:PutLogEvents"), document);
+        assertFalse(document.contains("logs:CreateLogStream"), document);
+        assertEquals(7, logGroup(logGroupName).get("retentionInDays"));
+    }
+
+    private static String policyAndRetentionTemplate(String logGroupName, String action, int retentionInDays,
+                                                     String extraResources) {
+        return """
+                {"Resources":{
+                  "LogGroup":{"Type":"AWS::Logs::LogGroup","Properties":{
+                    "LogGroupName":"%s",
+                    "RetentionInDays":%d,
+                    "ResourcePolicyDocument":{"Version":"2012-10-17","Statement":[{
+                      "Effect":"Allow","Principal":{"Service":"delivery.logs.amazonaws.com"},
+                      "Action":["%s"],"Resource":"*"}]}}}%s
+                }}
+                """.formatted(logGroupName, retentionInDays, action, extraResources);
     }
 
     private static List<Map<String, Object>> resourcePolicies(String logGroupName) {

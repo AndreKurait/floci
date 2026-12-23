@@ -15,7 +15,6 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -24,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * in. A failed update whose rollback cannot restore a resource leaves it {@code UPDATE_FAILED} with
  * its physical id, and the stack in {@code UPDATE_ROLLBACK_FAILED}; deleting that stack must still
  * delete the resource rather than report {@code DELETE_COMPLETE} and leave it behind
- * (floci-io/floci#4467).
+ * (floci-io/floci#4467). The resources that cannot roll back are an IAM role and an IAM user.
  */
 @QuarkusTest
 class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
@@ -41,24 +40,24 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "delete-after-rollback-failed-" + suffix;
         String roleName = "delete-after-rollback-failed-role-" + suffix;
-        String logGroup = "/delete-after-rollback-failed/" + suffix + "/lg";
+        String userName = "delete-after-rollback-failed-user-" + suffix;
         String outsideGroup = "/delete-after-rollback-failed/" + suffix + "/outside";
 
         logs("CreateLogGroup", "{\"logGroupName\":\"" + outsideGroup + "\"}").then().statusCode(200);
         try {
             String stackId = XmlParser.extractFirst(
-                    cfn("CreateStack", stackName, template(roleName, logGroup, null)).then().statusCode(200)
+                    cfn("CreateStack", stackName, template(roleName, userName, null)).then().statusCode(200)
                             .extract().asString(),
                     "StackId", null);
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
 
-            // Role and LogGroup both change, then Dup collides with the group created outside the stack.
+            // Role and User both change, then Dup collides with the group created outside the stack.
             // Neither type rolls an update back, so both are left UPDATE_FAILED with their physical ids.
-            cfn("UpdateStack", stackName, template(roleName, logGroup, outsideGroup)).then().statusCode(200);
+            cfn("UpdateStack", stackName, template(roleName, userName, outsideGroup)).then().statusCode(200);
             assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stackName).status());
             Map<String, String> statuses = resourceStatuses(stackName);
             assertEquals("UPDATE_FAILED", statuses.get("Role"), statuses.toString());
-            assertEquals("UPDATE_FAILED", statuses.get("LogGroup"), statuses.toString());
+            assertEquals("UPDATE_FAILED", statuses.get("User"), statuses.toString());
 
             cfn("DeleteStack", stackName, null).then().statusCode(200);
             CfnStackWaits.awaitStackDeleted(stackName);
@@ -73,9 +72,16 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
             .then()
                 .statusCode(404)
                 .body(containsString("<Code>NoSuchEntity</Code>"));
-            logs("DescribeLogGroups", "{\"logGroupNamePrefix\":\"" + logGroup + "\"}").then()
-                .statusCode(200)
-                .body(not(containsString(logGroup)));
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", IAM_AUTH)
+                .formParam("Action", "GetUser")
+                .formParam("UserName", userName)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(404)
+                .body(containsString("<Code>NoSuchEntity</Code>"));
             // The group Dup collided with was never the stack's, so it survives.
             logs("DescribeLogGroups", "{\"logGroupNamePrefix\":\"" + outsideGroup + "\"}").then()
                 .statusCode(200)
@@ -85,10 +91,10 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
                     cfn("DescribeStackEvents", stackId, null).then().statusCode(200).extract().asString(),
                     "member");
             assertDeleteComplete(events, "Role", roleName);
-            assertDeleteComplete(events, "LogGroup", logGroup);
+            assertDeleteComplete(events, "User", userName);
         } finally {
-            // Best effort and unchecked, so a failed assertion above is not masked. The role and log
-            // group are deleted directly because a regression would leave them behind DeleteStack.
+            // Best effort and unchecked, so a failed assertion above is not masked. The role and user
+            // are deleted directly because a regression would leave them behind DeleteStack.
             cfn("DeleteStack", stackName, null);
             given()
                 .contentType("application/x-www-form-urlencoded")
@@ -97,7 +103,13 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
                 .formParam("RoleName", roleName)
             .when()
                 .post("/");
-            logs("DeleteLogGroup", "{\"logGroupName\":\"" + logGroup + "\"}");
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", IAM_AUTH)
+                .formParam("Action", "DeleteUser")
+                .formParam("UserName", userName)
+            .when()
+                .post("/");
             logs("DeleteLogGroup", "{\"logGroupName\":\"" + outsideGroup + "\"}");
         }
     }
@@ -115,15 +127,15 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
         return XmlParser.extractPairs(body, "StackResources", "LogicalResourceId", "ResourceStatus");
     }
 
-    /** The role and log group, changed and joined by a colliding log group when outsideGroup is set. */
-    private static String template(String roleName, String logGroup, String outsideGroup) {
+    /** The role and user, changed and joined by a colliding log group when outsideGroup is set. */
+    private static String template(String roleName, String userName, String outsideGroup) {
         String rolePrincipal = outsideGroup == null ? "lambda.amazonaws.com" : "events.amazonaws.com";
-        String groupExtra = outsideGroup == null ? "" : ", \"RetentionInDays\": 7";
+        String userPath = outsideGroup == null ? "/" : "/changed/";
         String dup = outsideGroup == null ? "" : """
                 ,
                 "Dup": {
                   "Type": "AWS::Logs::LogGroup",
-                  "DependsOn": ["Role", "LogGroup"],
+                  "DependsOn": ["Role", "User"],
                   "Properties": {"LogGroupName": "%s"}
                 }""".formatted(outsideGroup);
         return """
@@ -143,13 +155,13 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
                         }
                       }
                     },
-                    "LogGroup": {
-                      "Type": "AWS::Logs::LogGroup",
-                      "Properties": {"LogGroupName": "%s"%s}
+                    "User": {
+                      "Type": "AWS::IAM::User",
+                      "Properties": {"UserName": "%s", "Path": "%s"}
                     }%s
                   }
                 }
-                """.formatted(roleName, rolePrincipal, logGroup, groupExtra, dup);
+                """.formatted(roleName, rolePrincipal, userName, userPath, dup);
     }
 
     private static Response cfn(String action, String stackName, String templateBody) {

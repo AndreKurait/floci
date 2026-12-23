@@ -428,6 +428,11 @@ another key or none; what was stored under the earlier key [stays encrypted with
 A key that does not exist or is disabled fails the resource, as does one whose policy does not let CloudWatch
 Logs use it where IAM enforcement is on. The caller of the stack operation is not checked for the key.
 
+When a stack update fails after it changed a log group in place, the rollback puts back the retention and the
+tags, and, when the update wrote or dropped them, the key, the deletion protection and the `ResourcePolicyDocument`
+the group held before. A policy, key or protection the update never touched stays as the group holds it. A group
+the update created again because the one it started from was gone is deleted by the rollback.
+
 ## CloudWatch Logs log streams
 
 `AWS::Logs::LogStream` creates a stream in the required `LogGroupName`. `LogStreamName` is optional;
