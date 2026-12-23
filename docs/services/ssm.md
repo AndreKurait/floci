@@ -213,6 +213,7 @@ their names with `InvalidDocumentName`.
 | AWS-managed document | Type | Behaviour |
 |---|---|---|
 | `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. A node whose own agent holds a message gateway connection retrieves the document and association and runs the update itself. For every other matching managed instance, Floci upgrades (or downgrades when `allowDowngrade=true`) the instance's `AgentVersion`, records execution targets and compliance status, and marks disallowed downgrades `Failed` / `NON_COMPLIANT`. |
+| `AmazonInspector-ManageAWSAgent` | `Command` | The document that installs or uninstalls the Amazon Inspector Classic agent, as its `Operation` parameter says. A stack can associate it, and `SendCommand` takes it. The content is Floci's own: a node whose agent runs it only prints the operation, as Floci provides no such agent. |
 
 With IAM enforcement on, creating an Automation runbook whose content names its `assumeRole` as a role ARN also needs
 `iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as

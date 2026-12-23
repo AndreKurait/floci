@@ -26,7 +26,8 @@ final class BuiltinAwsDocuments {
             "AWS-StartSSHSession", session("AWS-StartSSHSession"),
             "AWS-StartPortForwardingSession", session("AWS-StartPortForwardingSession"),
             "AWS-StartPortForwardingSessionToRemoteHost", session("AWS-StartPortForwardingSessionToRemoteHost"),
-            "AWS-UpdateSSMAgent", command("AWS-UpdateSSMAgent"));
+            "AWS-UpdateSSMAgent", command("AWS-UpdateSSMAgent"),
+            "AmazonInspector-ManageAWSAgent", command("AmazonInspector-ManageAWSAgent"));
 
     private BuiltinAwsDocuments() {}
 
