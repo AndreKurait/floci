@@ -476,6 +476,8 @@ class TlsProxyFallbackServiceTest {
     }
 
     private NetSocket connect(int port, Backend backend) throws Exception {
+        // The proxy returns before its listeners are bound.
+        awaitBound(port);
         NetClientOptions options = new NetClientOptions().setSsl(true).setConnectTimeout(2000)
                 .setHostnameVerificationAlgorithm("HTTPS")
                 .setTrustOptions(new PemTrustOptions().addCertPath(backend.certificate().certificatePath()));
