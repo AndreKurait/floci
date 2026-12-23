@@ -122,7 +122,7 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
 
     /**
      * A volume names its key by key ID, alias name or alias ARN, and reports the key's ARN whichever it used, as on AWS
-     * (measured); a key KMS doesn't know is reported as named, by a volume that then fails.
+     * (measured); a key KMS doesn't know is answered as named, for a volume that then does not exist.
      */
     @Test
     void aVolumeReportsTheArnOfTheKeyItNamesByIdOrAlias() {
@@ -142,9 +142,8 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
                 .statusCode(200).body("CreateVolumeResponse.kmsKeyId", equalTo(unknown))
                 .body("CreateVolumeResponse.status", equalTo("creating"))
                 .extract().path("CreateVolumeResponse.volumeId");
-        ec2("DescribeVolumes", "VolumeId.1", failed).when().post("/").then().statusCode(200)
-                .body("DescribeVolumesResponse.volumeSet.item.status", equalTo("error"))
-                .body("DescribeVolumesResponse.volumeSet.item.kmsKeyId", equalTo(unknown));
+        ec2("DescribeVolumes", "VolumeId.1", failed).when().post("/").then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidVolume.NotFound"));
     }
 
     /** With IAM enforcement off too, a launch with a key that can't be used ends, having made no volume. */

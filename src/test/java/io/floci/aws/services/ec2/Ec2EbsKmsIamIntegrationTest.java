@@ -54,8 +54,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * service-linked role's. Each request has {@code kms:ViaService} {@code ec2.<Region>.amazonaws.com}, and the ID of the
  * volume, or of a copied snapshot, as its encryption context.
  *
- * <p>AWS checks a key after answering, so what is refused fails later: a volume in {@code error}, an instance that is
- * terminated, a copy whose status message says "Given key ID is not accessible".
+ * <p>AWS checks a key after answering, so what is refused fails later: a volume that no longer exists, an instance that
+ * is terminated, a copy whose status message says "Given key ID is not accessible".
  *
  * <p>Runs in its own Region, since encryption by default holds for a Region.
  */
@@ -198,7 +198,7 @@ class Ec2EbsKmsIamIntegrationTest {
         // A volume that was never made can't be attached, and one with no key needs no grant.
         asUser(policy(EC2), user -> {
             String failed = assertRefused(user, empty(key));
-            assertCode("IncorrectState", () -> attach(user, failed, instance));
+            assertCode("InvalidVolume.NotFound", () -> attach(user, failed, instance));
             attach(user, made(user, r -> r.availabilityZone(ZONE).size(1)).volumeId(), other);
         });
     }
@@ -449,6 +449,7 @@ class Ec2EbsKmsIamIntegrationTest {
         });
     }
 
+    // Catches: a volume left in error where AWS withdraws it, and a client token kept for a volume that isn't there.
     /** "When the KMS key is not usable [...] the volume creation or volume attachment fails." */
     @Test
     void anUnusableKeyFailsAVolumesCreationAndAttachment() throws Exception {
@@ -459,8 +460,9 @@ class Ec2EbsKmsIamIntegrationTest {
         String asymmetric = kms(kms -> kms.createKey(r -> r.keySpec(KeySpec.RSA_2048)
                 .keyUsage(KeyUsageType.ENCRYPT_DECRYPT)).keyMetadata().arn());
         asUser(ALLOWED, user -> {
+            String token = UUID.randomUUID().toString();
             kms(kms -> kms.disableKey(r -> r.keyId(key)));
-            assertRefused(user, empty(key));
+            assertRefused(user, empty(key).andThen(r -> r.clientToken(token)));
             assertRefused(user, from(snapshot, null));
             assertLaunchRefused(user, encryptedBy(key));
             assertCode("CustomerKeyHasBeenRevoked", () -> attach(user, volume, instance));
@@ -472,6 +474,7 @@ class Ec2EbsKmsIamIntegrationTest {
             assertRefused(user, empty(elsewhere));
 
             kms(kms -> kms.enableKey(r -> r.keyId(key)));
+            made(user, empty(key).andThen(r -> r.clientToken(token)));
             attach(user, volume, instance);
 
             kms(kms -> kms.scheduleKeyDeletion(r -> r.keyId(key).pendingWindowInDays(7)));
@@ -524,25 +527,19 @@ class Ec2EbsKmsIamIntegrationTest {
     }
 
     private Volume made(Ec2Client user, Consumer<CreateVolumeRequest.Builder> request) {
-        String id = create(user, request).volumeId();
+        String id = user.createVolume(request).volumeId();
+        cleanup.register(() -> asAdmin(admin -> admin.deleteVolume(r -> r.volumeId(id))));
         Volume volume = volume(user, id);
         assertEquals("available", volume.stateAsString());
         return volume;
     }
 
-    /** Asserts that the volume is answered as any other, then fails; gives its ID. */
+    /** Asserts that the volume is answered as any other, then does not exist; gives its ID. */
     private String assertRefused(Ec2Client user, Consumer<CreateVolumeRequest.Builder> request) {
-        CreateVolumeResponse answer = create(user, request);
-        assertEquals("creating", answer.stateAsString());
-        assertEquals("error", volume(user, answer.volumeId()).stateAsString());
-        assertCode("IncorrectState", () -> user.createSnapshot(r -> r.volumeId(answer.volumeId())));
-        return answer.volumeId();
-    }
-
-    private CreateVolumeResponse create(Ec2Client user, Consumer<CreateVolumeRequest.Builder> request) {
         CreateVolumeResponse answer = user.createVolume(request);
-        cleanup.register(() -> asAdmin(admin -> admin.deleteVolume(r -> r.volumeId(answer.volumeId()))));
-        return answer;
+        assertEquals("creating", answer.stateAsString());
+        assertCode("InvalidVolume.NotFound", () -> volume(user, answer.volumeId()));
+        return answer.volumeId();
     }
 
     private static Volume volume(Ec2Client user, String id) {

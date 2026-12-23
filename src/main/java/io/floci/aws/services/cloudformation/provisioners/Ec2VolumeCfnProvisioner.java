@@ -105,13 +105,8 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(volumeId);
         r.getAttributes().put("VolumeId", volumeId);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
-        CfnRollback.guarded(r, ctx, true, () -> ec2.deleteVolume(region, volumeId), () -> { }, () -> {
-            // EC2 answers before it asks for the key, so only the volume's state tells that it was refused.
-            Volume made = volume(volumeId, region);
-            if ("error".equals(made.getState())) {
-                throw new AwsException("AccessDenied", "Volume " + volumeId + " is in the error state: its KMS key"
-                        + " cannot be used, or not by who makes the stack's requests.", 403);
-            }
+        CfnRollback.guarded(r, ctx, true, () -> delete(VOLUME, volumeId, region), () -> { }, () -> {
+            Volume made = madeVolume(volumeId, region);
             if (kmsKeyId != null && !made.isEncrypted()) {
                 throw new AwsException("ValidationError", VOLUME + " with a KmsKeyId requires Encrypted: true.", 400);
             }
@@ -215,6 +210,19 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
     /** Whom the KMS keys of a stack's volumes are used as: who makes the stack's requests. */
     static EbsKeyUser keyUser(CfnResourceAccess access, String region) {
         return access.requester(region).map(EbsKeyUser::of).orElseGet(EbsKeyUser::unchecked);
+    }
+
+    /** The volume CreateVolume answered. EC2 asks for its key after that, and withdraws a volume that is refused it. */
+    private Volume madeVolume(String volumeId, String region) {
+        try {
+            return volume(volumeId, region);
+        } catch (AwsException e) {
+            if (!"InvalidVolume.NotFound".equals(e.getErrorCode())) {
+                throw e;
+            }
+            throw new AwsException("AccessDenied", "Volume " + volumeId + " does not exist: its KMS key cannot be used,"
+                    + " or not by who makes the stack's requests.", 403);
+        }
     }
 
     private Volume volume(String volumeId, String region) {

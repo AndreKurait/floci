@@ -27173,17 +27173,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Gives a volume CreateVolume just stored its data: the copy of its snapshot's data when it is {@code creating}
-     * from one, else an empty backing file. Outside the image lock, as both are helper execs.
+     * from one, else an empty backing file. Outside the image lock, as both are helper execs. One that was not
+     * stored, {@code creating} from no snapshot, gets none.
      */
     private Volume startVolumeData(String region, Volume vol) {
-        if (FAILED_STATE.equals(vol.getState())) {
-            // Its keys may not be used, which AWS finds out after answering: the answer has it creating.
-            Volume answer = copyManagedVolume(vol, vol.getManagedFilesystem());
-            answer.setState("creating");
-            return answer;
-        }
-        if (vol.getRestoreSnapshotId() != null && "creating".equals(vol.getState())) {
-            restoreVolumeFromSnapshot(region, vol);
+        if ("creating".equals(vol.getState())) {
+            if (vol.getRestoreSnapshotId() != null) {
+                restoreVolumeFromSnapshot(region, vol);
+            }
         } else if (volumeBlockDeviceManager != null) {
             volumeBlockDeviceManager.createVolume(vol.getVolumeId(), vol.getSize());
         }
@@ -27192,7 +27189,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Stores the volume a CreateVolume makes, its snapshot's data pinned for it; from a snapshot, under
-     * {@link #imageRegistryLock}. One whose keys the caller may not use is stored in {@code error} and gets no data.
+     * {@link #imageRegistryLock}. AWS finds out after answering that the caller may not use the keys, and withdraws
+     * the volume: such a one is given as {@code creating} and not stored, so a retry with its token makes a new one.
      */
     private Volume storeNewVolume(String region, String zone, String volumeType, int size, Boolean encrypted,
                                   String kmsKeyId, Integer iops, Integer throughput, String snapshotId,
@@ -27210,21 +27208,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 snapshotId, encryptedByDefault, () -> pinned == null ? ebsDefaultKmsKeyId(region) : pinned.kmsKeyId());
         // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
         withKeyArn(vol, region);
-        boolean usable = volumeKeysUnchecked() || ebsKeys.mayMake(EbsKeyUser.current(), vol, checked.snapshot());
-        if (!usable) {
-            vol.setState(FAILED_STATE);
+        if (volumeTags != null) {
+            vol.setTags(new ArrayList<>(volumeTags));
+        }
+        if (!volumeKeysUnchecked() && !ebsKeys.mayMake(EbsKeyUser.current(), vol, checked.snapshot())) {
+            vol.setState("creating");
+            return vol;
         }
         vol.setClientToken(token);
         vol.setRequestParameters(parameters);
         vol.setRequestTags(requestTags);
         String volumeId = vol.getVolumeId();
         if (volumeTags != null) {
-            vol.setTags(new ArrayList<>(volumeTags));
             // Tags on create are tags like any other: DescribeTags lists them in this region.
             putTags(region, vol.getVolumeId(), new ArrayList<>(volumeTags));
         }
         // A snapshot that holds data gives the volume that data: it is creating until the data is copied.
-        boolean restores = usable && checked.snapshot() != null && checked.snapshot().isHoldsData()
+        boolean restores = checked.snapshot() != null && checked.snapshot().isHoldsData()
                 && blockDevicesAvailable();
         if (restores) {
             vol.setState("creating");
