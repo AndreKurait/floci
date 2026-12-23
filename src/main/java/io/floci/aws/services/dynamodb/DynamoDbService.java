@@ -41,6 +41,7 @@ import io.floci.aws.services.dynamodb.model.TableBackup;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -6981,15 +6982,17 @@ public class DynamoDbService {
         // changes underneath the handler, and the request account so its writes land there.
         String accountId = regionResolver.getAccountId();
         ExportDescription worker = objectMapper.convertValue(desc, ExportDescription.class);
+        ExportFiles files = new ExportFiles(s3Access, s3Bucket,
+                DynamoDbS3Access.encryption(s3SseAlgorithm, s3SseKmsKeyId));
         exportExecutor.execute(() -> RequestScopes.runAs(accountId, region,
-                () -> runExport(worker, snapshot, exportArn, s3Access)));
+                () -> runExport(worker, snapshot, exportArn, files)));
 
         return desc;
     }
 
     /** AWS puts an incremental export's data files in a data folder that all its exports share. */
-    private void runExport(ExportDescription desc, List<JsonNode> snapshot, String exportArn,
-                           DynamoDbS3Access.Requests s3Access) {
+    private void runExport(ExportDescription desc, List<JsonNode> snapshot, String exportArn, ExportFiles files) {
+        DynamoDbS3Access.Requests s3Access = files.s3Access();
         try {
             String s3Bucket = desc.getS3Bucket();
             String exportId = AwsArnUtils.afterLastSlash(exportArn);
@@ -7004,7 +7007,7 @@ public class DynamoDbService {
                     desc.getS3BucketOwner(), regionResolver.getAccountId())) {
                 throw new AwsException("AccessDenied", DynamoDbS3InputReader.ACCESS_DENIED, 403);
             }
-            writeExportFile(s3Access, s3Bucket, exportDir + "_started", new byte[0]);
+            writeExportFile(files, exportDir + "_started", new byte[0]);
             boolean ion = "ION".equals(desc.getExportFormat());
             byte[] gzipData = buildGzipExportData(snapshot, ion, incremental);
             String dataKey = (incremental ? exportRoot : exportDir) + "data/" + exportFileName()
@@ -7012,17 +7015,17 @@ public class DynamoDbService {
             ObjectNode dataFile = objectMapper.createObjectNode();
             dataFile.put("itemCount", snapshot.size());
             dataFile.put("md5Checksum", Base64.getEncoder().encodeToString(Digests.md5(gzipData)));
-            dataFile.put("etag", writeExportFile(s3Access, s3Bucket, dataKey, gzipData));
+            dataFile.put("etag", writeExportFile(files, dataKey, gzipData));
             dataFile.put("dataFileS3Key", dataKey);
             String manifestFilesKey = exportDir + "manifest-files.json";
-            writeExportManifest(s3Access, s3Bucket, manifestFilesKey, objectMapper.writeValueAsString(dataFile) + "\n");
+            writeExportManifest(files, manifestFilesKey, objectMapper.writeValueAsString(dataFile) + "\n");
 
             desc.setEndTime(epochSeconds(clock.instant()));
             desc.setItemCount((long) snapshot.size());
             // AWS bills an incremental export for at least 10 MB.
             desc.setBilledSizeBytes(incremental ? Math.max(10_000_000L, gzipData.length) : gzipData.length);
             String manifestSummaryKey = exportDir + "manifest-summary.json";
-            writeExportManifest(s3Access, s3Bucket, manifestSummaryKey, manifestSummary(desc, manifestFilesKey));
+            writeExportManifest(files, manifestSummaryKey, manifestSummary(desc, manifestFilesKey));
 
             desc.setExportStatus("COMPLETED");
             desc.setExportManifest(manifestSummaryKey);
@@ -7079,13 +7082,18 @@ public class DynamoDbService {
         return Totp.base32Encode(bytes).toLowerCase(Locale.ROOT);
     }
 
+    /** Where an export writes its files, for whom, and how S3 encrypts them. */
+    private record ExportFiles(DynamoDbS3Access.Requests s3Access, String bucket, PutObjectOptions encryption) {}
+
     /** AWS uploads every export file in one part, so each ETag ends in "-1". */
-    private String writeExportFile(DynamoDbS3Access.Requests s3Access, String bucket, String key, byte[] data) {
-        return s3Access.write(DynamoDbS3Access.EXPORT, bucket, key, () -> uploadExportFile(bucket, key, data));
+    private String writeExportFile(ExportFiles files, String key, byte[] data) {
+        return files.s3Access().write(DynamoDbS3Access.EXPORT, files.bucket(), key,
+                () -> uploadExportFile(files.bucket(), key, data, files.encryption()));
     }
 
-    private String uploadExportFile(String bucket, String key, byte[] data) {
-        String uploadId = s3Service.initiateMultipartUpload(bucket, key, "application/octet-stream").getUploadId();
+    private String uploadExportFile(String bucket, String key, byte[] data, PutObjectOptions encryption) {
+        String uploadId = s3Service.initiateMultipartUpload(bucket, key, "application/octet-stream", null, null,
+                encryption).getUploadId();
         try {
             s3Service.uploadPart(bucket, key, uploadId, 1, data);
             String etag = s3Service.completeMultipartUpload(bucket, key, uploadId, List.of(1), null, null).getETag();
@@ -7101,10 +7109,10 @@ public class DynamoDbService {
     }
 
     /** AWS writes the base64 MD5 of each manifest next to it. */
-    private void writeExportManifest(DynamoDbS3Access.Requests s3Access, String bucket, String key, String content) {
+    private void writeExportManifest(ExportFiles files, String key, String content) {
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
-        writeExportFile(s3Access, bucket, key, bytes);
-        writeExportFile(s3Access, bucket, key.substring(0, key.length() - ".json".length()) + ".md5",
+        writeExportFile(files, key, bytes);
+        writeExportFile(files, key.substring(0, key.length() - ".json".length()) + ".md5",
                 Base64.getEncoder().encodeToString(Digests.md5(bytes)).getBytes(StandardCharsets.UTF_8));
     }
 

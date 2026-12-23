@@ -846,13 +846,8 @@ public class DynamoDbBulkOperationService implements Resettable {
         String prefix = JsonNodes.asText(output.path("S3KeyPrefix"), null);
         String root = (prefix == null || prefix.isEmpty() ? "" : prefix.endsWith("/") ? prefix : prefix + "/")
                 + "AWSDynamoDB/BulkOperation/" + job.accountId() + ":" + operationId(desc);
-        PutObjectOptions options = new PutObjectOptions();
-        String sse = JsonNodes.asText(output.path("S3SseAlgorithm"), null);
-        if ("KMS".equals(sse)) {
-            options.withServerSideEncryption("aws:kms").withSseKmsKeyId(JsonNodes.asText(output.path("S3SseKmsKeyId")));
-        } else if ("AES256".equals(sse)) {
-            options.withServerSideEncryption("AES256");
-        }
+        PutObjectOptions options = DynamoDbS3Access.encryption(JsonNodes.asText(output.path("S3SseAlgorithm"), null),
+                JsonNodes.asText(output.path("S3SseKmsKeyId"), null));
         try {
             if (!job.s3Input().ownedAsExpected(bucket, JsonNodes.asText(output.path("S3BucketOwner"), null),
                     job.accountId())) {

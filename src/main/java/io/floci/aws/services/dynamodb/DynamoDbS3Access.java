@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.s3.S3ConditionKeys;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -60,6 +61,20 @@ public class DynamoDbS3Access {
         this.iam = iam;
         this.s3 = s3;
         this.regionResolver = regionResolver;
+    }
+
+    /**
+     * How S3 encrypts the objects of a request that names {@code algorithm}, {@code AES256} or {@code KMS}, and the key;
+     * as the bucket says when it names none.
+     */
+    static PutObjectOptions encryption(String algorithm, String kmsKeyId) {
+        PutObjectOptions options = new PutObjectOptions();
+        if ("KMS".equals(algorithm)) {
+            options.withServerSideEncryption("aws:kms").withSseKmsKeyId(kmsKeyId);
+        } else if (algorithm != null) {
+            options.withServerSideEncryption(algorithm);
+        }
+        return options;
     }
 
     /** Asks S3 for one caller. A refusal is an {@link AwsException} with the code {@code AccessDenied}. */

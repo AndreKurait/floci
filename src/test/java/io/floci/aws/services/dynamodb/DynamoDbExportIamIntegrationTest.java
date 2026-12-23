@@ -15,12 +15,14 @@ import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.ExportDescription;
 import software.amazon.awssdk.services.dynamodb.model.ExportStatus;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.S3SseAlgorithm;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -123,13 +125,44 @@ class DynamoDbExportIamIntegrationTest extends DynamoDbS3IamTestSupport {
     void theBucketsKeyIsUsedByTheCaller() {
         String bucket = emptyBucket(ACCOUNT);
         String key = kmsKey();
-        s3(ACCOUNT, s3 -> s3.putBucketEncryption(r -> r.bucket(bucket).serverSideEncryptionConfiguration(
-                c -> c.rules(rule -> rule.applyServerSideEncryptionByDefault(
-                        d -> d.sseAlgorithm(ServerSideEncryption.AWS_KMS).kmsMasterKeyID(key))))));
+        encryptByDefault(bucket, key);
 
         assertNothingWritten(user(DYNAMODB, WRITE), bucket, null, "kms:GenerateDataKey");
         assertExported(user(DYNAMODB, WRITE, statement("Allow", "kms:GenerateDataKey", key),
                 statement("Allow", "kms:Decrypt", key)), bucket, null);
+    }
+
+    @Test
+    void theEncryptionTheRequestNamesComesBeforeTheBuckets() {
+        String key = kmsKey();
+        String plain = emptyBucket(ACCOUNT);
+        AwsCredentials writer = user(DYNAMODB, WRITE);
+        assertRefused(export(writer, plain, null, S3SseAlgorithm.KMS, key), "kms:GenerateDataKey");
+        assertEquals(List.of(), keys(ACCOUNT, plain));
+
+        AwsCredentials keyUser = user(DYNAMODB, WRITE, statement("Allow", "kms:GenerateDataKey", key),
+                statement("Allow", "kms:Decrypt", key));
+        assertEquals(ExportStatus.COMPLETED, export(keyUser, plain, null, S3SseAlgorithm.KMS, key).exportStatus());
+        assertEquals(Set.of("aws:kms " + key), encryption(plain));
+
+        String encrypted = emptyBucket(ACCOUNT);
+        encryptByDefault(encrypted, key);
+        assertEquals(ExportStatus.COMPLETED,
+                export(writer, encrypted, null, S3SseAlgorithm.AES256, null).exportStatus());
+        assertEquals(Set.of("AES256 null"), encryption(encrypted));
+    }
+
+    private Set<String> encryption(String bucket) {
+        return s3(ACCOUNT, s3 -> keys(ACCOUNT, bucket).stream()
+                .map(key -> s3.headObject(r -> r.bucket(bucket).key(key)))
+                .map(head -> head.serverSideEncryptionAsString() + " " + head.ssekmsKeyId())
+                .collect(Collectors.toSet()));
+    }
+
+    private void encryptByDefault(String bucket, String key) {
+        s3(ACCOUNT, s3 -> s3.putBucketEncryption(r -> r.bucket(bucket).serverSideEncryptionConfiguration(
+                c -> c.rules(rule -> rule.applyServerSideEncryptionByDefault(
+                        d -> d.sseAlgorithm(ServerSideEncryption.AWS_KMS).kmsMasterKeyID(key))))));
     }
 
     @Test
@@ -173,8 +206,14 @@ class DynamoDbExportIamIntegrationTest extends DynamoDbS3IamTestSupport {
     }
 
     private ExportDescription export(AwsCredentials caller, String bucket, String owner) {
+        return export(caller, bucket, owner, null, null);
+    }
+
+    private ExportDescription export(AwsCredentials caller, String bucket, String owner, S3SseAlgorithm algorithm,
+                                     String key) {
         return awaitDone(dynamoDb(caller, db -> db.exportTableToPointInTime(r -> r.tableArn(tableArn).s3Bucket(bucket)
-                .s3Prefix("out").s3BucketOwner(owner))).exportDescription().exportArn());
+                .s3Prefix("out").s3BucketOwner(owner).s3SseAlgorithm(algorithm).s3SseKmsKeyId(key)))
+                .exportDescription().exportArn());
     }
 
     private ExportDescription awaitDone(String arn) {

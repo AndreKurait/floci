@@ -5204,7 +5204,8 @@ class DynamoDbServiceTest {
     void exportAbortsTheUploadOfAFileItCannotWrite() {
         S3Service s3 = mock(S3Service.class);
         MultipartUpload upload = new MultipartUpload("bucket", "_started", "application/octet-stream");
-        when(s3.initiateMultipartUpload(eq("bucket"), anyString(), eq("application/octet-stream"))).thenReturn(upload);
+        when(s3.initiateMultipartUpload(eq("bucket"), anyString(), eq("application/octet-stream"), isNull(), isNull(),
+                any())).thenReturn(upload);
         when(s3.uploadPart(eq("bucket"), anyString(), eq(upload.getUploadId()), eq(1), any(byte[].class)))
                 .thenThrow(new AwsException("InternalError", "We encountered an internal error. Please try again.", 500));
         DynamoDbService svc = inlineExportService(s3);
@@ -5228,11 +5229,12 @@ class DynamoDbServiceTest {
                 DynamoDbS3Access.unchecked(s3));
 
         String slashedId = slashed.substring(slashed.lastIndexOf('/') + 1);
-        verify(s3).initiateMultipartUpload("bucket", "ends-with/AWSDynamoDB/" + slashedId + "/_started",
-                "application/octet-stream");
+        verify(s3).initiateMultipartUpload(eq("bucket"), eq("ends-with/AWSDynamoDB/" + slashedId + "/_started"),
+                eq("application/octet-stream"), isNull(), isNull(), any());
         assertEquals("COMPLETED", svc.describeExport(slashed).getExportStatus());
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
-        verify(s3, atLeastOnce()).initiateMultipartUpload(eq("bucket"), keys.capture(), eq("application/octet-stream"));
+        verify(s3, atLeastOnce()).initiateMultipartUpload(eq("bucket"), keys.capture(), eq("application/octet-stream"),
+                isNull(), isNull(), any());
         assertEquals(1024, keys.getAllValues().stream().filter(key -> key.startsWith(longest))
                 .mapToInt(key -> key.getBytes(StandardCharsets.UTF_8).length).max().orElseThrow());
     }
@@ -5476,7 +5478,8 @@ class DynamoDbServiceTest {
 
     private static S3Service exportBucket() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.initiateMultipartUpload(eq("bucket"), anyString(), eq("application/octet-stream")))
+        when(s3.initiateMultipartUpload(eq("bucket"), anyString(), eq("application/octet-stream"), isNull(), isNull(),
+                any()))
                 .thenAnswer(invocation -> new MultipartUpload("bucket", invocation.getArgument(1), "application/octet-stream"));
         when(s3.completeMultipartUpload(eq("bucket"), anyString(), anyString(), eq(List.of(1)), isNull(), isNull()))
                 .thenReturn(new S3Object("bucket", "file", new byte[0], "application/octet-stream", "\"0123-1\""));
