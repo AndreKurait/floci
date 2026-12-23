@@ -31,6 +31,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -53,6 +54,7 @@ public class PipesTargetInvoker {
             Pattern.compile("<(\\$[^>]+|aws\\.pipes\\.event\\.ingestion-time)>");
     private static final Pattern ARRAY_INDEX = Pattern.compile("^(.*?)\\[(\\d+)]$");
     private static final String PIPES_PRINCIPAL = ServicePrincipals.of("pipes");
+    private static final String FIRE_AND_FORGET = "FIRE_AND_FORGET";
     static final int MAX_PARTITION_KEY_LENGTH = 256;
     private static final Pattern DYNAMIC_PARAMETER_PATH =
             Pattern.compile("\\$(?:\\.[\\w*/-]+|\\[\\d+\\])+");
@@ -68,6 +70,7 @@ public class PipesTargetInvoker {
     private final SqsKeyAuthorizer sqsKeyAuthorizer;
     private final SnsKeyAuthorizer snsKeyAuthorizer;
     private final KinesisKeyAuthorizer kinesisKeyAuthorizer;
+    private final PipesExecutionRole executionRole;
     private final ServiceRegistry serviceRegistry;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
@@ -84,6 +87,7 @@ public class PipesTargetInvoker {
                               SqsKeyAuthorizer sqsKeyAuthorizer,
                               SnsKeyAuthorizer snsKeyAuthorizer,
                               KinesisKeyAuthorizer kinesisKeyAuthorizer,
+                              PipesExecutionRole executionRole,
                               ServiceRegistry serviceRegistry,
                               ObjectMapper objectMapper,
                               EmulatorConfig config) {
@@ -98,6 +102,7 @@ public class PipesTargetInvoker {
         this.sqsKeyAuthorizer = sqsKeyAuthorizer;
         this.snsKeyAuthorizer = snsKeyAuthorizer;
         this.kinesisKeyAuthorizer = Objects.requireNonNull(kinesisKeyAuthorizer, "kinesisKeyAuthorizer");
+        this.executionRole = Objects.requireNonNull(executionRole, "executionRole");
         this.serviceRegistry = serviceRegistry;
         this.objectMapper = objectMapper;
         this.baseUrl = config.effectiveBaseUrl();
@@ -126,23 +131,43 @@ public class PipesTargetInvoker {
         }
 
         if (AwsArnUtils.isArnFor(targetArn, "lambda")) {
-            invokeLambda(targetArn, payload);
+            invokeLambda(pipe, targetArn, payload);
         } else if (AwsArnUtils.isArnFor(targetArn, "sqs")) {
+            requireAllowed(sendRefusal(pipe, targetArn));
             requireKeyAllowed(pipe, targetArn);
             invokeSqs(targetArn, payload, region, tp, event);
         } else if (AwsArnUtils.isArnFor(targetArn, "sns")) {
+            requireAllowed(sendRefusal(pipe, targetArn));
             requireKeyAllowed(pipe, targetArn);
             invokeSns(targetArn, payload, region);
         } else if (AwsArnUtils.isArnFor(targetArn, "kinesis")) {
+            requireAllowed(executionRole.callRefusal(pipe, targetArn, null,
+                    request("StreamARN", PipesExecutionRole.streamArn(targetArn))));
             requireKeyAllowed(pipe, targetArn);
             invokeKinesis(targetArn, payload, region, tp, event);
         } else if (AwsArnUtils.isArnFor(targetArn, "events")) {
             invokeEventBridge(pipe, payload, tp, event);
         } else if (AwsArnUtils.isArnFor(targetArn, "states")) {
-            invokeStepFunctions(targetArn, payload, region);
+            invokeStepFunctions(pipe, payload, region, tp);
         } else {
             LOG.warnv("Pipe {0}: unsupported target ARN type: {1}", pipe.getName(), targetArn);
         }
+    }
+
+    /**
+     * Why the pipe's execution role may not send to the queue or topic {@code arn} names, its target or its dead-letter
+     * queue, which can be either, or why it names neither; empty when the role may or IAM enforcement is off.
+     */
+    Optional<String> sendRefusal(Pipe pipe, String arn) {
+        if (AwsArnUtils.isArnFor(arn, "sqs")) {
+            return executionRole.callRefusal(pipe, arn, null,
+                    request("QueueUrl", AwsArnUtils.arnToQueueUrl(arn, baseUrl)));
+        }
+        if (AwsArnUtils.isArnFor(arn, "sns")) {
+            return executionRole.callRefusal(pipe, arn, null, request("TopicArn", arn));
+        }
+        return executionRole.enforced() ? Optional.of(arn + " is neither an SQS queue nor an SNS topic.")
+                : Optional.empty();
     }
 
     /**
@@ -207,9 +232,18 @@ public class PipesTargetInvoker {
 
     /** Fails the delivery the way a target the pipe's role may not use fails, which the source retries. */
     private void requireKeyAllowed(Pipe pipe, String arn) {
-        keyRefusal(pipe, arn).ifPresent(refusal -> {
-            throw new AwsException("AccessDeniedException", refusal, 400);
+        requireAllowed(keyRefusal(pipe, arn));
+    }
+
+    /** Fails the delivery with {@code refusal}, if there is one. */
+    private static void requireAllowed(Optional<String> refusal) {
+        refusal.ifPresent(reason -> {
+            throw new AwsException("AccessDeniedException", reason, 400);
         });
+    }
+
+    private ObjectNode request(String member, String value) {
+        return objectMapper.createObjectNode().put(member, value);
     }
 
     /**
@@ -229,7 +263,7 @@ public class PipesTargetInvoker {
             payload = applyInputTemplate(JsonNodes.asText(ep.get("InputTemplate")), payload);
         }
         if (AwsArnUtils.isArnFor(enrichment, "lambda")) {
-            InvokeResult result = invokePipeFunction(enrichment, payload);
+            InvokeResult result = invokePipeFunction(pipe, enrichment, payload);
             if (result.getFunctionError() != null) {
                 throw new AwsException("InternalException",
                         "Pipe enrichment Lambda " + LambdaArnUtils.invokeReference(enrichment)
@@ -265,12 +299,13 @@ public class PipesTargetInvoker {
                         + "emulated): " + enrichment, 500);
     }
 
-    private InvokeResult invokePipeFunction(String arn, String payload) {
+    private InvokeResult invokePipeFunction(Pipe pipe, String arn, String payload) {
+        requireAllowed(executionRole.callRefusal(pipe, arn, null, request("FunctionName", arn)));
         return lambdaService.invokeArn(arn, payload.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
     }
 
-    private void invokeLambda(String arn, String payload) {
-        InvokeResult result = invokePipeFunction(arn, payload);
+    private void invokeLambda(Pipe pipe, String arn, String payload) {
+        InvokeResult result = invokePipeFunction(pipe, arn, payload);
         // A target Lambda that returns a FunctionError is a failed delivery, not a success — surface it
         // so the caller retries it or routes it to the DLQ instead of silently consuming it.
         if (result.getFunctionError() != null) {
@@ -288,7 +323,7 @@ public class PipesTargetInvoker {
                 "target parameter MessageGroupId");
         String dedupId = resolveDynamicParameter(text(sqsParams, "MessageDeduplicationId"), event,
                 "target parameter MessageDeduplicationId");
-        sqsService.sendMessage(queueUrl, payload, null, groupId, dedupId, region);
+        sqsService.sendMessage(queueUrl, payload, null, groupId, dedupId, AwsArnUtils.regionOrDefault(arn, region));
         LOG.debugv("Pipe delivered to SQS: {0}", arn);
     }
 
@@ -356,6 +391,9 @@ public class PipesTargetInvoker {
                 "Detail", payload
         );
 
+        ObjectNode request = objectMapper.createObjectNode();
+        request.set("Entries", objectMapper.valueToTree(List.of(entry)));
+        requireAllowed(executionRole.callRefusal(pipe, arn, null, request));
         EventBridgeService.PutEventsResult result = RequestScopes.callAs(owner.accountId(), owner.region(),
                 () -> eventBridgeService.putEvents(List.of(entry), owner.region()));
 
@@ -371,7 +409,16 @@ public class PipesTargetInvoker {
         LOG.debugv("Pipe delivered to EventBridge: {0}", arn);
     }
 
-    private void invokeStepFunctions(String arn, String payload, String region) {
+    private void invokeStepFunctions(Pipe pipe, String payload, String region, JsonNode tp) {
+        String arn = pipe.getTarget();
+        String invocationType = tp == null ? null
+                : text(tp.path("StepFunctionStateMachineParameters"), "InvocationType");
+        // "REQUEST_RESPONSE is not supported for STANDARD state machine workflows" (EventBridge Pipes API reference,
+        // PipeTargetStateMachineParameters). Floci starts one all the same, so the role needs what that start needs.
+        if (executionRole.enforced() && "STANDARD".equals(stepFunctionsService.describeStateMachine(arn).getType())) {
+            invocationType = FIRE_AND_FORGET;
+        }
+        requireAllowed(executionRole.callRefusal(pipe, arn, invocationType, request("stateMachineArn", arn)));
         String sfnRegion = AwsArnUtils.regionOrDefault(arn, region);
         String executionName = "pipes-" + UUID.randomUUID();
         stepFunctionsService.startExecution(arn, executionName, payload, sfnRegion);

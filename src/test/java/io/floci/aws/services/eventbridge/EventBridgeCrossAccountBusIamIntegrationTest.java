@@ -358,6 +358,7 @@ class EventBridgeCrossAccountBusIamIntegrationTest {
         pipe.setName("p");
         pipe.setAccountId(CALLER);
         pipe.setArn("arn:aws:pipes:us-east-1:" + CALLER + ":pipe/p");
+        pipe.setRoleArn(roleOf(CALLER, "pipes.amazonaws.com"));
         pipe.setTargetParameters(JacksonConfig.jsonMapper().readTree(
                 "{\"EventBridgeEventBusParameters\":{\"Source\":\"cross\",\"DetailType\":\"t\"}}"));
         pipe.setTarget(busArn);

@@ -66,6 +66,7 @@ class PipesTargetInvokerTest {
     @Mock private SqsKeyAuthorizer sqsKeyAuthorizer;
     @Mock private SnsKeyAuthorizer snsKeyAuthorizer;
     @Mock private KinesisKeyAuthorizer kinesisKeyAuthorizer;
+    @Mock private PipesExecutionRole executionRole;
     @Mock private ServiceRegistry serviceRegistry;
     @Mock private EmulatorConfig config;
 
@@ -76,7 +77,8 @@ class PipesTargetInvokerTest {
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         invoker = new PipesTargetInvoker(lambdaService, sqsService, snsService, kinesisService,
                 eventBridgeService, stepFunctionsService, redshiftSubmitter, redshiftAuthorizer,
-                sqsKeyAuthorizer, snsKeyAuthorizer, kinesisKeyAuthorizer, serviceRegistry, MAPPER, config);
+                sqsKeyAuthorizer, snsKeyAuthorizer, kinesisKeyAuthorizer, executionRole, serviceRegistry, MAPPER,
+                config);
     }
 
     private static final String CLUSTER = "arn:aws:redshift:us-east-1:000000000000:cluster:analytics";

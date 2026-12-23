@@ -1174,18 +1174,24 @@ public class PipesPoller implements Resettable, AccountPurgeable {
         if (dlqArn == null) {
             return false;
         }
-        Optional<String> keyRefusal = targetInvoker.keyRefusal(pipe, dlqArn);
-        if (keyRefusal.isPresent()) {
-            LOG.errorv("Pipe {0}: its role may not send to DLQ {1} under its key: {2}",
-                    pipe.getName(), dlqArn, keyRefusal.get());
-            return false;
-        }
         try {
+            Optional<String> refusal = targetInvoker.sendRefusal(pipe, dlqArn);
+            if (refusal.isPresent()) {
+                LOG.errorv("Pipe {0}: its role may not send to DLQ {1}: {2}", pipe.getName(), dlqArn, refusal.get());
+                return false;
+            }
+            Optional<String> keyRefusal = targetInvoker.keyRefusal(pipe, dlqArn);
+            if (keyRefusal.isPresent()) {
+                LOG.errorv("Pipe {0}: its role may not send to DLQ {1} under its key: {2}",
+                        pipe.getName(), dlqArn, keyRefusal.get());
+                return false;
+            }
             // A dead-letter queue can be an SNS topic as well as an SQS queue.
             if (AwsArnUtils.isArnFor(dlqArn, "sns")) {
                 targetInvoker.publishDeadLetter(dlqArn, payload, region);
             } else {
-                sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl), payload, null, region);
+                sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl), payload, null,
+                        AwsArnUtils.regionOrDefault(dlqArn, region));
             }
             LOG.infov("Pipe {0}: sent failed records to DLQ {1}", pipe.getName(), dlqArn);
             return true;
