@@ -108,7 +108,7 @@ VOLUME_CONTEXT_RE = re.compile(r"For all volumes and for encrypted snapshots cre
 COPY_CONTEXT_RE = re.compile(r"For encrypted snapshots created with the Amazon EC2 CopySnapshot operation, Amazon EBS uses "
                              r"the snapshot ID as encryption context value\.")
 CONTEXT_KEY_RE = re.compile(r'"encryptionContext": ?\{ ?"(?P<key>[a-z:]+)": ?"(?P<kind>vol|snap)-[0-9a-f]+" ?\}')
-UNUSABLE_RE = re.compile(r"When the KMS key is not usable—for example, when its key state is not Enabled ?—the volume "
+UNUSABLE_RE = re.compile(r"When the KMS key is not usable\u2014for example, when its key state is not Enabled ?\u2014the volume "
                          r"creation or volume attachment fails\.")
 SYMMETRIC_RE = re.compile(r"Amazon EBS supports only symmetric KMS keys\.")
 SAME_CALLER_RE = re.compile(r"Similarly, the principalId and accountId between the two records match\.")
@@ -128,7 +128,7 @@ COPY_REFUSED_RE = re.compile(r"However, if you attempt to copy an encrypted snap
 LAUNCH_KEYS_RE = re.compile(r"A snapshot specified in the block device mapping for the AMI is encrypted and you do not have "
                             r"permissions to access the KMS key for decryption or you do not have access to the KMS key to "
                             r"encrypt the restored volumes\.")
-LAUNCH_REFUSED_RE = re.compile(r"(?P<code>Client\.[A-Za-z]+): (?P<message>Client error on launch) — Ensure that you have the "
+LAUNCH_REFUSED_RE = re.compile(r"(?P<code>Client\.[A-Za-z]+): (?P<message>Client error on launch) \u2014 Ensure that you have the "
                                r"permissions required to access the AWS KMS keys used to decrypt and encrypt volumes\.")
 SPOT_RE = re.compile(r"If you specify an encrypted AMI or an encrypted Amazon EBS snapshot for your Spot Instances and you "
                      r"use a customer managed key for encryption, you must grant the (?P<role>AWSServiceRoleFor[A-Za-z0-9]+) "
