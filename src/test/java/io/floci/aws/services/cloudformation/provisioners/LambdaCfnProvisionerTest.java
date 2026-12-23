@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -26,17 +27,20 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -50,6 +54,7 @@ class LambdaCfnProvisionerTest {
     private static final Caller CALLER = Caller.role("arn:aws:iam::000000000000:role/stack-role");
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:";
     private static final String TEMPLATE_TAG_KEYS_ATTR = "FlociLambdaTemplateTagKeys";
+    private static final String LAYER_ARN = "arn:aws:lambda:us-east-1:000000000000:layer:shared:";
     private static final String KMS_KEY_ARN = "arn:aws:kms:us-east-1:000000000000:key/k1";
     private static final String RUNTIME_VERSION_ARN =
             "arn:aws:lambda:us-east-1::runtime:8eeff65f6809a3ce81507fe733fe09b835899b99481ba22fd75b5a7338290ec1";
@@ -58,9 +63,10 @@ class LambdaCfnProvisionerTest {
 
     private final LambdaService lambda = mock(LambdaService.class);
     private final TestTime time = TestTime.create();
+    private final CfnResourceAccess resourceAccess = mock(CfnResourceAccess.class);
     private final LambdaCfnProvisioner provisioner = new LambdaCfnProvisioner(
             lambda, mock(LambdaLayerService.class), mock(S3Service.class), null, operationCaller(),
-            time::nanoTime, time::sleepAdvancing);
+            resourceAccess, time::nanoTime, time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /** The caller of the operation the function is written as: what the provisioner hands Lambda's key checks. */
@@ -79,6 +85,8 @@ class LambdaCfnProvisionerTest {
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveLiteralList(any())).thenAnswer(inv ->
+                inv.getArgument(0, JsonNode.class).valueStream().map(JsonNodes::asText).toList());
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack");
     }
 
@@ -133,6 +141,43 @@ class LambdaCfnProvisionerTest {
         when(lambda.updateFunctionCode(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
         when(lambda.listTags(FUNCTION_ARN + name)).thenReturn(new HashMap<>(currentTags));
         return existing;
+    }
+
+    @Test
+    void aLayerWhoeverRunsTheStackMayNotReadIsRefusedBeforeTheFunctionIsCreated() {
+        AwsException denied = new AwsException("AccessDenied", "no lambda:GetLayerVersion", 403);
+        doThrow(denied).when(resourceAccess).requireAction("lambda:GetLayerVersion", "lambda:CreateFunction",
+                layered("my-fn", LAYER_ARN + "1"), REGION);
+
+        assertSame(denied, assertThrows(AwsException.class,
+                () -> provisioner.provision(function(null), layered("my-fn", LAYER_ARN + "1"), ctx())));
+
+        verify(lambda, never()).createFunction(anyString(), anyMap(), any());
+    }
+
+    @Test
+    void anInPlaceUpdateRequiresTheLayersOnlyWhenTheyChange() {
+        LambdaFunction existing = stubInPlaceUpdate("my-fn", Map.of());
+        existing.setLayers(List.of(LAYER_ARN + "1"));
+
+        provisioner.provision(function("my-fn"), layered("my-fn", LAYER_ARN + "1").put("MemorySize", 512),
+                updateCtx("my-fn"));
+        provisioner.provision(function("my-fn"), props("my-fn"), updateCtx("my-fn"));
+        verifyNoInteractions(resourceAccess);
+
+        provisioner.provision(function("my-fn"), layered("my-fn", LAYER_ARN + "1", LAYER_ARN + "2"),
+                updateCtx("my-fn"));
+        verify(resourceAccess).requireAction("lambda:GetLayerVersion", "lambda:UpdateFunctionConfiguration",
+                layered("my-fn", LAYER_ARN + "1", LAYER_ARN + "2"), REGION);
+    }
+
+    private ObjectNode layered(String functionName, String... layers) {
+        ObjectNode props = props(functionName);
+        ArrayNode list = props.putArray("Layers");
+        for (String layer : layers) {
+            list.add(layer);
+        }
+        return props;
     }
 
     /** The security groups and subnets that the stack deletes next are in use until then. */

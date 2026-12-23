@@ -15,6 +15,7 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.CheckDecision;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -25,8 +26,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -188,6 +191,30 @@ class CfnResourceAccessTest {
                 return false;
             }
         });
+    }
+
+    /** The caller may read one layer version and nothing else that creating a function needs. */
+    @ParameterizedTest
+    @CsvSource({"allowed, true", "other, false"})
+    void oneActionOfARequestIsRequiredOnEachResourceItNames(String second, boolean allowed) {
+        String layers = "arn:aws:lambda:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":layer:";
+        CfnResourceAccess decides = CfnResourceAccesses.enforcing("""
+                {"Statement": [{"Effect": "Allow", "Action": "lambda:GetLayerVersion", "Resource": "%sallowed:*"}]}"""
+                .formatted(layers));
+        JsonNode body = JacksonConfig.jsonMapper().readTree("""
+                {"FunctionName": "fn", "Layers": ["%sallowed:1", "%s%s:2"]}""".formatted(layers, layers, second));
+        ExecutionIdentity identity = new ExecutionIdentity(caller.session(), CallerContext.of(List.of()), true);
+        Executable required = () -> CloudFormationExecutionScope.run(identity, () -> decides.requireAction(
+                "lambda:GetLayerVersion", "lambda:CreateFunction", body, "us-east-1"));
+
+        if (allowed) {
+            assertDoesNotThrow(required);
+            return;
+        }
+        AwsException refused = assertThrows(AwsException.class, required);
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("lambda:GetLayerVersion on resource: " + layers + "other:2"),
+                refused.getMessage());
     }
 
     /** Has the authorizer decide one check of the request, as the real one does. */

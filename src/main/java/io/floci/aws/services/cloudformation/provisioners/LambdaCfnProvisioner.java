@@ -9,6 +9,7 @@ import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -23,7 +24,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -83,24 +86,28 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     private final S3Service s3Service;
     private final EmulatorConfig config;
     private final CfnOperationCaller operationCaller;
+    private final CfnResourceAccess resourceAccess;
     private final LongSupplier nanoTime;
     private final Sleeper sleeper;
 
     @Inject
     public LambdaCfnProvisioner(LambdaService lambdaService, LambdaLayerService lambdaLayerService,
-                                S3Service s3Service, EmulatorConfig config, CfnOperationCaller operationCaller) {
-        this(lambdaService, lambdaLayerService, s3Service, config, operationCaller, System::nanoTime, Thread::sleep);
+                                S3Service s3Service, EmulatorConfig config, CfnOperationCaller operationCaller,
+                                CfnResourceAccess resourceAccess) {
+        this(lambdaService, lambdaLayerService, s3Service, config, operationCaller, resourceAccess,
+                System::nanoTime, Thread::sleep);
     }
 
     /** For tests that put the wait for a deleted function on a timeline they control. */
     LambdaCfnProvisioner(LambdaService lambdaService, LambdaLayerService lambdaLayerService,
                          S3Service s3Service, EmulatorConfig config, CfnOperationCaller operationCaller,
-                         LongSupplier nanoTime, Sleeper sleeper) {
+                         CfnResourceAccess resourceAccess, LongSupplier nanoTime, Sleeper sleeper) {
         this.lambdaService = lambdaService;
         this.lambdaLayerService = lambdaLayerService;
         this.s3Service = s3Service;
         this.config = config;
         this.operationCaller = operationCaller;
+        this.resourceAccess = resourceAccess;
         this.nanoTime = nanoTime;
         this.sleeper = sleeper;
     }
@@ -138,6 +145,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         boolean replacement = lambdaRequiresReplacement(r, desired, existing);
         ctx.passRoles(r, props, List.of(new RoleRequest("lambda:CreateFunction", JsonNodeFactory.instance.objectNode()
                 .put("Role", (String) desired.createRequest().get("Role")))));
+        requireLayers(region, desired, replacement ? null : existing);
 
         LambdaFunction func;
         if (existing == null || replacement) {
@@ -454,6 +462,23 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         }
         String existingPackageType = existing.getPackageType() != null ? existing.getPackageType() : "Zip";
         return !Objects.equals(existingPackageType, desired.packageType()) || desired.durableReplacement();
+    }
+
+    /**
+     * Requires {@code lambda:GetLayerVersion} on each layer version the function is given, as CreateFunction and
+     * UpdateFunctionConfiguration need it of their caller. An update that leaves the layers of {@code existing} as they
+     * are needs none.
+     */
+    private void requireLayers(String region, LambdaDesiredState desired, LambdaFunction existing) {
+        List<String> layers = stringList(desired.configRequest().get("Layers"));
+        if (layers.isEmpty() || (existing != null && layers.equals(existing.getLayers()))) {
+            return;
+        }
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("FunctionName", desired.functionName());
+        ArrayNode requested = request.putArray("Layers");
+        layers.forEach(requested::add);
+        resourceAccess.requireAction("lambda:GetLayerVersion",
+                existing == null ? "lambda:CreateFunction" : "lambda:UpdateFunctionConfiguration", request, region);
     }
 
     /**

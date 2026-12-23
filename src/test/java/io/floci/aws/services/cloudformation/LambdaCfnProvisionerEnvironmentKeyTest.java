@@ -87,7 +87,7 @@ class LambdaCfnProvisionerEnvironmentKeyTest {
         when(regions.getAccountId()).thenReturn(ACCOUNT);
         when(regions.partitionForRegion(REGION)).thenReturn("aws");
         provisioner = new LambdaCfnProvisioner(lambda, mock(LambdaLayerService.class), mock(S3Service.class), null,
-                new CfnOperationCaller(roleAuthorizer, enforcement, regions));
+                new CfnOperationCaller(roleAuthorizer, enforcement, regions), mock(CfnResourceAccess.class));
     }
 
     private static ProvisionContext ctx(String priorPhysicalId) {

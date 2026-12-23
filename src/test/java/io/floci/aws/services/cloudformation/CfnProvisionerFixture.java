@@ -476,7 +476,7 @@ final class CfnProvisionerFixture {
             }
             if (lambdaService != null) {
                 discovered.add(new LambdaCfnProvisioner(lambdaService, lambdaLayerService, s3Service, config,
-                        mock(CfnOperationCaller.class)));
+                        mock(CfnOperationCaller.class), mock(CfnResourceAccess.class)));
             }
             if (customResourceResponseStore != null) {
                 discovered.add(new CustomResourceCfnProvisioner(lambdaService, objectMapper,
