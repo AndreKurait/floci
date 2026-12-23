@@ -16,6 +16,7 @@ final class CfnChosenIds {
 
     private static final String SETTING = "floci.services.cloudformation.physical-ids";
     private static final Map<String, String> PREFIXES = Map.of(
+            "AWS::EC2::PrefixList", "pl-",
             "AWS::EC2::VPC", "vpc-",
             "AWS::EC2::Subnet", "subnet-",
             "AWS::EC2::SecurityGroup", "sg-");

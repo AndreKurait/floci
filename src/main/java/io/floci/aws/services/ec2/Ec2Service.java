@@ -3480,7 +3480,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         initial.forEach(entry -> validatePrefixListEntry(entry, addressFamily));
 
         ManagedPrefixList list = new ManagedPrefixList();
-        String prefixListId = "pl-" + randomHex(17);
+        String prefixListId = newResourceId("pl-", 17, region, managedPrefixLists);
         list.setPrefixListId(prefixListId);
         list.setPrefixListName(prefixListName);
         String ownerAccountId = callerAccountId();

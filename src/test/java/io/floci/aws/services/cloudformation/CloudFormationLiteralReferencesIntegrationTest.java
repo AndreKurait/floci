@@ -35,6 +35,7 @@ class CloudFormationLiteralReferencesIntegrationTest {
     private static final String VPC_ID = "vpc-0a1b2c3d4e5f60718";
     private static final String SUBNET_ID = "subnet-0b1c2d3e4f5a60718";
     private static final String GROUP_ID = "sg-0c1d2e3f4a5b60718";
+    private static final String PREFIX_LIST_ID = "pl-0d1e2f3a";
     private static final String STREAM_LABEL = "2024-01-04T12:39:11.252";
 
     public static class ProductionIds implements QuarkusTestProfile {
@@ -43,7 +44,8 @@ class CloudFormationLiteralReferencesIntegrationTest {
             return Map.of(
                     "floci.services.cloudformation.physical-ids", String.join(",",
                             SCOPE + NETWORK + "/Vpc=" + VPC_ID, SCOPE + NETWORK + "/Subnet=" + SUBNET_ID,
-                            SCOPE + NETWORK + "/Group=" + GROUP_ID, SCOPE + OTHER + "/Taken=" + VPC_ID,
+                            SCOPE + NETWORK + "/Group=" + GROUP_ID, SCOPE + NETWORK + "/Callers=" + PREFIX_LIST_ID,
+                            SCOPE + OTHER + "/Taken=" + VPC_ID, SCOPE + OTHER + "/TakenList=" + PREFIX_LIST_ID,
                             SCOPE + OTHER + "/Queue=" + VPC_ID),
                     "floci.services.dynamodb.stream-labels", SCOPE + "literal-orders=" + STREAM_LABEL,
                     "floci.services.appconfig.accept-external-monitors", "true");
@@ -57,6 +59,9 @@ class CloudFormationLiteralReferencesIntegrationTest {
                          "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "%1$s.1.0/24"}},
               "Group": {"Type": "AWS::EC2::SecurityGroup",
                         "Properties": {"VpcId": {"Ref": "Vpc"}, "GroupDescription": "tasks"}},
+              "Callers": {"Type": "AWS::EC2::PrefixList", "Properties": {
+                "PrefixListName": "callers", "AddressFamily": "IPv4", "MaxEntries": 1,
+                "Entries": [{"Cidr": "192.0.2.0/24"}]}},
               "Orders": {"Type": "AWS::DynamoDB::Table", "Properties": {
                 "TableName": "literal-orders", "BillingMode": "PAY_PER_REQUEST",
                 "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
@@ -66,14 +71,17 @@ class CloudFormationLiteralReferencesIntegrationTest {
 
     private static final String SERVICE_TEMPLATE = """
             {"Resources": {
+              "FromCallers": {"Type": "AWS::EC2::SecurityGroupIngress", "Properties": {
+                "GroupId": "%2$s", "IpProtocol": "tcp", "FromPort": 443, "ToPort": 443,
+                "SourcePrefixListId": "%4$s"}},
               "Function": {"Type": "AWS::Lambda::Function", "Properties": {
                 "FunctionName": "literal-consumer", "Runtime": "nodejs20.x", "Handler": "index.handler",
                 "Role": "arn:aws:iam::000000000000:role/consumer",
                 "Code": {"ZipFile": "exports.handler = async () => 'done';"},
-                "VpcConfig": {"SubnetIds": ["%s"], "SecurityGroupIds": ["%s"]}}},
+                "VpcConfig": {"SubnetIds": ["%1$s"], "SecurityGroupIds": ["%2$s"]}}},
               "Source": {"Type": "AWS::Lambda::EventSourceMapping", "Properties": {
                 "FunctionName": {"Ref": "Function"}, "StartingPosition": "LATEST", "Enabled": false,
-                "EventSourceArn": "arn:aws:dynamodb:us-east-1:000000000000:table/literal-orders/stream/%s"}},
+                "EventSourceArn": "arn:aws:dynamodb:us-east-1:000000000000:table/literal-orders/stream/%3$s"}},
               "Application": {"Type": "AWS::AppConfig::Application", "Properties": {"Name": "literal-app"}},
               "Environment": {"Type": "AWS::AppConfig::Environment", "Properties": {
                 "ApplicationId": {"Ref": "Application"}, "Name": "production",
@@ -90,7 +98,7 @@ class CloudFormationLiteralReferencesIntegrationTest {
                 "ApplicationId": {"Ref": "Application"}, "EnvironmentId": {"Ref": "Environment"},
                 "ConfigurationProfileId": {"Ref": "Profile"}, "ConfigurationVersion": {"Ref": "Version"},
                 "DeploymentStrategyId": {"Ref": "Strategy"}}}}}
-            """.formatted(SUBNET_ID, GROUP_ID, STREAM_LABEL);
+            """.formatted(SUBNET_ID, GROUP_ID, STREAM_LABEL, PREFIX_LIST_ID);
 
     @AfterEach
     void deleteStacks() {
@@ -103,8 +111,9 @@ class CloudFormationLiteralReferencesIntegrationTest {
     void aTemplateWithLiteralIdsDeploysAgainstTheStackThatHasThem() {
         for (String range : List.of("10.61", "10.62")) {
             deploy("CreateStack", NETWORK, NETWORK_TEMPLATE.formatted(range), CFN_AUTH, "CREATE_COMPLETE");
-            assertEquals(List.of(VPC_ID, SUBNET_ID, GROUP_ID), List.of(physicalId(NETWORK, "Vpc", CFN_AUTH),
-                    physicalId(NETWORK, "Subnet", CFN_AUTH), physicalId(NETWORK, "Group", CFN_AUTH)));
+            assertEquals(List.of(VPC_ID, SUBNET_ID, GROUP_ID, PREFIX_LIST_ID), List.of(
+                    physicalId(NETWORK, "Vpc", CFN_AUTH), physicalId(NETWORK, "Subnet", CFN_AUTH),
+                    physicalId(NETWORK, "Group", CFN_AUTH), physicalId(NETWORK, "Callers", CFN_AUTH)));
 
             deploy("CreateStack", SERVICE, SERVICE_TEMPLATE, CFN_AUTH, "CREATE_COMPLETE");
 
@@ -133,6 +142,13 @@ class CloudFormationLiteralReferencesIntegrationTest {
                 {"Resources": {"Taken": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.66.0.0/16"}}}}
                 """, CFN_AUTH, "ROLLBACK_COMPLETE");
         assertFailure("The id '" + VPC_ID + "' is already in use");
+        delete(OTHER);
+
+        deploy("CreateStack", OTHER, """
+                {"Resources": {"TakenList": {"Type": "AWS::EC2::PrefixList", "Properties": {
+                  "PrefixListName": "others", "AddressFamily": "IPv4", "MaxEntries": 1}}}}
+                """, CFN_AUTH, "ROLLBACK_COMPLETE");
+        assertFailure("The id '" + PREFIX_LIST_ID + "' is already in use");
         delete(OTHER);
 
         deploy("CreateStack", OTHER, """
