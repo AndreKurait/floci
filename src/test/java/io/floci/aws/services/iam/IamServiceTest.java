@@ -2635,6 +2635,17 @@ class IamServiceTest {
         iamService.restoreRolePolicy("R", "inline", legacy);
         assertEquals(legacy, iamService.getRole("R").getInlinePolicies().get("inline"));
 
+        // Catches: a user or group whose stored document the writes now refuse, which the rollback of a
+        // failed inline policy update could not put back.
+        iamService.createUser("U", "/");
+        assertThrows(AwsException.class, () -> iamService.putUserPolicy("U", "inline", legacy));
+        iamService.restoreUserPolicy("U", "inline", legacy);
+        assertEquals(legacy, iamService.getUser("U").getInlinePolicies().get("inline"));
+        iamService.createGroup("G", "/");
+        assertThrows(AwsException.class, () -> iamService.putGroupPolicy("G", "inline", legacy));
+        iamService.restoreGroupPolicy("G", "inline", legacy);
+        assertEquals(legacy, iamService.getGroup("G").getInlinePolicies().get("inline"));
+
         String noActions = "{\"Statement\":[{\"Effect\":\"Allow\"}]}";
         IamPolicy policy = iamService.createPolicy("P", "/", null, policyDocument("one"), null);
         assertThrows(AwsException.class,

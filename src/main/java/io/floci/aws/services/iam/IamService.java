@@ -3560,9 +3560,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // =========================================================================
 
     public void putUserPolicy(String userName, String policyName, String policyDocument) {
+        putUserPolicy(userName, policyName, policyDocument, true);
+    }
+
+    /** Puts back what this store held, as {@link #restoreRolePolicy} does for a role. */
+    public void restoreUserPolicy(String userName, String policyName, String policyDocument) {
+        putUserPolicy(userName, policyName, policyDocument, false);
+    }
+
+    private void putUserPolicy(String userName, String policyName, String policyDocument,
+                               boolean heldToBeingAPolicy) {
         synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
-            IamPolicyDocuments.checkInlinePolicy(policyDocument);
+            if (heldToBeingAPolicy) {
+                IamPolicyDocuments.checkInlinePolicy(policyDocument);
+            }
             Map<String, String> inlinePolicies = user.getInlinePolicies();
             synchronized (inlinePolicies) {
                 checkInlinePolicyQuota(inlinePolicies, policyName, policyDocument,
@@ -3609,9 +3621,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // =========================================================================
 
     public void putGroupPolicy(String groupName, String policyName, String policyDocument) {
+        putGroupPolicy(groupName, policyName, policyDocument, true);
+    }
+
+    /** Puts back what this store held, as {@link #restoreRolePolicy} does for a role. */
+    public void restoreGroupPolicy(String groupName, String policyName, String policyDocument) {
+        putGroupPolicy(groupName, policyName, policyDocument, false);
+    }
+
+    private void putGroupPolicy(String groupName, String policyName, String policyDocument,
+                                boolean heldToBeingAPolicy) {
         synchronized (resourceNameLock) {
             IamGroup group = getGroup(groupName);
-            IamPolicyDocuments.checkInlinePolicy(policyDocument);
+            if (heldToBeingAPolicy) {
+                IamPolicyDocuments.checkInlinePolicy(policyDocument);
+            }
             Map<String, String> inlinePolicies = group.getInlinePolicies();
             synchronized (inlinePolicies) {
                 checkInlinePolicyQuota(inlinePolicies, policyName, policyDocument,

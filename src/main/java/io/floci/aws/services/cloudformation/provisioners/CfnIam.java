@@ -357,6 +357,14 @@ public class CfnIam {
         iam.putUserPolicy(userName, policyName, document);
     }
 
+    void restoreUserPolicy(String userName, String policyName, String document) {
+        if (holdsUserPolicy(userName, policyName, document)) {
+            return;
+        }
+        requirePut("User", userName, policyName, document);
+        iam.restoreUserPolicy(userName, policyName, document);
+    }
+
     InlinePolicyChange putUserPolicyWithRollback(String userName, String policyName, String document) {
         if (holdsUserPolicy(userName, policyName, document)) {
             return new InlinePolicyChange(document, NOTHING_TO_UNDO);
@@ -446,6 +454,14 @@ public class CfnIam {
         }
         requirePut("Group", groupName, policyName, document);
         iam.putGroupPolicy(groupName, policyName, document);
+    }
+
+    void restoreGroupPolicy(String groupName, String policyName, String document) {
+        if (holdsGroupPolicy(groupName, policyName, document)) {
+            return;
+        }
+        requirePut("Group", groupName, policyName, document);
+        iam.restoreGroupPolicy(groupName, policyName, document);
     }
 
     InlinePolicyChange putGroupPolicyWithRollback(String groupName, String policyName, String document) {

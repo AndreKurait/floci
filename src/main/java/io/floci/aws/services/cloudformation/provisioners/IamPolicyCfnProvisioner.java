@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
@@ -10,11 +11,16 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
@@ -29,6 +35,11 @@ import java.util.function.Function;
  * name is stable across updates unless the template changes it, and a failed update rolls back the
  * partially applied puts, recording anything it could not undo for the next provision to drain.
  *
+ * <p>When a later resource fails the stack update, the writes this one already made are undone from
+ * {@link CfnRollback#IAM_POLICY_UPDATE_SNAPSHOT_ATTR}: each principal gets back the document it held under
+ * the name the update wrote or removed, or loses the policy the update added, and the resource gets back
+ * the policy name and targets it had.
+ *
  * <p>A physical id that is a managed policy ARN is a pre-inline upgrade: those stacks persisted the
  * policy as a customer-managed policy, so the legacy representation is migrated (detached and
  * deleted) here and removed on delete.
@@ -39,6 +50,10 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(IamPolicyCfnProvisioner.class);
 
     private static final String TYPE = "AWS::IAM::Policy";
+    private static final String SNAPSHOT = CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR;
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final List<String> TRACKED_ATTRIBUTES = List.of("InlineRoleTargets", "InlineUserTargets",
+            "InlineGroupTargets", CfnRollback.ROLLBACK_OWNED_ATTR);
     private static final String INLINE_CLEANUP_POLICY_NAME_ATTR = "__FlociInlineCleanupPolicyName";
     private static final String INLINE_CLEANUP_ROLE_TARGETS_ATTR = "__FlociInlineCleanupRoleTargets";
     private static final String INLINE_CLEANUP_USER_TARGETS_ATTR = "__FlociInlineCleanupUserTargets";
@@ -63,6 +78,14 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         String previousRoleTargets = r.getAttributes().get("InlineRoleTargets");
         String previousUserTargets = r.getAttributes().get("InlineUserTargets");
         String previousGroupTargets = r.getAttributes().get("InlineGroupTargets");
+        Map<String, String> previousAttributes = new LinkedHashMap<>();
+        for (String attribute : TRACKED_ATTRIBUTES) {
+            String value = r.getAttributes().get(attribute);
+            if (value != null) {
+                previousAttributes.put(attribute, value);
+            }
+        }
+        r.getAttributes().remove(SNAPSHOT);
         boolean legacyManagedPolicy = isIamManagedPolicyArn(previousPolicyName);
         String policyName = ctx.resolveOptional(props, "PolicyName");
         if (policyName == null || policyName.isBlank()) {
@@ -138,6 +161,116 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(policyName);
         r.getAttributes().remove("Arn");
         recordInlinePolicyTargets(r, roleTargets, userTargets, groupTargets);
+        if (previousPolicyName != null && !legacyManagedPolicy) {
+            saveSnapshot(r, previousPolicyName, previousAttributes, writtenPolicies, removedPolicies);
+        }
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        ReplacementCleanup.clear(resource);
+    }
+
+    /**
+     * Puts every inline policy the update wrote or removed back to the document it held before, or takes
+     * it off a principal that held none, then names the physical id and targets the resource had. A step
+     * that fails does not stop the others and keeps the snapshot, so the rollback can be run again.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
+        if (snapshot == null) {
+            return CfnResourceProvisioner.super.rollbackUpdate(resource);
+        }
+        List<RuntimeException> failures = new ArrayList<>();
+        // The puts first, so a restored old name does not compete with this update's new names for quota.
+        restoreEntries(snapshot.path("written"), failures);
+        restoreEntries(snapshot.path("removed"), failures);
+        if (!failures.isEmpty()) {
+            RuntimeException first = failures.get(0);
+            failures.stream().skip(1).forEach(first::addSuppressed);
+            throw first;
+        }
+        resource.setPhysicalId(CfnRollback.snapshotText(snapshot, "priorId"));
+        JsonNode attributes = snapshot.path("attributes");
+        for (String attribute : TRACKED_ATTRIBUTES) {
+            String value = CfnRollback.snapshotText(attributes, attribute);
+            if (value == null) {
+                resource.getAttributes().remove(attribute);
+            } else {
+                resource.getAttributes().put(attribute, value);
+            }
+        }
+        resource.getAttributes().remove(SNAPSHOT);
+        return true;
+    }
+
+    private void restoreEntries(JsonNode entries, List<RuntimeException> failures) {
+        List<JsonNode> reversed = new ArrayList<>();
+        entries.forEach(reversed::add);
+        Collections.reverse(reversed);
+        for (JsonNode entry : reversed) {
+            try {
+                restoreEntry(CfnRollback.snapshotText(entry, "kind"), CfnRollback.snapshotText(entry, "principal"),
+                        CfnRollback.snapshotText(entry, "policy"), CfnRollback.snapshotText(entry, "previous"));
+            } catch (RuntimeException e) {
+                failures.add(e);
+            }
+        }
+    }
+
+    private void restoreEntry(String kind, String principal, String policyName, String previousDocument) {
+        if (previousDocument != null) {
+            switch (kind) {
+                case "Role" -> iam.restoreRolePolicy(principal, policyName, previousDocument);
+                case "User" -> iam.restoreUserPolicy(principal, policyName, previousDocument);
+                case "Group" -> iam.restoreGroupPolicy(principal, policyName, previousDocument);
+                default -> throw new IllegalArgumentException(kind);
+            }
+            return;
+        }
+        try {
+            switch (kind) {
+                case "Role" -> iam.deleteRolePolicy(principal, policyName);
+                case "User" -> iam.deleteUserPolicy(principal, policyName);
+                case "Group" -> iam.deleteGroupPolicy(principal, policyName);
+                default -> throw new IllegalArgumentException(kind);
+            }
+        } catch (AwsException e) {
+            if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.debugv("Inline policy {0} is already off {1} {2}", policyName, kind, principal);
+        }
+    }
+
+    private static void saveSnapshot(StackResource r, String priorPhysicalId, Map<String, String> previousAttributes,
+                                     List<InlinePolicyUndo> written, List<InlinePolicyUndo> removed) {
+        ObjectNode snapshot = MAPPER.createObjectNode().put("priorId", priorPhysicalId);
+        ObjectNode attributes = snapshot.putObject("attributes");
+        previousAttributes.forEach(attributes::put);
+        snapshotEntries(snapshot.putArray("written"), written);
+        snapshotEntries(snapshot.putArray("removed"), removed);
+        r.getAttributes().put(SNAPSHOT, snapshot.toString());
+    }
+
+    private static void snapshotEntries(ArrayNode into, List<InlinePolicyUndo> undos) {
+        for (InlinePolicyUndo undo : undos) {
+            ObjectNode entry = into.addObject()
+                    .put("kind", undo.access().kind())
+                    .put("principal", undo.principal())
+                    .put("policy", undo.access().name());
+            if (undo.change().previousDocument() != null) {
+                entry.put("previous", undo.change().previousDocument());
+            }
+        }
     }
 
     @Override
