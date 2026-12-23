@@ -480,7 +480,8 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
             return;
         }
         aware.scanAllAccountsWithRawKeys().forEach((rawKey, value) -> {
-            String account = hasAccountPrefix(rawKey) ? null : owner.apply(rawKey, value);
+            String account = hasAccountPrefix(rawKey) || aware.isDefaultAccountScoped(rawKey)
+                    ? null : owner.apply(rawKey, value);
             if (!AccountResolver.isAccountId(account) || account.equals(aware.defaultAccountId)) {
                 return;
             }
@@ -488,6 +489,14 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
             aware.applyRemovingLegacy(account,
                     StorageBatch.puts(ownerHasItsOwn ? Map.of() : Map.of(rawKey, value)), Set.of(rawKey));
         });
+    }
+
+    /**
+     * Whether {@code rawKey} is one this store wrote for a default account that is not 12 digits, whose prefix
+     * {@link #hasAccountPrefix} does not recognise: moving it would prefix it a second time.
+     */
+    private boolean isDefaultAccountScoped(String rawKey) {
+        return !AccountResolver.isAccountId(defaultAccountId) && rawKey.startsWith(defaultAccountId + "/");
     }
 
     /** The account owning the entry {@code value} under {@code key}, one with no account prefix. Never null. */
@@ -600,7 +609,7 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
      */
     public synchronized void moveLegacyEntriesToTheirOwners() {
         for (String rawKey : new ArrayList<>(delegate().keys())) {
-            if (hasAccountPrefix(rawKey)) {
+            if (hasAccountPrefix(rawKey) || isDefaultAccountScoped(rawKey)) {
                 continue;
             }
             Optional<V> value = delegate().get(rawKey);

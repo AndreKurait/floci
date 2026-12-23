@@ -420,6 +420,22 @@ class AccountAwareLegacyOwnerTest {
         assertEquals("stays", readAs(DEFAULT_ACCOUNT, "tags-of-default").orElseThrow().marker());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"123", "local-account"})
+    void aDefaultAccountThatIsNot12DigitsKeepsItsOwnKeysWhenAStoreRegistersAnOwnerOrMovesEntries(String account) {
+        InMemoryStorage<String, Item> shortRaw = new InMemoryStorage<>();
+        AccountAwareStorageBackend<Item> shortStorage = new AccountAwareStorageBackend<>(shortRaw, requests(request),
+                account);
+        shortRaw.put(account + "/key", new Item(null, "kept"));
+        shortRaw.put("bare", new Item(OWNER, "goes"));
+
+        shortStorage.registerLegacyOwner(Item::account);
+        AccountAwareStorageBackend.moveLegacyEntriesToKnownOwners(shortStorage, (key, item) -> OWNER);
+        shortStorage.moveLegacyEntriesToTheirOwners();
+
+        assertEquals(Set.of(account + "/key", OWNER + "/bare"), shortRaw.keys());
+    }
+
     private Optional<Item> readAs(String account, String key) {
         request.setAccountId(account);
         return storage.get(key);
