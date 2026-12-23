@@ -1584,11 +1584,16 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 records = transformed.records();
                 partitionKeys = transformed.partitionKeys();
                 if (records.isEmpty()) {
-                    writeBackup(stream, toFlush);
                     // Nothing survived the transform. The batch is accounted for, dropped
                     // records deliberately leaving no trace and failed ones already in the
                     // error output, so the source may advance past it.
-                    commitSourceIterators(streamName, checkpoint);
+                    if (isRedshiftStream(stream)) {
+                        // Nothing is staged, so a failing backup can keep the batch for the next flush.
+                        writeBackup(stream, toFlush);
+                        commitSourceIterators(streamName, checkpoint);
+                    } else {
+                        finishS3Delivery(streamName, stream, toFlush, checkpoint);
+                    }
                     return;
                 }
             }

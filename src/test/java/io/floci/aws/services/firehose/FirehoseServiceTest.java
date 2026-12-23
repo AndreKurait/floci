@@ -944,6 +944,21 @@ class FirehoseServiceTest {
     }
 
     @Test
+    void aFailingBackupOfABatchTheFunctionDropsDoesNotRunTheFunctionAgain() {
+        backedUpStream("Enabled");
+        when(lambdaTransformer.transform(any(), anyString(), anyList(), any(), any())).thenReturn(
+                new FirehoseLambdaTransformer.Outcome(List.of(), List.of(), 5, 0, null));
+        when(s3Service.putObject(eq("backup"), anyString(), any(byte[].class), anyString(), anyMap(),
+                any(PutObjectOptions.class))).thenThrow(new IllegalStateException("refused"));
+
+        putRecordsAndFlush("backed-up");
+        firehoseService.flush("backed-up");
+
+        written("backup", 1);
+        verify(lambdaTransformer, times(1)).transform(any(), anyString(), anyList(), any(), any());
+    }
+
+    @Test
     void aBackupRoleThatMayNotPutTheObjectWritesNoBackup() {
         FirehoseDeliveryAccess access = mock(FirehoseDeliveryAccess.class);
         when(access.enforces()).thenReturn(true);
