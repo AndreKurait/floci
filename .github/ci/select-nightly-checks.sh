@@ -60,6 +60,8 @@ CONSUMERS=(
     # Which VPCs reach an internal load balancer and a cache, made through their APIs.
     'elbv2:/services/ec2/VpcListenersDockerNightlyIntegrationTest$'
     'elasticache:/services/ec2/VpcListenersDockerNightlyIntegrationTest$'
+    # A stack's EKS cluster and node group are made by CloudFormation, which this check drives through its API.
+    'cloudformation:/services/eks/EksStackDockerNightlyIntegrationTest$'
 )
 
 work="$(mktemp -d)"
