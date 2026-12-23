@@ -220,6 +220,12 @@ class Ec2DescribeInstancesFilterServiceTest {
         assertEquals(Set.of(), described("metadata-options.http-tokens", "required"));
         assertEquals(both, described("operator.managed", "false"));
         assertEquals(Set.of(), described("operator.managed", "true"));
+        assertEquals(both, described("network-interface.operator.managed", "false"));
+        assertEquals(Set.of(), described("network-interface.operator.managed", "true"));
+        assertEquals(both, described("network-interface.ipv6-native", "false"));
+        assertEquals(Set.of(), described("network-interface.ipv6-native", "true"));
+        assertEquals(both, described("network-interface.deny-all-igw-traffic", "false"));
+        assertEquals(Set.of(), described("network-interface.deny-all-igw-traffic", "true"));
     }
 
     @Test

@@ -139,6 +139,7 @@ class Ec2InstanceFiltersTest {
         values.put("network-interface.attachment.instance-owner-id", ACCOUNT);
         values.put("network-interface.attachment.status", "attached");
         values.put("network-interface.availability-zone", "us-east-1a");
+        values.put("network-interface.deny-all-igw-traffic", "false");
         values.put("network-interface.description", "primary interface");
         values.put("network-interface.group-id", "sg-0fedcba9876543210");
         values.put("network-interface.group-name", "interface-group");
@@ -146,8 +147,10 @@ class Ec2InstanceFiltersTest {
         values.put("network-interface.ipv6-address", "2001:db8::2");
         values.put("network-interface.ipv6-addresses.ipv6-address", "2001:db8::2");
         values.put("network-interface.ipv6-addresses.is-primary-ipv6", "false");
+        values.put("network-interface.ipv6-native", "false");
         values.put("network-interface.mac-address", "0a:1b:2c:3d:4e:5f");
         values.put("network-interface.network-interface-id", "eni-0123456789abcdef0");
+        values.put("network-interface.operator.managed", "false");
         values.put("network-interface.owner-id", ACCOUNT);
         values.put("network-interface.private-dns-name", "ip-10-0-1-5.ec2.internal");
         values.put("network-interface.private-ip-address", "10.0.1.5");
@@ -356,6 +359,20 @@ class Ec2InstanceFiltersTest {
         assertTrue(matches("operator.managed", "false"));
         assertFalse(matches("operator.managed", "true"));
         assertFalse(matches("operator.principal", "*"));
+    }
+
+    @Test
+    void anInterfaceIsNotIpv6OnlyOperatorManagedOrBarredFromTheInternetGateway() {
+        for (String name : List.of("network-interface.deny-all-igw-traffic", "network-interface.ipv6-native",
+                "network-interface.operator.managed")) {
+            assertTrue(matches(name, "false"), name);
+            assertFalse(matches(name, "true"), name);
+        }
+
+        Instance bare = new Instance();
+        bare.setInstanceId("i-0bare");
+        assertFalse(Ec2InstanceFilters.matches(bare, new NoLookups(), "network-interface.ipv6-native",
+                List.of("false")), "an instance without an interface has none to be false");
     }
 
     @Test

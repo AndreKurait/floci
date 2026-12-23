@@ -75,10 +75,7 @@ final class Ec2InstanceFilters {
             "network-interface.association.carrier-ip",
             "network-interface.association.customer-owned-ip",
             "network-interface.attachment.network-card-index",
-            "network-interface.deny-all-igw-traffic",
-            "network-interface.ipv6-native",
             "network-interface.ipv6-prefixes.ipv6-prefix",
-            "network-interface.operator.managed",
             "network-interface.operator.principal",
             "network-interface.outpost-arn",
             "network-performance-options.bandwidth-weighting",
@@ -377,6 +374,7 @@ final class Ec2InstanceFilters {
                 s -> s.interfaces().map(eni -> s.instance().getOwnerId()));
         v.put("network-interface.attachment.status", s -> s.eni(eni -> "attached"));
         v.put("network-interface.availability-zone", Subject::interfaceZones);
+        v.put("network-interface.deny-all-igw-traffic", s -> s.eni(eni -> "false"));
         v.put("network-interface.description", s -> s.eni(InstanceNetworkInterface::getDescription));
         v.put("network-interface.group-id", s -> s.eniGroups(GroupIdentifier::getGroupId));
         v.put("network-interface.group-name", s -> s.eniGroups(GroupIdentifier::getGroupName));
@@ -386,8 +384,10 @@ final class Ec2InstanceFilters {
                 s -> s.eniList(InstanceNetworkInterface::getIpv6Addresses));
         v.put("network-interface.ipv6-addresses.is-primary-ipv6",
                 s -> s.eniList(eni -> eni.getIpv6Addresses().stream().map(address -> "false").toList()));
+        v.put("network-interface.ipv6-native", s -> s.eni(eni -> "false"));
         v.put("network-interface.mac-address", s -> s.eni(InstanceNetworkInterface::getMacAddress));
         v.put("network-interface.network-interface-id", s -> s.eni(InstanceNetworkInterface::getNetworkInterfaceId));
+        v.put("network-interface.operator.managed", s -> s.eni(eni -> "false"));
         v.put("network-interface.owner-id", s -> s.eni(InstanceNetworkInterface::getOwnerId));
         v.put("network-interface.private-dns-name", s -> s.eni(InstanceNetworkInterface::getPrivateDnsName));
         v.put("network-interface.private-ip-address", s -> s.eni(InstanceNetworkInterface::getPrivateIpAddress));
