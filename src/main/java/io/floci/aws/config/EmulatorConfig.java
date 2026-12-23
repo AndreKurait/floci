@@ -3976,6 +3976,19 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean reconcileContainersOnStartup();
 
         /**
+         * Shortest health check grace period, in seconds, for every service with a load balancer. A
+         * service whose {@code healthCheckGracePeriodSeconds} is shorter, or unset, waits this long
+         * after a task started before it replaces the task because its load balancer health checks
+         * fail. The API still reports the service's own value. For a busy host, where a container
+         * can need minutes for a start that takes seconds on AWS. Zero, the default, leaves every
+         * service its own grace period.
+         *
+         * Env var: FLOCI_SERVICES_ECS_MIN_HEALTH_CHECK_GRACE_PERIOD_SECONDS
+         */
+        @WithDefault("0")
+        int minHealthCheckGracePeriodSeconds();
+
+        /**
          * How a task's container images are pulled when the task starts, with the values and
          * semantics of the ECS agent's {@code ECS_IMAGE_PULL_BEHAVIOR}. The default pulls on every
          * launch, so a tag moved in its registry (a rebuilt {@code :latest}) is what the next task
