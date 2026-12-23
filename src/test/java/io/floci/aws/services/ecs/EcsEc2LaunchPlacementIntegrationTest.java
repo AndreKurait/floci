@@ -1,27 +1,46 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.services.ec2.InstanceIdentitySignature;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 
 /**
  * EC2 launch type placement as real ECS does it: a task with no launch type and no capacity
  * provider strategy (on a cluster without a default strategy) is an EC2 task; an EC2 task is
  * placed on a registered ACTIVE container instance and carries its ARN and Availability Zone; with
  * no container instance there is nowhere to place it and RunTask fails; and a container instance
- * is the EC2 instance its agent's instance identity document names.
+ * is the EC2 instance its agent's instance identity document names, which the document's signature
+ * shows to be one of the caller's.
  */
 @QuarkusTest
 class EcsEc2LaunchPlacementIntegrationTest {
 
     private static final String TARGET_PREFIX = "AmazonEC2ContainerServiceV20141113.";
     private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
+    private static final String ACCOUNT = "000000000000";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Inject
+    InstanceIdentitySignature signatures;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -43,17 +62,34 @@ class EcsEc2LaunchPlacementIntegrationTest {
         return cluster;
     }
 
-    private static String registerInstance(String cluster, String instanceId, String zone) {
-        String document = ("{\\\"accountId\\\":\\\"123456789012\\\",\\\"availabilityZone\\\":\\\"%s\\\","
-                + "\\\"instanceId\\\":\\\"%s\\\",\\\"instanceType\\\":\\\"m5.large\\\","
-                + "\\\"privateIp\\\":\\\"10.0.1.5\\\",\\\"region\\\":\\\"us-east-1\\\"}").formatted(zone, instanceId);
-        return ecs("RegisterContainerInstance").body("""
-                {"cluster": "%s", "instanceIdentityDocument": "%s",
-                 "totalResources": [{"name": "CPU", "type": "INTEGER", "integerValue": 2048},
-                                    {"name": "MEMORY", "type": "INTEGER", "integerValue": 4096}]}
-                """.formatted(cluster, document))
-            .when().post("/")
-            .then().statusCode(200)
+    private String launchInstance(String account, String zone) {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1)) {
+            String id = ec2.runInstances(request -> request.imageId("ami-amazonlinux2023").instanceType("m5.large")
+                    .minCount(1).maxCount(1).placement(placement -> placement.availabilityZone(zone)))
+                    .instances().getFirst().instanceId();
+            cleanup.register(() -> {
+                try (Ec2Client own = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1)) {
+                    own.terminateInstances(request -> request.instanceIds(id));
+                }
+            });
+            return id;
+        }
+    }
+
+    private static String document(String account, String instanceId, String zone) {
+        return ("{\"accountId\":\"%s\",\"availabilityZone\":\"%s\",\"instanceId\":\"%s\",\"instanceType\":\"m5.large\","
+                + "\"privateIp\":\"10.0.1.5\",\"region\":\"us-east-1\"}").formatted(account, zone, instanceId);
+    }
+
+    private static ValidatableResponse register(String cluster, String document, String signature) {
+        return ecs("RegisterContainerInstance").body(Map.of("cluster", cluster, "instanceIdentityDocument", document,
+                        "instanceIdentityDocumentSignature", signature))
+            .when().post("/").then();
+    }
+
+    private String registerInstance(String cluster, String instanceId, String zone) {
+        String document = document(ACCOUNT, instanceId, zone);
+        return register(cluster, document, signatures.of(document)).statusCode(200)
             .body("containerInstance.ec2InstanceId", equalTo(instanceId))
             .extract().path("containerInstance.containerInstanceArn");
     }
@@ -61,18 +97,42 @@ class EcsEc2LaunchPlacementIntegrationTest {
     @Test
     void containerInstanceIsTheEc2InstanceItsIdentityDocumentNames() {
         String cluster = newCluster("ci-identity");
-        String arn = registerInstance(cluster, "i-0123456789abcdef0", "us-east-1b");
+        String instance = launchInstance(ACCOUNT, "us-east-1b");
+        String arn = registerInstance(cluster, instance, "us-east-1b");
         ecs("DescribeContainerInstances")
             .body("{\"cluster\": \"" + cluster + "\", \"containerInstances\": [\"" + arn + "\"]}")
         .when().post("/")
         .then().statusCode(200)
-            .body("containerInstances[0].ec2InstanceId", equalTo("i-0123456789abcdef0"));
+            .body("containerInstances[0].ec2InstanceId", equalTo(instance));
+    }
+
+    @Test
+    void registrationRefusesAnInstanceTheDocumentDoesNotProve() {
+        String cluster = newCluster("ci-forged");
+        String mine = launchInstance(ACCOUNT, "us-east-1a");
+        String other = launchInstance(ACCOUNT, "us-east-1a");
+        String foreign = launchInstance("444455556666", "us-east-1a");
+        String signed = document(ACCOUNT, mine, "us-east-1a");
+        String foreignDocument = document("444455556666", foreign, "us-east-1a");
+
+        register(cluster, document(ACCOUNT, other, "us-east-1a"), signatures.of(signed)).statusCode(400)
+            .body("__type", containsString("InvalidParameterException"));
+        ecs("RegisterContainerInstance").body(Map.of("cluster", cluster, "instanceIdentityDocument", signed))
+        .when().post("/").then().statusCode(400)
+            .body("__type", containsString("InvalidParameterException"));
+        register(cluster, foreignDocument, signatures.of(foreignDocument)).statusCode(400)
+            .body("__type", containsString("ClientException"));
+
+        ecs("ListContainerInstances").body("{\"cluster\": \"" + cluster + "\"}")
+        .when().post("/")
+        .then().statusCode(200)
+            .body("containerInstanceArns", hasSize(0));
     }
 
     @Test
     void runTaskWithoutLaunchTypeIsPlacedOnARegisteredContainerInstanceAsEc2() {
         String cluster = newCluster("ec2-default");
-        String arn = registerInstance(cluster, "i-0aaaaaaaaaaaaaaa1", "us-east-1c");
+        String arn = registerInstance(cluster, launchInstance(ACCOUNT, "us-east-1c"), "us-east-1c");
         ecs("RunTask").body("{\"cluster\": \"" + cluster + "\", \"taskDefinition\": \"" + cluster + "\"}")
         .when().post("/")
         .then().statusCode(200)
@@ -95,7 +155,7 @@ class EcsEc2LaunchPlacementIntegrationTest {
     @Test
     void createServiceWithoutLaunchTypeIsAnEc2Service() {
         String cluster = newCluster("ec2-service");
-        registerInstance(cluster, "i-0bbbbbbbbbbbbbbb2", "us-east-1a");
+        registerInstance(cluster, launchInstance(ACCOUNT, "us-east-1a"), "us-east-1a");
         ecs("CreateService").body("""
                 {"cluster": "%s", "serviceName": "svc", "taskDefinition": "%s", "desiredCount": 0}
                 """.formatted(cluster, cluster))

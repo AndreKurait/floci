@@ -57,12 +57,17 @@ class Ec2MetadataDirectoryTest {
                 ? Set.of("availability-zone", "availability-zone-id", "region") : Set.of("availability-zone");
         assertEquals(placement, listing("/" + build + "/meta-data/placement/", token));
         assertEquals(Set.of("instance-identity/"), listing("/" + build + "/dynamic/", token));
-        assertEquals(Set.of("document"), listing("/" + build + "/dynamic/instance-identity/", token));
-        assertEquals(200, fixture.get("/" + build + "/dynamic/instance-identity/document", token).statusCode());
+        assertEquals(Set.of("document", "signature"), listing("/" + build + "/dynamic/instance-identity/", token));
+        InstanceIdentitySignature signatures = new InstanceIdentitySignature();
+        fixture.server().identitySignature(signatures);
+        String document = fixture.get("/" + build + "/dynamic/instance-identity/document", token).body();
+        assertTrue(document.contains("i-0123456789abcdef0"), document);
+        assertTrue(signatures.matches(document,
+                fixture.get("/" + build + "/dynamic/instance-identity/signature", token).body()));
     }
 
     @Test
-    void omitsUnavailableOptionalCategoriesAndUnimplementedSignatures() throws Exception {
+    void omitsUnavailableOptionalCategories() throws Exception {
         String token = fixture.putToken("60").body();
         Set<String> root = listing("/latest/meta-data/", token);
         for (String absent : Set.of("public-ipv4", "public-hostname", "public-keys/", "iam/", "tags/")) {
@@ -70,7 +75,6 @@ class Ec2MetadataDirectoryTest {
         }
         fixture.instance().setPublicIpAddress("203.0.113.9");
         assertTrue(listing("/latest/meta-data/", token).contains("public-ipv4"));
-        assertEquals(Set.of("document"), listing("/latest/dynamic/instance-identity/", token));
         assertEquals(404, fixture.get("/latest/meta-data/public-keys/", token).statusCode());
         assertEquals(404, fixture.get("/latest/meta-data/not-a-category/", token).statusCode());
     }

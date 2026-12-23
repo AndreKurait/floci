@@ -80,19 +80,25 @@ public class EcsJsonHandler {
     private final EcsResponseWriter writer;
     private final ObjectMapper objectMapper;
     private final HostVolumePolicy hostVolumePolicy;
+    private final RegisteredInstanceIdentity instanceIdentity;
 
     @Inject
     public EcsJsonHandler(EcsService service, EcsResponseWriter writer, ObjectMapper objectMapper,
-                          HostVolumePolicy hostVolumePolicy) {
+                          HostVolumePolicy hostVolumePolicy, RegisteredInstanceIdentity instanceIdentity) {
         this.service = service;
         this.writer = writer;
         this.objectMapper = objectMapper;
         this.hostVolumePolicy = hostVolumePolicy;
+        this.instanceIdentity = instanceIdentity;
     }
 
-    /** Builds its own response writer, for callers that assemble the handler without CDI. */
+    /**
+     * Builds its own response writer, for callers that assemble the handler without CDI. A RegisterContainerInstance
+     * call cannot name an EC2 instance there.
+     */
     public EcsJsonHandler(EcsService service, ObjectMapper objectMapper, HostVolumePolicy hostVolumePolicy) {
-        this(service, new EcsResponseWriter(service, objectMapper), objectMapper, hostVolumePolicy);
+        this(service, new EcsResponseWriter(service, objectMapper), objectMapper, hostVolumePolicy,
+                RegisteredInstanceIdentity.acceptingNone());
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -911,6 +917,9 @@ public class EcsJsonHandler {
                 ? JsonNodes.asText(req.path("containerInstanceArn")) : null);
         request.setInstanceIdentityDocument(req.hasNonNull("instanceIdentityDocument")
                 ? JsonNodes.asText(req.path("instanceIdentityDocument")) : null);
+        instanceIdentity.check(request.getInstanceIdentityDocument(),
+                req.hasNonNull("instanceIdentityDocumentSignature")
+                        ? JsonNodes.asText(req.path("instanceIdentityDocumentSignature")) : null, region);
         request.setAttributes(parseAttributes(req.path("attributes")));
         if (req.has("totalResources")) {
             request.setTotalResources(parseRawObjectList(req.path("totalResources")));

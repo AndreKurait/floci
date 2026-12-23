@@ -210,6 +210,14 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         this.admission = addresses == null ? ConnectionAdmission.ALL : addresses;
     }
 
+    /** Signs the identity documents; one of its own outside CDI. */
+    private volatile InstanceIdentitySignature identitySignature = new InstanceIdentitySignature();
+
+    @Inject
+    void identitySignature(InstanceIdentitySignature signature) {
+        this.identitySignature = signature;
+    }
+
     /** EC2 Instance Connect's signing material, for installing its trust anchor in guests; empty in tests. */
     public Optional<InstanceConnectKeys> instanceConnect() {
         return Optional.ofNullable(instanceConnect);
@@ -611,6 +619,9 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         metadataGet(router, "meta-data/tags/instance/*", "2021-03-23").handler(ctx -> handleInstanceTagValue(ctx));
         metadataGet(router, "user-data", "1.0").handler(ctx -> handleUserData(ctx));
         metadataGet(router, "dynamic/instance-identity/document", "2009-04-04").handler(ctx -> handleIdentityDocument(ctx));
+        // Blocking: the first signature makes the RSA key pair.
+        metadataGet(router, "dynamic/instance-identity/signature", "2009-04-04").blockingHandler(ctx ->
+                handleText(ctx, inst -> identitySignature.of(identityDocument(inst))));
         metadataGet(router, "meta-data/public-keys/0/openssh-key", "1.0").handler(ctx ->
                 handleText(ctx, inst -> inst.getKeyPairPublicKey()));
         // EC2 Instance Connect. The agent probes active-keys with HEAD before fetching it. Blocking
@@ -1259,11 +1270,14 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         if (inst == null) {
             return;
         }
-        String body = instanceIdentityDocument(inst, ownerAccount(inst),
-                AvailabilityZones.defaultFor(inst.getRegion(), config));
         ctx.response().setStatusCode(200)
                 .putHeader("content-type", "application/json")
-                .end(body);
+                .end(identityDocument(inst));
+    }
+
+    private String identityDocument(Instance inst) {
+        return instanceIdentityDocument(inst, ownerAccount(inst),
+                AvailabilityZones.defaultFor(inst.getRegion(), config));
     }
 
     /**

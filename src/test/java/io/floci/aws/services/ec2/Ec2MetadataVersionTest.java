@@ -66,6 +66,8 @@ class Ec2MetadataVersionTest {
             "2008-02-01, meta-data/placement/availability-zone, 200",
             "2008-09-01, dynamic/instance-identity/document, 404",
             "2009-04-04, dynamic/instance-identity/document, 200",
+            "2008-09-01, dynamic/instance-identity/signature, 404",
+            "2009-04-04, dynamic/instance-identity/signature, 200",
             "2012-01-12, meta-data/services/domain, 404",
             "2014-02-25, meta-data/services/domain, 200",
             "2014-02-25, meta-data/services/partition, 404",

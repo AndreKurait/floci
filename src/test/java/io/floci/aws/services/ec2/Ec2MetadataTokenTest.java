@@ -176,6 +176,7 @@ class Ec2MetadataTokenTest {
             "/latest/meta-data/services/partition",
             "/latest/meta-data/services/domain",
             "/latest/dynamic/instance-identity/document",
+            "/latest/dynamic/instance-identity/signature",
             "/latest/user-data",
             "/latest/meta-data/iam/info",
             "/latest/meta-data/iam/security-credentials",

@@ -1,0 +1,71 @@
+package io.floci.aws.services.ecs;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.InstanceIdentitySignature;
+import io.floci.aws.services.ec2.model.Instance;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+
+import java.util.Optional;
+
+/**
+ * Whether a RegisterContainerInstance call may name the EC2 instance of the identity document it sends. The tasks placed
+ * on the container instance get the metadata of that EC2 instance with the credentials in it, have its role pull their
+ * images and run in its VPC. So the document has to come from the metadata service of an instance the caller's account
+ * has in the Region of the call, which its signature shows.
+ */
+@ApplicationScoped
+public class RegisteredInstanceIdentity {
+
+    private final InstanceIdentitySignature signatures;
+    private final Ec2Service ec2;
+    private final RegionResolver regionResolver;
+
+    @Inject
+    public RegisteredInstanceIdentity(InstanceIdentitySignature signatures, Ec2Service ec2,
+                                      RegionResolver regionResolver) {
+        this.signatures = signatures;
+        this.ec2 = ec2;
+        this.regionResolver = regionResolver;
+    }
+
+    /** One that accepts no document, as nothing signs with its key. */
+    static RegisteredInstanceIdentity acceptingNone() {
+        return new RegisteredInstanceIdentity(new InstanceIdentitySignature(), null, null);
+    }
+
+    /** Refuses the call unless it sends neither a document nor a signature, and so names no EC2 instance, or both fit. */
+    void check(String document, String signature, String region) {
+        if (isBlank(document) && isBlank(signature)) {
+            return;
+        }
+        if (isBlank(document) || !signatures.matches(document, signature)) {
+            throw new AwsException("InvalidParameterException",
+                    "instanceIdentityDocumentSignature is not the signature of instanceIdentityDocument.", 400);
+        }
+        JsonNode fields = JacksonConfig.jsonMapper().readTree(document);
+        String account = regionResolver.getAccountId();
+        Optional<Instance> instance = account.equals(JsonNodes.asText(fields.path("accountId"), null))
+                && region.equals(JsonNodes.asText(fields.path("region"), null))
+                ? ec2.findInstanceForAccount(account, region, JsonNodes.asText(fields.path("instanceId"), ""))
+                : Optional.empty();
+        if (instance.filter(RegisteredInstanceIdentity::exists).isEmpty()) {
+            throw new AwsException("ClientException", "instanceIdentityDocument names no EC2 instance of account "
+                    + account + " in " + region + ".", 400);
+        }
+    }
+
+    private static boolean exists(Instance instance) {
+        return instance.getState() != null && !"shutting-down".equals(instance.getState().getName())
+                && !"terminated".equals(instance.getState().getName());
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+}

@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.AmiImageResolver;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.InstanceIdentitySignature;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
@@ -146,6 +147,9 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
     @Inject
     EmulatorConfig config;
 
+    @Inject
+    InstanceIdentitySignature signatures;
+
     @InjectMock
     AmiImageResolver images;
 
@@ -197,7 +201,7 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
         return image;
     }
 
-    /** RegisterContainerInstance can name any instance, so its tasks run as on none: on the Docker host's terms. */
+    /** Only an instance that joined by itself lends its tasks its network and directories. */
     @Test
     void aTaskOnAnInstanceRegisteredByHandGetsNothingOfIt() {
         String cluster = "by-hand-" + UUID.randomUUID().toString().substring(0, 8);
@@ -209,8 +213,10 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
             try {
                 await().atMost(LIMIT).until(() -> ec2.describeInstances(b -> b.instanceIds(instanceId)).reservations().getFirst()
                         .instances().getFirst().state().name() == InstanceStateName.RUNNING);
-                ecs.registerContainerInstance(b -> b.cluster(cluster)
-                        .instanceIdentityDocument("{\"instanceId\":\"" + instanceId + "\"}"));
+                String document = "{\"accountId\":\"000000000000\",\"region\":\"us-east-1\",\"instanceId\":\""
+                        + instanceId + "\"}";
+                ecs.registerContainerInstance(b -> b.cluster(cluster).instanceIdentityDocument(document)
+                        .instanceIdentityDocumentSignature(signatures.of(document)));
                 ecs.registerTaskDefinition(b -> b.family(cluster).networkMode(NetworkMode.HOST)
                         .requiresCompatibilities(Compatibility.EC2)
                         .volumes(v -> v.name("approved").host(h -> h.sourcePath(approved.toString())))

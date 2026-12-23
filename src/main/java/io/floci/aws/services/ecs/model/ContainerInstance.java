@@ -36,7 +36,7 @@ public class ContainerInstance {
     private String iamInstanceProfileArn;
     /**
      * Whether the EC2 instance registered itself, as its ECS agent does; not part of the API's shape. Only then do its
-     * tasks use its network and its directories: a RegisterContainerInstance call can name any instance.
+     * tasks use its network and its directories, not when a RegisterContainerInstance call names it.
      */
     private boolean selfRegistered;
 

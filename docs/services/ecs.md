@@ -1049,9 +1049,25 @@ change increments.
 An [EC2 instance](#ec2-instances-as-container-instances) can register by itself. For one registered by hand,
 the container instance's `ec2InstanceId` is the `instanceId` of the `instanceIdentityDocument` the
 agent registers with, so it names the EC2 instance the agent runs on, as on AWS. A registration
-without a document gets a generated `i-floci-...` id; one whose document is not JSON or names no
-`instanceId` fails with `InvalidParameterException`. Floci does not check
-`instanceIdentityDocumentSignature`.
+without a document gets a generated `i-floci-...` id, which is no EC2 instance.
+
+A document needs its `instanceIdentityDocumentSignature`, because the tasks on the container instance get the metadata
+of that EC2 instance, with the credentials of its instance identity role, and its instance profile pulls their images.
+The instance reads both from its [metadata service](ec2.md#instance-metadata-service-imds):
+
+```bash
+IMDS=http://169.254.169.254/latest
+TOKEN=$(curl -s -X PUT "$IMDS/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+DOCUMENT=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" "$IMDS/dynamic/instance-identity/document")
+SIGNATURE=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" "$IMDS/dynamic/instance-identity/signature")
+aws ecs register-container-instance --cluster my-cluster --instance-identity-document "$DOCUMENT" \
+  --instance-identity-document-signature "$SIGNATURE"
+```
+
+A signature that is missing or not that of the document fails with `InvalidParameterException`. A signed document of
+another account or Region, or of an instance that is terminated, fails with `ClientException`. Both hold with IAM
+enforcement off, too. The key that signs is new after a restart of Floci, so read both again then. With
+`floci.services.ec2.mock` no instance has a metadata service, so only a registration without a document works.
 
 The emulator-specific `floci.iam-instance-profile` registration attribute names the
 EC2 instance profile used by the container instance's IMDS. It must be an IAM
@@ -1112,9 +1128,8 @@ false and no task is placed on it. Its tasks stop with it, also for a reboot: `H
 `terminated.`, which also makes the container instance `INACTIVE`.
 
 On an instance that joined by itself and runs in a container (`floci.services.ec2.mock` is false) a task uses the
-instance. An instance that a `RegisterContainerInstance` call names does not lend its tasks anything, because such a call
-can name any instance: they get a network of their own, and their host volumes are directories of the Docker host, see
-[Host volume safety](#host-volume-safety).
+instance. An instance registered by hand does not lend its tasks its network or its directories: they get a network of
+their own, and their host volumes are directories of the Docker host, see [Host volume safety](#host-volume-safety).
 
 - **Network mode `host`:** the containers run in the network namespace of the instance. They listen on its addresses,
   its security groups apply, and a target group of type `instance` reaches them like any process of the instance. The
