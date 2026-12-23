@@ -43,7 +43,8 @@ import java.util.regex.Pattern;
  *
  * <p>AWS principals are modeled (account-root, bare account id, immutable role/user ID, principal ARN, and
  * {@code "*"}). A {@code Service} principal can also name a SigV4 caller's account through the
- * optional local service-principal memberships; {@code Federated} entries do not match.
+ * optional local service-principal memberships, which may bring condition keys of the service's own for the
+ * statements that name it; {@code Federated} entries do not match.
  * A caller using assumed-role temporary credentials matches a trust policy that names its
  * session ARN or its role: new role/user principals are stored as immutable IDs and match the
  * caller's identity. Historical ARN entries retain ARN matching, including the role's path.
@@ -414,10 +415,12 @@ public class AssumeRolePolicyEvaluator {
         }
         PrincipalMatch principal = matchPrincipal(stmt.get("Principal"), callerArn, principalArn,
                 principalId, callerAccount);
-        if (principal == PrincipalMatch.NONE) {
-            return TrustDecision.NEUTRAL;
+        boolean applies = principal != PrincipalMatch.NONE && policyEvaluator.conditionMatches(stmt, context, policyVersion);
+        if (!applies) {
+            principal = PrincipalMatch.ACCOUNT;
+            applies = appliesToMember(stmt, callerArn, context, policyVersion);
         }
-        if (!policyEvaluator.conditionMatches(stmt, context, policyVersion)) {
+        if (!applies) {
             return TrustDecision.NEUTRAL;
         }
         return switch (effectOf(stmt)) {
@@ -425,6 +428,23 @@ public class AssumeRolePolicyEvaluator {
             case ALLOW -> principal == PrincipalMatch.CALLER ? TrustDecision.ALLOW : TrustDecision.ALLOW_ACCOUNT;
             case NO_MATCH -> TrustDecision.NEUTRAL;
         };
+    }
+
+    /**
+     * Whether the statement names a service principal that the caller's account is a local member of, and its conditions
+     * hold for the caller's request with the keys that membership brings: those the service itself would send.
+     */
+    private boolean appliesToMember(JsonNode stmt, String callerArn, Map<String, List<String>> context,
+                                    String policyVersion) {
+        JsonNode principal = stmt.get("Principal");
+        return principal != null && principal.isObject() && anyEntry(principal.get("Service"), service -> {
+            if (!policyEvaluator.matchesServicePrincipalMembership(callerArn, service)) {
+                return false;
+            }
+            Map<String, List<String>> asService = new HashMap<>(context);
+            asService.putAll(policyEvaluator.servicePrincipalMembershipKeys(callerArn, service));
+            return policyEvaluator.conditionMatches(stmt, asService, policyVersion);
+        });
     }
 
     private Match evaluateServiceStatement(JsonNode stmt, String servicePrincipal) {
@@ -529,7 +549,10 @@ public class AssumeRolePolicyEvaluator {
         return false;
     }
 
-    /** The narrowest of the statement's principals that matches the caller wins: the caller over its account. */
+    /**
+     * The narrowest of the statement's AWS principals that matches the caller wins: the caller over its account. Its
+     * service principals are matched beside them ({@link #appliesToMember}).
+     */
     private PrincipalMatch matchPrincipal(JsonNode principalNode, String callerArn, String principalArn,
                                           String principalId,
                                           String callerAccount) {
@@ -543,17 +566,14 @@ public class AssumeRolePolicyEvaluator {
         if (!principalNode.isObject()) {
             return PrincipalMatch.NONE;
         }
-        PrincipalMatch match = anyEntry(principalNode.get("Service"),
-                name -> policyEvaluator.matchesServicePrincipalMembership(callerArn, name))
-                ? PrincipalMatch.ACCOUNT : PrincipalMatch.NONE;
         JsonNode aws = principalNode.get("AWS");
         if (aws == null) {
-            return match;
+            return PrincipalMatch.NONE;
         }
         if (aws.isString()) {
-            PrincipalMatch awsMatch = matchAwsPrincipal(JsonNodes.asText(aws), callerArn, principalArn, principalId, callerAccount);
-            return awsMatch == PrincipalMatch.NONE ? match : awsMatch;
+            return matchAwsPrincipal(JsonNodes.asText(aws), callerArn, principalArn, principalId, callerAccount);
         }
+        PrincipalMatch match = PrincipalMatch.NONE;
         if (aws.isArray()) {
             for (JsonNode entry : aws) {
                 PrincipalMatch entryMatch = entry.isString()

@@ -3757,7 +3757,8 @@ PrivateLink service-principal grants use the local account-root memberships conf
 `floci.services.iam.service-principal-memberships-path`. An explicit
 `floci.services.ec2.service-principals-file` selects a separate membership file for PrivateLink.
 The EC2 override is unset by default. Memberships are read at startup and map account-root ARNs
-to arrays of exact service-principal names, such as `example.aws.internal`. They select which
+to arrays of exact service-principal names, such as `example.aws.internal`; condition keys that a
+membership brings do not matter here. Memberships select which
 accounts match a service-principal grant; they do not authenticate requests or grant IAM actions.
 Partition and caller-account matching still apply. Invalid membership files fail startup.
 

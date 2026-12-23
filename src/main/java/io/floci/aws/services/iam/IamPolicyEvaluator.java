@@ -33,6 +33,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -280,6 +281,11 @@ public class IamPolicyEvaluator {
 
     boolean matchesServicePrincipalMembership(String callerArn, String servicePrincipal) {
         return servicePrincipalMemberships.contains(callerArn, servicePrincipal);
+    }
+
+    /** The condition keys of the service's own that this membership brings, see {@link ServicePrincipalMemberships}. */
+    Map<String, List<String>> servicePrincipalMembershipKeys(String callerArn, String servicePrincipal) {
+        return servicePrincipalMemberships.conditionKeys(callerArn, servicePrincipal);
     }
 
     /**
@@ -1737,11 +1743,54 @@ public class IamPolicyEvaluator {
         PrincipalMatch match = principalMatch(stmt, principal);
         if (match == PrincipalMatch.NONE
                 || !matchesAction(stmt, action)
-                || !matchesResource(stmt, action, resource, ctx)
-                || !matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), stmt.isDeny())) {
+                || !matchesResource(stmt, action, resource, ctx)) {
             return PrincipalMatch.NONE;
         }
-        return match;
+        Map<String, Map<String, List<String>>> services = membershipsWithKeys(stmt.getPrincipals(), principal);
+        PrincipalMatch named = services.isEmpty() ? match
+                : matchAnyPrincipal(withoutServices(stmt.getPrincipals(), services.keySet()), principal);
+        if (named != PrincipalMatch.NONE
+                && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), stmt.isDeny())) {
+            return named;
+        }
+        for (Map<String, List<String>> keys : services.values()) {
+            Map<String, List<String>> asService = new HashMap<>(ctx == null ? Map.of() : ctx);
+            asService.putAll(keys);
+            if (matchesConditions(stmt.getConditions(), asService, policyVariables(stmt), stmt.isDeny())) {
+                return PrincipalMatch.ACCOUNT;
+            }
+        }
+        return PrincipalMatch.NONE;
+    }
+
+    /**
+     * The service principals of a statement that the caller's account is a local member of with condition keys of the
+     * service's own, and those keys, which the caller's request carries where the statement names the service.
+     */
+    private Map<String, Map<String, List<String>>> membershipsWithKeys(Map<String, List<String>> principals,
+                                                                      RequestPrincipal principal) {
+        if (principals == null || principal.type() != RequestPrincipal.Type.IAM || !servicePrincipalMemberships.bringKeys()) {
+            return Map.of();
+        }
+        Map<String, Map<String, List<String>>> services = new HashMap<>();
+        principals.forEach((type, patterns) -> {
+            if ("Service".equalsIgnoreCase(type) && patterns != null) {
+                for (String service : patterns) {
+                    Map<String, List<String>> keys = servicePrincipalMembershipKeys(principal.arn(), service);
+                    if (!keys.isEmpty()) {
+                        services.put(service, keys);
+                    }
+                }
+            }
+        });
+        return services;
+    }
+
+    private static Map<String, List<String>> withoutServices(Map<String, List<String>> principals, Set<String> services) {
+        Map<String, List<String>> others = new HashMap<>(principals);
+        others.replaceAll((type, patterns) -> !"Service".equalsIgnoreCase(type) || patterns == null ? patterns
+                : patterns.stream().filter(service -> !services.contains(service)).toList());
+        return others;
     }
 
     /**

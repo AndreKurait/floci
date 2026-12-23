@@ -234,6 +234,41 @@ class Ec2ServicePrincipalIntegrationTest {
         }
     }
 
+    /** The trust asks for a key that only the service sends; the membership of the caller's account brings it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "eu-west-1"})
+    void aServiceAccountAssumesARoleUnderTheConditionKeysItsMembershipBrings(String region) {
+        String name = "service-keys-" + UUID.randomUUID().toString().substring(0, 8);
+        String account = "246813579014";
+        StaticCredentialsProvider administrator = bootstrapAdministrator(name, account);
+        try (IamClient customer = IamClient.builder().endpointOverride(endpoint).region(REGION)
+                    .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                    .build();
+             IamClient member = IamClient.builder().endpointOverride(endpoint).region(REGION)
+                     .credentialsProvider(administrator).build();
+             StsClient caller = StsClient.builder().endpointOverride(endpoint).region(REGION)
+                     .credentialsProvider(administrator).build()) {
+            Role target = customer.createRole(request -> request.roleName(name).assumeRolePolicyDocument("""
+                    {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"sts:AssumeRole",
+                    "Principal":{"Service":"credentials.example.com"},
+                    "Condition":{"StringEquals":{"credentials.example.com:region":"%s"}}}}
+                    """.formatted(region))).role();
+            cleanup.register(() -> iamService.deleteRole(name));
+            member.putUserPolicy(request -> request.userName(name).policyName("assume").policyDocument("""
+                    {"Statement":{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"%s"}}
+                    """.formatted(target.arn())));
+            cleanup.register(() -> RequestScopes.runAs(account, REGION.id(),
+                    () -> iamService.deleteUserPolicy(name, "assume")));
+            if (region.equals("us-east-1")) {
+                assertNotNull(caller.assumeRole(request -> request.roleArn(target.arn()).roleSessionName("member"))
+                        .credentials().accessKeyId());
+            } else {
+                assertEquals(403, assertThrows(StsException.class, () -> caller.assumeRole(request ->
+                        request.roleArn(target.arn()).roleSessionName("other-region"))).statusCode());
+            }
+        }
+    }
+
     private StaticCredentialsProvider bootstrapAdministrator(String name, String account) {
         AccessKey key = RequestScopes.callAs(account, REGION.id(), () -> {
             iamService.createUser(name, "/");
