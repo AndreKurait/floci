@@ -133,6 +133,17 @@ class OpenSearchDomainManagerTest {
     }
 
     @Test
+    void theContainerHoldsTheShardsOfAllTheDomainsDataNodes() {
+        Domain domain = domain("000000000000", "us-east-1");
+        manager.startDomain(domain);
+        verify(builder).withEnv("cluster.max_shards_per_node", "1000");
+
+        domain.getClusterConfig().setInstanceCount(9);
+        manager.startDomain(domain);
+        verify(builder).withEnv("cluster.max_shards_per_node", "9000");
+    }
+
+    @Test
     void aFineGrainedDomainCreatedWithoutTheOptInRunsWithTheSecurityPluginDisabled() {
         // Created while the opt-in was off, so it kept nothing for the plugin; turning the opt-in on doesn't change it.
         when(fineGrainedAccessControl.enabled()).thenReturn(true);

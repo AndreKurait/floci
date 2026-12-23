@@ -36,6 +36,8 @@ public class OpenSearchDomainManager {
 
     private static final Logger LOG = Logger.getLogger(OpenSearchDomainManager.class);
     private static final int OPENSEARCH_PORT = 9200;
+    /** The default of {@code cluster.max_shards_per_node}. */
+    private static final int MAX_SHARDS_PER_NODE = 1000;
     private static final String CONTAINER_DATA_PATH = "/usr/share/opensearch/data";
 
     private final ContainerBuilder containerBuilder;
@@ -160,6 +162,7 @@ public class OpenSearchDomainManager {
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withEnv("discovery.type", "single-node")
+                .withEnv("cluster.max_shards_per_node", String.valueOf(shardLimit(domain)))
                 .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 // The OpenSearch image's entrypoint is a bash script that runs the server as its
@@ -609,6 +612,11 @@ public class OpenSearchDomainManager {
         if (requiresInitialAdminPassword(engineVersion)) {
             specBuilder.withEnv("OPENSEARCH_INITIAL_ADMIN_PASSWORD", "FlociAdmin1!");
         }
+    }
+
+    /** The shards all of the domain's data nodes would hold, as the one node that stands for them has to. */
+    private static int shardLimit(Domain domain) {
+        return MAX_SHARDS_PER_NODE * domain.getClusterConfig().getInstanceCount();
     }
 
     private boolean requiresInitialAdminPassword(String engineVersion) {
