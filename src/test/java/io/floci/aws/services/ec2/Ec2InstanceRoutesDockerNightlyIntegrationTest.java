@@ -23,6 +23,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link VpcRoutes#script} run by {@link SecurityGroupFirewallManager#runInNamespace} in a real network
@@ -228,6 +229,19 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
         assertEquals(0, firewall.runInNamespace(namespaceOwner, "ip -4 route get " + defaultGateway, 30).exitCode());
         ContainerExec.Result dropped = firewall.runInNamespace(namespaceOwner, "ip -4 route get " + gateway, 30);
         assertNotEquals(0, dropped.exitCode(), dropped.summary());
+
+        // A more specific route keeps its range, on a second run as well, when its own gateway is in the blackhole.
+        String inner = defaultGateway.substring(0, defaultGateway.lastIndexOf('.'));
+        List<VpcRoutes.Entry> nested = List.of(firstAddresses.get(0),
+                new VpcRoutes.Entry(inner + ".4/30", gateway, "i-target"));
+        for (int i = 0; i < 2; i++) {
+            ContainerExec.Result both = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(nested, FLOCI), 60);
+            assertEquals(0, both.exitCode(), both.summary());
+            assertEquals(nested, VpcRoutes.setBy(nested, both.stdout()), both.summary());
+            String through = firewall.runInNamespace(namespaceOwner, "ip -4 route get " + inner + ".6", 30).stdout();
+            assertTrue(through.contains("via " + gateway + " "), through);
+            assertNotEquals(0, firewall.runInNamespace(namespaceOwner, "ip -4 route get " + gateway, 30).exitCode());
+        }
 
         // Failing closed drops the routes through a gateway, keeps the blackholes, which only drop traffic, and sets
         // no new one, which unchecked could cover Floci's addresses.
