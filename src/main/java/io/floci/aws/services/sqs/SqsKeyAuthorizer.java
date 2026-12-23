@@ -103,13 +103,16 @@ public class SqsKeyAuthorizer {
     /**
      * Why the service {@code service}, such as {@code s3}, may not send to the queue {@code queueArn} names for
      * {@code sourceArn}, owned by {@code sourceAccount}: the key the queue is encrypted with, a customer managed key
-     * or the AWS managed one, has a policy that does not allow the service principal the actions of a send. Empty when
-     * the queue has no key to check, the service may or IAM enforcement is off.
+     * or the AWS managed one, has a policy that does not allow the service principal the actions of a send, or is not
+     * enabled (disabled, pending deletion), as a send refuses it, with IAM enforcement on or off. Empty when the queue
+     * has no key to check or the service may.
      */
     public Optional<String> serviceRefusal(String service, String queueArn, String sourceArn, String sourceAccount) {
-        return sqsService.queueKeyOfArn(queueArn)
-                .flatMap(key -> allowedRefusal(Caller.service(service, sourceArn, sourceAccount), SEND, key))
-                .map(AwsException::getMessage);
+        return sqsService.queueKeyOfArn(queueArn).flatMap(key -> {
+            Optional<AwsException> refusal =
+                    allowedRefusal(Caller.service(service, sourceArn, sourceAccount), SEND, key);
+            return refusal.isPresent() ? refusal : usableRefusal(key);
+        }).map(AwsException::getMessage);
     }
 
     /**

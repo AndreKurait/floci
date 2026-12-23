@@ -220,6 +220,51 @@ class SqsKmsServiceDeliveryIntegrationTest {
         assertThat(bodies, not(hasItem(containsString("refused-"))));
     }
 
+    @Test
+    void aServiceIsRefusedAQueueWhoseKeyIsNotEnabledUntilItIsEnabledAgain() {
+        String key = key();
+        String queueArn = arn(queue(key));
+        String bucketArn = "arn:aws:s3:::" + uuid();
+        KmsClient kms = client(KmsClient.builder());
+        keyPolicy(key, service("s3.amazonaws.com", "[\"kms:GenerateDataKey*\",\"kms:Decrypt\"]", bucketArn));
+        assertThat(authorizer.serviceRefusal("s3", queueArn, bucketArn, ACCOUNT).isEmpty(), is(true));
+
+        kms.disableKey(r -> r.keyId(key));
+        assertThat(authorizer.serviceRefusal("s3", queueArn, bucketArn, ACCOUNT).orElse(""),
+                containsString("is disabled"));
+
+        kms.enableKey(r -> r.keyId(key));
+        assertThat(authorizer.serviceRefusal("s3", queueArn, bucketArn, ACCOUNT).isEmpty(), is(true));
+    }
+
+    @Test
+    void aTopicsSubscriptionIsNotDeliveredWhileTheQueuesKeyIsNotEnabled() {
+        String key = key();
+        String queue = queue(key);
+        String queueArn = arn(queue);
+        KmsClient kms = client(KmsClient.builder());
+        SnsClient sns = client(SnsClient.builder());
+        String topic = sns.createTopic(r -> r.name("sqs-kms-" + uuid())).topicArn();
+        cleanup.register(() -> sns.deleteTopic(r -> r.topicArn(topic)));
+        queuePolicy(queue, "sns.amazonaws.com", topic);
+        keyPolicy(key, service("sns.amazonaws.com", "[\"kms:GenerateDataKey*\",\"kms:Decrypt\"]", null));
+        String subscription = sns.subscribe(r -> r.topicArn(topic).protocol("sqs").endpoint(queueArn)
+                .returnSubscriptionArn(true)).subscriptionArn();
+        cleanup.register(() -> sns.unsubscribe(r -> r.subscriptionArn(subscription)));
+        sns.setSubscriptionAttributes(r -> r.subscriptionArn(subscription).attributeName("RawMessageDelivery")
+                .attributeValue("true"));
+
+        kms.disableKey(r -> r.keyId(key));
+        sns.publish(r -> r.topicArn(topic).message("refused-" + uuid()));
+
+        kms.enableKey(r -> r.keyId(key));
+        String body = "delivered-" + uuid();
+        sns.publish(r -> r.topicArn(topic).message(body));
+        List<String> bodies = bodiesOf(queue, 1);
+        assertThat(bodies, hasItem(body));
+        assertThat(bodies, not(hasItem(containsString("refused-"))));
+    }
+
     private static PutEventsRequestEntry event(String source, String detail) {
         return PutEventsRequestEntry.builder().source(source).detailType("check")
                 .detail("{\"note\":\"" + detail + "\"}").build();

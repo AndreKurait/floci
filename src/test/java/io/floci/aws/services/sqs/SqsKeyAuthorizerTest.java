@@ -439,6 +439,40 @@ class SqsKeyAuthorizerTest {
     }
 
     @Test
+    void aServiceSendingToAQueueUnderAKeyThatIsNotEnabledIsRefusedInKmsWords() {
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", REGION)).thenReturn(Optional.of(new KeyRefusal("Disabled",
+                new AwsException("DisabledException", "Key is disabled", 400))));
+
+        assertThat(authorizer.serviceRefusal("s3", QUEUE, BUCKET, "000000000000"), is(Optional.of("Key is disabled")));
+    }
+
+    @Test
+    void aServiceSendingToAQueueUnderAKeyThatIsNotEnabledIsRefusedWithEnforcementOffToo() {
+        when(filter.enforces()).thenReturn(false);
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", REGION)).thenReturn(Optional.of(new KeyRefusal(
+                "PendingDeletion", new AwsException("KMSInvalidStateException", "Key is pending deletion", 400))));
+
+        assertThat(authorizer.serviceRefusal("s3", QUEUE, BUCKET, "000000000000"),
+                is(Optional.of("Key is pending deletion")));
+    }
+
+    @Test
+    void aServiceTheKeyPolicyRefusesIsRefusedForThePolicyWhateverTheStateOfTheKey() {
+        refuseEveryone();
+
+        assertThat(authorizer.serviceRefusal("s3", QUEUE, BUCKET, "000000000000"), is(Optional.of(DENIED)));
+        verifyNoInteractions(kmsService);
+    }
+
+    @Test
+    void aServiceSendingUnderAKeyKmsHoldsNoStateForIsNotRefusedByTheKeyState() {
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", REGION)).thenReturn(Optional.of(new KeyRefusal(null,
+                new AwsException("NotFoundException", "Key not found", 400))));
+
+        assertThat(authorizer.serviceRefusal("s3", QUEUE, BUCKET, "000000000000"), is(Optional.empty()));
+    }
+
+    @Test
     void aServiceSendingToAQueueWithoutAKeyIsNotChecked() {
         when(sqsService.queueKeyOfArn(QUEUE)).thenReturn(Optional.empty());
 

@@ -79,13 +79,12 @@ public class SnsKeyAuthorizer {
     /**
      * Why the service {@code service}, such as {@code s3}, may not publish to the topic {@code topicArn} names for
      * {@code sourceArn}, owned by {@code sourceAccount}: the key the topic is encrypted with, a customer managed key
-     * or the AWS managed one, has a policy that does not allow the service principal the actions of a publish. Empty
-     * when the topic has no key to check, the service may or IAM enforcement is off.
+     * or the AWS managed one, has a policy that does not allow the service principal the actions of a publish, or is
+     * not enabled (disabled, pending deletion), as a publish refuses it, with IAM enforcement on or off. Empty when the
+     * topic has no key to check or the service may.
      */
     public Optional<String> serviceRefusal(String service, String topicArn, String sourceArn, String sourceAccount) {
-        return keyOf(topicArn)
-                .flatMap(key -> allowedRefusal(Caller.service(service, sourceArn, sourceAccount), key, topicArn))
-                .map(AwsException::getMessage);
+        return refusal(Caller.service(service, sourceArn, sourceAccount), topicArn).map(AwsException::getMessage);
     }
 
     private Optional<AwsException> refusal(Caller caller, String topicArn) {

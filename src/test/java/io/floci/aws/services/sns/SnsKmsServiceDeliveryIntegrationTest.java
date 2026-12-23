@@ -238,6 +238,47 @@ class SnsKmsServiceDeliveryIntegrationTest {
         assertThat(bodiesOf(queue, 1), hasItem(containsString("delivered")));
     }
 
+    @Test
+    void aServiceIsRefusedATopicWhoseKeyIsNotEnabledUntilItIsEnabledAgain() {
+        String key = key();
+        String topicArn = topic(key);
+        String bucketArn = "arn:aws:s3:::" + uuid();
+        KmsClient kms = client(KmsClient.builder());
+        keyPolicy(key, service("s3.amazonaws.com", PUBLISHER_ACTIONS, bucketArn));
+        assertThat(authorizer.serviceRefusal("s3", topicArn, bucketArn, ACCOUNT).isEmpty(), is(true));
+
+        kms.disableKey(r -> r.keyId(key));
+        assertThat(authorizer.serviceRefusal("s3", topicArn, bucketArn, ACCOUNT).orElse(""),
+                containsString("is disabled"));
+
+        kms.enableKey(r -> r.keyId(key));
+        assertThat(authorizer.serviceRefusal("s3", topicArn, bucketArn, ACCOUNT).isEmpty(), is(true));
+    }
+
+    @Test
+    void anAlarmActionIsNotPublishedWhileTheTopicsKeyIsNotEnabled() {
+        String key = key();
+        String topicArn = topic(key);
+        String queue = subscribedQueue(topicArn);
+        keyPolicy(key, service("cloudwatch.amazonaws.com", PUBLISHER_ACTIONS, null));
+        KmsClient kms = client(KmsClient.builder());
+        String alarm = "sns-kms-" + uuid();
+        CloudWatchClient cloudWatch = client(CloudWatchClient.builder());
+        cloudWatch.putMetricAlarm(r -> r.alarmName(alarm).namespace("Custom/SnsKms").metricName("Load")
+                .statistic("Average").period(60).evaluationPeriods(1).threshold(70.0)
+                .comparisonOperator("GreaterThanThreshold").treatMissingData("ignore").alarmActions(topicArn));
+        cleanup.register(() -> cloudWatch.deleteAlarms(r -> r.alarmNames(alarm)));
+
+        kms.disableKey(r -> r.keyId(key));
+        cloudWatch.setAlarmState(r -> r.alarmName(alarm).stateValue("ALARM").stateReason("refused"));
+        assertThat(received(queue), is(empty()));
+
+        kms.enableKey(r -> r.keyId(key));
+        cloudWatch.setAlarmState(r -> r.alarmName(alarm).stateValue("OK").stateReason("reset"));
+        cloudWatch.setAlarmState(r -> r.alarmName(alarm).stateValue("ALARM").stateReason("delivered"));
+        assertThat(bodiesOf(queue, 1), hasItem(containsString("delivered")));
+    }
+
     private static PutEventsRequestEntry event(String source, String detail) {
         return PutEventsRequestEntry.builder().source(source).detailType("check")
                 .detail("{\"note\":\"" + detail + "\"}").build();
