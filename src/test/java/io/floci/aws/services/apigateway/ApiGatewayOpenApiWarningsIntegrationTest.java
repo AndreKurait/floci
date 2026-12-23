@@ -11,7 +11,7 @@ import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,6 +27,10 @@ class ApiGatewayOpenApiWarningsIntegrationTest {
                "responses":{"200":{"description":"ok"}}}}}}
             """;
     private static final String CLEAN_SPEC = SPEC.replace("\"security\":\"not-an-array\",", "");
+    /** A warning from the parser that is not about security: a response schema that does not exist. */
+    private static final String WARNING_SPEC = CLEAN_SPEC.replace("\"responses\":{\"200\":{\"description\":\"ok\"}}",
+            "\"responses\":{\"200\":{\"description\":\"ok\",\"content\":{\"application/json\":{\"schema\":"
+                    + "{\"$ref\":\"#/components/schemas/Missing\"}}}}}");
     /** As in the template of a stack that sets FailOnWarnings and is created on AWS. */
     private static final String SWAGGER_WITHOUT_AWS_WARNING = """
             {"swagger":"2.0","info":{"title":"QuietAPI","version":"1.0"},
@@ -39,12 +43,12 @@ class ApiGatewayOpenApiWarningsIntegrationTest {
 
     @Test
     void lenientImportReturnsAndPersistsParserWarnings() {
-        String id = given().queryParam("mode", "import").body(SPEC).post("/restapis")
-                .then().statusCode(201).body("warnings", hasItem(containsString("security")))
+        String id = given().queryParam("mode", "import").body(WARNING_SPEC).post("/restapis")
+                .then().statusCode(201).body("warnings", not(empty()))
                 .extract().path("id");
         try {
             given().get("/restapis/" + id).then().statusCode(200)
-                    .body("warnings", hasItem(containsString("security")));
+                    .body("warnings", not(empty()));
         } finally {
             given().delete("/restapis/" + id).then().statusCode(202);
         }
@@ -113,8 +117,8 @@ class ApiGatewayOpenApiWarningsIntegrationTest {
         String id = importCleanApi();
         try {
             given().queryParam("mode", "overwrite").queryParam("failonwarnings", false)
-                    .body(SPEC).put("/restapis/" + id).then().statusCode(200)
-                    .body("warnings", hasItem(containsString("security")));
+                    .body(WARNING_SPEC).put("/restapis/" + id).then().statusCode(200)
+                    .body("warnings", not(empty()));
             given().queryParam("mode", "overwrite").queryParam("failonwarnings", true)
                     .body(CLEAN_SPEC).put("/restapis/" + id).then().statusCode(200);
             List<String> warnings = given().get("/restapis/" + id).then().statusCode(200)
@@ -138,9 +142,9 @@ class ApiGatewayOpenApiWarningsIntegrationTest {
     @Test
     void anyMethodWarningsAreAlsoReturned() {
         String id = given().queryParam("mode", "import")
-                .body(SPEC.replace("\"get\"", "\"x-amazon-apigateway-any-method\""))
+                .body(WARNING_SPEC.replace("\"get\"", "\"x-amazon-apigateway-any-method\""))
                 .post("/restapis").then().statusCode(201)
-                .body("warnings", hasItem(containsString("security"))).extract().path("id");
+                .body("warnings", not(empty())).extract().path("id");
         given().delete("/restapis/" + id).then().statusCode(202);
     }
 
@@ -186,5 +190,42 @@ class ApiGatewayOpenApiWarningsIntegrationTest {
         given().queryParam("mode", "import").body(spec).post("/restapis")
                 .then().statusCode(400).body("message", containsString("security"));
         assertEquals(before, apiIds());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"not-an-array\"", "42", "{\"sigv4\":[]}", "null"})
+    void aSecurityThatIsNotAnArrayIsRefusedWhetherOrNotWarningsFail(String security) {
+        String spec = SPEC.replace("\"security\":\"not-an-array\"", "\"security\":" + security);
+        List<String> before = apiIds();
+        given().queryParam("mode", "import").body(spec).post("/restapis")
+                .then().statusCode(400).body("message", containsString("security"));
+        given().queryParam("mode", "import").queryParam("failonwarnings", false).body(spec).post("/restapis")
+                .then().statusCode(400).body("message", containsString("security"));
+        assertEquals(before, apiIds());
+    }
+
+    @Test
+    void aDocumentSecurityThatIsNotAnArrayIsRefused() {
+        String spec = CLEAN_SPEC.replace("\"openapi\":\"3.0.1\",", "\"openapi\":\"3.0.1\",\"security\":\"x\",");
+        List<String> before = apiIds();
+        given().queryParam("mode", "import").body(spec).post("/restapis")
+                .then().statusCode(400).body("message", containsString("security"));
+        assertEquals(before, apiIds());
+    }
+
+    @Test
+    void anOverwriteWithASecurityThatIsNotAnArrayLeavesTheApiAsItWas() {
+        String id = importCleanApi();
+        try {
+            String resourcesBefore = given().get("/restapis/" + id + "/resources")
+                    .then().statusCode(200).extract().asString();
+            given().queryParam("mode", "overwrite").queryParam("failonwarnings", false)
+                    .body(SPEC).put("/restapis/" + id).then().statusCode(400)
+                    .body("message", containsString("security"));
+            assertEquals(resourcesBefore, given().get("/restapis/" + id + "/resources")
+                    .then().statusCode(200).extract().asString());
+        } finally {
+            given().delete("/restapis/" + id).then().statusCode(202);
+        }
     }
 }
