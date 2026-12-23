@@ -1,11 +1,15 @@
 package io.floci.aws.services.secretsmanager;
 
+import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.PolicyDocument;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Checks a Secrets Manager resource policy for principals broad enough that the policy would hand
@@ -30,7 +34,41 @@ public final class ResourcePolicyValidator {
     public record ValidationError(String checkName, String errorMessage) {
     }
 
+    private static final int MAX_LENGTH = 20480;
+
     private ResourcePolicyValidator() {
+    }
+
+    /**
+     * Why PutResourcePolicy refuses {@code policy}, or nothing when it takes it. {@code blockPublicPolicy} also refuses
+     * a policy that hands the secret to everyone; AWS leaves it off by default, so an unguarded call accepts a wildcard
+     * principal.
+     */
+    public static Optional<AwsErrorResponse> refusal(String policy, boolean blockPublicPolicy) {
+        if (policy == null || policy.isBlank()) {
+            return Optional.of(new AwsErrorResponse("InvalidParameterException",
+                    "Invalid parameter: ResourcePolicy must not be null or empty."));
+        }
+        if (policy.length() > MAX_LENGTH) {
+            return Optional.of(new AwsErrorResponse("InvalidParameterException",
+                    "ResourcePolicy must be at most " + MAX_LENGTH + " characters."));
+        }
+        JsonNode document;
+        try {
+            document = JacksonConfig.jsonMapper().readTree(policy);
+        } catch (JacksonException e) {
+            document = null;
+        }
+        if (document == null || !document.isObject()) {
+            return Optional.of(new AwsErrorResponse("MalformedPolicyDocumentException",
+                    "The resource policy is not a valid JSON policy document."));
+        }
+        if (blockPublicPolicy && !validate(document).isEmpty()) {
+            return Optional.of(new AwsErrorResponse("PublicPolicyException",
+                    "The BlockPublicPolicy parameter is set to true, and the resource policy "
+                            + "did not prevent broad access to the secret."));
+        }
+        return Optional.empty();
     }
 
     /**

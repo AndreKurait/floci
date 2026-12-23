@@ -187,6 +187,7 @@ AWS::IoT::Thing	replay
 AWS::IoT::TopicRule	replay
 AWS::KMS::Alias	unchecked:replaying the previous properties is not checked yet
 AWS::KMS::Key	own
+AWS::Kinesis::ResourcePolicy	own
 AWS::Kinesis::Stream	none:the update cannot clear every property
 AWS::KinesisFirehose::DeliveryStream	none:the update cannot clear every property
 AWS::Lambda::Alias	unchecked:replaying the previous properties is not checked yet
@@ -207,6 +208,7 @@ AWS::Lambda::WebFunctionRevision	none:no property is updated in place
 AWS::Logs::LogGroup	own
 AWS::Logs::LogStream	own
 AWS::Logs::MetricFilter	own
+AWS::Logs::ResourcePolicy	own
 AWS::Logs::SubscriptionFilter	own
 AWS::MWAA::Environment	own
 AWS::ObservabilityAdmin::TelemetryEnrichment	own
@@ -249,8 +251,10 @@ AWS::SES::EmailIdentity	own
 AWS::SES::ReceiptRule	own
 AWS::SNS::Subscription	unchecked:replaying the previous properties is not checked yet
 AWS::SNS::Topic	unchecked:replaying the previous properties is not checked yet
+AWS::SNS::TopicInlinePolicy	own
 AWS::SNS::TopicPolicy	own
 AWS::SQS::Queue	own
+AWS::SQS::QueueInlinePolicy	own
 AWS::SQS::QueuePolicy	own
 AWS::SSM::Association	own
 AWS::SSM::Document	own
@@ -260,6 +264,7 @@ AWS::SSM::ResourceDataSync	own
 AWS::SSO::Instance	replay
 AWS::Scheduler::Schedule	own
 AWS::Scheduler::ScheduleGroup	own
+AWS::SecretsManager::ResourcePolicy	own
 AWS::SecretsManager::Secret	none:the update cannot clear every property
 AWS::SecretsManager::SecretTargetAttachment	unchecked:replaying the previous properties is not checked yet
 AWS::ServiceDiscovery::HttpNamespace	own

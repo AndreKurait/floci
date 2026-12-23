@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.stream.StreamSupport;
@@ -50,7 +51,6 @@ public class SecretsManagerJsonHandler {
 
     private static final int MAX_FILTERS = 10;
     private static final int MAX_BATCH_SECRET_IDS = 20;
-    private static final int MAX_RESOURCE_POLICY_LENGTH = 20480;
     private static final String SORT_BY_CREATED_DATE = "created-date";
     private static final List<String> SORT_BY_VALUES =
             List.of(SORT_BY_CREATED_DATE, "last-accessed-date", "last-changed-date", "name");
@@ -975,41 +975,10 @@ public class SecretsManagerJsonHandler {
     private Response handlePutResourcePolicy(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         String resourcePolicy = request.hasNonNull("ResourcePolicy") ? JsonNodes.asText(request.get("ResourcePolicy")) : null;
-        if (resourcePolicy == null || resourcePolicy.isBlank()) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException",
-                            "Invalid parameter: ResourcePolicy must not be null or empty."))
-                    .build();
-        }
-        if (resourcePolicy.length() > MAX_RESOURCE_POLICY_LENGTH) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException",
-                            "ResourcePolicy must be at most " + MAX_RESOURCE_POLICY_LENGTH + " characters."))
-                    .build();
-        }
-
-        JsonNode parsedPolicy;
-        try {
-            parsedPolicy = objectMapper.readTree(resourcePolicy);
-        } catch (JacksonException e) {
-            parsedPolicy = null;
-        }
-        if (parsedPolicy == null || !parsedPolicy.isObject()) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("MalformedPolicyDocumentException",
-                            "The resource policy is not a valid JSON policy document."))
-                    .build();
-        }
-
-        // BlockPublicPolicy refuses a policy that hands the secret to everyone. AWS leaves it off
-        // by default, so an unguarded call still accepts a wildcard principal.
-        if (JsonBooleanCoercion.checked(request.path("BlockPublicPolicy"))
-                && !ResourcePolicyValidator.validate(parsedPolicy).isEmpty()) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("PublicPolicyException",
-                            "The BlockPublicPolicy parameter is set to true, and the resource policy "
-                                    + "did not prevent broad access to the secret."))
-                    .build();
+        Optional<AwsErrorResponse> refusal = ResourcePolicyValidator.refusal(resourcePolicy,
+                JsonBooleanCoercion.checked(request.path("BlockPublicPolicy")));
+        if (refusal.isPresent()) {
+            return Response.status(400).entity(refusal.get()).build();
         }
 
         Secret secret = service.putResourcePolicy(secretId, resourcePolicy, region);

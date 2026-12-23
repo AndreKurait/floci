@@ -978,6 +978,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         });
     }
 
+    /** The access policy set on the topic, empty while it has the one a new topic gets. */
+    public Optional<String> customTopicPolicy(String topicArn, String region) {
+        String policy = getTopicAttributes(topicArn, region).get("Policy");
+        return Optional.of(policy)
+                .filter(held -> !held.equals(defaultTopicPolicy(topicArn, topicOwner(topicArn)).toString()));
+    }
+
     /**
      * The key the topic an ARN names is encrypted under, read in the account and Region the ARN names rather than the
      * caller's: its {@code KmsMasterKeyId} attribute, a key id, alias name or key or alias ARN as it was set. Empty when

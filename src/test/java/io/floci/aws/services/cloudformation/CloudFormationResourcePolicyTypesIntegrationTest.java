@@ -1,0 +1,249 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import software.amazon.awssdk.core.SdkClient;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.cloudwatchlogs.model.ResourcePolicy;
+import software.amazon.awssdk.services.kinesis.KinesisClient;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
+import software.amazon.awssdk.services.sns.SnsClient;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+/**
+ * The types that put one resource policy on a secret, queue, topic or stream the stack need not own, or in CloudWatch
+ * Logs under a name, as far as the caller of the stack operation may do so through the service.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnforcementFixture {
+
+    private static final Region REGION = Region.US_EAST_1;
+
+    enum Kind {
+        SECRET("AWS::SecretsManager::ResourcePolicy", "SecretId", "ResourcePolicy", "secretsmanager:PutResourcePolicy",
+                "secretsmanager:DeleteResourcePolicy", "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret"),
+        QUEUE("AWS::SQS::QueueInlinePolicy", "Queue", "PolicyDocument", "sqs:SetQueueAttributes",
+                "sqs:SetQueueAttributes", "sqs:SendMessage", "sqs:ReceiveMessage"),
+        TOPIC("AWS::SNS::TopicInlinePolicy", "TopicArn", "PolicyDocument", "sns:SetTopicAttributes",
+                "sns:SetTopicAttributes", "sns:Publish", "sns:Subscribe"),
+        LOGS("AWS::Logs::ResourcePolicy", "PolicyName", "PolicyDocument", "logs:PutResourcePolicy",
+                "logs:DeleteResourcePolicy", "logs:PutLogEvents", "logs:CreateLogStream"),
+        STREAM("AWS::Kinesis::ResourcePolicy", "ResourceArn", "ResourcePolicy", "kinesis:PutResourcePolicy",
+                "kinesis:DeleteResourcePolicy", "kinesis:PutRecord", "kinesis:DescribeStreamSummary");
+
+        final String type;
+        final String target;
+        final String document;
+        final String put;
+        final String delete;
+        final String first;
+        final String second;
+
+        Kind(String type, String target, String document, String put, String delete, String first, String second) {
+            this.type = type;
+            this.target = target;
+            this.document = document;
+            this.put = put;
+            this.delete = delete;
+            this.first = first;
+            this.second = second;
+        }
+    }
+
+    private SecretsManagerClient secrets;
+    private SqsClient queues;
+    private SnsClient topics;
+    private CloudWatchLogsClient logs;
+    private KinesisClient streams;
+
+    @BeforeEach
+    void clients() {
+        secrets = AwsTestClients.create(SecretsManagerClient.builder(), account, REGION, baseUri);
+        queues = AwsTestClients.create(SqsClient.builder(), account, REGION, baseUri);
+        topics = AwsTestClients.create(SnsClient.builder(), account, REGION, baseUri);
+        logs = AwsTestClients.create(CloudWatchLogsClient.builder(), account, REGION, baseUri);
+        streams = AwsTestClients.create(KinesisClient.builder(), account, REGION, baseUri);
+    }
+
+    @AfterEach
+    void closeClients() {
+        List.<SdkClient>of(secrets, queues, topics, logs, streams).forEach(SdkClient::close);
+    }
+
+    /** The caller may put and take off this policy on these two resources, and nothing else in the service. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void theDocumentedPermissionsPutChangeMoveAndDeleteThePolicy(Kind kind) {
+        String one = target(kind, "one");
+        String two = target(kind, "two");
+        Map<String, String> caller = caller(STACKS_ONLY, "{\"Effect\":\"Allow\",\"Action\":[\"" + kind.put + "\",\""
+                + kind.delete + "\"],\"Resource\":[\"" + arn(kind, one) + "\",\"" + arn(kind, two) + "\"]}");
+
+        deploy("CreateStack", caller, template(kind, one, kind.first), "CREATE_COMPLETE");
+        assertHolds(kind, one, kind.first);
+        deploy("UpdateStack", caller, template(kind, one, kind.second), "UPDATE_COMPLETE");
+        assertHolds(kind, one, kind.second);
+        deploy("UpdateStack", caller, template(kind, two, kind.second), "UPDATE_COMPLETE");
+        assertHolds(kind, two, kind.second);
+        assertNull(policy(kind, one));
+
+        deleteStack(caller);
+        assertNull(policy(kind, two));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aCallerWithoutTheRightPutsNoPolicy(Kind kind) {
+        String one = target(kind, "one");
+
+        assertCreateRefused(caller(STACKS_ONLY), template(kind, one, kind.first), kind.put, arn(kind, one));
+
+        assertNull(policy(kind, one));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aRefusedChangeKeepsTheEarlierPolicy(Kind kind) {
+        String one = target(kind, "one");
+        deploy("CreateStack", root, template(kind, one, kind.first), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY), template(kind, one, kind.second), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(kind.put));
+        assertHolds(kind, one, kind.first);
+    }
+
+    /** A later resource fails, so what the update did to the policy is undone, in place or as a replacement. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aFailedUpdatePutsTheEarlierPolicyBack(Kind kind) {
+        String one = target(kind, "one");
+        String two = target(kind, "two");
+        deploy("CreateStack", root, template(kind, one, kind.first), "CREATE_COMPLETE");
+
+        for (String target : new String[] {one, two}) {
+            String failing = template(kind, target, kind.second)
+                    .replaceFirst("}}$", CfnStackWaits.failingResourceAfter("Resource") + "}}");
+            deploy("UpdateStack", root, failing, "UPDATE_ROLLBACK_COMPLETE");
+            assertHolds(kind, one, kind.first);
+        }
+        assertNull(policy(kind, two));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aPolicyThatIsThereIsNotOverwrittenOrDeleted(Kind kind) {
+        String one = target(kind, "one");
+        put(kind, one, document(kind.first));
+
+        deploy("CreateStack", root, template(kind, one, kind.second), "ROLLBACK_COMPLETE");
+
+        assertEquals("Resource of type '" + kind.type + "' with identifier '" + one + "' already exists.",
+                CfnStackWaits.failedResourceReason(stack, root.get("Authorization")));
+        assertHolds(kind, one, kind.first);
+    }
+
+    /** What the template names: a new resource, or for CloudWatch Logs the name of a policy. */
+    private String target(Kind kind, String which) {
+        String name = which + "-" + suffix;
+        return switch (kind) {
+            case SECRET -> {
+                String arn = secrets.createSecret(request -> request.name(name).secretString("value")).arn();
+                cleanup.register(() -> secrets.deleteSecret(request -> request.secretId(arn)
+                        .forceDeleteWithoutRecovery(true)));
+                yield arn;
+            }
+            case QUEUE -> {
+                String url = queues.createQueue(request -> request.queueName(name)).queueUrl();
+                cleanup.register(() -> queues.deleteQueue(request -> request.queueUrl(url)));
+                yield url;
+            }
+            case TOPIC -> {
+                String arn = topics.createTopic(request -> request.name(name)).topicArn();
+                cleanup.register(() -> topics.deleteTopic(request -> request.topicArn(arn)));
+                yield arn;
+            }
+            case LOGS -> name;
+            case STREAM -> {
+                streams.createStream(request -> request.streamName(name).shardCount(1));
+                cleanup.register(() -> streams.deleteStream(request -> request.streamName(name)));
+                yield streams.waiter().waitUntilStreamExists(request -> request.streamName(name)).matched().response()
+                        .orElseThrow().streamDescription().streamARN();
+            }
+        };
+    }
+
+    private String arn(Kind kind, String target) {
+        return switch (kind) {
+            case QUEUE -> "arn:aws:sqs:" + REGION.id() + ":" + account + ":"
+                    + target.substring(target.lastIndexOf('/') + 1);
+            case LOGS -> "*";
+            default -> target;
+        };
+    }
+
+    private String policy(Kind kind, String target) {
+        return switch (kind) {
+            case SECRET -> secrets.getResourcePolicy(request -> request.secretId(target)).resourcePolicy();
+            case QUEUE -> queues.getQueueAttributes(request -> request.queueUrl(target)
+                    .attributeNames(QueueAttributeName.POLICY)).attributes().get(QueueAttributeName.POLICY);
+            case TOPIC -> {
+                String policy = topics.getTopicAttributes(request -> request.topicArn(target)).attributes()
+                        .get("Policy");
+                yield policy.contains("__default_statement_ID") ? null : policy;
+            }
+            case LOGS -> logs.describeResourcePolicies().resourcePolicies().stream()
+                    .filter(policy -> target.equals(policy.policyName())).map(ResourcePolicy::policyDocument)
+                    .findFirst().orElse(null);
+            case STREAM -> {
+                String policy = streams.getResourcePolicy(request -> request.resourceARN(target)).policy();
+                yield "{}".equals(policy) ? null : policy;
+            }
+        };
+    }
+
+    private void put(Kind kind, String target, String document) {
+        switch (kind) {
+            case SECRET -> secrets.putResourcePolicy(request -> request.secretId(target).resourcePolicy(document));
+            case QUEUE -> queues.setQueueAttributes(request -> request.queueUrl(target)
+                    .attributes(Map.of(QueueAttributeName.POLICY, document)));
+            case TOPIC -> topics.setTopicAttributes(request -> request.topicArn(target).attributeName("Policy")
+                    .attributeValue(document));
+            case LOGS -> logs.putResourcePolicy(request -> request.policyName(target).policyDocument(document));
+            case STREAM -> streams.putResourcePolicy(request -> request.resourceARN(target).policy(document));
+        }
+    }
+
+    private void assertHolds(Kind kind, String target, String action) {
+        assertEquals(document(action), policy(kind, target));
+    }
+
+    private static String template(Kind kind, String target, String action) {
+        return resource(kind.type, "\"" + kind.target + "\":\"" + target + "\",\"" + kind.document + "\":"
+                + document(action));
+    }
+
+    private static String document(String action) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"222222222222\"},\"Action\":\"" + action + "\",\"Resource\":\"*\"}]}";
+    }
+}

@@ -1,0 +1,176 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.StorageFactories;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+
+import java.nio.file.Path;
+import java.util.List;
+
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.json;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.provisionUpdate;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.standalone;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+
+/** What the types of one resource policy have in common, on the policy of a secret held in memory. */
+class ResourcePolicyCfnProvisionerTest {
+
+    private static final String TYPE = "AWS::SecretsManager::ResourcePolicy";
+    private static final String REGION = "us-east-1";
+    private static final String TEAM = "222222222222";
+
+    @TempDir
+    Path directory;
+
+    private StorageFactory storage;
+    private SecretsManagerService secrets;
+    private ResourcePolicyCfnProvisioner provisioner;
+    private String arn;
+
+    @BeforeEach
+    void openSecrets() {
+        EmulatorConfig config = StorageFactories.config(directory, "000000000000");
+        storage = StorageFactories.open(config, "memory");
+        secrets = new SecretsManagerService(storage, config, new RegionResolver(REGION, "000000000000"), null,
+                JacksonConfig.jsonMapper(), null);
+        provisioner = new ResourcePolicyCfnProvisioner(new CfnResourcePolicies(secrets, mock(SqsService.class),
+                mock(SnsService.class), mock(CloudWatchLogsService.class), mock(KinesisService.class),
+                CfnResourceAccesses.unchecked()));
+        arn = secrets.createSecret("app", "value", null, null, null, List.of(), REGION).getArn();
+    }
+
+    @AfterEach
+    void closeStorage() {
+        storage.shutdownAll();
+    }
+
+    @Test
+    void aSecretNamedByItsNameIsKnownByItsArn() {
+        StackResource resource = created(props("app", document(TEAM), ""));
+
+        assertEquals(arn, resource.getPhysicalId());
+        assertEquals(arn, resource.getAttributes().get("Id"));
+        assertEquals(document(TEAM), policy());
+
+        provisioner.delete(resource, REGION);
+        assertNull(policy());
+        provisioner.delete(resource, REGION);
+        provisioner.delete(TYPE, "gone", REGION);
+    }
+
+    /** The schema takes the document as text too. */
+    @Test
+    void aDocumentWrittenAsTextIsTheSamePolicy() {
+        created(json("{\"SecretId\":\"app\",\"ResourcePolicy\":\"" + document(TEAM).replace("\"", "\\\"") + "\"}"));
+
+        assertEquals(document(TEAM), policy());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,PublicPolicyException", "\"true\",PublicPolicyException", "\"yes\",ValidationError",
+        "\"\",ValidationError"})
+    void aPolicyForEveryoneIsRefusedWhereTheTemplateBlocksIt(String block, String code) {
+        AwsException refused = assertThrows(AwsException.class, () -> created(
+                props("app", document("*"), ",\"BlockPublicPolicy\":" + block)));
+
+        assertEquals(code, refused.getErrorCode());
+        assertNull(policy());
+    }
+
+    /** The earlier policy is put back as the earlier template did, which did not block it. */
+    @Test
+    void aRollbackPutsBackAPolicyForEveryoneTheEarlierTemplateAllowed() {
+        JsonNode before = props("app", document("*"), ",\"BlockPublicPolicy\":false");
+        StackResource resource = created(before);
+
+        StackResource updated = provisionUpdate(provisioner, resource,
+                props("app", document(TEAM), ",\"BlockPublicPolicy\":true"), standalone(arn, before));
+        assertEquals(document(TEAM), policy());
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+        assertEquals(document("*"), policy());
+    }
+
+    @Test
+    void aPolicyTakenOffOutsideTheStackIsPutAgainAndARollbackTakesItOff() {
+        JsonNode before = props("app", document(TEAM), "");
+        StackResource resource = created(before);
+        secrets.deleteResourcePolicy(arn, REGION);
+
+        StackResource updated = provisionUpdate(provisioner, resource, props("app", document("333333333333"), ""),
+                standalone(arn, before));
+
+        assertEquals(document("333333333333"), policy());
+        assertTrue(provisioner.rollbackUpdate(updated));
+        assertNull(policy());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"SecretId\":\"app\"}", "{\"SecretId\":\"app\",\"ResourcePolicy\":\"no JSON\"}",
+        "{\"SecretId\":\"app\",\"ResourcePolicy\":\"[]\"}", "{\"ResourcePolicy\":{}}"})
+    void aMissingPropertyOrADocumentThatIsNoObjectIsRefused(String props) {
+        AwsException refused = assertThrows(AwsException.class, () -> created(json(props)));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertNull(policy());
+    }
+
+    /** A stack from before the type was provisioned names a policy that was never put. */
+    @Test
+    void anUpdateOfAStubPutsThePolicyAndARollbackTakesItOff() {
+        StackResource stub = ProvisionContexts.resource(TYPE, "Policy");
+        stub.setPhysicalId("Policy-1a2b3c4d");
+        stub.getAttributes().put("Arn", "arn:aws:stub:::Policy");
+        provisioner.delete(stub, REGION);
+
+        JsonNode props = props("app", document(TEAM), "");
+        StackResource updated = provisionUpdate(provisioner, stub, props, standalone("Policy-1a2b3c4d", props));
+
+        assertEquals(arn, updated.getPhysicalId());
+        assertEquals(document(TEAM), policy());
+        assertTrue(provisioner.rollbackUpdate(updated));
+        assertEquals("Policy-1a2b3c4d", updated.getPhysicalId());
+        assertNull(policy());
+    }
+
+    private StackResource created(JsonNode props) {
+        StackResource resource = ProvisionContexts.resource(TYPE, "Policy");
+        provisioner.provision(resource, props, standalone(null, null));
+        return resource;
+    }
+
+    private String policy() {
+        return secrets.getResourcePolicy(arn, REGION).getResourcePolicy();
+    }
+
+    private static JsonNode props(String secret, String document, String more) {
+        return json("{\"SecretId\":\"" + secret + "\",\"ResourcePolicy\":" + document + more + "}");
+    }
+
+    private static String document(String principal) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
+                + principal + "\"},\"Action\":\"secretsmanager:GetSecretValue\",\"Resource\":\"*\"}]}";
+    }
+}
