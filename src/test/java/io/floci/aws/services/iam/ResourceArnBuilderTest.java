@@ -1365,6 +1365,30 @@ class ResourceArnBuilderTest {
         }
     }
 
+    /**
+     * A request naming an index is checked on that index and not on its table, as the developer guide's policy that
+     * "allows queries on a secondary index" grants it, the table named by its name or its ARN.
+     */
+    @Test
+    void dynamoDbChecksARequestNamingAnIndexOnTheIndexAlone() {
+        String elsewhere = "arn:aws:dynamodb:us-east-1:111122223333:table/Music";
+        for (String operation : List.of("Query", "Scan", "SearchVectors", "DescribeContributorInsights",
+                "UpdateContributorInsights")) {
+            for (String table : List.of("Music", DDB + "Music")) {
+                setJsonBody("{\"TableName\":\"" + table + "\",\"IndexName\":\"byArtist\"}");
+                assertEquals(List.of(DDB + "Music/index/byArtist"), dynamoDb(operation), operation);
+            }
+            setJsonBody("{\"TableName\":\"" + elsewhere + "\",\"IndexName\":\"byArtist\"}");
+            assertEquals(elsewhere + "/index/byArtist", dynamoDb(operation).getFirst(), operation);
+        }
+        for (String operation : List.of("Query", "Scan", "DescribeContributorInsights", "UpdateContributorInsights")) {
+            for (String body : List.of("{\"TableName\":\"Music\"}", "{\"TableName\":\"Music\",\"IndexName\":null}")) {
+                setJsonBody(body);
+                assertEquals(List.of(DDB + "Music"), dynamoDb(operation), operation);
+            }
+        }
+    }
+
     @Test
     void dynamoDbChecksTheResourceAnArnMemberHolds() {
         setJsonBody("{\"ResourceArn\":\"" + DDB + "FgacTable\",\"Tags\":[{\"Key\":\"env\",\"Value\":\"dev\"}]}");
