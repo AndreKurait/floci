@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudcontrol;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
@@ -679,6 +680,10 @@ public class CloudControlService {
             return record(new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(),
                     "DELETE", "FAILED", "Resource belongs to another account.", null, accountId));
         }
+        if (state == null && owned.isEmpty() && namesAnotherAccountOrRegion(typeName, identifier, accountId, region)) {
+            return record(new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(), "DELETE", "FAILED",
+                    "Resource belongs to another account or Region.", null, accountId));
+        }
         boolean custom = typeName != null
                 && (typeName.startsWith("Custom::") || "AWS::CloudFormation::CustomResource".equals(typeName));
         boolean deleteFromCreatedStateOrIdentifier = state != null || owned.isEmpty();
@@ -707,6 +712,23 @@ public class CloudControlService {
         }
         return record(new ProgressEvent(typeName, identifier,
                 UUID.randomUUID().toString(), "DELETE", "SUCCESS", null, null, accountId));
+    }
+
+    /**
+     * Whether an identifier that is an ARN, or a compound one that starts with an ARN, is of another account or Region
+     * than the request, which finds only its own resources. A subscription's ARN has its topic's account.
+     */
+    private static boolean namesAnotherAccountOrRegion(String typeName, String identifier, String accountId,
+                                                       String region) {
+        int separator = identifier.indexOf('|');
+        String first = separator < 0 ? identifier : identifier.substring(0, separator);
+        if (!AwsArnUtils.isArn(first)) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(first);
+        boolean anotherRegion = !arn.region().isEmpty() && !arn.region().equals(region);
+        return anotherRegion || !"AWS::SNS::Subscription".equals(typeName)
+                && AwsArnUtils.isForeignAccount(arn, accountId);
     }
 
     private JsonNode modelOf(CreatedResource state) {

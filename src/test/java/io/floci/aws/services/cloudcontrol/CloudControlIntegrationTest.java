@@ -244,8 +244,8 @@ class CloudControlIntegrationTest {
                     "arn:aws:signer:us-east-1:111111111111:/signing-profiles/cloudcontrol/abcdefghij")))
                     .codeSigningConfig().codeSigningConfigArn();
 
-            deleteThroughCloudControl(ct, ACCOUNT_B_AUTH, "AWS::IAM::SAMLProvider", provider, "SUCCESS");
-            deleteThroughCloudControl(ct, ACCOUNT_B_AUTH, "AWS::Lambda::CodeSigningConfig", config, "SUCCESS");
+            deleteThroughCloudControl(ct, ACCOUNT_B_AUTH, "AWS::IAM::SAMLProvider", provider, "FAILED");
+            deleteThroughCloudControl(ct, ACCOUNT_B_AUTH, "AWS::Lambda::CodeSigningConfig", config, "FAILED");
 
             assertNotNull(iam.getSAMLProvider(r -> r.samlProviderArn(provider)).samlMetadataDocument());
             assertNotNull(lambda.getCodeSigningConfig(r -> r.codeSigningConfigArn(config)).codeSigningConfig());

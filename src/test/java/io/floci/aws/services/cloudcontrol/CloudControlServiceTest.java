@@ -107,6 +107,28 @@ class CloudControlServiceTest {
                 Map.of("VpcId", "vpc-account-a"));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "AWS::S3Vectors::VectorBucket, arn:aws:s3vectors:us-east-1:222222222222:bucket/one, FAILED",
+            "AWS::S3Vectors::VectorBucket, arn:aws:s3vectors:us-west-2:111111111111:bucket/one, FAILED",
+            "AWS::S3Vectors::VectorBucket, arn:aws:s3vectors:us-east-1:111111111111:bucket/one, SUCCESS",
+            "AWS::ACMPCA::Permission, arn:aws:acm-pca:us-east-1:222222222222:ca/one|acm.amazonaws.com, FAILED",
+            "AWS::ACMPCA::Permission, arn:aws:acm-pca:us-east-1:111111111111:ca/one|acm.amazonaws.com, SUCCESS",
+            "AWS::SNS::Subscription, arn:aws:sns:us-west-2:222222222222:topic:one, FAILED",
+            "AWS::SNS::Subscription, arn:aws:sns:us-east-1:222222222222:topic:one, SUCCESS",
+            "AWS::S3::Bucket, arn:aws:s3:::one, SUCCESS"})
+    void anArnOfAnotherAccountOrRegionNamesNothingToDelete(String type, String identifier, String status) {
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        CloudControlService service = track(new CloudControlService(
+                mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
+                JacksonConfig.jsonMapper()));
+
+        assertEquals(status, service.deleteResource("us-east-1", "111111111111", type, identifier).operationStatus());
+
+        verify(provisioner, times("SUCCESS".equals(status) ? 1 : 0))
+                .deleteStandalone(type, identifier, "us-east-1", Map.of());
+    }
+
     @Test
     void failedCreateWithAPhysicalIdDoesNotRecordACreatedResource() {
         String type = "AWS::Logs::LogStream";

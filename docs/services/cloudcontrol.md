@@ -58,6 +58,9 @@ Cloud Control.
   parts with `|`, as Cloud Control does: an `AWS::ApiGatewayV2::ApiMapping` is
   `<ApiMappingId>|<DomainName>` and an `AWS::VerifiedPermissions::Policy`
   `<PolicyId>|<PolicyStoreId>`.
+- **Delete stays in the account and Region**: an identifier that is an ARN of another
+  account or Region, or starts with one, ends `FAILED` and deletes nothing. The ARN of an
+  `AWS::SNS::Subscription` has the account of its topic, so only its Region counts.
 - **Delete needs create-time state** for `AWS::EKS::Nodegroup`, `AWS::IAM::Policy`,
   `Custom::*` and `AWS::CloudFormation::CustomResource`. If Cloud Control lacks
   the saved attributes, `DeleteResource` returns a `FAILED` progress event.
