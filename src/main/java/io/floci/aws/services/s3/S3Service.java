@@ -5092,13 +5092,19 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     /**
      * Refuses a request that names the account it expects to own the bucket ({@code x-amz-expected-bucket-owner},
      * or {@code x-amz-source-expected-bucket-owner} for the source of a copy) with {@code 403 AccessDenied} when
-     * another account owns it. No expected owner, or a bucket that does not exist, is left to the request itself,
-     * which answers {@code NoSuchBucket} for the second. The refusal names {@code key} (null for a bucket
-     * request) as its resource, as every other S3 refusal of an object does.
+     * another account owns it, and one whose expected owner is no 12-digit account ID with
+     * {@code 400 InvalidBucketOwnerAWSAccountID}. No expected owner, or a bucket that does not exist, is left to the
+     * request itself, which answers {@code NoSuchBucket} for the second. The refusal names {@code key} (null for a
+     * bucket request) as its resource, as every other S3 refusal of an object does.
      */
     public void requireExpectedBucketOwner(String bucketName, String key, String expectedOwner) {
         if (expectedOwner == null || expectedOwner.isBlank()) {
             return;
+        }
+        if (!AccountResolver.isAccountId(expectedOwner)) {
+            throw new AwsException("InvalidBucketOwnerAWSAccountID",
+                    "The value of the expected bucket owner parameter must be an AWS Account ID... ["
+                            + expectedOwner + "]", 400);
         }
         Optional<AccountAwareStorageBackend.OwnedEntry<Bucket>> bucket = resolveBucketEntry(bucketName);
         if (bucket.isPresent() && !expectedOwner.equals(bucket.get().account())) {

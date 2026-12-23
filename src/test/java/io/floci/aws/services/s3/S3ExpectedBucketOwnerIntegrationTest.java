@@ -3,6 +3,8 @@ package io.floci.aws.services.s3;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.UUID;
 
@@ -100,6 +102,40 @@ class S3ExpectedBucketOwnerIntegrationTest {
 
         given().header(EXPECTED, OTHER).when().get("/" + bucket + "/k.txt")
         .then().statusCode(404).body("Error.Code", equalTo("NoSuchBucket"));
+    }
+
+    /**
+     * AWS answers 400 InvalidBucketOwnerAWSAccountID for a value that is no 12-digit account ID, with this message
+     * (aws-emulator-evaluation-suite, wire/s3/oc-expected-bucket-owner-guard.json and
+     * request-header-refusals-across-operations.json).
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"not-an-account", "12345678901"})
+    void ownerThatIsNoAccountId_400InvalidBucketOwnerAWSAccountID(String owner) {
+        String bucket = createBucket("owner-malformed");
+        putObject(bucket, "k.txt", "body");
+        String message = "The value of the expected bucket owner parameter must be an AWS Account ID... ["
+                + owner + "]";
+
+        given().header(EXPECTED, owner).when().get("/" + bucket + "/k.txt")
+        .then().statusCode(400).body("Error.Code", equalTo("InvalidBucketOwnerAWSAccountID"))
+                .body("Error.Message", equalTo(message));
+        given().header(EXPECTED, owner).queryParam("ownershipControls").when().get("/" + bucket)
+        .then().statusCode(400).body("Error.Code", equalTo("InvalidBucketOwnerAWSAccountID"));
+        given().header(EXPECTED, owner).body("changed").when().put("/" + bucket + "/k.txt")
+        .then().statusCode(400).body("Error.Code", equalTo("InvalidBucketOwnerAWSAccountID"));
+        assertObjectBody(bucket, "k.txt", "body");
+    }
+
+    @Test
+    void copyObject_sourceOwnerThatIsNoAccountId_400AndNothingCopied() {
+        String bucket = createBucket("owner-copy-malformed");
+        putObject(bucket, "src.txt", "source");
+
+        copy(bucket, "src.txt").header(SOURCE_EXPECTED, "not-an-account")
+        .when().put("/" + bucket + "/dst.txt")
+        .then().statusCode(400).body("Error.Code", equalTo("InvalidBucketOwnerAWSAccountID"));
+        given().when().head("/" + bucket + "/dst.txt").then().statusCode(404);
     }
 
     @Test
