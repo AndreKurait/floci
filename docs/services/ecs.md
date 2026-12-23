@@ -779,8 +779,11 @@ Known differences from AWS:
   `availabilityZoneRebalancing`; AWS defaults `ECS` / `REPLICA` / `ENABLED` on create) but
   still synthesises the `deployments` list regardless of the controller type.
 - `DAEMON` scheduling runs exactly one task per `ACTIVE` container instance and derives
-  `desiredCount` from that count; it is rejected for the Fargate launch type and for the
-  `CODE_DEPLOY` / `EXTERNAL` controllers, as on AWS. Placement constraints are not evaluated.
+  `desiredCount` from that count, so a `desiredCount` in the request has no effect; it is rejected
+  for the Fargate launch type and for the `CODE_DEPLOY` / `EXTERNAL` controllers, as on AWS.
+  Placement constraints are not evaluated. In a stack, `SchedulingStrategy` of
+  `AWS::ECS::Service` selects it, and changing it replaces the service: one with a `ServiceName`
+  needs a new name in the same update.
 - `pendingCount` is always `0`, matching the top-level service field.
 - `forceNewDeployment` (with an unchanged task definition) mints a new deployment `id`
   and rolls the running tasks: a replacement on the new deployment normally starts first, then
