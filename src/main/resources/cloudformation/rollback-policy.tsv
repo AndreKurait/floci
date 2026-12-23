@@ -102,7 +102,7 @@ AWS::EC2::KeyPair	own
 AWS::EC2::LaunchTemplate	own
 AWS::EC2::NatGateway	own
 AWS::EC2::NetworkAcl	own
-AWS::EC2::NetworkAclEntry	unchecked:replaying the previous properties is not checked yet
+AWS::EC2::NetworkAclEntry	replay
 AWS::EC2::PrefixList	own
 AWS::EC2::Route	own
 AWS::EC2::RouteTable	own
