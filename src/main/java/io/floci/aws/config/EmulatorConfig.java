@@ -5475,8 +5475,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * Image used for the helper container that manages volume loop devices and storage. Floci builds its own,
-         * {@code floci/ec2-volume-helper:local}, from alpine with zstd; an image without zstd keeps EBS snapshots
-         * without data.
+         * {@code floci/ec2-volume-helper:local}, from alpine with zstd, and the published images name their network
+         * helper here, which has the same tools; an image without zstd keeps EBS snapshots without data.
          */
         @WithDefault("floci/ec2-volume-helper:local")
         String volumeHelperImage();

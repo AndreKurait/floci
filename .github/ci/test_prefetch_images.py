@@ -21,9 +21,10 @@ def configured_image(text):
 
 
 def run_shard(root: Path, class_name: str) -> tuple[list[str], str]:
-    (root / "src/main/resources").mkdir(parents=True, exist_ok=True)
+    (root / "src/main/resources/docker").mkdir(parents=True, exist_ok=True)
     (root / "src/main/java").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ROOT / "src/main/resources/application.yml", root / "src/main/resources/application.yml")
+    for name in ("application.yml", "docker/ec2-volume-helper.Dockerfile"):
+        shutil.copyfile(ROOT / "src/main/resources" / name, root / "src/main/resources" / name)
     (root / ".github/ci").mkdir(parents=True)
     shutil.copyfile(ROOT / ".github/ci/service-image.sh", root / ".github/ci/service-image.sh")
     binary = root / "bin"

@@ -477,6 +477,7 @@ jobs:
           build-args: |
             VERSION=${{ needs.prepare.outputs.product-version }}
             NETWORK_HELPER_IMAGE=${{ needs.prepare.outputs.image }}@${{ steps.network-helper.outputs.digest }}
+            VOLUME_HELPER_IMAGE=${{ needs.prepare.outputs.image }}@${{ steps.network-helper.outputs.digest }}
           labels: |
             org.opencontainers.image.version=${{ needs.prepare.outputs.product-version }}
             org.opencontainers.image.revision=${{ needs.prepare.outputs.source-sha }}
@@ -504,6 +505,7 @@ jobs:
           build-args: |
             VERSION=${{ needs.prepare.outputs.product-version }}
             NETWORK_HELPER_IMAGE=${{ needs.prepare.outputs.image }}@${{ steps.network-helper.outputs.digest }}
+            VOLUME_HELPER_IMAGE=${{ needs.prepare.outputs.image }}@${{ steps.network-helper.outputs.digest }}
           labels: |
             org.opencontainers.image.version=${{ needs.prepare.outputs.product-version }}
             org.opencontainers.image.revision=${{ needs.prepare.outputs.source-sha }}
