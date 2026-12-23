@@ -109,7 +109,6 @@ services.resourcegroupstagging.ResourceGroupsTaggingService	storage only
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
 services.sagemaker.SageMakerEndpointManager	to do: endpoint containers
 services.sagemaker.SageMakerTrainingRunner	to do: training containers
-services.secretsmanager.SecretsManagerEventPublisher	to do: events waiting for delivery
 services.securityhub.SecurityHubFindingsService	storage only
 services.securityhub.SecurityHubService	storage only
 services.ses.SesExportJobService	to do: running export jobs
