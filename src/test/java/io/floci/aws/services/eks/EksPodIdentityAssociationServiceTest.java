@@ -10,6 +10,7 @@ import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.PodIdentityAssociationSummary;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
+import io.floci.aws.services.eks.model.WorkloadIdentityConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.core.storage.InMemoryStorage;
@@ -347,6 +348,37 @@ class EksPodIdentityAssociationServiceTest {
         assertEquals(ROLE, service.describe(fixture.cluster, own.associationId()).roleArn());
     }
 
+    @Test
+    void workloadIdentityFollowsTheRulesOfItsArnsAndExcludesATargetRole() {
+        // Catches: a workload identity EKS refuses, or an update that forgets the ARNs it keeps while disabled.
+        Fixture fixture = fixture();
+        String template = "arn:aws:iam::123456789012:workload-identity-template/web";
+        String provider = "arn:aws:iam::123456789012:workload-identity-provider/spiffe";
+        WorkloadIdentityConfig on = new WorkloadIdentityConfig(true, template, provider);
+        for (WorkloadIdentityConfig refused : List.of(new WorkloadIdentityConfig(null, template, provider),
+                new WorkloadIdentityConfig(true, null, null), new WorkloadIdentityConfig(false, template, null),
+                new WorkloadIdentityConfig(false, template, ""), new WorkloadIdentityConfig(false, "web", provider),
+                new WorkloadIdentityConfig(false, template.replace("123456789012", "444455556666"), provider),
+                new WorkloadIdentityConfig(false, template, template))) {
+            assertThrows(AwsException.class, () -> fixture.create(null, refused), refused.toString());
+        }
+        assertThrows(AwsException.class, () -> fixture.create(ROLE, on));
+
+        String id = fixture.create(ROLE, new WorkloadIdentityConfig(false, template, provider)).associationId();
+        assertThrows(AwsException.class, () -> fixture.update(id, null, new WorkloadIdentityConfig(true, null, null)));
+        PodIdentityAssociation enabled = fixture.update(id, "", new WorkloadIdentityConfig(true, null, null));
+        assertEquals(on, enabled.workloadIdentityConfig());
+        assertNull(enabled.targetRoleArn());
+        assertThrows(AwsException.class, () -> fixture.update(id, ROLE, null));
+        assertThrows(AwsException.class, () -> fixture.update(id, null, new WorkloadIdentityConfig(null, "", "")));
+        assertEquals(new WorkloadIdentityConfig(false, template, provider),
+                fixture.update(id, ROLE, new WorkloadIdentityConfig(false, null, null)).workloadIdentityConfig());
+        fixture.service.restore(fixture.cluster, enabled);
+        assertEquals(on, fixture.service.describe(fixture.cluster, id).workloadIdentityConfig());
+        assertEquals(new WorkloadIdentityConfig(false, null, null),
+                fixture.update(id, null, new WorkloadIdentityConfig(false, "", "")).workloadIdentityConfig());
+    }
+
     private static Fixture fixture() {
         Cluster cluster = new Cluster();
         cluster.setName("test-cluster");
@@ -365,5 +397,16 @@ class EksPodIdentityAssociationServiceTest {
 
     private record Fixture(Cluster cluster, IamService iam, IamRole role,
                            InMemoryStorage<String, EksPodIdentityAssociationService.StoredAssociation> storage,
-                           EksPodIdentityAssociationService service) {}
+                           EksPodIdentityAssociationService service) {
+
+        PodIdentityAssociation create(String targetRole, WorkloadIdentityConfig workloadIdentity) {
+            return service.create(cluster, new CreatePodIdentityAssociationRequest(cluster.getName(), NAMESPACE,
+                    SERVICE_ACCOUNT, ROLE, null, null, targetRole, null, null, workloadIdentity));
+        }
+
+        PodIdentityAssociation update(String id, String targetRole, WorkloadIdentityConfig workloadIdentity) {
+            return service.update(cluster, id, new UpdatePodIdentityAssociationRequest(null, null, targetRole, null,
+                    null, workloadIdentity));
+        }
+    }
 }

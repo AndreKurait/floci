@@ -57,7 +57,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `CreatePodIdentityAssociation` | Create a pod identity association between a service account and IAM role |
 | `DescribePodIdentityAssociation` | Describe a pod identity association by association ID |
 | `ListPodIdentityAssociations` | List pod identity associations in a cluster with optional filtering and pagination |
-| `UpdatePodIdentityAssociation` | Update the IAM role, target role, or session tags for a pod identity association |
+| `UpdatePodIdentityAssociation` | Update the IAM role, target role, session tags, policy or workload identity of a pod identity association |
 | `DeletePodIdentityAssociation` | Delete a pod identity association |
 | `CreateAddon` | Create an addon for an EKS cluster |
 | `DescribeAddon` | Describe an addon by cluster and addon name |
@@ -180,7 +180,8 @@ Floci supports the EKS Pod Identity association management plane. You can map a 
 - **Creation**: `CreatePodIdentityAssociation` associates a Kubernetes service account in a specific namespace with an IAM role ARN. The referenced IAM role must exist in IAM. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` it must also be a role of the cluster's account, as EKS Pod Identity first assumes "the role in the association that is in this account" and reaches another account only through `targetRoleArn`: `CreatePodIdentityAssociation`, `UpdatePodIdentityAssociation` and an add-on's `podIdentityAssociations` refuse another account's role with `InvalidParameterException`, and the Pod Identity agent gets no credentials for one an association already names. A cluster cannot have duplicate associations for the same `(namespace, serviceAccount)` pair (rejected with HTTP 409 `ResourceInUseException`). Requests support idempotency via `clientRequestToken`.
 - **Retrieval**: `DescribePodIdentityAssociation` retrieves full association details by cluster name and association ID (`a-` followed by 17 alphanumeric characters).
 - **Listing**: `ListPodIdentityAssociations` returns summaries of associations for a cluster, with optional filtering by `namespace` and `serviceAccount`, plus pagination using `maxResults` (1-100) and cluster-bound `nextToken`.
-- **Updating**: `UpdatePodIdentityAssociation` modifies the associated `roleArn`, `targetRoleArn`, `disableSessionTags`, or `policy`.
+- **Updating**: `UpdatePodIdentityAssociation` modifies the associated `roleArn`, `targetRoleArn`, `disableSessionTags`, `policy`, or `workloadIdentityConfig`. An empty `targetRoleArn` clears it.
+- **Workload identity**: `workloadIdentityConfig` is stored and returned with EKS's rules: `templateArn` and `providerArn` go together, the template is one of the cluster's account, `enabled` needs both and no `targetRoleArn`, and empty ARNs clear them while it is disabled. Floci's IAM has no workload identity templates or providers, so it does not check that they exist or that the caller may pass the template, and pods get no SPIFFE ID.
 - **Deletion**: `DeletePodIdentityAssociation` removes an association and returns its final metadata. Deleting an EKS cluster automatically purges all of its pod identity associations.
 - **CloudFormation**: `AWS::EKS::PodIdentityAssociation` creates, updates and deletes an association as these operations do. Whoever runs the stack needs `iam:PassRole` on its `RoleArn`, as for the operations.
 

@@ -16,5 +16,13 @@ public record CreatePodIdentityAssociationRequest(
         Map<String, String> tags,
         String targetRoleArn,
         Boolean disableSessionTags,
-        String policy
-) {}
+        String policy,
+        WorkloadIdentityConfig workloadIdentityConfig
+) {
+    public CreatePodIdentityAssociationRequest(String clusterName, String namespace, String serviceAccount,
+                                               String roleArn, String clientRequestToken, Map<String, String> tags,
+                                               String targetRoleArn, Boolean disableSessionTags, String policy) {
+        this(clusterName, namespace, serviceAccount, roleArn, clientRequestToken, tags, targetRoleArn,
+                disableSessionTags, policy, null);
+    }
+}

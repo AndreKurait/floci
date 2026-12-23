@@ -7,6 +7,7 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
+import io.floci.aws.services.eks.model.WorkloadIdentityConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -30,7 +31,7 @@ class EksPodIdentityAssociationCfnProvisionerTest {
     private static final String TYPE = "AWS::EKS::PodIdentityAssociation";
     private static final String ID = "c|a-1";
     private static final PodIdentityAssociation LIVE = new PodIdentityAssociation("c", "apps", "web", "arn:role",
-            "arn:a-1", "a-1", Map.of(), 1, 1, null, null, null, "external", null);
+            "arn:a-1", "a-1", Map.of(), 1, 1, null, null, null, "external", null, null);
 
     private final EksService eks = mock(EksService.class);
     private final EksPodIdentityAssociationService associations = mock(EksPodIdentityAssociationService.class);
@@ -81,6 +82,30 @@ class EksPodIdentityAssociationCfnProvisionerTest {
 
         verify(associations, never()).update(any(), anyString(), any());
         assertEquals(ID, resource.getPhysicalId());
+    }
+
+    @Test
+    void enablingWorkloadIdentityClearsATargetRoleTheTemplateNoLongerHas() {
+        // Catches: a stack that can't go from a target role to workload identity, which exclude each other.
+        String template = "arn:aws:iam::123456789012:workload-identity-template/web";
+        String provider = "arn:aws:iam::123456789012:workload-identity-provider/spiffe";
+        String identity = "{\"Enabled\": %s, \"TemplateArn\": \"" + template + "\", \"ProviderArn\": \"" + provider
+                + "\"}";
+        when(associations.find(cluster, "a-1")).thenReturn(Optional.of(new PodIdentityAssociation("c", "apps", "web",
+                "arn:role", "arn:a-1", "a-1", Map.of(), 1, 1, null, "arn:target", null, "external", null, null)));
+        WorkloadIdentityConfig off = new WorkloadIdentityConfig(false, template, provider);
+        WorkloadIdentityConfig on = new WorkloadIdentityConfig(true, template, provider);
+
+        JsonNode disabled = template("arn:role", ", \"WorkloadIdentityConfig\": " + identity.formatted(false));
+        provisioner.provision(resource, disabled,
+                standalone(ID, template("arn:role", ", \"TargetRoleArn\": \"arn:target\"")));
+        verify(associations).update(cluster, "a-1", new UpdatePodIdentityAssociationRequest(null, null, null, null,
+                null, off));
+        provisioner.provision(resource, template("arn:role", ", \"WorkloadIdentityConfig\": "
+                + identity.formatted(true)), standalone(ID, disabled));
+
+        verify(associations).update(cluster, "a-1", new UpdatePodIdentityAssociationRequest(null, null, "", null,
+                null, on));
     }
 
     private static JsonNode template(String role, String more) {

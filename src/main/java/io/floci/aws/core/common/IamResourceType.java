@@ -15,6 +15,8 @@ public enum IamResourceType implements ArnResourcePrefix {
     OIDC_PROVIDER("oidc-provider"),
     SAML_PROVIDER("saml-provider"),
     DELEGATION_REQUEST("delegation-request"),
+    WORKLOAD_IDENTITY_TEMPLATE("workload-identity-template"),
+    WORKLOAD_IDENTITY_PROVIDER("workload-identity-provider"),
     ROOT("root", "");
 
     private final String typeName;

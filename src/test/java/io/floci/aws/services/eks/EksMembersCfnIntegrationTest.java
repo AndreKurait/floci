@@ -26,6 +26,7 @@ import java.util.Map;
 
 import static io.floci.aws.testing.CfnStackWaits.failingResourceAfter;
 import static io.floci.aws.testing.CfnStackWaits.output;
+import static io.floci.aws.testing.EksRequests.eks;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -122,6 +123,18 @@ class EksMembersCfnIntegrationTest {
         assertEquals(first.associationId(), association().associationId());
         assertEquals(second, association().targetRoleArn());
         assertEquals(Map.of("stage", "v2"), association().tags());
+
+        String identity = """
+                "WorkloadIdentityConfig": {"Enabled": true,
+                  "TemplateArn": "arn:aws:iam::%s:workload-identity-template/web",
+                  "ProviderArn": "arn:aws:iam::%s:workload-identity-provider/spiffe"},
+                """.formatted(ACCOUNT, ACCOUNT);
+        update(association("web", identity, "v2", failingResourceAfter("Member")), "UPDATE_ROLLBACK_COMPLETE");
+        assertNull(workloadIdentity());
+        assertEquals(second, association().targetRoleArn());
+        update(association("web", identity, "v2", ""), "UPDATE_COMPLETE");
+        assertEquals(true, workloadIdentity());
+        assertNull(association().targetRoleArn());
 
         update(association("api", target, "v2", ""), "UPDATE_COMPLETE");
         assertEquals(List.of("apps/api"), associations());
@@ -265,6 +278,13 @@ class EksMembersCfnIntegrationTest {
                 .associations().getFirst();
         return eks.describePodIdentityAssociation(request -> request.clusterName(name)
                 .associationId(only.associationId())).association();
+    }
+
+    /** Whether the association has workload identity, which the SDK in use does not know; null when it was never set. */
+    private Boolean workloadIdentity() {
+        return eks(ACCOUNT, "us-east-1")
+                .get("/clusters/" + name + "/pod-identity-associations/" + association().associationId())
+                .then().statusCode(200).extract().path("association.workloadIdentityConfig.enabled");
     }
 
     private List<String> profiles() {

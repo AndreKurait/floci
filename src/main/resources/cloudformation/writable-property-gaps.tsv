@@ -107,7 +107,6 @@ AWS::EKS::Cluster	KubeApiServerConfig	accepted and ignored
 AWS::EKS::Cluster	KubeControllerManagerConfig	accepted and ignored
 AWS::EKS::Cluster	KubeSchedulerConfig	accepted and ignored
 AWS::EKS::Cluster	OutpostConfig	accepted and ignored
-AWS::EKS::PodIdentityAssociation	WorkloadIdentityConfig	accepted and ignored
 AWS::ElastiCache::CacheCluster	SnapshotArns	accepted and ignored, a warning is logged
 AWS::ElastiCache::CacheCluster	SnapshotName	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	Durability	accepted and ignored

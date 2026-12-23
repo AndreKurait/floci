@@ -23,5 +23,6 @@ public record PodIdentityAssociation(
         String targetRoleArn,
         Boolean disableSessionTags,
         String externalId,
-        String policy
+        String policy,
+        WorkloadIdentityConfig workloadIdentityConfig
 ) {}

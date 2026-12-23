@@ -103,6 +103,7 @@ class EksPodIdentityCredentialsControllerTest {
                 null,
                 false,
                 null,
+                null,
                 null
         );
         when(associationService.findAssociation(cluster, NAMESPACE, SERVICE_ACCOUNT))
@@ -257,7 +258,7 @@ class EksPodIdentityCredentialsControllerTest {
         String chinaRoleArn = "arn:aws-cn:iam::123456789012:role/app-role";
         PodIdentityAssociation association = new PodIdentityAssociation(CLUSTER_NAME, NAMESPACE, SERVICE_ACCOUNT,
                 chinaRoleArn, "arn:aws:eks:us-east-1:" + ACCOUNT_ID + ":podidentityassociation/" + CLUSTER_NAME
-                + "/assoc-1", "assoc-1", null, 1000.0, 1000.0, null, null, false, null, null);
+                + "/assoc-1", "assoc-1", null, 1000.0, 1000.0, null, null, false, null, null, null);
         when(associationService.findAssociation(cluster, NAMESPACE, SERVICE_ACCOUNT))
                 .thenReturn(Optional.of(association));
         when(iamService.findRole(ACCOUNT_ID, "app-role"))
@@ -288,7 +289,7 @@ class EksPodIdentityCredentialsControllerTest {
         String otherAccountsRole = "arn:aws:iam::444455556666:role/app-role";
         PodIdentityAssociation association = new PodIdentityAssociation(CLUSTER_NAME, NAMESPACE, SERVICE_ACCOUNT,
                 otherAccountsRole, "arn:aws:eks:us-east-1:" + ACCOUNT_ID + ":podidentityassociation/" + CLUSTER_NAME
-                + "/assoc-1", "assoc-1", null, 1000.0, 1000.0, null, null, false, null, null);
+                + "/assoc-1", "assoc-1", null, 1000.0, 1000.0, null, null, false, null, null, null);
         when(associationService.findAssociation(cluster, NAMESPACE, SERVICE_ACCOUNT))
                 .thenReturn(Optional.of(association));
         when(iamService.findRole("444455556666", "app-role"))

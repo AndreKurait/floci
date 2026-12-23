@@ -10,5 +10,11 @@ public record UpdatePodIdentityAssociationRequest(
         String clientRequestToken,
         String targetRoleArn,
         Boolean disableSessionTags,
-        String policy
-) {}
+        String policy,
+        WorkloadIdentityConfig workloadIdentityConfig
+) {
+    public UpdatePodIdentityAssociationRequest(String roleArn, String clientRequestToken, String targetRoleArn,
+                                               Boolean disableSessionTags, String policy) {
+        this(roleArn, clientRequestToken, targetRoleArn, disableSessionTags, policy, null);
+    }
+}

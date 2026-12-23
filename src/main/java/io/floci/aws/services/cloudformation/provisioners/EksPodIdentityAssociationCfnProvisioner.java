@@ -9,6 +9,7 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
+import io.floci.aws.services.eks.model.WorkloadIdentityConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -21,7 +22,8 @@ import java.util.Set;
  * Provisions {@code AWS::EKS::PodIdentityAssociation} as CreatePodIdentityAssociation and UpdatePodIdentityAssociation
  * do. {@code Ref} is the association's ID; the physical id Floci keeps, {@code cluster|id}, also names its cluster.
  * {@code ClusterName}, {@code Namespace} and {@code ServiceAccount} are create-only. An update sends what the template
- * changed; the operation has no way to say that a property was dropped, so the association keeps its value.
+ * changed; a dropped property leaves the association's value, but for a target role once {@code WorkloadIdentityConfig}
+ * enables the workload identity it excludes.
  */
 @ApplicationScoped
 public class EksPodIdentityAssociationCfnProvisioner extends EksMemberProvisioner {
@@ -70,20 +72,25 @@ public class EksPodIdentityAssociationCfnProvisioner extends EksMemberProvisione
         Boolean disableSessionTags = properties.has("DisableSessionTags")
                 ? JsonNodes.asBoolean(properties.path("DisableSessionTags"), false) : null;
         String policy = text(properties, "Policy");
+        WorkloadIdentityConfig workloadIdentity = workloadIdentity(properties.path("WorkloadIdentityConfig"));
         Map<String, String> tags = ReservedTags.stripReservedTags(ctx.resolveTags(props, "Tags"));
         Cluster cluster = settledCluster(clusterName);
         PodIdentityAssociation live = start.keeps()
                 ? associations.find(cluster, referenceValue(start.priorId())).orElse(null) : null;
         if (live != null) {
+            // Workload identity excludes a target role: one the template no longer has is cleared with an empty ARN.
+            boolean clearsTarget = targetRole == null && live.targetRoleArn() != null && workloadIdentity != null
+                    && workloadIdentity.enabled();
             update(r, ctx, cluster, live, new UpdatePodIdentityAssociationRequest(
                     changed(changes, "RoleArn", ctx) ? role : null, null,
-                    changed(changes, "TargetRoleArn", ctx) ? targetRole : null,
+                    clearsTarget ? "" : changed(changes, "TargetRoleArn", ctx) ? targetRole : null,
                     changed(changes, "DisableSessionTags", ctx) ? disableSessionTags : null,
-                    changed(changes, "Policy", ctx) ? policy : null), tags);
+                    changed(changes, "Policy", ctx) ? policy : null,
+                    changed(changes, "WorkloadIdentityConfig", ctx) ? workloadIdentity : null), tags);
         } else {
             CreatePodIdentityAssociationRequest request = new CreatePodIdentityAssociationRequest(clusterName,
                     text(properties, "Namespace"), text(properties, "ServiceAccount"), role, null, tags, targetRole,
-                    disableSessionTags, policy);
+                    disableSessionTags, policy, workloadIdentity);
             create(r, ctx, start, () -> clusterName + "|" + associations.create(cluster, request).associationId(),
                     NOTHING);
         }
@@ -97,7 +104,8 @@ public class EksPodIdentityAssociationCfnProvisioner extends EksMemberProvisione
     private void update(StackResource r, ProvisionContext ctx, Cluster cluster, PodIdentityAssociation live,
                         UpdatePodIdentityAssociationRequest request, Map<String, String> tags) {
         boolean settings = request.roleArn() != null || request.targetRoleArn() != null
-                || request.disableSessionTags() != null || request.policy() != null;
+                || request.disableSessionTags() != null || request.policy() != null
+                || request.workloadIdentityConfig() != null;
         ObjectNode snapshot = MAPPER.createObjectNode().put("cluster", cluster.getName());
         if (settings) {
             snapshot.set("association", MAPPER.valueToTree(live));
@@ -107,6 +115,12 @@ public class EksPodIdentityAssociationCfnProvisioner extends EksMemberProvisione
                 associations.update(cluster, live.associationId(), request);
             }
         });
+    }
+
+    /** Null when the template leaves the property out, which leaves the association's as it is. */
+    private static WorkloadIdentityConfig workloadIdentity(JsonNode config) {
+        return config.isObject() ? new WorkloadIdentityConfig(JsonNodes.asBoolean(config.path("Enabled"), false),
+                text(config, "TemplateArn"), text(config, "ProviderArn")) : null;
     }
 
     @Override
