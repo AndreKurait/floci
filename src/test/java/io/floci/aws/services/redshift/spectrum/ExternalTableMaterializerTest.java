@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.lakeformation.LakeFormationAuthorizer;
+import io.floci.aws.services.redshift.spectrum.SpectrumGlueAccess.GlueRequest;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.BeforeEach;
@@ -64,6 +65,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ExternalTableMaterializerTest {
@@ -82,6 +84,7 @@ class ExternalTableMaterializerTest {
     private ExternalTableMaterializer materializer;
     private EmulatorConfig config;
     private LakeFormationAuthorizer lakeFormation;
+    private SpectrumGlueAccess glueAccess;
 
     private static final class RecordingBackend implements BackendSql {
         private final List<String> statements = new ArrayList<>();
@@ -122,11 +125,12 @@ class ExternalTableMaterializerTest {
         when(iam.findRole(ACCOUNT, "R")).thenReturn(Optional.of(role));
         config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
         lakeFormation = mock(LakeFormationAuthorizer.class);
+        glueAccess = mock(SpectrumGlueAccess.class);
         when(config.services().redshift().spectrumMaxRows()).thenReturn(1000L);
         when(config.defaultRegion()).thenReturn("us-east-1");
         when(duck.query(anyString(), any(), anyString())).thenReturn(List.of());
         backend = new RecordingBackend();
-        materializer = new ExternalTableMaterializer(duck, glue, s3, iam, config, lakeFormation);
+        materializer = new ExternalTableMaterializer(duck, glue, s3, iam, config, lakeFormation, glueAccess);
         when(s3.openObjectStream(eq(ExternalTableMaterializer.SCRATCH_BUCKET), anyString(), isNull()))
                 .thenReturn(new ByteArrayInputStream("id,name\n1,Alice\n2,Bob\n".getBytes(StandardCharsets.UTF_8)));
         S3Object icebergMetadata = new S3Object("bucket", "events/metadata/v1.json",
@@ -185,6 +189,45 @@ class ExternalTableMaterializerTest {
         when(lakeFormation.canSelect(ACCOUNT, BINDING.iamRoleArn(), "lake", "events")).thenReturn(false);
         assertThrows(SpectrumSqlException.class,
                 () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));
+    }
+
+    @Test
+    void aRefusedGetTableStopsTheQueryBeforeGlueIsRead() {
+        refuse(GlueRequest.getTable("lake", "events"));
+        SpectrumSqlException denied = assertThrows(SpectrumSqlException.class,
+                () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));
+        assertEquals("42501", denied.sqlState());
+        verifyNoInteractions(glue);
+        assertTrue(backend.statements.isEmpty());
+    }
+
+    @Test
+    void aRevokedGetTableStopsAQueryOnATableAlreadyLoaded() {
+        when(glue.getTable("lake", "events")).thenReturn(csvTable());
+        materializer.ensureCurrent(backend, session(false), BINDING, "events");
+        refuse(GlueRequest.getTable("lake", "events"));
+        assertThrows(SpectrumSqlException.class,
+                () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));
+    }
+
+    @Test
+    void aRefusedGetPartitionsStopsAQueryOnAPartitionedTableOnly() {
+        refuse(GlueRequest.getPartitions("lake", "events"));
+        dayPartitionedTable();
+        SpectrumSqlException denied = assertThrows(SpectrumSqlException.class,
+                () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));
+        assertEquals("42501", denied.sqlState());
+        verify(glue, never()).getPartitions(anyString(), anyString());
+
+        when(glue.getTable("lake", "events")).thenReturn(csvTable());
+        assertEquals(ExternalTableMaterializer.Outcome.LOADED,
+                materializer.ensureCurrent(backend, session(false), BINDING, "events"));
+        verify(glue, never()).getPartitions(anyString(), anyString());
+    }
+
+    private void refuse(GlueRequest request) {
+        doThrow(new SpectrumSqlException("42501", "not authorized")).when(glueAccess)
+                .require(session(false), BINDING.iamRoleArn(), request);
     }
 
     @Test
@@ -1272,7 +1315,8 @@ class ExternalTableMaterializerTest {
         ExternalCatalogRegistry registry = mock(ExternalCatalogRegistry.class);
         when(registry.list(ACCOUNT, BINDING.clusterKey(), "dev")).thenReturn(List.of(BINDING));
         SpectrumQueryPreparation preparation = new SpectrumQueryPreparation(registry, materializer,
-                new ExternalStatementParser(), glue, mock(ExternalMetadataWriter.class), materializer.catalogLocks());
+                new ExternalStatementParser(), glue, glueAccess, mock(ExternalMetadataWriter.class),
+                materializer.catalogLocks());
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             Future<ExternalTableMaterializer.Outcome> load = executor.submit(
                     () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));

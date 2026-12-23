@@ -71,7 +71,8 @@ class SpectrumRenameDatabasePreparationTest {
         MskStreamingViews mViews = new MskStreamingViews(mskViews, null, null, null, null, Clock.systemUTC());
         preparation = new SpectrumQueryPreparation(catalogSchemas, kinesisSchemas, mskSchemas, federatedSchemas,
                 functions, new LambdaUdfEvaluator(functions, new LambdaUdfInvoker(null, null, null, null, null, null)),
-                materializer, new ExternalStatementParser(), mock(GlueService.class), metadata,
+                materializer, new ExternalStatementParser(), mock(GlueService.class),
+                mock(SpectrumGlueAccess.class), metadata,
                 new ExternalCatalogLocks(), kViews, mViews, (accountId, clusterIdentifier) -> null,
                 (statement, session, sql) -> { });
     }

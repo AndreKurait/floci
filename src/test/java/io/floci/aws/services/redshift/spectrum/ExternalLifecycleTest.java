@@ -7,6 +7,7 @@ import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.redshift.spectrum.SpectrumGlueAccess.GlueRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -36,11 +37,12 @@ class ExternalLifecycleTest {
     private final ExternalCatalogRegistry registry = mock(ExternalCatalogRegistry.class);
     private final ExternalTableMaterializer materializer = mock(ExternalTableMaterializer.class);
     private final GlueService glue = mock(GlueService.class);
+    private final SpectrumGlueAccess glueAccess = mock(SpectrumGlueAccess.class);
     private final BackendSql backend = mock(BackendSql.class);
     private final ExternalMetadataWriter metadata = spy(new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()));
     private final ExternalCatalogLocks catalogLocks = new ExternalCatalogLocks();
     private final SpectrumQueryPreparation preparation = new SpectrumQueryPreparation(registry, materializer,
-            new ExternalStatementParser(), glue, metadata, catalogLocks);
+            new ExternalStatementParser(), glue, glueAccess, metadata, catalogLocks);
     private Table table;
 
     @BeforeEach
@@ -54,7 +56,7 @@ class ExternalLifecycleTest {
         table.setPartitionKeys(List.of(key));
         table.setStorageDescriptor(new StorageDescriptor());
         when(glue.getTable("analytics", "sales")).thenReturn(table);
-        doNothing().when(metadata).refresh(any(), anyString(), any());
+        doNothing().when(metadata).refresh(any(), any(), any(), any());
     }
 
     @Test
@@ -66,7 +68,34 @@ class ExternalLifecycleTest {
         assertEquals(List.of("2026-10-17"), captured.getValue().getValues());
         assertEquals("s3://bucket/day/", captured.getValue().getStorageDescriptor().getLocation());
         verify(materializer).invalidateTable(SESSION.clusterKey(), "dev", "lake", "sales");
-        verify(metadata).refresh(backend, SESSION.accountId(), BINDING);
+        verify(metadata).refresh(backend, SESSION, BINDING, glueAccess);
+    }
+
+    @Test
+    void aStatementTheRoleMayNotReadTheCatalogForReachesNeitherGlueNorPostgres() {
+        doThrow(new SpectrumSqlException("42501", "not authorized")).when(glueAccess)
+                .require(any(), anyString(), any());
+        for (String sql : List.of(ADD, "DROP TABLE lake.sales", "DROP TABLE IF EXISTS lake.sales",
+                "CREATE EXTERNAL SCHEMA other FROM DATA CATALOG DATABASE 'analytics' IAM_ROLE '" + BINDING.iamRoleArn()
+                        + "' CREATE EXTERNAL DATABASE IF NOT EXISTS")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                    () -> preparation.prepare(sql, SESSION, backend));
+            assertEquals("42501", error.sqlState());
+        }
+        verifyNoInteractions(glue, backend, materializer);
+    }
+
+    @Test
+    void restrictNeedsTheRolesLeaveToListTheTablesAndCascadeDoesNot() {
+        doThrow(new SpectrumSqlException("42501", "not authorized")).when(glueAccess)
+                .require(SESSION, BINDING.iamRoleArn(), GlueRequest.getTables("analytics"));
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare("DROP SCHEMA lake", SESSION, backend));
+        assertEquals("42501", error.sqlState());
+        verify(registry, never()).unbind(anyString(), anyString(), anyString(), anyString());
+
+        assertTrue(preparation.prepare("DROP SCHEMA lake CASCADE", SESSION, backend));
+        verifyNoInteractions(glue);
     }
 
     @Test
@@ -105,7 +134,7 @@ class ExternalLifecycleTest {
         verify(backend).execute("DROP TABLE IF EXISTS \"lake\".\"sales\" RESTRICT");
         verify(glue).deleteTable("analytics", "sales");
         verify(materializer).forget(SESSION.clusterKey(), "dev", "lake", "sales");
-        verify(metadata).refresh(backend, SESSION.accountId(), BINDING);
+        verify(metadata).refresh(backend, SESSION, BINDING, glueAccess);
         verify(materializer, never()).ensureCurrent(any(), any(), any(), anyString());
     }
 
@@ -287,7 +316,7 @@ class ExternalLifecycleTest {
     @Test
     void rollsBackPartitionsWhenMetadataRefreshFailsWithoutMaskingTheFailure() {
         SpectrumReadException failure = new SpectrumReadException("58030", "refresh failed");
-        doThrow(failure).when(metadata).refresh(backend, SESSION.accountId(), BINDING);
+        doThrow(failure).when(metadata).refresh(backend, SESSION, BINDING, glueAccess);
         doThrow(new AwsException("InternalServiceException", "cleanup failed", 500)).when(glue)
                 .deletePartition("analytics", "sales", List.of("2026-10-17"));
         assertSame(failure, assertThrows(SpectrumReadException.class, () -> preparation.prepare(ADD, SESSION, backend)));
@@ -301,7 +330,7 @@ class ExternalLifecycleTest {
         when(backend.permitsCachePublication()).thenReturn(false);
         ExternalCatalogLocks shortLocks = new ExternalCatalogLocks(Duration.ofMillis(20));
         SpectrumQueryPreparation timedPreparation = new SpectrumQueryPreparation(registry, materializer,
-                new ExternalStatementParser(), glue, metadata, shortLocks);
+                new ExternalStatementParser(), glue, glueAccess, metadata, shortLocks);
         try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
             ExternalCatalogLocks.Guard mutation = shortLocks.write(BINDING);
             try {
@@ -321,7 +350,7 @@ class ExternalLifecycleTest {
     @Test
     void removesAllNewPartitionsWhenMetadataRefreshFails() {
         SpectrumReadException failure = new SpectrumReadException("58030", "refresh failed");
-        doThrow(failure).when(metadata).refresh(backend, SESSION.accountId(), BINDING);
+        doThrow(failure).when(metadata).refresh(backend, SESSION, BINDING, glueAccess);
         String sql = ADD + " PARTITION (dt='2026-10-18') LOCATION 's3://bucket/next/'";
 
         assertSame(failure, assertThrows(SpectrumReadException.class,
@@ -358,7 +387,7 @@ class ExternalLifecycleTest {
                 "dev", "alias", "ANALYTICS", BINDING.iamRoleArn());
         when(registry.list(SESSION.accountId(), otherSession.clusterKey(), "dev")).thenReturn(List.of(alias));
         SpectrumQueryPreparation otherPreparation = new SpectrumQueryPreparation(registry, materializer,
-                new ExternalStatementParser(), glue, metadata, catalogLocks);
+                new ExternalStatementParser(), glue, glueAccess, metadata, catalogLocks);
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             Future<Boolean> first = executor.submit(() -> preparation.prepare(sql, SESSION, backend));
             try {
