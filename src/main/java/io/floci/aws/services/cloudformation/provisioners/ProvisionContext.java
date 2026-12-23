@@ -37,14 +37,16 @@ import java.util.function.UnaryOperator;
  * <p>{@code updatePolicy} belongs to this operation; {@code priorUpdatePolicy} was resolved against
  * the previous deployment before the update began. Both travel with a copied context.
  *
- * <p>{@code passedRoles} decides {@link #passRoles}.
+ * <p>{@code passedRoles} decides {@link #passRoles}, and {@code handlerWork} {@link #requireCall} and
+ * {@link #requireCreate}.
  */
 public record ProvisionContext(CloudFormationTemplateEngine engine, String region,
                                String accountId, String stackName, String priorPhysicalId,
                                Consumer<StackEvent> progress, JsonNode priorProperties,
                                PropertyChanges changes, String delegatedRoleBoundaryArn,
                                CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
-                               JsonNode priorUpdatePolicy, CfnPassedRoles passedRoles) {
+                               JsonNode priorUpdatePolicy, CfnPassedRoles passedRoles,
+                               CfnHandlerWork handlerWork) {
 
     public ProvisionContext {
         if (priorEngine == null) {
@@ -52,7 +54,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
-    /** The context without a check of the roles a resource is given, which the dispatcher's own always has. */
+    /** The context without a check of what the resource needs, which the dispatcher's own always has. */
     public ProvisionContext(CloudFormationTemplateEngine engine, String region,
                             String accountId, String stackName, String priorPhysicalId,
                             Consumer<StackEvent> progress, JsonNode priorProperties,
@@ -60,7 +62,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                             CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
                             JsonNode priorUpdatePolicy) {
         this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, null);
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, null, null);
     }
 
     /** The context without update policies, as used by existing provisioners. */
@@ -121,9 +123,38 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /** Whether the resource is created or one of its properties changed, so CloudFormation makes a call for it. */
     boolean writes(String resourceType, JsonNode props) {
-        PropertyChanges changed = changes(resourceType, props);
-        return !isUpdate() || !changed.added().isEmpty() || !changed.changed().isEmpty()
-                || !changed.dropped().isEmpty();
+        return !isUpdate() || !changes(resourceType, props).written().isEmpty();
+    }
+
+    /**
+     * Whether the update is known to leave the property {@code name} as it was. CloudFormation changes only what the
+     * template changed, so what was changed outside the stack stays.
+     */
+    boolean leaves(String resourceType, JsonNode props, String name) {
+        return isUpdate() && priorProperties != null && !changes(resourceType, props).written().contains(name);
+    }
+
+    /** Whether the update is known to change the property {@code name} alone, or nothing. */
+    boolean leavesAllBut(String resourceType, JsonNode props, String name) {
+        return isUpdate() && priorProperties != null
+                && Set.of(name).containsAll(changes(resourceType, props).written());
+    }
+
+    /**
+     * Requires what a request the provisioner is about to make needs, where the check of the resource's handler takes
+     * any one of several actions ({@link CfnHandlerWork}): before it writes anything.
+     */
+    void requireCall(StackResource resource, String operation, JsonNode body) {
+        if (handlerWork != null) {
+            handlerWork.requireCall(resource, operation, body, this);
+        }
+    }
+
+    /** Requires what creating the resource needs, for an update that makes it because it is gone. */
+    void requireCreate(StackResource resource, JsonNode props) {
+        if (handlerWork != null && isUpdate()) {
+            handlerWork.requireCreate(resource, props, this);
+        }
     }
 
     /**
@@ -165,14 +196,14 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     public ProvisionContext withPriorPhysicalId(String priorPhysicalId) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
                 priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
-                passedRoles);
+                passedRoles, handlerWork);
     }
 
     /** A copy of this context whose previous properties are {@code priorProperties}, read under other names. */
     ProvisionContext withPriorProperties(JsonNode priorProperties) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
                 priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
-                passedRoles);
+                passedRoles, handlerWork);
     }
 
     /** Intermediate resource events retain the stack pipeline's event IDs and metadata. */

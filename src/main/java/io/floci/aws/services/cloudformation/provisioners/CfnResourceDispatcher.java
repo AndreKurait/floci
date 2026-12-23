@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
-import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -18,11 +17,8 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -30,9 +26,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
-import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 /**
  * Routes each CloudFormation resource to the per-service provisioner that owns its type, through
@@ -54,9 +48,6 @@ public class CfnResourceDispatcher {
 
     /** The service segment of a stub's {@code Arn} attribute: the mark of a resource nothing was created for. */
     private static final String STUB_ARN_SERVICE = "stub";
-
-    /** The {@link Work} the update in flight needed of the resource's handler, comma separated. */
-    private static final String HANDLER_WORK_ATTR = "__FlociHandlerWork";
 
     private final ObjectMapper objectMapper;
     private final CloudFormationResourceRegistry registry;
@@ -277,7 +268,7 @@ public class CfnResourceDispatcher {
             existingAttributes = Map.of();
         }
         resource.setAttributes(new HashMap<>(existingAttributes));
-        resource.getAttributes().remove(HANDLER_WORK_ATTR);
+        CfnHandlerWork.begin(resource);
 
         try {
             CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
@@ -291,9 +282,10 @@ public class CfnResourceDispatcher {
                     // then rolls back.
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
+                CfnHandlerWork handlerWork = new CfnHandlerWork(access, handlers, restores);
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
-                        updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores));
+                        updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores), handlerWork);
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
@@ -301,13 +293,13 @@ public class CfnResourceDispatcher {
                         : chosenIds.of(resourceType, accountId, region, stackName, logicalId);
                 Runnable provision = () -> ChosenResourceId.during(chosenId,
                         () -> owner.provision(resource, properties, ctx));
-                boolean asksForWork = !restores && handlers.asks(resourceType);
+                boolean asksForWork = handlerWork.asks(resourceType);
                 boolean passesRoles = ctx.checksPassedRoles() && CfnRoleRequests.types().contains(resourceType);
                 if (asksForWork || passesRoles) {
                     // What is checked is what the provisioner then gets, whatever changes meanwhile.
                     engine.readingOnce(() -> {
-                        if (asksForWork) {
-                            requireHandlerWork(resource, properties, ctx);
+                        if (asksForWork && !handlerWork.require(resource, properties, ctx)) {
+                            return;
                         }
                         if (passesRoles) {
                             ctx.passRoles(resource, properties, CfnRoleRequests.of(resourceType, properties, engine));
@@ -396,49 +388,6 @@ public class CfnResourceDispatcher {
             resource.setErrorCode(e instanceof AwsException failure ? failure.getErrorCode() : null);
         }
         return resource;
-    }
-
-    /**
-     * Requires what the resource's handler needs for what this provision does ({@link CfnHandlerAccess}), before the
-     * provisioner runs: a create, a replacement among them, what creating it takes, and an update what the properties
-     * it changes take, its tags their own. A resource none of whose properties changed needs nothing, as
-     * CloudFormation makes no call for it, though Floci provisions it again. The resource remembers what an update
-     * needed, which is all that undoing it needs ({@link #rollbackUpdate}).
-     *
-     * @throws AwsException {@code AccessDenied} when it is not allowed
-     */
-    private void requireHandlerWork(StackResource resource, JsonNode properties, ProvisionContext ctx) {
-        String type = resource.getResourceType();
-        boolean creates = !ctx.isUpdate() || isStub(ctx.priorPhysicalId(), resource.getAttributes())
-                || ctx.changes(type, properties).requiresReplacement();
-        if (creates) {
-            handlers.requireCreate(type, properties, ctx.engine()::resolveNode, ctx.region());
-            return;
-        }
-        List<Work> works = updateWorks(type, ctx.changes(type, properties));
-        if (works.isEmpty()) {
-            return;
-        }
-        handlers.requireChange(type, works, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
-                resource.getAttributes(), ctx.region());
-        resource.getAttributes().put(HANDLER_WORK_ATTR, works.stream().map(Work::name)
-                .collect(Collectors.joining(",")));
-    }
-
-    private static List<Work> updateWorks(String resourceType, PropertyChanges changes) {
-        Set<String> changed = new HashSet<>(changes.added());
-        changed.addAll(changes.changed());
-        changed.addAll(changes.dropped());
-        List<Work> works = new ArrayList<>();
-        String tags = CfnHandlerRequests.tagPointer(resourceType);
-        if (tags != null && !CfnHandlerRequests.needs(resourceType, Work.TAG).isEmpty()
-                && changed.remove(tags.split("/")[1])) {
-            works.add(Work.TAG);
-        }
-        if (!changed.isEmpty()) {
-            works.add(Work.UPDATE);
-        }
-        return works;
     }
 
     /**
@@ -767,11 +716,10 @@ public class CfnResourceDispatcher {
     }
 
     /**
-     * The same, for a stack operation in {@code region}: it needs what the update needed, so that a rollback by who
-     * made the update is never refused what the update was allowed, and one by somebody else is. Deleting the
-     * replacement the update made needs what a delete does. One that is refused leaves the replacement standing,
-     * reported {@code DELETE_FAILED} and owed to the next cleanup, with the resource put back: CloudFormation removes
-     * new resources once the rollback is complete, so that failing to does not fail it.
+     * The same, for a stack operation in {@code region}: it needs what the update needed ({@link CfnHandlerWork}).
+     * Deleting the replacement the update made needs what a delete does. One that is refused leaves the replacement
+     * standing, reported {@code DELETE_FAILED} and owed to the next cleanup, with the resource put back: CloudFormation
+     * removes new resources once the rollback is complete, so that failing to does not fail it.
      *
      * @throws AwsException {@code AccessDenied} when undoing the update is not allowed
      */
@@ -786,11 +734,8 @@ public class CfnResourceDispatcher {
         if (owner == null) {
             return false;
         }
-        String works = resource.getAttributes().get(HANDLER_WORK_ATTR);
-        if (works != null && handlers.enforces()) {
-            handlers.requireChange(resource.getResourceType(), Arrays.stream(works.split(",")).map(Work::valueOf)
-                    .toList(), null, UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(),
-                    region);
+        if (!new CfnHandlerWork(access, handlers, true).requireUndo(resource, region)) {
+            return true;
         }
         String replacement = handlers.enforces() ? ReplacementCleanup.rollbackDeletes(resource) : null;
         Optional<String> refused = replacement == null ? Optional.empty()
@@ -826,6 +771,7 @@ public class CfnResourceDispatcher {
         if (!Objects.equals(previous.getResourceType(), attempted.getResourceType())) {
             return;
         }
+        CfnHandlerWork.carry(previous, attempted);
         // Provisioners that track their own generated sub-resources (ApiGatewayV2's Api body
         // routes, integrations and authorizers) carry that tracking forward themselves.
         registry.forType(previous.getResourceType())

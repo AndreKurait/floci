@@ -72,8 +72,13 @@ public class WafV2RuleGroupCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (id != null) {
             RuleGroup current = waf.getRuleGroup(id.scope(), id.id(), id.name());
-            waf.updateRuleGroup(wanted, id.scope(), id.id(), id.name(), current.getLockToken());
-            reconcileTags(current, tags);
+            boolean retags = requireTags(r, props, current, tags, ctx);
+            if (!ctx.leavesAllBut(RULE_GROUP, props, "Tags")) {
+                waf.updateRuleGroup(wanted, id.scope(), id.id(), id.name(), current.getLockToken());
+            }
+            if (retags) {
+                reconcileTags(current, tags);
+            }
             return current;
         }
         wanted.setCapacity(capacity);
@@ -93,8 +98,14 @@ public class WafV2RuleGroupCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (id != null) {
             RegexPatternSet current = waf.getRegexPatternSet(id.scope(), id.id(), id.name());
-            waf.updateRegexPatternSet(id.scope(), id.id(), description, patterns, id.name(), current.getLockToken());
-            reconcileTags(current, tags);
+            boolean retags = requireTags(r, props, current, tags, ctx);
+            if (!ctx.leavesAllBut(PATTERN_SET, props, "Tags")) {
+                waf.updateRegexPatternSet(id.scope(), id.id(), description, patterns, id.name(),
+                        current.getLockToken());
+            }
+            if (retags) {
+                reconcileTags(current, tags);
+            }
             return;
         }
         RegexPatternSet wanted = new RegexPatternSet();
@@ -124,14 +135,25 @@ public class WafV2RuleGroupCfnProvisioner implements CfnResourceProvisioner {
         return value.isObject() && !value.isEmpty() ? value.toString() : null;
     }
 
+    /** Whether the update changes the tags: it then needs the requests that {@link #reconcileTags} makes. */
+    private static boolean requireTags(StackResource r, JsonNode props, WafV2Resource current,
+                                       Map<String, String> desired, ProvisionContext ctx) {
+        if (ctx.leaves(r.getResourceType(), props, "Tags")) {
+            return false;
+        }
+        WafV2CfnProvisioner.requireTags(r, current.getArn(), tagsOf(current), desired, ctx);
+        return true;
+    }
+
     private void reconcileTags(WafV2Resource resource, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(resource.getTags(), desired);
-        if (!stale.isEmpty()) {
-            waf.untagResource(resource.getArn(), stale);
-        }
-        if (!desired.isEmpty()) {
-            waf.tagResource(resource.getArn(), desired);
-        }
+        Map<String, String> current = tagsOf(resource);
+        CfnRollback.reconcileTags(current, current.keySet(), desired,
+                removed -> waf.untagResource(resource.getArn(), removed),
+                changed -> waf.tagResource(resource.getArn(), changed));
+    }
+
+    private static Map<String, String> tagsOf(WafV2Resource resource) {
+        return resource.getTags() == null ? Map.of() : resource.getTags();
     }
 
     private static void publish(StackResource r, WafV2Resource resource) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
@@ -10,6 +11,9 @@ import io.floci.aws.services.wafv2.model.WebAcl;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -77,10 +81,19 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         WebAcl desired = fromProperties(resolved);
         WebAcl acl;
         if (existing != null && existing.getName().equals(name) && existing.getScope().equals(scope)) {
-            wafV2Service.updateWebAcl(desired, scope, existing.getId(), name, existing.getLockToken());
+            boolean retags = !ctx.leaves(WEB_ACL, props, "Tags");
+            if (retags) {
+                requireTags(resource, existing.getArn(), desired.getTags(), ctx);
+            }
+            if (!ctx.leavesAllBut(WEB_ACL, props, "Tags")) {
+                wafV2Service.updateWebAcl(desired, scope, existing.getId(), name, existing.getLockToken());
+            }
             acl = wafV2Service.getWebAcl(scope, existing.getId(), name);
-            reconcileTags(acl.getArn(), desired.getTags());
+            if (retags) {
+                reconcileTags(acl.getArn(), desired.getTags());
+            }
         } else {
+            ctx.requireCreate(resource, props);
             acl = wafV2Service.createWebAcl(desired, scope, name, ctx.region());
         }
         setReferences(resource, acl);
@@ -129,13 +142,22 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
                     : existing.getName();
         }
         if (existing != null && existing.getName().equals(name) && existing.getScope().equals(scope)) {
-            wafV2Service.updateIpSet(scope, existing.getId(), text(resolved, "Description"), addresses,
-                    name, existing.getLockToken());
+            boolean retags = !ctx.leaves(IP_SET, props, "Tags");
+            if (retags) {
+                requireTags(resource, existing.getArn(), tags(resolved), ctx);
+            }
+            if (!ctx.leavesAllBut(IP_SET, props, "Tags")) {
+                wafV2Service.updateIpSet(scope, existing.getId(), text(resolved, "Description"), addresses,
+                        name, existing.getLockToken());
+            }
             IpSet updated = wafV2Service.getIpSet(scope, existing.getId(), name);
-            reconcileTags(updated.getArn(), tags(resolved));
+            if (retags) {
+                reconcileTags(updated.getArn(), tags(resolved));
+            }
             setIpSetReferences(resource, updated);
             return;
         }
+        ctx.requireCreate(resource, props);
         IpSet desired = new IpSet();
         desired.setDescription(text(resolved, "Description"));
         desired.setIpAddressVersion(ipAddressVersion);
@@ -374,15 +396,31 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         return value;
     }
 
+    private void requireTags(StackResource resource, String resourceArn, Map<String, String> desired,
+                             ProvisionContext ctx) {
+        requireTags(resource, resourceArn, wafV2Service.listTagsForResource(resourceArn), desired, ctx);
+    }
+
+    /** Asks for the requests that take the tags of a web ACL, set or group from {@code current} to {@code desired}. */
+    static void requireTags(StackResource resource, String resourceArn, Map<String, String> current,
+                            Map<String, String> desired, ProvisionContext ctx) {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        CfnRollback.reconcileTags(current, current.keySet(), desired,
+                removed -> ctx.requireCall(resource, "wafv2:UntagResource", mapper.createObjectNode()
+                        .put("ResourceARN", resourceArn).set("TagKeys", mapper.valueToTree(removed))),
+                changed -> {
+                    ObjectNode request = mapper.createObjectNode().put("ResourceARN", resourceArn);
+                    ArrayNode tags = request.putArray("Tags");
+                    changed.forEach((key, value) -> tags.addObject().put("Key", key).put("Value", value));
+                    ctx.requireCall(resource, "wafv2:TagResource", request);
+                });
+    }
+
     private void reconcileTags(String resourceArn, Map<String, String> desired) {
-        List<String> removed = wafV2Service.listTagsForResource(resourceArn).keySet().stream()
-                .filter(key -> !desired.containsKey(key)).toList();
-        if (!removed.isEmpty()) {
-            wafV2Service.untagResource(resourceArn, removed);
-        }
-        if (!desired.isEmpty()) {
-            wafV2Service.tagResource(resourceArn, desired);
-        }
+        Map<String, String> current = wafV2Service.listTagsForResource(resourceArn);
+        CfnRollback.reconcileTags(current, current.keySet(), desired,
+                removed -> wafV2Service.untagResource(resourceArn, removed),
+                changed -> wafV2Service.tagResource(resourceArn, changed));
     }
 
     private WebAcl findExisting(String physicalId) {

@@ -612,7 +612,15 @@ handler are all it may need, more than one request takes, so Floci asks for less
   [AWS WAF's policies](https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html) name
   for it. Deleting it needs `wafv2:DisassociateWebACL` or an action of the protected resource's service, since for some
   of those services AWS asks for that one alone.
-- A refusal comes before the resource is touched. A resource that the update leaves as it is needs nothing.
+- Where the table gives several actions for an update, each request Floci then makes to change a table bucket's
+  encryption, or the tags of a table bucket or a WAF resource, needs its own. A table bucket created with encryption
+  or tags needs what
+  [`CreateTableBucket`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_s3Buckets_CreateTableBucket.html) does.
+- A refusal comes before the resource is touched.
+- A resource none of whose properties the update changes needs nothing, and nothing is done to it: one that was deleted
+  outside the stack is not made again. The encryption, the tags and the other settings are each written only when the
+  update changes them. A web ACL or IP set that is gone when a property of it changes needs the action that makes it
+  too.
 - Undoing an update needs what the update needed, and nothing where the update was refused. What the update created and
   the rollback may not delete stays, with a `DELETE_FAILED` event, and the stack ends in `UPDATE_ROLLBACK_COMPLETE`:
   CloudFormation [removes new resources](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/view-stack-events.html)

@@ -1,16 +1,22 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.TableBucket;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -21,6 +27,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -109,7 +116,7 @@ class S3TablesCfnProvisionerTest {
                 """.formatted(KMS_KEY_ARN)), context(BUCKET_ARN));
 
         verify(service).untagResource(BUCKET_ARN, List.of("drop"), REGION);
-        verify(service).tagResource(BUCKET_ARN, Map.of("keep", "1", "new", "3"), REGION);
+        verify(service).tagResource(BUCKET_ARN, Map.of("new", "3"), REGION);
         verify(service).putTableBucketEncryption(BUCKET_ARN,
                 Map.of("sseAlgorithm", "aws:kms", "kmsKeyArn", KMS_KEY_ARN), REGION);
         verify(service, never()).createTableBucket(anyString(), any(), any(), anyMap(), anyString());
@@ -143,16 +150,91 @@ class S3TablesCfnProvisionerTest {
         verify(service, never()).untagResource(anyString(), anyList(), anyString());
     }
 
+    /** What was changed outside the stack stays, as the update does not change it. */
+    @Test
+    void bucketUpdateLeavesASettingItDoesNotChange() throws Exception {
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(bucket("analytics",
+                Map.of("sseAlgorithm", "aws:kms", "kmsKeyArn", KMS_KEY_ARN), Map.of("owner", "ops")));
+        String prior = """
+                {"TableBucketName":"analytics","EncryptionConfiguration":{"SSEAlgorithm":"AES256"},
+                 "Tags":[{"Key":"stack","Value":"v1"}]}""";
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json(prior.replace("v1", "v2")),
+                ProvisionContexts.update(REGION, "000000000000", "MyStack", BUCKET_ARN, prior));
+
+        verify(service).tagResource(BUCKET_ARN, Map.of("stack", "v2"), REGION);
+        verify(service, never()).putTableBucketEncryption(anyString(), any(), anyString());
+    }
+
+    /** Each request needs its own action, on a create too: a role that may do another one may not do these. */
+    @Test
+    void aBucketsEncryptionAndTagsNeedTheirOwnActions() throws Exception {
+        TableBucket stored = bucket("analytics", Map.of("sseAlgorithm", "AES256"), Map.of("stack", "v1"));
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(stored);
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION))).thenReturn(stored);
+        String plain = "{\"TableBucketName\":\"analytics\"}";
+        String full = """
+                {"TableBucketName":"analytics","EncryptionConfiguration":{"SSEAlgorithm":"aws:kms"},
+                 "Tags":[{"Key":"team","Value":"data"}]}""";
+        String others = "s3tables:PutTableBucketLogging";
+
+        assertNeeds("s3tables:PutTableBucketEncryption", null, full, null, "s3tables:CreateTableBucket",
+                "s3tables:TagResource");
+        assertNeeds("s3tables:TagResource", null, full, null, "s3tables:CreateTableBucket",
+                "s3tables:PutTableBucketEncryption");
+        assertNeeds("s3tables:PutTableBucketEncryption", BUCKET_ARN, full, plain, others, "s3tables:TagResource",
+                "s3tables:UntagResource");
+        assertNeeds("s3tables:TagResource", BUCKET_ARN, full, plain, others, "s3tables:PutTableBucketEncryption",
+                "s3tables:UntagResource");
+        assertNeeds("s3tables:DeleteTableBucketEncryption", BUCKET_ARN, plain, full, others,
+                "s3tables:PutTableBucketEncryption", "s3tables:UntagResource");
+        assertNeeds("s3tables:UntagResource", BUCKET_ARN, plain, full, others,
+                "s3tables:DeleteTableBucketEncryption", "s3tables:TagResource");
+    }
+
+    /** Whoever may do {@code others} is refused for {@code action} before anything is written, and else is not. */
+    private void assertNeeds(String action, String prior, String properties, String priorProperties,
+                             String... others) throws Exception {
+        clearInvocations(service);
+        StackResource refused = provisionAs(prior, properties, priorProperties, others);
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertTrue(refused.getStatusReason().contains("not authorized to perform: " + action),
+                refused.getStatusReason());
+        verify(service, never()).createTableBucket(anyString(), any(), any(), anyMap(), anyString());
+        verify(service, never()).putTableBucketEncryption(anyString(), any(), anyString());
+        verify(service, never()).deleteTableBucketEncryption(anyString(), anyString());
+        verify(service, never()).tagResource(anyString(), anyMap(), anyString());
+        verify(service, never()).untagResource(anyString(), anyList(), anyString());
+
+        StackResource allowed = provisionAs(prior, properties, priorProperties,
+                Stream.concat(Stream.of(action), Stream.of(others)).toArray(String[]::new));
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed::getStatusReason);
+    }
+
+    private StackResource provisionAs(String prior, String properties, String priorProperties, String... actions)
+            throws Exception {
+        CfnResourceAccess access = CfnResourceAccesses.enforcing("""
+                {"Statement": {"Effect": "Allow", "Resource": "*", "Action": ["%s"]}}""".formatted(
+                String.join("\", \"", actions)));
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
+                mock(CfnDynamicReferences.class), null, access).provision("Resource", "AWS::S3Tables::TableBucket",
+                ProvisionContexts.json(properties), CloudFormationTemplateEngine.standalone("000000000000", REGION,
+                        "MyStack", mapper, value -> value), REGION, "000000000000", "MyStack", prior,
+                prior == null ? null : Map.of("TableBucketARN", prior), event -> { },
+                priorProperties == null ? null : ProvisionContexts.json(priorProperties));
+    }
+
     @Test
     void bucketRollbackRestoresTheTagsAndEncryptionTheUpdateStartedFrom() throws Exception {
-        Map<String, String> tags = new LinkedHashMap<>(Map.of("stack", "v1"));
-        TableBucket existing = bucket("analytics", null, tags);
+        TableBucket existing = bucket("analytics", null, Map.of("stack", "v1"));
         when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(existing);
         StackResource resource = resource("TableBucket");
         provisioner.provision(resource, ProvisionContexts.json("""
                 {"TableBucketName":"analytics","Tags":[{"Key":"stack","Value":"v2"}]}
                 """), context(BUCKET_ARN));
-        tags.put("stack", "v2");
+        existing.setTags(new LinkedHashMap<>(Map.of("stack", "v2")));
         existing.setEncryptionConfiguration(Map.of("sseAlgorithm", "AES256"));
 
         assertTrue(provisioner.rollbackUpdate(resource));

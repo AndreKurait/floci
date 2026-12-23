@@ -74,6 +74,14 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             updateBucketInPlace(r, props, ctx, name, tags, encryption);
             return;
         }
+        ObjectNode request = MAPPER.createObjectNode().put("name", name);
+        if (encryption != null) {
+            request.set("encryptionConfiguration", MAPPER.valueToTree(encryption));
+        }
+        if (!tags.isEmpty()) {
+            request.set("tags", MAPPER.valueToTree(tags));
+        }
+        ctx.requireCall(r, "s3tables:CreateTableBucket", request);
         recordBucket(r, service.createTableBucket(name, encryption, null, tags, ctx.region()));
         if (stub) {
             recordCreatedFromStub(r, ctx);
@@ -83,7 +91,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Updates the bucket's encryption and tags, having snapshotted both so that a failure here or in a
      * later resource puts them back. A bucket removed outside the stack fails the update. A property
-     * that neither this template nor the previous one declares is left as it is.
+     * that the update leaves as it was, or that neither template declares, is not written.
      */
     private void updateBucketInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String name,
                                      Map<String, String> tags, Map<String, String> encryption) {
@@ -91,17 +99,53 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         if (!bucket.getName().equals(name)) {
             throw replacementNotSupported("TableBucketName");
         }
+        boolean encrypts = (encryption != null || ctx.previouslyDeclared("EncryptionConfiguration"))
+                && !ctx.leaves(BUCKET_TYPE, props, "EncryptionConfiguration");
+        boolean retags = (props.has("Tags") || ctx.previouslyDeclared("Tags"))
+                && !ctx.leaves(BUCKET_TYPE, props, "Tags");
+        if (encrypts) {
+            requireEncryption(r, bucket, encryption, ctx);
+        }
+        if (retags) {
+            requireTags(r, bucket, tags, ctx);
+        }
         recordBucket(r, bucket);
         ObjectNode snapshot = snapshot(bucket, ctx.region());
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () -> {
-            if (encryption != null || ctx.previouslyDeclared("EncryptionConfiguration")) {
+            if (encrypts) {
                 reconcileEncryption(bucket.getArn(), encryption, ctx.region());
             }
-            if (props.has("Tags") || ctx.previouslyDeclared("Tags")) {
+            if (retags) {
                 reconcileTags(bucket.getArn(), tags, ctx.region());
             }
         });
+    }
+
+    /** Asks for the request {@link #reconcileEncryption} then makes. */
+    private static void requireEncryption(StackResource r, TableBucket bucket, Map<String, String> desired,
+                                          ProvisionContext ctx) {
+        if (Objects.equals(bucket.getEncryptionConfiguration(), desired)) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("tableBucketARN", bucket.getArn());
+        if (desired == null) {
+            ctx.requireCall(r, "s3tables:DeleteTableBucketEncryption", request);
+        } else {
+            request.set("encryptionConfiguration", MAPPER.valueToTree(desired));
+            ctx.requireCall(r, "s3tables:PutTableBucketEncryption", request);
+        }
+    }
+
+    /** Asks for the requests {@link #reconcileTags} then makes. */
+    private static void requireTags(StackResource r, TableBucket bucket, Map<String, String> desired,
+                                    ProvisionContext ctx) {
+        Map<String, String> current = tagsOf(bucket);
+        CfnRollback.reconcileTags(current, current.keySet(), desired,
+                dropped -> ctx.requireCall(r, "s3tables:UntagResource", MAPPER.createObjectNode()
+                        .put("resourceArn", bucket.getArn()).set("tagKeys", MAPPER.valueToTree(dropped))),
+                changed -> ctx.requireCall(r, "s3tables:TagResource", MAPPER.createObjectNode()
+                        .put("resourceArn", bucket.getArn()).set("tags", MAPPER.valueToTree(changed))));
     }
 
     private void provisionNamespace(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -166,9 +210,9 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
      */
     private void reconcileTags(String arn, Map<String, String> desired, String region) {
         Map<String, String> current = tagsOf(service.getTableBucket(arn, region));
-        CfnRollback.reconcileTags(current.keySet(), desired,
+        CfnRollback.reconcileTags(current, current.keySet(), desired,
                 dropped -> service.untagResource(arn, dropped, region),
-                added -> service.tagResource(arn, added, region));
+                changed -> service.tagResource(arn, changed, region));
     }
 
     /**

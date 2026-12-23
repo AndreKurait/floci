@@ -115,7 +115,7 @@ class CfnPassedRolesTest {
         when(access.enforces()).thenReturn(false);
 
         new ProvisionContext(null, REGION, "000000000000", "stack", null, event -> { }, null, null, null, null, null,
-                null, updating).passRoles(resource, null, request("a"));
+                null, updating, null).passRoles(resource, null, request("a"));
 
         verify(access, never()).passedRoles(any(), any(), any());
         assertEquals(Map.of(), resource.getAttributes());

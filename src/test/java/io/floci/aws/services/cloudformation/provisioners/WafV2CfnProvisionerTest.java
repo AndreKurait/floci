@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -285,6 +286,51 @@ class WafV2CfnProvisionerTest {
     @Test
     void webAclWithoutDefaultActionFailsBeforeCallingWafV2() {
         assertMissingRequiredPropertyFails("DefaultAction");
+    }
+
+    /** What was changed outside the stack stays, as the update does not change it. */
+    @Test
+    void anUpdateWritesTheSettingsOrTheTagsItChangesAlone() {
+        WebAcl existing = acl("portal", "acl-1", "REGIONAL", "lock-1");
+        existing.setArn("arn:portal");
+        when(wafV2.listWebAcls("REGIONAL")).thenReturn(List.of(existing));
+        when(wafV2.getWebAcl("REGIONAL", "acl-1", "portal")).thenReturn(existing);
+        when(wafV2.listTagsForResource("arn:portal")).thenReturn(Map.of("outside", "yes"));
+        IpSet set = ipSet("office", "ip-1", "REGIONAL", "lock-1");
+        set.setArn("arn:office");
+        when(wafV2.listIpSets("REGIONAL")).thenReturn(List.of(set));
+        when(wafV2.getIpSet("REGIONAL", "ip-1", "office")).thenReturn(set);
+        when(wafV2.listTagsForResource("arn:office")).thenReturn(Map.of("outside", "yes"));
+        StackResource acl = resource();
+        acl.setPhysicalId("portal|acl-1|REGIONAL");
+        StackResource addresses = ipSetResource();
+        addresses.setPhysicalId("office|ip-1|REGIONAL");
+
+        provisioner.provision(acl, tagged(requiredProps("portal")),
+                updateContext(acl.getPhysicalId(), requiredProps("portal")));
+        provisioner.provision(addresses, tagged(ipSetProps("office")),
+                updateContext(addresses.getPhysicalId(), ipSetProps("office")));
+
+        verify(wafV2).tagResource("arn:portal", Map.of("team", "red"));
+        verify(wafV2).tagResource("arn:office", Map.of("team", "red"));
+        verify(wafV2, never()).updateWebAcl(any(), any(), any(), any(), any());
+        verify(wafV2, never()).updateIpSet(any(), any(), any(), any(), any(), any());
+        clearInvocations(wafV2);
+
+        provisioner.provision(acl, tagged(requiredProps("portal").put("Description", "d")),
+                updateContext(acl.getPhysicalId(), tagged(requiredProps("portal"))));
+        provisioner.provision(addresses, tagged(ipSetProps("office").put("Description", "d")),
+                updateContext(addresses.getPhysicalId(), tagged(ipSetProps("office"))));
+
+        verify(wafV2).updateWebAcl(any(), eq("REGIONAL"), eq("acl-1"), eq("portal"), eq("lock-1"));
+        verify(wafV2).updateIpSet(eq("REGIONAL"), eq("ip-1"), eq("d"), any(), eq("office"), eq("lock-1"));
+        verify(wafV2, never()).tagResource(any(), any());
+        verify(wafV2, never()).untagResource(any(), any());
+    }
+
+    private ObjectNode tagged(ObjectNode props) {
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", "red");
+        return props;
     }
 
     @Test

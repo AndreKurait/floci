@@ -170,6 +170,13 @@ public record PropertyChanges(Map<String, PropertyChange> byName, boolean requir
         return names(Kind.DROPPED);
     }
 
+    /** The names whose value is not what it was: added, changed or dropped. */
+    Set<String> written() {
+        Set<String> names = new LinkedHashSet<>(byName.keySet());
+        names.removeAll(unchanged());
+        return names;
+    }
+
     public Set<String> unchanged() {
         return names(Kind.UNCHANGED);
     }

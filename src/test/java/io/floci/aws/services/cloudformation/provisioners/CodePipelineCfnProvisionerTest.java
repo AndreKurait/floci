@@ -59,7 +59,8 @@ class CodePipelineCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "cfn-stack", priorPhysicalId,
-                event -> { }, failedTemplate, null, null, failedEngine, null, null, new CfnPassedRoles(null, true));
+                event -> { }, failedTemplate, null, null, failedEngine, null, null, new CfnPassedRoles(null, true),
+                null);
     }
 
     /** Makes the pipeline report the inbound transition of {@code stage} as closed with {@code reason}, or open. */

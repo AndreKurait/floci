@@ -409,7 +409,7 @@ class LambdaCfnProvisionerTest {
         ProvisionContext replay = replayCtx(physicalId, attempted, previous);
         return new ProvisionContext(replay.engine(), replay.region(), replay.accountId(), replay.stackName(),
                 physicalId, replay.progress(), attempted, replay.changes(), null, replay.priorEngine(), null, null,
-                new CfnPassedRoles(resourceAccess, true));
+                new CfnPassedRoles(resourceAccess, true), null);
     }
 
     @Test

@@ -1,0 +1,165 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+
+/**
+ * What one provision of a resource needs of its handler ({@link CfnHandlerAccess}), asked for before the provisioner
+ * runs, and what the provisioner itself asks for once it knows its requests: the handler may need any one of several
+ * actions for an update, a request needs its own. The resource remembers what an update needed, as undoing it needs
+ * the same and nothing else: a rollback by who made the update is never refused what the update was allowed, and one
+ * by somebody else is.
+ */
+public final class CfnHandlerWork {
+
+    /** The {@link Work} the update in flight needed, comma separated, or {@link #NONE}. */
+    static final String WORK_ATTR = "__FlociHandlerWork";
+    /** The requests the provisioner asked for in it, a JSON list. */
+    static final String CALLS_ATTR = "__FlociHandlerCalls";
+    /** The update left the resource as it was. */
+    static final String NONE = "NONE";
+
+    private final CfnResourceAccess access;
+    private final CfnHandlerAccess handlers;
+    private final boolean restores;
+
+    /** @param restores whether the resource is put back by a rollback, which {@link #requireUndo} asked for */
+    CfnHandlerWork(CfnResourceAccess access, CfnHandlerAccess handlers, boolean restores) {
+        this.access = access;
+        this.handlers = handlers;
+        this.restores = restores;
+    }
+
+    /** Whether {@link #require} decides anything for {@code resourceType}. */
+    boolean asks(String resourceType) {
+        return !restores && handlers.asks(resourceType);
+    }
+
+    /**
+     * Requires what this provision needs: a create, a replacement among them, what creating the resource takes, and an
+     * update what the properties it changes take, its tags their own.
+     *
+     * @return whether there is anything to do. CloudFormation makes no call for a resource none of whose properties
+     *         changed, so provisioning it again would undo what was changed outside the stack with nobody asked.
+     * @throws io.floci.aws.core.common.AwsException {@code AccessDenied} when it is not allowed
+     */
+    boolean require(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+        String type = resource.getResourceType();
+        PropertyChanges changes = ctx.changes(type, properties);
+        if (!ctx.isUpdate() || changes.requiresReplacement()
+                || CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes())) {
+            handlers.requireCreate(type, properties, ctx.engine()::resolveNode, ctx.region());
+            return true;
+        }
+        List<Work> works = updateWorks(type, changes);
+        if (works.isEmpty()) {
+            resource.getAttributes().put(WORK_ATTR, NONE);
+            return false;
+        }
+        handlers.requireChange(type, works, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
+                resource.getAttributes(), ctx.region());
+        resource.getAttributes().put(WORK_ATTR, works.stream().map(Work::name).collect(Collectors.joining(",")));
+        return true;
+    }
+
+    private static List<Work> updateWorks(String resourceType, PropertyChanges changes) {
+        List<String> written = new ArrayList<>(changes.written());
+        List<Work> works = new ArrayList<>();
+        String tags = CfnHandlerRequests.tagPointer(resourceType);
+        if (tags != null && !CfnHandlerRequests.needs(resourceType, Work.TAG).isEmpty()
+                && written.remove(tags.split("/")[1])) {
+            works.add(Work.TAG);
+        }
+        if (!written.isEmpty()) {
+            works.add(Work.UPDATE);
+        }
+        return works;
+    }
+
+    /**
+     * Requires what the request {@code operation} with {@code body} needs ({@link CfnResourceAccess#require}), before
+     * the provisioner writes anything.
+     */
+    void requireCall(StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
+        if (restores || !access.enforces()) {
+            return;
+        }
+        access.require(operation, body, ctx.region());
+        if (ctx.isUpdate()) {
+            ArrayNode calls = calls(resource);
+            calls.addObject().put("operation", operation).set("body", body);
+            resource.getAttributes().put(CALLS_ATTR, calls.toString());
+        }
+    }
+
+    /**
+     * Requires what creating the resource takes, for an update or a rollback that finds it gone. A rollback fails then
+     * either way, as what it would make is not the resource it puts back.
+     */
+    void requireCreate(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+        if (handlers.asks(resource.getResourceType())) {
+            handlers.requireCreate(resource.getResourceType(), properties, ctx.engine()::resolveNode, ctx.region());
+        }
+    }
+
+    /**
+     * Requires what the update in flight needed of the resource.
+     *
+     * @return whether there is anything to undo: not where the update left the resource as it was
+     * @throws io.floci.aws.core.common.AwsException {@code AccessDenied} when it is not allowed
+     */
+    boolean requireUndo(StackResource resource, String region) {
+        String works = resource.getAttributes().get(WORK_ATTR);
+        if (NONE.equals(works)) {
+            return false;
+        }
+        if (!handlers.enforces()) {
+            return true;
+        }
+        if (works != null) {
+            handlers.requireChange(resource.getResourceType(), Arrays.stream(works.split(",")).map(Work::valueOf)
+                    .toList(), null, UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(),
+                    region);
+        }
+        for (JsonNode call : calls(resource)) {
+            access.require(JsonNodes.asText(call.path("operation")), call.path("body"), region);
+        }
+        return true;
+    }
+
+    private static ArrayNode calls(StackResource resource) {
+        String recorded = resource.getAttributes().get(CALLS_ATTR);
+        return recorded == null ? JacksonConfig.jsonMapper().createArrayNode()
+                : (ArrayNode) JacksonConfig.jsonMapper().readTree(recorded);
+    }
+
+    /** Drops what an earlier update needed. */
+    static void begin(StackResource resource) {
+        resource.getAttributes().remove(WORK_ATTR);
+        resource.getAttributes().remove(CALLS_ATTR);
+    }
+
+    /** What the failed update needed goes with the resource put back in its place, for an undo that is tried again. */
+    static void carry(StackResource previous, StackResource attempted) {
+        begin(previous);
+        for (String attribute : List.of(WORK_ATTR, CALLS_ATTR)) {
+            String needed = attempted.getAttributes().get(attribute);
+            if (needed != null) {
+                previous.getAttributes().put(attribute, needed);
+            }
+        }
+    }
+}

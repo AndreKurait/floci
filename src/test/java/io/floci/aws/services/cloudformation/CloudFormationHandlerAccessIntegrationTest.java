@@ -5,9 +5,12 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,11 +23,14 @@ import java.net.URI;
 import java.util.List;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.common.AwsJson11Controller.CONTENT_TYPE_AWS_JSON_1_1;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A stack without a role creates, changes and deletes only what the caller of the operation may. */
@@ -76,8 +82,13 @@ class CloudFormationHandlerAccessIntegrationTest {
         CfnStackWaits.updateStack(deployer, stack, encrypted, "UPDATE_ROLLBACK_COMPLETE");
         assertReason("UPDATE_FAILED", "s3tables:PutTableBucketEncryption");
 
+        grant("s3tables:PutTableBucketLogging");
+        CfnStackWaits.updateStack(deployer, stack, encrypted, "UPDATE_ROLLBACK_COMPLETE");
+
         grant("s3tables:PutTableBucketEncryption");
         CfnStackWaits.updateStack(deployer, stack, encrypted, "UPDATE_COMPLETE");
+        grant();
+        CfnStackWaits.updateStack(deployer, stack, plain, "UPDATE_ROLLBACK_COMPLETE");
         deployer.deleteStack(request -> request.stackName(stack));
         CfnStackWaits.awaitStatus(deployer, stack, "DELETE_FAILED");
         assertReason("DELETE_FAILED", "s3tables:DeleteTableBucket");
@@ -114,6 +125,53 @@ class CloudFormationHandlerAccessIntegrationTest {
         List<StackEvent> failed = events("DELETE_FAILED").toList();
         assertEquals(List.of(before), failed.stream().map(StackEvent::physicalResourceId).toList());
         assertTrue(failed.getFirst().resourceStatusReason().contains("wafv2:DeleteIPSet"), failed::toString);
+    }
+
+    /** CloudFormation makes no call for what an update leaves as it was, also not to undo it. */
+    @Test
+    void aSetDeletedOutsideTheStackIsMadeAgainOnlyByWhoMayCreateIt() {
+        String name = uniqueName("set-");
+        grant("wafv2:CreateIPSet");
+        CfnStackWaits.createStack(deployer, stack, ipSets(name, ""), "CREATE_COMPLETE");
+        String before = physicalId();
+        String set = "\"Name\": \"%s\", \"Scope\": \"REGIONAL\", \"Id\": \"%s\"".formatted(name,
+                before.split("\\|")[1]);
+        waf("DeleteIPSet", "{%s, \"LockToken\": \"%s\"}".formatted(set,
+                waf("GetIPSet", "{" + set + "}").getString("LockToken")));
+        grant();
+
+        CfnStackWaits.updateStack(deployer, stack, noted(ipSets(name, ""), 1), "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, noted(ipSets(name, CfnStackWaits.failingResourceAfter("Set")), 2),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(before, physicalId());
+        assertFalse(setNames().contains(name));
+
+        String described = ipSets(name, "").replace("\"Scope\"", "\"Description\": \"d\", \"Scope\"");
+        grant("wafv2:UpdateIPSet");
+        CfnStackWaits.updateStack(deployer, stack, described, "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "wafv2:CreateIPSet");
+        assertFalse(setNames().contains(name));
+
+        grant("wafv2:UpdateIPSet", "wafv2:CreateIPSet");
+        CfnStackWaits.updateStack(deployer, stack, described, "UPDATE_COMPLETE");
+        assertTrue(setNames().contains(name));
+    }
+
+    private static String noted(String template, int note) {
+        return template.replace("\"Type\": \"AWS::WAFv2::IPSet\"",
+                "\"Metadata\": {\"note\": " + note + "}, \"Type\": \"AWS::WAFv2::IPSet\"");
+    }
+
+    private static List<String> setNames() {
+        return waf("ListIPSets", "{\"Scope\": \"REGIONAL\"}").getList("IPSets.Name");
+    }
+
+    private static JsonPath waf(String action, String body) {
+        return given().config(RestAssured.config().encoderConfig(RestAssuredJsonUtils.awsEncoderConfig()))
+                .contentType(CONTENT_TYPE_AWS_JSON_1_1)
+                .header("X-Amz-Target", "AWSWAF_20190729." + action).header("Authorization", auth(ACCOUNT, "wafv2"))
+                .body(body).post("/").then().statusCode(200).extract().jsonPath();
     }
 
     private void grant(String... actions) {

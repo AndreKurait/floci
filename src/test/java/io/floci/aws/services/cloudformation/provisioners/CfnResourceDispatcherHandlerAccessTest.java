@@ -43,6 +43,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> done = new ArrayList<>();
     private final List<StackEvent> events = new ArrayList<>();
+    private boolean gone;
 
     @Test
     void aCreateThatIsNotAllowedNeverReachesTheProvisioner() {
@@ -66,10 +67,49 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertRefused(update(allowed(UPDATE, DELETE, TAG), RENAMED), CREATE);
     }
 
-    /** CloudFormation makes no call for a resource an update leaves as it is. */
+    /** CloudFormation makes no call for a resource an update leaves as it is, so nothing is written or undone. */
     @Test
-    void anUpdateThatChangesNothingNeedsNothing() {
-        assertAllowed(update(allowed("sts:GetCallerIdentity"), PRIOR));
+    void anUpdateThatChangesNothingNeedsAndDoesNothing() {
+        StackResource left = update(allowed("sts:GetCallerIdentity"), PRIOR);
+
+        assertAllowed(left);
+        assertEquals("one", left.getPhysicalId());
+        assertTrue(rollback(allowed("sts:GetCallerIdentity"), left));
+        assertEquals(List.of(), done);
+    }
+
+    @Test
+    void anUpdateThatFindsTheResourceGoneNeedsTheActionThatMakesIt() {
+        gone = true;
+
+        assertRefused(update(allowed(UPDATE), DESCRIBED), CREATE);
+        assertEquals(List.of(), done);
+        assertAllowed(update(allowed(UPDATE, CREATE), DESCRIBED));
+    }
+
+    /** The table takes either tagging action for a change of tags; the request the provisioner makes needs its own. */
+    @Test
+    void aRequestNeedsItsOwnActionAndSoDoesUndoingIt() {
+        assertRefused(update(allowed("wafv2:UntagResource"), TAGGED), TAG);
+        assertEquals(List.of(), done);
+        StackResource tagged = update(allowed(TAG), TAGGED);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> rollback(allowed("wafv2:UntagResource"), tagged));
+
+        assertTrue(refused.getMessage().contains(TAG), refused.getMessage());
+        rollback(allowed(TAG), tagged);
+    }
+
+    /** An undo that failed is tried again on the resource as it was, which has what an older update needed. */
+    @Test
+    void anUndoTriedAgainNeedsWhatItsOwnUpdateNeeded() {
+        StackResource previous = update(allowed(UPDATE), DESCRIBED);
+
+        dispatcher(allowed(TAG)).mergeFailedUpdateResourceTracking(previous, update(allowed(TAG), TAGGED));
+
+        assertThrows(AwsException.class, () -> rollback(allowed(UPDATE), previous));
+        rollback(allowed(TAG), previous);
     }
 
     @Test
@@ -95,7 +135,6 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertThrows(AwsException.class, () -> rollback(allowed(CREATE, DELETE, TAG), updated));
 
         rollback(allowed(UPDATE), updated);
-        rollback(allowed("sts:GetCallerIdentity"), update(allowed("sts:GetCallerIdentity"), PRIOR));
     }
 
     /** CloudFormation removes new resources once the rollback is complete, so failing to does not fail it. */
@@ -194,6 +233,14 @@ class CfnResourceDispatcherHandlerAccessTest {
             @Override
             public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
                 String name = ctx.resolveOptional(properties, "Name");
+                if (gone) {
+                    ctx.requireCreate(resource, properties);
+                }
+                if (properties.has("Tags")) {
+                    ctx.requireCall(resource, "wafv2:TagResource", mapper.readTree("""
+                            {"ResourceARN": "arn:aws:wafv2:us-east-1:000000000000:regional/rulegroup/one/a1",
+                             "Tags": [{"Key": "team", "Value": "red"}]}"""));
+                }
                 done.add("provision " + name);
                 resource.setPhysicalId(name);
                 resource.getAttributes().put("Name", name);

@@ -76,7 +76,7 @@ class ProvisionContextTest {
         ProvisionContext original = new ProvisionContext(engine, "eu-west-1", "123456789012", "stack",
                 "old-id", event -> {}, props("{\"A\":1}"), changes, "boundary-arn",
                 mock(CloudFormationTemplateEngine.class), props("{\"current\":true}"), props("{\"prior\":true}"),
-                new CfnPassedRoles(null, false));
+                new CfnPassedRoles(null, false), new CfnHandlerWork(null, null, false));
 
         for (String replacement : new String[] {"new-id", null}) {
             ProvisionContext copy = original.withPriorPhysicalId(replacement);
@@ -113,9 +113,9 @@ class ProvisionContextTest {
     @Test
     void aContextSaysItRestoresThePreviousPropertiesOnlyWhenARollbackMadeIt() {
         ProvisionContext forward = new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", "prior-id",
-                event -> { }, null, null, null, null, null, null, new CfnPassedRoles(null, false));
+                event -> { }, null, null, null, null, null, null, new CfnPassedRoles(null, false), null);
         ProvisionContext rollback = new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", "prior-id",
-                event -> { }, null, null, null, null, null, null, new CfnPassedRoles(null, true));
+                event -> { }, null, null, null, null, null, null, new CfnPassedRoles(null, true), null);
 
         assertFalse(context("prior-id").restoresPrevious());
         assertFalse(forward.restoresPrevious());
