@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 @ApplicationScoped
 public class TransferService {
@@ -63,6 +64,47 @@ public class TransferService {
                 new TypeReference<Map<String, Map<String, String>>>() {});
         this.regionResolver = regionResolver;
         this.ec2Service = ec2Service;
+        registerLegacyOwners();
+    }
+
+    /**
+     * A server or user saved before accounts kept their own, under a key with no account prefix, is its ARN's
+     * account's, and the tags kept for it go with it, the rest of them staying the default account's.
+     */
+    private void registerLegacyOwners() {
+        Function<Server, String> serverOwner = server -> AwsArnUtils.accountOrDefault(server.getArn(), null);
+        Function<User, String> userOwner = user -> AwsArnUtils.accountOrDefault(user.getArn(), null);
+        moveLegacyTags(serverStore, serverOwner, Server::getArn, TransferResourceType.SERVER, 1);
+        moveLegacyTags(userStore, userOwner, User::getArn, TransferResourceType.USER, 2);
+        AccountAwareStorageBackend.registerLegacyOwner(tagStore, tags -> null);
+        AccountAwareStorageBackend.registerLegacyOwner(serverStore, serverOwner);
+        AccountAwareStorageBackend.registerLegacyOwner(userStore, userOwner);
+    }
+
+    /**
+     * Moves the tags of each record of {@code records} still under a key with no account prefix to its owner. A
+     * record and its tags are each kept under a key with or without the Region before it, from when keys carried none,
+     * and one may have been rewritten without the other, so both layouts of the tags are looked for.
+     * {@code slashesWithRegion} is how many slashes a record key has when it carries the Region.
+     */
+    private <R> void moveLegacyTags(AccountAwareStorageBackend<R> records, Function<R, String> owner,
+                                    Function<R, String> arnOf, TransferResourceType type, int slashesWithRegion) {
+        for (boolean sameLayout : new boolean[] {true, false}) {
+            AccountAwareStorageBackend.moveLegacyFollowers(records, owner, tagStore,
+                    (key, record) -> tagKey(key, arnOf.apply(record), type, slashesWithRegion, sameLayout));
+        }
+    }
+
+    /** The key the tags of the record kept under {@code recordKey} are under, in the layout of the key or the other. */
+    private static String tagKey(String recordKey, String arn, TransferResourceType type, int slashesWithRegion,
+                                 boolean sameLayout) {
+        boolean scoped = recordKey.chars().filter(c -> c == '/').count() == slashesWithRegion;
+        int slash = scoped ? recordKey.indexOf('/') : -1;
+        String tagged = type.prefix() + recordKey.substring(slash + 1);
+        if (scoped != sameLayout) {
+            return tagged;
+        }
+        return scopedKey(scoped ? recordKey.substring(0, slash) : AwsArnUtils.parse(arn).region(), tagged);
     }
 
     // ── Servers ───────────────────────────────────────────────────────────────
