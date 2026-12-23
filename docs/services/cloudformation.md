@@ -2139,6 +2139,10 @@ apply as follows:
   adds an `OPTIONS` operation with a mock integration to every path without one. A `DefaultAuthorizer` guards it too,
   unless `Auth.AddDefaultAuthorizerToCorsPreflight` is `false`.
 - `GatewayResponses` and `Models` go to the definition. As in SAM, the name of a model is written in lower case.
+- [`Domain`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-api-domainconfiguration.html)
+  adds the custom domain name with a mapping for each `BasePath`, and with `Route53` its alias records. A base path
+  keeps only its letters and digits unless `NormalizeBasePath` is `false`. `!Ref <ApiLogicalId>.DomainName` stands for
+  the domain name. The endpoint type `PRIVATE` fails the template.
 
 An [`Api` event](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-api.html)
 that names the API in `RestApiId` gives API Gateway the permission to call the function for its method and path. The

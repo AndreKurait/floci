@@ -362,6 +362,59 @@ class SamRestApiIntegrationTest {
                 + api.formatted("Second", second, "");
     }
 
+    @Test
+    void aDomainRoutesToTheApiAndHasItsRecords() {
+        String zone = UUID.randomUUID().toString().substring(0, 8) + ".example.com";
+        String domain = "api." + zone;
+        deploy("CreateStack", domainTemplate(zone, "[orders-v1, b]"), "CREATE_COMPLETE");
+        String regionalName = get("/domainnames/" + domain).getString("regionalDomainName");
+        for (String path : List.of("/ordersv1/items", "/b/items")) {
+            given().header("Host", domain).get(path).then().statusCode(200);
+        }
+        String records = given().header("Authorization",
+                        "AWS4-HMAC-SHA256 Credential=test/20261002/us-east-1/route53/aws4_request")
+                .get("/2013-04-01/hostedzone/" + physicalId("Zone") + "/rrset")
+                .then().statusCode(200).extract().asString();
+        assertTrue(records.contains("<DNSName>" + regionalName), records);
+
+        deploy("UpdateStack", domainTemplate(zone, "[c]"), "UPDATE_COMPLETE");
+        assertEquals(regionalName, get("/domainnames/" + domain).getString("regionalDomainName"));
+        assertEquals(List.of("c"), get("/domainnames/" + domain + "/basepathmappings").getList("item.basePath"));
+        given().header("Host", domain).get("/c/items").then().statusCode(200);
+    }
+
+    private static String domainTemplate(String zone, String basePaths) {
+        return """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Zone: {Type: AWS::Route53::HostedZone, Properties: {Name: %1$s}}
+                  Certificate:
+                    Type: AWS::CertificateManager::Certificate
+                    Properties: {DomainName: api.%1$s, ValidationMethod: DNS}
+                  Api:
+                    Type: AWS::Serverless::Api
+                    Properties:
+                      StageName: live
+                      Domain:
+                        DomainName: api.%1$s
+                        CertificateArn: !Ref Certificate
+                        BasePath: %2$s
+                        Route53: {HostedZoneId: !Ref Zone}
+                      DefinitionBody:
+                        swagger: '2.0'
+                        info: {title: api, version: '1.0'}
+                        paths:
+                          /items:
+                            get:
+                              responses: {'200': {description: ok}}
+                              x-amazon-apigateway-integration:
+                                type: mock
+                                requestTemplates: {application/json: '{"statusCode": 200}'}
+                                responses: {default: {statusCode: '200'}}
+                """.formatted(zone, basePaths);
+    }
+
     private static void assertMethod(String apiId, String path, String authorizationType, boolean apiKeyRequired) {
         JsonPath method = method(apiId, path);
         assertEquals(authorizationType, method.getString("authorizationType"));

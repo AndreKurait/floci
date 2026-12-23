@@ -184,8 +184,8 @@ class SamTransformProcessor {
         DeployedAliases deployedAliases = new DeployedAliases(deployedAliasIds, new LinkedHashMap<>());
         SamDeploymentPreferences deployments = new SamDeploymentPreferences(objectMapper, expanded);
         Map<String, List<String>> apiStageDependencies = new LinkedHashMap<>();
-        SamHttpApiDomains httpApiDomains = new SamHttpApiDomains(objectMapper, expandedResources, parameters,
-                value -> samHashSuffix(value, "an HTTP API's domain"));
+        SamApiDomains domains = new SamApiDomains(objectMapper, expandedResources, parameters,
+                value -> samHashSuffix(value, "an API's domain"));
 
         SamRestApiUsagePlans usagePlans = new SamRestApiUsagePlans(objectMapper, expandedResources, parameters,
                 conditions, generatedReferences);
@@ -228,6 +228,8 @@ class SamTransformProcessor {
                             restApiEvents, restApiRoutes, apiProperties, expandedResources, parameters,
                             apiStageDependencies);
                     usagePlans.add(logicalId, stageId, resDef, apiProperties.path("Auth").path("UsagePlan"));
+                    domains.expandRestApi(logicalId, stageId, resDef, apiProperties.path("Domain"))
+                            .ifPresent(domainId -> generatedReferences.put(logicalId + ".DomainName", domainId));
                     generatedReferences.put(logicalId + ".Stage", stageId);
                     // The deployment expandServerlessApi generated, as its stage names it.
                     generatedReferences.put(logicalId + ".Deployment", JsonNodes.asText(
@@ -239,7 +241,7 @@ class SamTransformProcessor {
                     String stageId = expandServerlessHttpApi(logicalId, resDef, httpApiProperties, httpApiRoutes,
                             expandedResources, parameters, apiStageDependencies, conditions);
                     generatedReferences.put(logicalId + ".Stage", stageId);
-                    httpApiDomains.expand(logicalId, stageId, resDef, httpApiProperties.path("Domain"))
+                    domains.expandHttpApi(logicalId, stageId, resDef, httpApiProperties.path("Domain"))
                             .ifPresent(domainId -> generatedReferences.put(logicalId + ".DomainName", domainId));
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
