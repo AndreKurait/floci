@@ -4837,7 +4837,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /**
          * Base name prefix for the containers and code volumes Lambda spawns, replacing the
          * default {@code floci} (e.g. prefix {@code acme} names containers
-         * {@code acme-<function>-<id>} and code volumes {@code acme-code-<function>-<hash>}).
+         * {@code acme-<function>-<id>} and code volumes {@code acme-code-<hash>}).
          * Must be a valid Docker name segment ({@code [A-Za-z0-9][A-Za-z0-9_.-]*}); invalid
          * values are ignored with a warning. Unset or blank falls back to {@code floci}.
          *

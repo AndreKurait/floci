@@ -1027,8 +1027,8 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_SCALE_CPU_WITH_MEMORY` | `false` | Set the Lambda Docker CPU quota at one vCPU per 1,769 MB of function memory, capped by the Docker host's CPU count. Floci skips the quota if the daemon info request fails or reports quotas are unsupported. Rootless Linux needs a delegated CPU controller |
 | `FLOCI_SERVICES_LAMBDA_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to each Lambda container's `/etc/hosts`; `ip` may be `host-gateway`, mirroring `docker run --add-host` |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | *(unset)* | Deprecated: use `FLOCI_DOCKER_HOST_OVERRIDE` (see [Runtime API host override](#runtime-api-host-override)), which wins when both are set |
-| `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<function>-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<function>-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning |
-| `FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY` | `max(2, cpus/2)` | Maximum concurrent first-time code-volume populates. See the note below |
+| `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning |
+| `FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY` | `max(2, cpus/2)` | Maximum number of different large packages copied into their volumes at once. See [Large packages](#large-packages) |
 | `FLOCI_SERVICES_LAMBDA_EXECUTOR` | `docker` | Execution backend: `docker` (containers), `kubernetes` (pods) or `process` (local processes, see [Process executor](#process-executor)) |
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_NAMESPACE` | `default` | Namespace Lambda pods are created in |
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_LABELS` | *(unset)* | Extra pod labels as comma-separated `key=value` entries |
@@ -1042,37 +1042,14 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
     Code volumes are resolved by name, and a Floci process only manages resources under its
     own prefix — deliberately, so multiple Floci processes with different prefixes can share
     one Docker daemon without touching each other's containers and volumes. Restarting with a
-    different `container-name-prefix` therefore strands the code volumes (and their completion
-    markers) created under the previous prefix: they are no longer reused and no longer part of
-    automatic superseded-volume cleanup. They keep the prefix-independent `floci=true` label,
+    different `container-name-prefix` therefore strands the code volumes (and the records
+    of them) created under the previous prefix: they are no longer reused and no longer part of
+    automatic cleanup. They keep the prefix-independent `floci=true` label,
     so reclaim them at any time with:
 
     ```bash
     docker volume prune --filter label=floci=true
     ```
-
-!!! note "Concurrent cold starts of large functions"
-    A function whose unpacked code is at least 32 MB has that code streamed once into a
-    read-only Docker volume, so later cold starts mount it instead of copying. Those
-    first-time *populates* are capped — a burst of them overwhelms the Docker daemon — and
-    the default cap is `max(2, cpus/2)`, derived from the CPU count the JVM sees.
-
-    Because the JVM honours the container's cgroup CPU quota, running Floci with a small CPU
-    allocation collapses the cap to 2, and a burst of cold starts across *distinct* large
-    functions completes in waves of two rather than in parallel. Six such functions invoked
-    at once take roughly three times the wall-clock of one. Raise the cap to decouple it from
-    the CPU allocation:
-
-    ```bash
-    FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY=8
-    ```
-
-    Only first-time populates are gated. Warm containers, already-populated volumes, and
-    functions under 32 MB are never serialised by this.
-
-    The temporary copy helper is removed without a stop grace period once copying
-    finishes or fails. It runs no Lambda code; actual execution environments retain
-    their normal shutdown and extension-drain behavior.
 
 !!! note "Cleanup after an unclean Docker shutdown"
     At startup, Floci removes running and exited Lambda containers left by a previous run,
@@ -1088,6 +1065,37 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
     `FLOCI_SERVICES_LAMBDA_RECONCILE_CONTAINERS_ON_STARTUP=false` to disable both startup cleanup
     and cold-start retries. Cleanup is enabled by default. Each distinct Docker listing or removal
     failure warns once; repeated failures log at DEBUG until cleanup recovers.
+
+### Large packages
+
+With the `docker` executor, a package that is at least 32 MB when unpacked is copied once into a Docker
+volume. Every container that runs that code mounts the volume read-only at `/var/task`. Smaller packages are
+copied into each container, and layers are copied into `/opt` of each container.
+
+- **Sharing.** Functions, versions and regions of one account whose code has the same SHA-256, runtime image
+  and architecture share one volume. Accounts do not share, because a function can read when a file was
+  copied and could tell that another account runs the same code.
+- **First start.** One start copies the code. Other starts of the same code wait for it. If the copy fails,
+  each waiting start fails with the reason, and the next start copies again.
+- **Restarts.** Floci records each finished copy in `lambda-codevol-markers` under its persistent path and uses
+  the volume again after a restart. A volume without such a record, or one that was removed and created again
+  outside Floci, is replaced before use.
+- **Removal.** When the last function or version with the code is deleted, Floci removes the volume. After a
+  code update, it removes the old volume within a few minutes. A volume that a container still has stays until
+  that container is gone. Floci removes only volumes that carry its own labels.
+- **Fallback.** If the volume's name is taken by a volume that Floci did not create, or by an unfinished copy
+  that cannot be removed, Floci logs a warning once and copies the code into each container.
+
+Copies of *different* packages are capped, because many at once overload the Docker daemon. The default cap is
+`max(2, cpus/2)`, from the CPU count the JVM sees. With a small CPU allocation the cap is 2, so six different
+large packages started at once are copied two at a time. Raise the cap to decouple it from the CPU allocation:
+
+```bash
+FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY=8
+```
+
+Hot reload mounts your own directory and uses no volume. The `process` and `kubernetes` executors use none
+either.
 
 ### Bounding warm containers
 

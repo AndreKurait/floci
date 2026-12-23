@@ -54,7 +54,6 @@ import jakarta.enterprise.inject.Typed;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
-import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
 import java.io.Closeable;
@@ -62,11 +61,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -76,7 +72,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -86,7 +81,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
@@ -481,12 +475,14 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         this.extensionShutdownBudget = extensionShutdownBudget;
         this.imagePulls = imagePulls;
         this.populateSemaphore = new Semaphore(resolvePopulateConcurrency(config));
+        this.codeVolumes = new LambdaCodeVolumes(config, lifecycleManager, functionStore, nanoTime,
+                (volume, fn, image, tree) -> populateCodeVolume(volume, fn, image, tree));
     }
 
     @PostConstruct
     void init() {
-        volumeCleanupScheduler.scheduleAtFixedRate(this::cleanupSupersededVolumes,
-                VOLUME_CLEANUP_GRACE_MS, VOLUME_CLEANUP_GRACE_MS, TimeUnit.MILLISECONDS);
+        volumeCleanupScheduler.scheduleAtFixedRate(this::cleanupUnusedVolumes, LambdaCodeVolumes.CLEANUP_GRACE_MS,
+                LambdaCodeVolumes.CLEANUP_GRACE_MS, TimeUnit.MILLISECONDS);
     }
 
     @PreDestroy
@@ -547,7 +543,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 fn.getAccountId());
 
         // Everything after the runtime-api server is allocated runs inside one try/catch: a failure
-        // ANYWHERE below — image/host resolve, the code-volume populate (ensureCodeVolume), the spec
+        // ANYWHERE below — image/host resolve, the code-volume populate, the spec
         // build, or the create/copy/start — must release that runtime-api port (and reap any
         // half-built container). Otherwise a cold-start burst that trips the Docker daemon leaks one
         // runtime-api port per failed attempt and eventually exhausts the pool, so launches keep
@@ -559,8 +555,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         AppConfigAgentRelay.Relay agentRelay = null;
         // Hoisted alongside containerId, for the same reason: the resolved volume name (if any)
         // must be visible in the catch block below to release its in-flight reference on any
-        // failure path, not just the one where useCodeVolume's block itself throws.
-        String reservedCodeVolume = null;
+        // failure path.
+        LambdaCodeVolumes.CodeVolume reservedCodeVolume = null;
         String dnsResolverVolume = null;
         Optional<SessionCreds> roleCredentials = Optional.empty();
         LambdaVpcNetworkManager.Attachment vpcNetwork = null;
@@ -691,32 +687,19 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         });
         specBuilder.withHostDockerInternalOnLinux();
 
-        // Whether /var/task is served from a shared read-only volume (large code) or copied
-        // directly into this container (small code). Decided once here so both the spec (below)
-        // and the create->start copy block agree.
-        boolean useCodeVolume = false;
+        // Large code is mounted read-only, as /var/task is on AWS, from a volume filled once for every
+        // function and container that runs it. Writing many small files into each container instead took
+        // tens of seconds per start and, run many at once, overloaded the daemon. Small code is copied
+        // into the container below, which is faster than a volume's helper round trip.
+        LambdaCodeVolumes.CodeVolume codeVolume = null;
         if (hotReloadMount != null) {
             specBuilder.withReadOnlyBind(hotReloadMount, TASK_DIR);
-        } else if (fn.getCodeLocalPath() != null) {
-            useCodeVolume = shouldUseCodeVolume(Path.of(fn.getCodeLocalPath()));
-            if (useCodeVolume) {
-                // Large code: mount /var/task from a read-only volume that is populated ONCE per
-                // code version, instead of tar-copying its code (e.g. ~34k node_modules files) into
-                // every container. That copy cost ~95s per cold start on Docker Desktop (small-file
-                // overlay I/O) and, run many-at-once, saturated the daemon so even `docker create`
-                // ballooned to ~80s. A pre-populated volume mounts in ~0.2s and is shared read-only
-                // by all containers of the function — matching AWS, where /var/task is read-only.
-                reservedCodeVolume = ensureCodeVolume(fn, image);
-                if (reservedCodeVolume != null) {
-                    specBuilder.withNamedVolume(reservedCodeVolume, TASK_DIR, true);
-                } else {
-                    // The volume's name is held by one this Floci did not create: it is neither written to nor
-                    // mounted, and the code is copied into this container as small code is.
-                    useCodeVolume = false;
-                }
+        } else if (fn.getCodeLocalPath() != null && shouldUseCodeVolume(Path.of(fn.getCodeLocalPath()))) {
+            codeVolume = codeVolumes.reserve(fn, image);
+            reservedCodeVolume = codeVolume;
+            if (codeVolume != null) {
+                specBuilder.withNamedVolume(codeVolume.name(), TASK_DIR, true);
             }
-            // Small code takes the original per-container direct copy below (no volume): it's fast
-            // enough that a shared volume's helper round-trip would only add cold-start latency.
         }
 
         if (fn.getFileSystemConfigs() != null && !fn.getFileSystemConfigs().isEmpty()) {
@@ -756,27 +739,21 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // /var/runtime/bootstrap on start, so code must be copied first.
         containerId = createContainer(spec, fn, dockerFlags);
         LOG.infov("Created container {0} for function {1}", containerId, fn.getFunctionName());
-        // Docker now holds the real container-to-volume reference, which removeVolume's own in-use
-        // check protects from here on - release the in-flight marker that stood in for it before
-        // this point, and null it out so the catch block below doesn't release it a second time.
-        releaseCodeVolumeReference(reservedCodeVolume);
-        reservedCodeVolume = null;
+        // From here Docker keeps the volume, so what the container has mounted can be checked and the
+        // reservation given back; nulled so the catch block below does not give it back again.
+        if (codeVolume != null) {
+            codeVolumes.requireMounted(codeVolume, fn);
+            codeVolumes.release(codeVolume.name());
+            reservedCodeVolume = null;
+        }
 
         // Copy code into container via Docker API tar stream (works inside Docker too).
         // Hot-reload functions skip the tar-copy — the bind-mount already wires the host path.
         DockerClient dockerClient = lifecycleManager.getDockerClient();
         AdditionalDockerNetworks.attach(dockerClient, containerId, additionalNetworks);
-        if (!fn.isHotReload() && fn.getCodeLocalPath() != null) {
-            Path codePath = Path.of(fn.getCodeLocalPath());
-
-            // Large code (useCodeVolume): /var/task is supplied by the read-only named volume
-            // mounted on the spec above (populated once per code version) — no per-container copy.
-            // Small code: copy it directly into /var/task on this container (the original fast path,
-            // cheap enough that a shared volume's helper round-trip would only add cold-start latency).
-            if (!useCodeVolume) {
-                copyDirToContainer(dockerClient, containerId, codePath, TASK_DIR, fn.getFunctionName());
-            }
-
+        if (!fn.isHotReload() && fn.getCodeLocalPath() != null && codeVolume == null) {
+            copyDirToContainer(dockerClient, containerId, Path.of(fn.getCodeLocalPath()), TASK_DIR,
+                    fn.getFunctionName());
         }
 
         // 3. Copy layer contents into /opt (layers are merged in order)
@@ -915,7 +892,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             // load, or the log-stream attach. Free the runtime-api port (else a cold-start burst
             // leaks one per attempt and exhausts the pool) and reap any half-built container (leaked
             // "Created" containers bog the daemon and starve reuse). containerId is null when we
-            // failed before the container was created (e.g. an ensureCodeVolume populate failure).
+            // failed before the container was created (e.g. a code-volume populate failure).
             if (e instanceof DockerCapacityExceededException) {
                 // A full Docker budget is a throttle the caller sees, not a failed launch.
                 LOG.warnv("Not launching a container for function {0}: {1}", fn.getFunctionName(), e.getMessage());
@@ -973,8 +950,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             }
             // No-op if create() already succeeded and released this above (reservedCodeVolume is
             // null by then); otherwise the failure happened before Docker ever saw the volume, so
-            // its in-flight reference must be released here or cleanup would wait on it forever.
-            releaseCodeVolumeReference(reservedCodeVolume);
+            // its reservation must be released here or cleanup would wait on it forever.
+            if (reservedCodeVolume != null) {
+                codeVolumes.release(reservedCodeVolume.name());
+            }
             if (workloadRetained) {
                 // The old process still owns its namespace and Runtime API port, so no caller may retry.
                 throw new RetainedLaunchException(e);
@@ -1327,336 +1306,27 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
     }
 
-    // Per-function-version code volumes: populated once, then mounted read-only into every
-    // container so cold starts skip the ~95s node_modules copy. Tracks which volumes are already
-    // populated and a per-volume lock so a concurrent cold-start storm populates only once - and so
-    // ensureCodeVolume's bookkeeping and cleanupSupersededVolumes' claim-and-delete for the same
-    // volume name can never interleave (see both call sites).
-    //
-    // This in-memory bookkeeping is a cache of Docker's actual state, not a source of truth: a
-    // volume manually removed mid-session (docker volume rm) or reclaimed by an out-of-band
-    // `docker volume prune` would otherwise still read as "populated" here even though Docker has
-    // nothing under that name, silently mounting an empty /var/task into the next container.
-    // ensureCodeVolume re-checks lifecycleManager.volumeExists() rather than trusting this alone.
-    private static final String CODE_VOLUME_MARKER_DIR = "lambda-codevol-markers";
-    private static final String NAMESPACE_LABEL = "floci_namespace";
-    private final Set<String> populatedCodeVolumes = ConcurrentHashMap.newKeySet();
-    // Deliberately never pruned: removing an entry while a caller elsewhere still held a reference
-    // to its lock object let a third caller's computeIfAbsent create a replacement lock for the same
-    // volume name, so the waiter (once granted the old lock) and the new caller (holding the new
-    // one) could run their supposedly-exclusive sections concurrently - the exact race this map
-    // exists to prevent. Bounded in practice by the number of distinct function+code-version
-    // combinations ever launched, each entry a single Object; negligible next to the disk space the
-    // rest of this fix reclaims.
-    private final ConcurrentHashMap<String, Object> codeVolumeLocks = new ConcurrentHashMap<>();
-    /** Code volumes whose foreign holder has been logged, so each is reported once. */
-    private final Set<String> foreignCodeVolumesWarned = ConcurrentHashMap.newKeySet();
-    private final Object codeVolumeMarkerIoLock = new Object();
-
-    /** Each function's current code volume, so a redeploy can queue the superseded one for cleanup. */
-    private final ConcurrentHashMap<String, String> functionCurrentVolume =
-            new ConcurrentHashMap<>();
-
-    /**
-     * Serializes the functionCurrentVolume/volumesPendingCleanup transition below, keyed by function
-     * name rather than volume name. Two code versions of the same function resolve to two different
-     * volume names, so they hold two different codeVolumeLocks entries and can run that per-volume
-     * critical section concurrently - which is fine for the populate work, but not for this
-     * transition: without a shared lock, a rapid back-to-back redeploy (v2 then v3) can have v2's
-     * functionCurrentVolume.put land after v3's, leaving v3 - the actually-current volume - recorded
-     * as superseded and queued for cleanup while stale v2 is left marked current. Never pruned, for
-     * the same lock-identity reason as codeVolumeLocks, and bounded the same way (one entry per
-     * distinct function name ever launched).
-     */
-    private final ConcurrentHashMap<String, Object> functionVolumeTransitionLocks =
-            new ConcurrentHashMap<>();
-
-    /**
-     * Superseded code volumes queued for cleanup, mapped to the {@link #nanoTime} reading at which
-     * they were superseded. Deletion is deferred rather than immediate: Docker auto-creates an empty named
-     * volume for a container mount that doesn't reference an existing one rather than failing, so a
-     * launch that resolved the old volume name just before a redeploy, but hasn't created its
-     * container yet, could otherwise be handed an empty /var/task by an immediate delete. Waiting
-     * out a grace period comfortably longer than a single container launch takes crosses that
-     * window safely; removeVolume() also no-ops if the volume is still genuinely in use by then.
-     */
-    private final ConcurrentHashMap<String, Long> volumesPendingCleanup =
-            new ConcurrentHashMap<>();
-
-    /**
-     * Counts launches that hold a resolved volume name but haven't yet handed it to Docker via
-     * {@code create()} - i.e. no real container-to-volume reference exists yet for Docker's own
-     * in-use check to protect. The grace period in {@link #volumesPendingCleanup} assumes a launch
-     * completes create() well within it, but create() itself has no proven upper bound (observed
-     * up to ~80s under daemon load, longer than the default 60s grace period), so a slow launch can
-     * still be mid-flight when a sweep would otherwise delete its volume. cleanupSupersededVolumes
-     * re-queues rather than deletes while a volume's count here is nonzero, regardless of elapsed
-     * time. Entries are removed once their count returns to zero, so this stays bounded like the
-     * other per-volume maps.
-     */
-    private final ConcurrentHashMap<String, AtomicInteger> volumesInFlight =
-            new ConcurrentHashMap<>();
-    /** How long a superseded code volume is kept before a sweep may remove it. */
-    static final long VOLUME_CLEANUP_GRACE_MS = 60_000L;
-    private static final long VOLUME_CLEANUP_GRACE_NANOS =
-            TimeUnit.MILLISECONDS.toNanos(VOLUME_CLEANUP_GRACE_MS);
+    private final LambdaCodeVolumes codeVolumes;
     private final ScheduledExecutorService volumeCleanupScheduler =
             Executors.newSingleThreadScheduledExecutor(
                     r -> { Thread t = new Thread(r, "floci-code-volume-cleanup"); t.setDaemon(true); return t; });
 
-    /**
-     * Returns the name of a read-only Docker volume holding this function's {@code /var/task} code,
-     * populating it once (per code version) on first use. Populating streams the code into a
-     * throwaway helper container that has the volume mounted read-write; every real container then
-     * just mounts the volume read-only, turning a ~95s per-container copy into a ~0.2s mount.
-     *
-     * <p>Returns {@code null} when the volume's name is held by a volume this Floci did not create: it is then neither
-     * populated nor mounted, nothing is tracked for it, and the caller copies the code into its container instead.
-     * That is logged once per volume.
-     */
-    String ensureCodeVolume(LambdaFunction fn, String image) {
-        String volName = codeVolumeName(config, fn);
-        // Held for the whole resolve-and-reconcile, not just the populate branch: this is the same
-        // lock cleanupSupersededVolumes acquires before claiming a volume for deletion, so a launch
-        // that resolves a volume can never race a sweep that's about to delete that exact volume out
-        // from under it - whichever gets the lock first, the other reliably observes the result
-        // (rescued-from-cleanup, or actually-gone-and-needs-repopulating) rather than acting on
-        // stale state. Population itself is the only expensive part, and it happens at most once
-        // per code version regardless, so holding this for cheap map bookkeeping too costs nothing
-        // meaningful. codeVolumeLocks is never pruned (see the comment on that field): removing an
-        // entry while a waiter still held a reference to its lock object let a third caller create a
-        // replacement lock for the same name and run concurrently with the waiter once released,
-        // defeating this exclusion entirely.
-        Object lock = codeVolumeLocks.computeIfAbsent(volName, k -> new Object());
-        synchronized (lock) {
-            try {
-                lifecycleManager.ensureOwnedVolume(volName, Map.of());
-            } catch (IllegalStateException foreign) {
-                if (foreignCodeVolumesWarned.add(volName)) {
-                    LOG.warnv("Code volume {0} is held by a volume this Floci did not create; it is not used, and"
-                            + " function {1} takes its code by copy into each container. Remove or rename the volume"
-                            + " to use a code volume again", volName, fn.getFunctionName());
-                }
-                return null;
-            }
-            if (!(populatedCodeVolumes.contains(volName) && lifecycleManager.volumeExists(volName))) {
-                // Either never populated in this process, or the bookkeeping says populated but
-                // Docker disagrees (removed out of band). A completion marker from an earlier run
-                // is authoritative only while its independently persisted volume still exists.
-                if (reusePersistedCodeVolumeOrRemoveStaleMarker(volName)) {
-                    LOG.infov("Reusing code volume {0} populated by a previous run (marker present)",
-                            volName);
-                } else {
-                    long t0 = nanoTime.getAsLong();
-                    LOG.infov("Populating code volume {0} for function {1} (one-time per code version)",
-                            volName, fn.getFunctionName());
-                    populateCodeVolume(volName, fn, image);
-                    writeCodeVolumeMarkerAndPruneOrphans(volName);
-                    LOG.infov("Populated code volume {0} in {1}ms; future cold starts mount it instead of copying",
-                            volName, TimeUnit.NANOSECONDS.toMillis(nanoTime.getAsLong() - t0));
-                }
-                populatedCodeVolumes.add(volName);
-            }
-            // Reconcile bookkeeping even for an already populated volume. With the authoritative
-            // store, keep pending candidates: its live-reference guard protects a rollback, while
-            // a stale launch for a deleted function must not cancel that volume's retirement retry.
-            //
-            // Under the per-function lock too: this specific read-modify-write (put, then queue
-            // whatever was previously current) must be atomic across different code versions of the
-            // same function, or two concurrent resolves can interleave their put()/queue steps and
-            // leave the actually-current volume queued for cleanup instead of the stale one - see the
-            // comment on functionVolumeTransitionLocks.
-            Object functionLock = functionVolumeTransitionLocks.computeIfAbsent(
-                    fn.getFunctionName(), k -> new Object());
-            synchronized (functionLock) {
-                if (functionStore == null) {
-                    volumesPendingCleanup.remove(volName);
-                }
-                String previous = functionCurrentVolume.put(fn.getFunctionName(), volName);
-                if (previous != null && !previous.equals(volName)) {
-                    volumesPendingCleanup.put(previous, nanoTime.getAsLong());
-                }
-            }
-            // Mark this volume as having an unconfirmed reference before releasing the lock: the
-            // caller now holds this name but hasn't handed it to Docker yet, so a sweep that acquires
-            // this same lock next must see the increment and skip deleting it. The caller releases
-            // this via releaseCodeVolumeReference once create() succeeds (or the launch fails).
-            volumesInFlight.computeIfAbsent(volName, k -> new AtomicInteger())
-                    .incrementAndGet();
-        }
-        return volName;
-    }
-
-    /**
-     * Releases the in-flight reference {@link #ensureCodeVolume} placed on {@code volName}. Safe to
-     * call with {@code null} (nothing was reserved) and idempotent bookkeeping-wise: the counter
-     * only ever reflects reservations actually made, since callers null out their local reference
-     * after releasing it (see {@link #launch}).
-     */
-    private void releaseCodeVolumeReference(String volName) {
-        if (volName == null) {
-            return;
-        }
-        volumesInFlight.computeIfPresent(volName, (k, count) -> count.decrementAndGet() > 0 ? count : null);
-    }
-
     @Override
     public void retireFunctionCode(List<LambdaFunction> deletedFunctions) {
-        if (functionStore == null) {
-            return;
-        }
-        for (LambdaFunction fn : deletedFunctions) {
-            String volName = codeVolumeName(config, fn);
-            Object lock = codeVolumeLocks.computeIfAbsent(volName, ignored -> new Object());
-            synchronized (lock) {
-                try {
-                    if (!populatedCodeVolumes.contains(volName)
-                            && !Files.isRegularFile(codeVolumeMarkerPath(volName), LinkOption.NOFOLLOW_LINKS)
-                            && lifecycleManager.tryVolumeLabels(volName).isEmpty()
-                            && codeVolumeKnownAbsent(volName)) {
-                        continue;
-                    }
-                } catch (RuntimeException e) {
-                    // Retain the captured candidate; a later sweep must verify ownership before removal.
-                    LOG.warnv("Could not inspect deleted function's code volume {0}: {1}", volName, e.getMessage());
-                }
-                Object functionLock = functionVolumeTransitionLocks.computeIfAbsent(
-                        fn.getFunctionName(), ignored -> new Object());
-                synchronized (functionLock) {
-                    functionCurrentVolume.remove(fn.getFunctionName(), volName);
-                    // Queued as already due: a deleted function's volume has no grace period.
-                    volumesPendingCleanup.put(volName, nanoTime.getAsLong() - VOLUME_CLEANUP_GRACE_NANOS);
-                }
-            }
-        }
-        cleanupSupersededVolumes();
+        codeVolumes.retire(deletedFunctions);
     }
 
-    private boolean codeVolumeStillReferenced(String volName) {
-        try {
-            return functionStore.listAll().stream()
-                    .anyMatch(fn -> volName.equals(codeVolumeName(config, fn)));
-        } catch (RuntimeException e) {
-            LOG.warnv("Could not verify live references for code volume {0}: {1}", volName, e.getMessage());
-            return true;
-        }
-    }
-
-    private boolean codeVolumeKnownAbsent(String volName) {
-        // An empty label result also covers failed reads; only the runtime's answer for this name proves absence.
-        return lifecycleManager.tryVolumePresent(volName).map(present -> !present).orElse(false);
-    }
-
-    /**
-     * Removes superseded code volumes whose grace period has elapsed. Scheduled at the same
-     * interval as the grace period itself, so a volume is deleted within roughly one to two
-     * intervals of becoming superseded. Not a hard deadline, since this is best-effort cleanup,
-     * not a correctness requirement (a volume that outlives a few extra sweeps is still reclaimed by
-     * `docker volume prune --filter label=floci` same as before this existed).
-     */
-    void cleanupSupersededVolumes() {
+    void cleanupUnusedVolumes() {
         dnsResolver.retryCleanup();
-        // Legacy callers without the authoritative store cannot rule out an uninvoked live function.
-        if (functionStore == null) {
-            return;
-        }
-        long now = nanoTime.getAsLong();
-        for (String volName : new ArrayList<>(volumesPendingCleanup.keySet())) {
-            Long queuedAt = volumesPendingCleanup.get(volName);
-            if (queuedAt == null || !graceElapsed(queuedAt, now)) {
-                continue;
-            }
-            // Same lock ensureCodeVolume holds for this volume name: claiming and deleting it here
-            // must not interleave with a concurrent launch resolving (and possibly rescuing) it.
-            Object lock = codeVolumeLocks.computeIfAbsent(volName, k -> new Object());
-            synchronized (lock) {
-                // Re-check under the lock: a concurrent ensureCodeVolume may have rescued this
-                // volume (removed it from volumesPendingCleanup) or requeued it with a fresher
-                // timestamp between the check above and acquiring this lock.
-                Long stillQueuedAt = volumesPendingCleanup.get(volName);
-                if (stillQueuedAt == null || !graceElapsed(stillQueuedAt, now)) {
-                    continue;
-                }
-                if (codeVolumeStillReferenced(volName)) {
-                    continue;
-                }
-                AtomicInteger inFlight = volumesInFlight.get(volName);
-                if (inFlight != null && inFlight.get() > 0) {
-                    // A launch has resolved this volume but hasn't handed it to Docker yet, so no
-                    // real container-to-volume reference exists for removeVolume's own in-use check
-                    // to catch. The grace period alone isn't a safe upper bound on that launch's
-                    // duration (create() has been observed taking ~80s under daemon load), so requeue
-                    // for a later sweep instead of trusting elapsed time here.
-                    volumesPendingCleanup.put(volName, nanoTime.getAsLong());
-                    continue;
-                }
-                try {
-                    Optional<Map<String, String>> labels = lifecycleManager.tryVolumeLabels(volName);
-                    if (labels.isEmpty()) {
-                        if (codeVolumeKnownAbsent(volName)) {
-                            volumesPendingCleanup.remove(volName, stillQueuedAt);
-                            populatedCodeVolumes.remove(volName);
-                        }
-                        continue;
-                    }
-                    if (!Objects.equals(labels.get().get(NAMESPACE_LABEL),
-                            ContainerStorageHelper.defaultLabels(config).get(NAMESPACE_LABEL))) {
-                        volumesPendingCleanup.remove(volName, stillQueuedAt);
-                        LOG.debugv("Left superseded code volume {0} alone: it belongs to another resource namespace",
-                                volName);
-                        continue;
-                    }
-                    ContainerLifecycleManager.VolumeRemoval removal = lifecycleManager.removeOwnedVolumeOutcome(volName);
-                    if (removal == ContainerLifecycleManager.VolumeRemoval.REMOVED) {
-                        volumesPendingCleanup.remove(volName, stillQueuedAt);
-                        populatedCodeVolumes.remove(volName);
-                        LOG.debugv("Removed superseded code volume {0}", volName);
-                    } else if (removal == ContainerLifecycleManager.VolumeRemoval.KEPT_FOREIGN) {
-                        // Held by a volume this Floci did not create, and logged with the remedy: not ours to retry. Its
-                        // completion marker vouched for the volume Floci populated, not for this one, so it goes too: a later
-                        // launch of the same code would otherwise take the foreign volume for its code.
-                        volumesPendingCleanup.remove(volName, stillQueuedAt);
-                        populatedCodeVolumes.remove(volName);
-                        removeCodeVolumeMarker(volName);
-                    } else {
-                        // Still in use or unconfirmed: retain the populated cache and retry later.
-                        volumesPendingCleanup.put(volName, nanoTime.getAsLong());
-                    }
-                } catch (RuntimeException e) {
-                    // One transport failure must neither forget this candidate nor cancel periodic cleanup.
-                    LOG.warnv("Deferred code volume cleanup for {0}: {1}", volName, e.getMessage());
-                }
-            }
-        }
+        codeVolumes.removeUnused();
     }
 
-    /** Whether the grace period has passed since {@code queuedAt}; a difference, so it survives wraparound. */
-    private static boolean graceElapsed(long queuedAt, long now) {
-        return now - queuedAt >= VOLUME_CLEANUP_GRACE_NANOS;
+    LambdaCodeVolumes codeVolumes() {
+        return codeVolumes;
     }
 
-    /** Test-only: whether a per-volume lock object has ever been created for this volume name. */
-    boolean hasCodeVolumeLock(String volName) {
-        return codeVolumeLocks.containsKey(volName);
-    }
-
-    /**
-     * Test-only: the same lock object ensureCodeVolume synchronizes on for this function's
-     * current-volume transition, so a test can hold it directly to prove a concurrent launch blocks
-     * on it rather than racing past it.
-     */
-    Object functionVolumeTransitionLockFor(String functionName) {
-        return functionVolumeTransitionLocks.computeIfAbsent(functionName, k -> new Object());
-    }
-
-    /** Test-only: the current in-flight reference count for this volume name (0 if none). */
-    int inFlightCount(String volName) {
-        AtomicInteger count = volumesInFlight.get(volName);
-        return count == null ? 0 : count.get();
-    }
-
-    void populateCodeVolume(String volName, LambdaFunction fn, String image) {
-        lifecycleManager.ensureOwnedVolume(volName, Map.of());
+    /** Copies the function's code, whose {@link CodeTree#digest} is {@code tree}, into its new, empty volume. */
+    void populateCodeVolume(String volName, LambdaFunction fn, String image, String tree) {
         String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         String helperName = ContainerStorageHelper.prefixedDockerName(config, resolveContainerNamePrefix(config),
                 "codevol-" + fn.getFunctionName() + "-" + shortId);
@@ -1677,8 +1347,14 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         try {
             helperId = createContainer(helperSpec, fn, configuredDockerFlags());
             lifecycleManager.startCreated(helperId, helperSpec);
+            AtomicReference<String> copied = new AtomicReference<>();
             copyDirToContainerStrict(lifecycleManager.getDockerClient(), helperId,
-                    Path.of(fn.getCodeLocalPath()), TASK_DIR, fn.getFunctionName());
+                    Path.of(fn.getCodeLocalPath()), TASK_DIR, fn.getFunctionName(),
+                    (sourceDir, out) -> copied.set(CodeTree.writeTarDigested(sourceDir, out)));
+            if (!tree.equals(copied.get())) {
+                throw new IllegalStateException("What was copied into code volume " + volName
+                        + " is not the code of function '" + fn.getFunctionName() + "'");
+            }
         } finally {
             if (helperId != null) {
                 try {
@@ -1699,118 +1375,6 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 }
             }
             populateSemaphore.release();
-        }
-    }
-
-    // A code volume survives an emulator restart, but the in-process populatedCodeVolumes set does not.
-    // A persisted completion marker lets a later run recognize an already-populated, content-addressed
-    // volume and skip re-copying its files. The marker is stored under storage.persistent-path
-    // regardless of storage mode; reuse still requires the independently persisted Docker volume.
-    private Path codeVolumeMarkerPath(String volName) {
-        return Path.of(config.storage().persistentPath(), CODE_VOLUME_MARKER_DIR, volName);
-    }
-
-    /**
-     * Reuses a completed volume when both marker and volume exist. If the volume is absent or cannot
-     * be verified, removes the marker before repopulation so a failed copy cannot leave the old
-     * completion signal beside partial data.
-     */
-    private boolean reusePersistedCodeVolumeOrRemoveStaleMarker(String volName) {
-        synchronized (codeVolumeMarkerIoLock) {
-            Path marker = codeVolumeMarkerPath(volName);
-            if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) {
-                return false;
-            }
-            Optional<Boolean> present = lifecycleManager.tryVolumePresent(volName);
-            boolean presenceUnknown = present.isEmpty();
-            if (present.orElse(false)) {
-                return true;
-            }
-            try {
-                Files.deleteIfExists(marker);
-                if (presenceUnknown) {
-                    LOG.warnv("Could not verify backing volume {0}; removed its marker and re-populating",
-                            volName);
-                } else {
-                    LOG.debugv("Removed stale code-volume marker {0}; backing volume is absent", marker);
-                }
-            } catch (IOException e) {
-                throw new IllegalStateException("Could not invalidate code-volume marker " + marker, e);
-            }
-            return false;
-        }
-    }
-
-    /** Withdraws a volume's completion marker, so no later launch takes the volume for populated. */
-    private void removeCodeVolumeMarker(String volName) {
-        synchronized (codeVolumeMarkerIoLock) {
-            Path marker = codeVolumeMarkerPath(volName);
-            try {
-                Files.deleteIfExists(marker);
-            } catch (IOException e) {
-                throw new IllegalStateException("Could not invalidate code-volume marker " + marker, e);
-            }
-        }
-    }
-
-    private void writeCodeVolumeMarkerAndPruneOrphans(String volName) {
-        synchronized (codeVolumeMarkerIoLock) {
-            Path marker = codeVolumeMarkerPath(volName);
-            try {
-                Path markerDir = marker.getParent();
-                Files.createDirectories(markerDir);
-                Path tempMarker = Files.createTempFile(markerDir, marker.getFileName().toString(), ".tmp");
-                try {
-                    Files.writeString(tempMarker, "");
-                    try {
-                        Files.move(tempMarker, marker, StandardCopyOption.REPLACE_EXISTING,
-                                StandardCopyOption.ATOMIC_MOVE);
-                    } catch (AtomicMoveNotSupportedException e) {
-                        Files.move(tempMarker, marker, StandardCopyOption.REPLACE_EXISTING);
-                    }
-                } catch (IOException | RuntimeException e) {
-                    try {
-                        Files.deleteIfExists(tempMarker);
-                    } catch (IOException cleanupError) {
-                        e.addSuppressed(cleanupError);
-                    }
-                    throw e;
-                }
-            } catch (IOException e) {
-                // A missing marker only costs one re-populate on the next boot; never fail a launch over it.
-                LOG.warnv("Could not write code-volume marker {0}: {1}", marker, e.getMessage());
-            }
-            pruneOrphanCodeVolumeMarkers(marker.getParent());
-        }
-    }
-
-    private void pruneOrphanCodeVolumeMarkers(Path markerDir) {
-        if (!Files.isDirectory(markerDir)) {
-            return;
-        }
-        // Markers are named after their volume, so the prune filter must track the configured
-        // name prefix and resource namespace. Markers written under a previously configured
-        // prefix or namespace are left alone: an orphaned marker file is harmless, and pruning
-        // only what this configuration could have written can never delete a concurrent
-        // process's live markers. Each marker's volume is asked for by name, never by listing
-        // every volume on the daemon, and only an answer that it is absent prunes its marker.
-        String markerPrefix = codeVolumeNamePrefix(config);
-        try (Stream<Path> markers = Files.list(markerDir)) {
-            markers.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
-                    .filter(path -> path.getFileName().toString().startsWith(markerPrefix))
-                    .filter(path -> lifecycleManager.tryVolumePresent(path.getFileName().toString())
-                            .map(present -> !present).orElse(false))
-                    .forEach(path -> {
-                        try {
-                            Files.deleteIfExists(path);
-                            LOG.debugv("Pruned orphan code-volume marker {0}", path);
-                        } catch (IOException e) {
-                            LOG.warnv("Could not prune orphan code-volume marker {0}: {1}",
-                                    path, e.getMessage());
-                        }
-                    });
-        } catch (IOException e) {
-            LOG.warnv("Could not scan code-volume marker directory {0}: {1}", markerDir, e.getMessage());
         }
     }
 
@@ -1850,60 +1414,9 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         return false;
     }
 
-    /**
-     * Docker-volume-safe name keyed by function + code version, so a redeploy yields a new volume.
-     * Prefers the code SHA-256; falls back to last-modified when the SHA is unavailable.
-     */
-    static String codeVolumeName(LambdaFunction fn) {
-        return codeVolumeName(DEFAULT_NAME_PREFIX, fn);
-    }
-
-    /** {@link #codeVolumeName(LambdaFunction)} with a configured base prefix in place of {@code floci}. */
-    static String codeVolumeName(String namePrefix, LambdaFunction fn) {
-        return namePrefix + "-code-" + codeVolumeSuffix(fn);
-    }
-
-    /**
-     * The code volume name this configuration uses: the configured base prefix plus the resource
-     * namespace when one is set ({@code <prefix>-<namespace>-code-<function>-<hash>-<namespace hash>}),
-     * matching the Lambda container names. Without a namespace it equals
-     * {@link #codeVolumeName(String, LambdaFunction)} with the resolved prefix.
-     */
-    static String codeVolumeName(EmulatorConfig config, LambdaFunction fn) {
-        return codeVolumeNamePrefix(config) + codeVolumeSuffix(fn) + namespaceDisambiguator(config);
-    }
-
-    /**
-     * A namespace and a function name may both contain dashes, so namespace {@code ci} with function
-     * {@code foo-code-bar} and namespace {@code ci-code-foo} with function {@code bar} would spell
-     * the same volume name for the same code. A short hash of the namespace keeps their volumes
-     * apart. Empty without a namespace, so those names are unchanged.
-     */
-    private static String namespaceDisambiguator(EmulatorConfig config) {
-        String namespace = config.docker() == null || config.docker().resourceNamespace() == null
-                ? "" : config.docker().resourceNamespace().orElse("").trim();
-        return namespace.isEmpty() ? "" : "-" + Digests.sha256Hex(namespace).substring(0, 12);
-    }
-
-    /** Leading part shared by every code volume (and completion marker) this configuration names. */
+    /** Leading part shared by every code volume, and the record of it, that this configuration names. */
     static String codeVolumeNamePrefix(EmulatorConfig config) {
         return ContainerStorageHelper.prefixedDockerName(config, resolveContainerNamePrefix(config), "code-");
-    }
-
-    private static String codeVolumeSuffix(LambdaFunction fn) {
-        String key = fn.getCodeSha256();
-        if (key == null || key.isBlank()) {
-            key = Long.toString(fn.getLastModified());
-        }
-        String h = key.replaceAll("[^a-zA-Z0-9]", "");
-        if (h.length() > 20) {
-            h = h.substring(0, 20);
-        }
-        if (h.isEmpty()) {
-            h = "0";
-        }
-        String fname = fn.getFunctionName().replaceAll("[^a-zA-Z0-9_.-]", "-");
-        return fname + "-" + h;
     }
 
     private void mountEfsVolume(ContainerBuilder.Builder specBuilder, LambdaFileSystemConfig fileSystem) {
@@ -1961,7 +1474,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private void copyDirToContainer(DockerClient dockerClient, String containerId,
                                     Path sourceDir, String remotePath, String functionName) {
         copyDirToContainer(dockerClient, containerId, sourceDir, remotePath, functionName,
-                ContainerLauncher::createTarFromDir);
+                CodeTree::writeTar);
     }
 
     static void copyDirToContainer(DockerClient dockerClient, String containerId,
@@ -1975,13 +1488,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                             Path sourceDir, String remotePath, String functionName,
                             int maxAttempts, long backoffMillis) {
         copyDirToContainer(dockerClient, containerId, sourceDir, remotePath, functionName,
-                ContainerLauncher::createTarFromDir, false, maxAttempts, backoffMillis);
-    }
-
-    private void copyDirToContainerStrict(DockerClient dockerClient, String containerId,
-                                          Path sourceDir, String remotePath, String functionName) {
-        copyDirToContainerStrict(dockerClient, containerId, sourceDir, remotePath, functionName,
-                ContainerLauncher::createTarFromDir);
+                CodeTree::writeTar, false, maxAttempts, backoffMillis);
     }
 
     static void copyDirToContainerStrict(DockerClient dockerClient, String containerId,
@@ -2333,31 +1840,6 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             LOG.debugv("Could not list {0} for function {1} ({2}); assuming no extensions",
                     EXTENSIONS_DIR, functionName, e.getMessage());
             return List.of();
-        }
-    }
-
-    /**
-     * Creates a TAR archive from all files in {@code sourceDir}, streaming to {@code out}.
-     * Uses GNU long-name extension (via Commons Compress) so file paths of any length
-     * are preserved without truncation.
-     */
-    private static void createTarFromDir(Path sourceDir, OutputStream out) throws IOException {
-        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out);
-             Stream<Path> stream = Files.walk(sourceDir)) {
-            for (Path path : (Iterable<Path>) stream::iterator) {
-                if (Files.isDirectory(path)) {
-                    continue;
-                }
-                String entryName = sourceDir.relativize(path).toString();
-                TarArchiveEntry entry = new TarArchiveEntry(entryName);
-                entry.setSize(Files.size(path));
-                entry.setMode(0755);
-                tar.putArchiveEntry(entry);
-                try (InputStream fis = Files.newInputStream(path)) {
-                    fis.transferTo(tar);
-                }
-                tar.closeArchiveEntry();
-            }
         }
     }
 }

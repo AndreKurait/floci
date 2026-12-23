@@ -89,7 +89,6 @@ import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.testing.InMemoryStorageFactory;
-import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.ThreadStates;
@@ -140,6 +139,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -155,9 +155,6 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
-import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.FAILED;
-import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.KEPT_FOREIGN;
-import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.REMOVED;
 import static io.floci.aws.testing.DockerDaemonVersionFixtures.stubDaemonVersion;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -215,14 +212,13 @@ class ContainerLauncherTest {
 
     /** The timeline the launcher under test measures elapsed time on; it moves only when a test advances it. */
     private final TestTime time = TestTime.create();
-    private static final Duration VOLUME_GRACE = Duration.ofMillis(ContainerLauncher.VOLUME_CLEANUP_GRACE_MS);
-    private static final Duration ONE_TICK = Duration.ofNanos(1);
     /** Collects remote paths passed to withRemotePath across all copy mocks. */
     final List<String> capturedRemotePaths = new ArrayList<>();
     String capturedRuntimeBootstrap;
     final Map<String, String> capturedLayerFiles = new LinkedHashMap<>();
     Closeable exitTransport;
     RequestContext codeVolumeCaller;
+    private FakeVolumes volumes;
 
     @BeforeEach
     void setUp() {
@@ -278,7 +274,7 @@ class ContainerLauncherTest {
                 .thenAnswer(inv -> inv.getArgument(0));
 
         launcher = newLauncher(imageResolver);
-        lenient().when(lifecycleManager.tryVolumeLabels(anyString())).thenReturn(Optional.of(Map.of()));
+        volumes = FakeVolumes.behind(lifecycleManager);
 
         when(runtimeApiServerFactory.create()).thenReturn(runtimeApiServer);
         when(runtimeApiServer.getPort()).thenReturn(9000);
@@ -3351,8 +3347,7 @@ class ContainerLauncherTest {
         fn.setCodeLocalPath(codePath.toString());
         fn.setCodeSha256("foreign-fn-sha-v1");
         when(lifecycleManager.create(any())).thenReturn("container-123");
-        doThrow(new IllegalStateException("held by a volume Floci did not create"))
-                .when(lifecycleManager).ensureOwnedVolume(any(), any());
+        volumes.labels.put(codeVolumeOf(fn), Map.of("someone", "else"));
 
         withLoweredCodeVolumeThreshold(() -> {
             launcher.launch(fn);
@@ -3406,10 +3401,9 @@ class ContainerLauncherTest {
         order.verify(lifecycleManager).stopAndRemove("helper-123", null, 0);
         order.verify(lifecycleManager).create(any());
         order.verify(lifecycleManager).startCreated(eq("container-123"), any());
-        // A superseded code-version volume is never deleted synchronously within a single launch
-        // (see the cleanupSupersededVolumes tests below for the deferred sweep; this fn has no
-        // prior volume to supersede, since it's the fn's first deploy here).
-        verify(lifecycleManager, never()).removeOwnedVolumeOutcome(any());
+        assertEquals(codeVolumeOf(fn), codeMount.getSource());
+        assertEquals(Set.of(codeVolumeOf(fn)), volumes.labels.keySet());
+        assertEquals(0, launcher.codeVolumes().reserved(codeVolumeOf(fn)), "Docker holds the volume from here");
     }
 
     @Test
@@ -3437,10 +3431,9 @@ class ContainerLauncherTest {
         order.verify(lifecycleManager).stopAndRemove("helper-123", null, 0);
         verify(lifecycleManager, times(1)).create(any());
         verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
-        verify(lifecycleManager, never()).removeOwnedVolumeOutcome(any());
         verify(runtimeApiServerFactory).release(runtimeApiServer);
-        assertFalse(Files.exists(tempDir.resolve("lambda-codevol-markers")
-                .resolve(ContainerLauncher.codeVolumeName(fn))));
+        assertTrue(volumes.labels.isEmpty(), "the unfinished volume is removed with its helper");
+        assertFalse(Files.exists(tempDir.resolve("lambda-codevol-markers").resolve(codeVolumeOf(fn))));
     }
 
     /**
@@ -3506,31 +3499,85 @@ class ContainerLauncherTest {
 
     @Test
     void launchFunction_reprovisionsCodeVolume_whenDockerHasNoRecordOfIt() throws Exception {
-        // Regression for #2164: the "populated" bookkeeping is only ever an in-memory cache of
-        // Docker's state, so a volume removed out of band (manual `docker volume rm`, or a stale
-        // in-memory flag left over from a process restart racing a prune) must not be trusted.
-        Path codePath = Files.createDirectory(tempDir.resolve("revalidate-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction fn = new LambdaFunction();
-        fn.setFunctionName("revalidate-fn");
-        fn.setRuntime("nodejs20.x");
-        fn.setHandler("index.handler");
-        fn.setCodeLocalPath(codePath.toString());
-        fn.setCodeSha256("revalidate-fn-sha-v1");
-
-        // Docker never reports this volume as existing, simulating it being gone every time
-        // ensureCodeVolume checks, regardless of what the in-memory flag says.
-        when(lifecycleManager.volumeExists(anyString())).thenReturn(false);
+        // Regression for #2164: a volume removed out of band (`docker volume rm`, or a prune) must
+        // not be taken for populated on the strength of what this process or its record remembers.
+        LambdaFunction fn = codeVolumeFunction("revalidate-fn", "$LATEST", "revalidate-fn-sha-v1");
 
         withLoweredCodeVolumeThreshold(() -> {
             launcher.launch(fn);
             launcher.launch(fn);
+            assertEquals(1, codeCopies(), "a volume that is there is not filled again");
+            volumes.labels.clear();
+            launcher.launch(fn);
         });
 
-        // Populated twice, once per launch, because the bookkeeping alone is never trusted.
-        assertEquals(2, capturedRemotePaths.stream().filter("/var/task"::equals).count(),
-                "each launch should repopulate since Docker never confirms the volume exists");
+        assertEquals(2, codeCopies());
+    }
+
+    @Test
+    void launchFunction_mountsOneReadOnlyVolumeForEveryFunctionWithTheSameCode() throws Exception {
+        LambdaFunctionStore store = injectedCodeVolumeStore();
+        List<LambdaFunction> functions = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            LambdaFunction fn = codeVolumeFunction("same-code-" + i, "$LATEST", "same-code-sha");
+            store.save("us-east-1", fn);
+            functions.add(fn);
+        }
+
+        withLoweredCodeVolumeThreshold(() -> {
+            for (LambdaFunction fn : functions) {
+                launcher.launch(fn);
+                launcher.launch(fn);
+            }
+        });
+
+        assertEquals(1, codeCopies());
+        ArgumentCaptor<ContainerSpec> specs = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(11)).create(specs.capture());
+        List<Mount> mounts = specs.getAllValues().stream().map(ContainerLauncherTest::varTaskVolumeMount).toList();
+        assertEquals(1, mounts.stream().map(Mount::getSource).distinct().count());
+        assertEquals(1, mounts.stream().filter(mount -> !Boolean.TRUE.equals(mount.getReadOnly())).count(),
+                "only the copy helper can write to the volume");
+        assertFalse(Boolean.TRUE.equals(mounts.getFirst().getReadOnly()));
+    }
+
+    @Test
+    void launchFunction_refusesAContainerWhoseCodeVolumeWasRemovedWhileItWasCreated() throws Exception {
+        LambdaFunction fn = codeVolumeFunction("pruned-fn", "$LATEST", "pruned-fn-sha");
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(fn);
+            when(lifecycleManager.create(any())).thenAnswer(call -> {
+                // Docker makes the missing volume for the container, empty and without Floci's labels.
+                volumes.labels.put(codeVolumeOf(fn), Map.of());
+                return "container-123";
+            });
+
+            assertThrows(IllegalStateException.class, () -> launcher.launch(fn));
+        });
+
+        verify(lifecycleManager, times(1)).startCreated(eq("container-123"), argThat(spec ->
+                Boolean.TRUE.equals(varTaskVolumeMount(spec).getReadOnly())));
+        verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any());
+        assertEquals(0, launcher.codeVolumes().reserved(codeVolumeOf(fn)));
+    }
+
+    @Test
+    void launchFunction_copiesAgainWhenTheCodeChangedAfterItWasRead() throws Exception {
+        LambdaFunction fn = codeVolumeFunction("racing-deploy", "$LATEST", "racing-deploy-sha");
+        String before = codeVolumeOf(fn);
+        AtomicBoolean replaced = new AtomicBoolean();
+        when(lifecycleManager.startCreated(any(), any())).thenAnswer(call -> {
+            if (replaced.compareAndSet(false, true)) {
+                Files.write(Path.of(fn.getCodeLocalPath()).resolve("bundle.bin"), new byte[9 * 1024]);
+            }
+            return new ContainerLifecycleManager.ContainerInfo("container-123", Map.of());
+        });
+
+        withLoweredCodeVolumeThreshold(() -> launcher.launch(fn));
+
+        assertEquals(2, codeCopies());
+        assertEquals(List.of(before), volumes.removed, "the copy that is not what was read is not kept");
+        assertNotEquals(before, varTaskVolumeMount(captureRealContainerSpec()).getSource());
     }
 
     @Test
@@ -3538,12 +3585,11 @@ class ContainerLauncherTest {
         LambdaFunctionStore store = injectedCodeVolumeStore();
         LambdaFunction fn = codeVolumeFunction("deleted-code-cache", "$LATEST", "deleted-cache-sha");
         store.save("us-east-1", fn);
-        lenient().when(lifecycleManager.tryVolumeLabels(anyString())).thenReturn(Optional.of(Map.of()));
-        lenient().when(lifecycleManager.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
         withLoweredCodeVolumeThreshold(() -> {
             launcher.launch(fn);
+            String volume = codeVolumeOf(fn);
             normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
-            verify(lifecycleManager).removeOwnedVolumeOutcome(ContainerLauncher.codeVolumeName(config, fn));
+            assertEquals(List.of(volume), volumes.removed);
             assertTrue(store.get("us-east-1", fn.getFunctionName()).isEmpty());
         });
     }
@@ -3555,43 +3601,56 @@ class ContainerLauncherTest {
         LambdaFunction version = codeVolumeFunction("deleted-version-cache", "1", "version-cache-sha");
         store.save("us-east-1", latest);
         store.save("us-east-1", version);
-        lenient().when(lifecycleManager.tryVolumeLabels(anyString())).thenReturn(Optional.of(Map.of()));
-        lenient().when(lifecycleManager.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
         withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(latest);
             launcher.launch(version);
+            String versionVolume = codeVolumeOf(version);
             normalDeleteService(store).deleteFunction("us-east-1", version.getFunctionName(), "1");
-            verify(lifecycleManager).removeOwnedVolumeOutcome(ContainerLauncher.codeVolumeName(config, version));
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(ContainerLauncher.codeVolumeName(config, latest));
+            assertEquals(List.of(versionVolume), volumes.removed);
+            assertTrue(volumes.labels.containsKey(codeVolumeOf(latest)));
             assertTrue(store.get("us-east-1", latest.getFunctionName()).isPresent());
         });
     }
 
-    @ParameterizedTest
-    @CsvSource({"111111111111,us-east-1", "000000000000,eu-west-1"})
-    void deletionPreservesUninvokedSharedCodeInAnotherAccountOrRegion(String account, String region) throws Exception {
+    @Test
+    void deletionPreservesUninvokedSharedCodeInAnotherRegion() throws Exception {
         LambdaFunctionStore store = injectedCodeVolumeStore();
         LambdaFunction deleted = codeVolumeFunction("shared-code-cache", "$LATEST", "shared-cache-sha");
         LambdaFunction remaining = codeVolumeFunction("shared-code-cache", "$LATEST", "shared-cache-sha");
-        remaining.setAccountId(account);
-        remaining.setFunctionArn("arn:aws:lambda:" + region + ":" + account + ":function:shared-code-cache");
+        remaining.setFunctionArn("arn:aws:lambda:eu-west-1:000000000000:function:shared-code-cache");
         store.save("us-east-1", deleted);
-        store.saveForAccount(account, region, remaining);
-        String volume = ContainerLauncher.codeVolumeName(config, deleted);
-        assertEquals(volume, ContainerLauncher.codeVolumeName(config, remaining));
-        when(lifecycleManager.volumeExists(volume)).thenReturn(true);
-        when(lifecycleManager.removeOwnedVolumeOutcome(volume)).thenReturn(REMOVED);
+        store.save("eu-west-1", remaining);
+        String volume = codeVolumeOf(deleted);
+        assertEquals(volume, codeVolumeOf(remaining));
         withLoweredCodeVolumeThreshold(() -> {
             launcher.launch(deleted);
             normalDeleteService(store).deleteFunction("us-east-1", deleted.getFunctionName());
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volume);
-            assertTrue(store.getForAccount(account, region, remaining.getFunctionName()).isPresent());
+            assertTrue(volumes.labels.containsKey(volume));
 
-            codeVolumeCaller.setAccountId(account);
             launcher.launch(remaining);
-            assertEquals(1, capturedRemotePaths.stream().filter("/var/task"::equals).count(),
-                    "the uninvoked function's shared code remains populated");
-            normalDeleteService(store).deleteFunction(region, remaining.getFunctionName());
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
+            assertEquals(1, codeCopies(), "the uninvoked function's shared code remains populated");
+            normalDeleteService(store).deleteFunction("eu-west-1", remaining.getFunctionName());
+            assertEquals(List.of(volume), volumes.removed);
+        });
+    }
+
+    @Test
+    void anotherAccountsFunctionWithTheSameCodeHasAVolumeOfItsOwn() throws Exception {
+        LambdaFunctionStore store = injectedCodeVolumeStore();
+        LambdaFunction mine = codeVolumeFunction("shared-code-cache", "$LATEST", "shared-cache-sha");
+        LambdaFunction theirs = codeVolumeFunction("shared-code-cache", "$LATEST", "shared-cache-sha");
+        theirs.setAccountId("111111111111");
+        theirs.setFunctionArn("arn:aws:lambda:us-east-1:111111111111:function:shared-code-cache");
+        store.save("us-east-1", mine);
+        store.saveForAccount("111111111111", "us-east-1", theirs);
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(mine);
+            launcher.launch(theirs);
+            assertEquals(2, codeCopies());
+            assertEquals(Set.of(codeVolumeOf(mine), codeVolumeOf(theirs)), volumes.labels.keySet());
+
+            normalDeleteService(store).deleteFunction("us-east-1", mine.getFunctionName());
+            assertEquals(Set.of(codeVolumeOf(theirs)), volumes.labels.keySet());
         });
     }
 
@@ -3602,222 +3661,14 @@ class ContainerLauncherTest {
         LambdaFunction version = codeVolumeFunction("shared-version-cache", "1", "shared-version-sha");
         store.save("us-east-1", latest);
         store.save("us-east-1", version);
-        String volume = ContainerLauncher.codeVolumeName(config, version);
-        when(lifecycleManager.removeOwnedVolumeOutcome(volume)).thenReturn(REMOVED);
+        String volume = codeVolumeOf(version);
         withLoweredCodeVolumeThreshold(() -> {
             launcher.launch(version);
             normalDeleteService(store).deleteFunction("us-east-1", version.getFunctionName(), "1");
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volume);
+            assertTrue(volumes.labels.containsKey(volume));
             assertTrue(store.get("us-east-1", latest.getFunctionName()).isPresent());
             normalDeleteService(store).deleteFunction("us-east-1", latest.getFunctionName());
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
-        });
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void failedVolumeRetirementKeepsPopulatedCodeForARecreatedFunctionAndRetriesDeletion(
-            boolean transportFailure) throws Exception {
-        LambdaFunctionStore store = injectedCodeVolumeStore();
-        LambdaFunction fn = codeVolumeFunction("retry-deleted-cache", "$LATEST", "retry-deleted-sha");
-        store.save("us-east-1", fn);
-        String volume = ContainerLauncher.codeVolumeName(config, fn);
-        when(lifecycleManager.volumeExists(volume)).thenReturn(true);
-        if (transportFailure) {
-            when(lifecycleManager.removeOwnedVolumeOutcome(volume))
-                    .thenThrow(new RuntimeException(new IOException("volume transport unavailable")))
-                    .thenReturn(REMOVED);
-        } else {
-            when(lifecycleManager.removeOwnedVolumeOutcome(volume)).thenReturn(FAILED, REMOVED);
-        }
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(fn);
-            assertDoesNotThrow(() -> normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName()));
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
-
-            store.save("us-east-1", fn);
-            launcher.launch(fn);
-            assertEquals(1, capturedRemotePaths.stream().filter("/var/task"::equals).count(),
-                    "a refused removal must retain the populated cache");
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
-            normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
-            verify(lifecycleManager, times(2)).removeOwnedVolumeOutcome(volume);
-        });
-    }
-
-    @Test
-    void aCodeVolumeAnotherOwnerHoldsIsKeptAndItsRetirementIsNotRetried() throws Exception {
-        LambdaFunctionStore store = injectedCodeVolumeStore();
-        LambdaFunction fn = codeVolumeFunction("foreign-held-cache", "$LATEST", "foreign-held-sha");
-        store.save("us-east-1", fn);
-        String volume = ContainerLauncher.codeVolumeName(config, fn);
-        when(lifecycleManager.removeOwnedVolumeOutcome(volume)).thenReturn(KEPT_FOREIGN);
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(fn);
-            normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
-
-            launcher.cleanupSupersededVolumes();
-            launcher.cleanupSupersededVolumes();
-
-            verify(lifecycleManager, times(1)).removeOwnedVolumeOutcome(volume);
-            verify(lifecycleManager, never()).removeVolume(anyString());
-        });
-    }
-
-    @Test
-    void aCodeVolumeAnotherOwnerHoldsIsNotReusedAsFunctionCodeByALaterLaunchOfTheSameCode() throws Exception {
-        LambdaFunctionStore store = injectedCodeVolumeStore();
-        LambdaFunction fn = codeVolumeFunction("foreign-reuse-cache", "$LATEST", "foreign-reuse-sha");
-        store.save("us-east-1", fn);
-        String volume = ContainerLauncher.codeVolumeName(config, fn);
-        when(lifecycleManager.removeOwnedVolumeOutcome(volume)).thenReturn(KEPT_FOREIGN);
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(fn);
-            Path marker = tempDir.resolve("lambda-codevol-markers").resolve(volume);
-            assertTrue(Files.isRegularFile(marker));
-            normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
-
-            // The completion marker vouched for the volume Floci populated; the volume now there is another owner's.
-            assertFalse(Files.exists(marker));
-            useInjectedLauncher(store);
-            when(lifecycleManager.tryVolumePresent(volume)).thenReturn(Optional.of(true));
-            store.save("us-east-1", fn);
-            launcher.launch(fn);
-            assertEquals(2, capturedRemotePaths.stream().filter("/var/task"::equals).count(),
-                    "the later launch populates the volume itself, and does not take the foreign one for its code");
-        });
-    }
-
-    @Test
-    void cachedLaunchForADeletedFunctionDoesNotCancelItsVolumeRetirementRetry() throws Exception {
-        LambdaFunctionStore store = codeVolumeFunctionStore();
-        useTimelineLauncher(store);
-        LambdaFunction fn = codeVolumeFunction("stale-deleted-cache", "$LATEST", "stale-deleted-sha");
-        store.save("us-east-1", fn);
-        String volume = ContainerLauncher.codeVolumeName(config, fn);
-        when(lifecycleManager.volumeExists(volume)).thenReturn(true);
-        when(lifecycleManager.removeOwnedVolumeOutcome(volume)).thenReturn(FAILED, REMOVED);
-        withLoweredCodeVolumeThreshold(() -> {
-            ContainerHandle original = launcher.launch(fn);
-            launcher.stop(original);
-            normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
-            assertTrue(store.get("us-east-1", fn.getFunctionName()).isEmpty());
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
-
-            ContainerHandle stale = launcher.launch(fn);
-            assertEquals(1, capturedRemotePaths.stream().filter("/var/task"::equals).count(),
-                    "the captured old function must take the cached-volume path");
-            assertEquals(0, launcher.inFlightCount(volume));
-            launcher.stop(stale);
-
-            // The refused removal requeued the volume for one full grace period.
-            time.advance(VOLUME_GRACE.minus(ONE_TICK));
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, times(1)).removeOwnedVolumeOutcome(volume);
-
-            time.advance(ONE_TICK);
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, times(2)).removeOwnedVolumeOutcome(volume);
-        });
-    }
-
-    @Test
-    void volumeRetirementWaitsForReadableNamespaceOwnershipAndRetriesLater() throws Exception {
-        LambdaFunctionStore store = injectedCodeVolumeStore();
-        LambdaFunction fn = codeVolumeFunction("unreadable-deleted-cache", "$LATEST", "unreadable-cache-sha");
-        store.save("us-east-1", fn);
-        String volume = ContainerLauncher.codeVolumeName(config, fn);
-        when(lifecycleManager.tryVolumeLabels(volume)).thenReturn(Optional.empty(), Optional.of(Map.of()));
-        when(lifecycleManager.removeOwnedVolumeOutcome(volume)).thenReturn(REMOVED);
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(fn);
-            normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volume);
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
-        });
-    }
-
-    @Test
-    void transientLabelFailureDoesNotAbortLogicalDeletionOrOtherQueuedCleanup() throws Exception {
-        LambdaFunctionStore store = injectedCodeVolumeStore();
-        LambdaFunction first = codeVolumeFunction("failed-label-cache", "$LATEST", "failed-label-sha");
-        LambdaFunction second = codeVolumeFunction("healthy-label-cache", "$LATEST", "healthy-label-sha");
-        store.save("us-east-1", first);
-        store.save("us-east-1", second);
-        String firstVolume = ContainerLauncher.codeVolumeName(config, first);
-        String secondVolume = ContainerLauncher.codeVolumeName(config, second);
-        when(lifecycleManager.tryVolumeLabels(firstVolume))
-                .thenThrow(new RuntimeException(new IOException("label transport unavailable")));
-        when(lifecycleManager.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(first);
-            launcher.launch(second);
-            LambdaService service = normalDeleteService(store);
-            assertDoesNotThrow(() -> service.deleteFunction("us-east-1", first.getFunctionName()));
-            assertTrue(store.get("us-east-1", first.getFunctionName()).isEmpty());
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(firstVolume);
-
-            assertDoesNotThrow(() -> service.deleteFunction("us-east-1", second.getFunctionName()));
-            verify(lifecycleManager).removeOwnedVolumeOutcome(secondVolume);
-            doReturn(Optional.of(Map.of())).when(lifecycleManager).tryVolumeLabels(firstVolume);
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager).removeOwnedVolumeOutcome(firstVolume);
-        });
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"transport", "unknown", "existing"})
-    void failedInitialVolumeDiscoveryRetainsTheCapturedDeletionCandidateForRetry(String outcome) throws Exception {
-        LambdaFunctionStore store = injectedCodeVolumeStore();
-        LambdaFunction fn = codeVolumeFunction("failed-discovery-cache", "$LATEST", "failed-discovery-sha");
-        store.save("us-east-1", fn);
-        String volume = ContainerLauncher.codeVolumeName(config, fn);
-        when(lifecycleManager.removeOwnedVolumeOutcome(volume)).thenReturn(REMOVED);
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(fn);
-            useInjectedLauncher(store);
-            Files.delete(tempDir.resolve("lambda-codevol-markers").resolve(volume));
-            if ("transport".equals(outcome)) {
-                when(lifecycleManager.tryVolumeLabels(volume))
-                        .thenThrow(new RuntimeException(new IOException("initial volume inspection unavailable")));
-            } else {
-                when(lifecycleManager.tryVolumeLabels(volume)).thenReturn(Optional.empty());
-                when(lifecycleManager.tryVolumePresent(volume))
-                        .thenReturn("existing".equals(outcome) ? Optional.of(true) : Optional.empty());
-            }
-            assertDoesNotThrow(() -> normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName()));
-            assertTrue(store.get("us-east-1", fn.getFunctionName()).isEmpty());
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volume);
-            doReturn(Optional.of(Map.of())).when(lifecycleManager).tryVolumeLabels(volume);
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
-        });
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void confirmedAbsenceRetiresOnlyThePendingRecordForAnUninvokedFunction(boolean initiallyUnknown) throws Exception {
-        LambdaFunctionStore store = injectedCodeVolumeStore();
-        LambdaFunction warm = codeVolumeFunction("warm-cache-fixture", "$LATEST", "warm-cache-sha");
-        LambdaFunction fn = codeVolumeFunction("uninvoked-absent-cache", "$LATEST", "uninvoked-cache-sha");
-        store.save("us-east-1", fn);
-        String volume = ContainerLauncher.codeVolumeName(config, fn);
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(warm);
-            when(lifecycleManager.tryVolumeLabels(volume)).thenReturn(Optional.empty());
-            when(lifecycleManager.tryVolumePresent(volume)).thenReturn(initiallyUnknown
-                    ? Optional.empty() : Optional.of(false));
-            normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
-            lenient().doReturn(Optional.of(false)).when(lifecycleManager).tryVolumePresent(volume);
-            launcher.cleanupSupersededVolumes();
-            lenient().doReturn(Optional.of(Map.of())).when(lifecycleManager).tryVolumeLabels(volume);
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volume);
-            assertTrue(store.get("us-east-1", fn.getFunctionName()).isEmpty());
+            assertEquals(List.of(volume), volumes.removed);
         });
     }
 
@@ -3828,24 +3679,18 @@ class ContainerLauncherTest {
         LambdaFunction uninvoked = codeVolumeFunction("own-volume-uninvoked", "$LATEST", "own-volume-uninvoked-sha");
         store.save("us-east-1", fn);
         store.save("us-east-1", uninvoked);
-        String uninvokedVolume = ContainerLauncher.codeVolumeName(config, uninvoked);
-        lenient().when(lifecycleManager.tryVolumeLabels(anyString())).thenReturn(Optional.of(Map.of()));
-        when(lifecycleManager.tryVolumeLabels(uninvokedVolume)).thenReturn(Optional.empty());
-        lenient().when(lifecycleManager.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
         withLoweredCodeVolumeThreshold(() -> {
-            // Populating writes the completion marker and prunes orphan markers.
             launcher.launch(fn);
-            // After a restart the persisted marker is checked against its volume.
+            // After a restart the record is checked against its volume.
             useInjectedLauncher(store);
             launcher.launch(fn);
-            // A function that never ran has no volume: its absence is confirmed at retirement and at the sweep.
             LambdaService service = normalDeleteService(store);
             service.deleteFunction("us-east-1", uninvoked.getFunctionName());
             service.deleteFunction("us-east-1", fn.getFunctionName());
-            launcher.cleanupSupersededVolumes();
+            launcher.cleanupUnusedVolumes();
+            assertTrue(volumes.labels.isEmpty());
             // Docker's volume list holds every volume on the daemon, other tenants' too: a scoped daemon refuses it.
             verify(dockerClient, never()).listVolumesCmd();
-            verify(lifecycleManager, atLeastOnce()).tryVolumePresent(uninvokedVolume);
         });
     }
 
@@ -3863,25 +3708,8 @@ class ContainerLauncherTest {
         withLoweredCodeVolumeThreshold(() -> {
             launcher.launch(fn);
             normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(anyString());
-        });
-    }
-
-    @Test
-    void retirementRetainsRetryOwnershipWhenTheLiveFunctionViewIsUnavailable() throws Exception {
-        LambdaFunctionStore store = mock(LambdaFunctionStore.class);
-        useInjectedLauncher(store);
-        LambdaFunction fn = codeVolumeFunction("unreadable-reference-cache", "$LATEST", "reference-cache-sha");
-        String volume = ContainerLauncher.codeVolumeName(config, fn);
-        when(store.listAll()).thenThrow(new IllegalStateException("metadata unavailable")).thenReturn(List.of());
-        when(lifecycleManager.removeOwnedVolumeOutcome(volume)).thenReturn(REMOVED);
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(fn);
-            launcher.retireFunctionCode(List.of(fn));
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volume);
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
+            launcher.cleanupUnusedVolumes();
+            assertTrue(volumes.removed.isEmpty());
         });
     }
 
@@ -3890,14 +3718,13 @@ class ContainerLauncherTest {
         LambdaFunctionStore store = injectedCodeVolumeStore();
         LambdaFunction fn = codeVolumeFunction("restart-deleted-cache", "$LATEST", "restart-cache-sha");
         store.save("us-east-1", fn);
-        String volume = ContainerLauncher.codeVolumeName(config, fn);
-        when(lifecycleManager.removeOwnedVolumeOutcome(volume)).thenReturn(REMOVED);
+        String volume = codeVolumeOf(fn);
         withLoweredCodeVolumeThreshold(() -> {
             launcher.launch(fn);
             assertTrue(Files.isRegularFile(tempDir.resolve("lambda-codevol-markers").resolve(volume)));
             useInjectedLauncher(store);
             normalDeleteService(store).deleteFunction("us-east-1", fn.getFunctionName());
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volume);
+            assertEquals(List.of(volume), volumes.removed);
         });
     }
 
@@ -3918,6 +3745,15 @@ class ContainerLauncherTest {
         when(factory.create(anyString(), anyString(), any()))
                 .thenReturn(new AccountAwareStorageBackend<>(new InMemoryStorage<>(), context, "000000000000"));
         return new LambdaFunctionStore(factory);
+    }
+
+    /** The volume {@code fn}'s code goes to; the resolver of these tests names no image. */
+    private String codeVolumeOf(LambdaFunction fn) {
+        return launcher.codeVolumes().name(fn, null);
+    }
+
+    private long codeCopies() {
+        return capturedRemotePaths.stream().filter("/var/task"::equals).count();
     }
 
     private LambdaFunction codeVolumeFunction(String name, String version, String sha) throws IOException {
@@ -3966,16 +3802,6 @@ class ContainerLauncherTest {
         launcher = (ContainerLauncher) injected.newInstance(arguments);
     }
 
-    /** The collaborators of {@link #useInjectedLauncher}, with elapsed time read from {@link #time}. */
-    private void useTimelineLauncher(LambdaFunctionStore store) {
-        ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
-        LaunchedContainerAwsEnv awsEnv = new LaunchedContainerAwsEnv(
-                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566));
-        launcher = new ContainerLauncher(builder, lifecycleManager, logStreamer, imageResolver,
-                runtimeApiServerFactory, dockerHostResolver, config, ecrRegistryManager, layerService, awsEnv,
-                executionRoleCredentials, store, null, time::nanoTime);
-    }
-
     private LambdaService normalDeleteService(LambdaFunctionStore store) {
         lenient().when(config.services().lambda().containerDrainTimeoutSeconds()).thenReturn(15);
         WarmPool pool = new WarmPool(launcher, config, Clock.systemUTC());
@@ -3984,455 +3810,6 @@ class ContainerLauncherTest {
                 new RegionResolver("us-east-1", "000000000000"), null, null,
                 new LambdaTargetResolver(store, null), null, null, null, null, null,
                 null, null, null, null, null, new ObjectMapper(), null);
-    }
-
-    @Test
-    void cleanupSupersededVolumes_removesPreviousVersionVolume_onceGracePeriodElapses() throws Exception {
-        Path codePath = Files.createDirectory(tempDir.resolve("cleanup-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-        // No volumeExists stub needed: v1 and v2 are each a first-ever population of their own
-        // distinct volume name, so populatedCodeVolumes.contains(volName) is false both times
-        // ensureCodeVolume checks it, short-circuiting the volumeExists call away entirely.
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("cleanup-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("cleanup-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("cleanup-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("cleanup-fn-sha-v2");
-        String volumeV2 = ContainerLauncher.codeVolumeName(v2);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(v1);
-            launcher.launch(v2);
-
-            // The v1 volume is superseded but not yet cleaned up: the grace period hasn't elapsed.
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volumeV1);
-
-            // One tick short of the grace period is still too early.
-            time.advance(VOLUME_GRACE.minus(ONE_TICK));
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volumeV1);
-
-            // At the instant the grace period has elapsed, the sweep removes exactly the
-            // superseded v1 volume, not the current v2 one.
-            time.advance(ONE_TICK);
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, times(1)).removeOwnedVolumeOutcome(volumeV1);
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volumeV2);
-        });
-    }
-
-    @Test
-    void rollingBackToAPreviousCodeVersion_rescuesItsVolumeFromCleanup() throws Exception {
-        // A rollback resolves v1's already populated volume. Persist each live code change so the
-        // sweep must protect the rolled-back reference while retiring the now-unreferenced v2.
-        LambdaFunctionStore store = codeVolumeFunctionStore();
-        useTimelineLauncher(store);
-        Path codePath = Files.createDirectory(tempDir.resolve("rollback-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("rollback-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("rollback-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("rollback-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("rollback-fn-sha-v2");
-        String volumeV2 = ContainerLauncher.codeVolumeName(v2);
-
-        // Needed for the rollback launch below: v1's volume is already populated by then, so its
-        // fast path actually evaluates volumeExists instead of short-circuiting past it.
-        when(lifecycleManager.volumeExists(volumeV1)).thenReturn(true);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            store.save("us-east-1", v1);
-            launcher.launch(v1);
-            store.save("us-east-1", v2);
-            launcher.launch(v2);
-            store.save("us-east-1", v1);
-            launcher.launch(v1); // roll back
-
-            time.advance(VOLUME_GRACE);
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volumeV1);
-            verify(lifecycleManager, times(1)).removeOwnedVolumeOutcome(volumeV2);
-        });
-    }
-
-    /**
-     * The sweep works from this process's own map of names, so a name it tracked can belong to
-     * another resource namespace sharing the daemon: that volume is left alone, not requeued.
-     */
-    @Test
-    void cleanupSupersededVolumes_leavesAVolumeOfAnotherResourceNamespaceAlone() throws Exception {
-        Path codePath = Files.createDirectory(tempDir.resolve("cleanup-ns-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]);
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("cleanup-ns-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("cleanup-ns-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("cleanup-ns-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("cleanup-ns-fn-sha-v2");
-        when(lifecycleManager.tryVolumeLabels(volumeV1))
-                .thenReturn(Optional.of(Map.of("floci_namespace", "someone-else")));
-
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(v1);
-            launcher.launch(v2);
-            time.advance(VOLUME_GRACE);
-
-            launcher.cleanupSupersededVolumes();
-            time.advance(VOLUME_GRACE);
-            launcher.cleanupSupersededVolumes();
-
-            verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volumeV1);
-            verify(lifecycleManager, times(1)).tryVolumeLabels(volumeV1);
-        });
-    }
-
-    @Test
-    void cleanupSupersededVolumes_retriesOnALaterSweep_whenTheVolumeIsStillInUse() throws Exception {
-        // Regression: removeOwnedVolumeOutcome() silently no-ops when Docker refuses because the volume is
-        // still in use (e.g. a slow-draining in-flight container outliving the grace period). The
-        // pending-cleanup entry must not be discarded in that case, or the volume is orphaned until
-        // someone manually runs `docker volume prune`- the exact problem this fix exists to avoid.
-        Path codePath = Files.createDirectory(tempDir.resolve("retry-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("retry-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("retry-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("retry-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("retry-fn-sha-v2");
-
-        // v1's volume persists (still in use) no matter how many times removal is attempted.
-        when(lifecycleManager.removeOwnedVolumeOutcome(volumeV1)).thenReturn(FAILED);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(v1);
-            launcher.launch(v2);
-
-            time.advance(VOLUME_GRACE);
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, times(1)).removeOwnedVolumeOutcome(volumeV1);
-
-            // The refused removal starts a fresh grace period: one tick short of it, no retry yet.
-            time.advance(VOLUME_GRACE.minus(ONE_TICK));
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, times(1)).removeOwnedVolumeOutcome(volumeV1);
-
-            // A later sweep must still retry it, not have silently dropped it after the first
-            // no-op'd attempt.
-            time.advance(ONE_TICK);
-            launcher.cleanupSupersededVolumes();
-            verify(lifecycleManager, times(2)).removeOwnedVolumeOutcome(volumeV1);
-        });
-    }
-
-    @Test
-    void cleanupAndAConcurrentRollback_areMutuallyExclusiveForTheSameVolume() throws Exception {
-        // Regression: without a shared per-volume lock, a sweep that has already claimed a
-        // superseded volume (removed its pending-cleanup entry) could race a concurrent rollback
-        // that resolves the same volume name, marks it current, and hands it to a new container -
-        // while the sweep proceeds to actually delete it underneath that launch. Proving this
-        // requires real concurrency: this test forces cleanupSupersededVolumes to block mid-deletion
-        // (still holding the volume's lock) and asserts a concurrent rollback blocks too, rather than
-        // racing past it.
-        Path codePath = Files.createDirectory(tempDir.resolve("race-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("race-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("race-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("race-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("race-fn-sha-v2");
-
-        when(lifecycleManager.volumeExists(volumeV1)).thenReturn(true);
-
-        CountDownLatch cleanupHoldingLock = new CountDownLatch(1);
-        CountDownLatch releaseCleanup = new CountDownLatch(1);
-        doAnswer(inv -> {
-            cleanupHoldingLock.countDown();
-            // Blocks here while still holding volumeV1's per-volume lock, simulating a slow delete.
-            assertTrue(releaseCleanup.await(5, TimeUnit.SECONDS),
-                    "test did not release cleanup in time");
-            return FAILED;
-        }).when(lifecycleManager).removeOwnedVolumeOutcome(volumeV1);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            try {
-                launcher.launch(v1);
-                launcher.launch(v2);
-                time.advance(VOLUME_GRACE);
-
-                Thread cleanupThread = new Thread(launcher::cleanupSupersededVolumes);
-                cleanupThread.start();
-                assertTrue(cleanupHoldingLock.await(5, TimeUnit.SECONDS),
-                        "cleanup never reached removeVolume");
-
-                AtomicBoolean rollbackReturned =
-                        new AtomicBoolean(false);
-                Thread rollbackThread = new Thread(() -> {
-                    launcher.launch(v1);
-                    rollbackReturned.set(true);
-                });
-                rollbackThread.start();
-
-                // The rollback must stop behind the lock cleanup holds; if the lock weren't shared it
-                // would run to the end instead, which fails here.
-                LockWaits.awaitBlockedBehind(rollbackThread, cleanupThread);
-                assertFalse(rollbackReturned.get(),
-                        "rollback must block while cleanup holds the volume's lock, not race past it");
-
-                releaseCleanup.countDown();
-                cleanupThread.join(5000);
-                rollbackThread.join(5000);
-                assertTrue(rollbackReturned.get(), "rollback should complete once cleanup releases the lock");
-            } finally {
-                releaseCleanup.countDown();
-            }
-        });
-    }
-
-    @Test
-    void cleanupSkipsAVolumeStillInFlight_evenPastItsGracePeriod() throws Exception {
-        // Regression: a launch that has resolved its code volume (ensureCodeVolume returned, its
-        // per-volume lock released) but hasn't yet reached lifecycleManager.create() has no real
-        // Docker container-to-volume reference for removeVolume's own in-use check to protect - and
-        // create() itself has no proven upper bound (observed ~80s under daemon load, longer than
-        // the default 60s grace period). This forces a second launch of v1 to block right before
-        // create() while a redeploy to v2 supersedes its volume and the grace period is made to
-        // elapse instantly, then asserts cleanup does NOT delete v1's volume while that launch is
-        // still in flight - only once it completes and releases its reference.
-        Path codePath = Files.createDirectory(tempDir.resolve("inflight-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("inflight-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("inflight-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("inflight-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("inflight-fn-sha-v2");
-
-        // Needed for the delayed re-launch below: v1's volume is already populated by then, so its
-        // fast path actually evaluates volumeExists instead of short-circuiting past it.
-        when(lifecycleManager.volumeExists(volumeV1)).thenReturn(true);
-
-        withLoweredCodeVolumeThreshold(() -> {
-            CountDownLatch releaseLaunch = new CountDownLatch(1);
-            try {
-
-                // Pre-populate v1's volume with an ordinary launch, before installing the create()
-                // blocking stub below - otherwise that stub would catch populateCodeVolume's own
-                // helper-container create() call instead of the real container's.
-                launcher.launch(v1);
-
-                CountDownLatch launchReachedCreate = new CountDownLatch(1);
-                AtomicBoolean blockedOnce = new AtomicBoolean(false);
-                doAnswer(inv -> {
-                    if (blockedOnce.compareAndSet(false, true)) {
-                        // Only the delayed re-launch of v1 (the first caller after this stub is
-                        // installed) blocks here; v2's later launch below must not, or the test would
-                        // deadlock itself waiting on its own main thread to release the latch.
-                        launchReachedCreate.countDown();
-                        assertTrue(releaseLaunch.await(5, TimeUnit.SECONDS),
-                                "test did not release the delayed launch in time");
-                    }
-                    return "container-123";
-                }).when(lifecycleManager).create(any());
-
-                Thread launchThread = new Thread(() -> launcher.launch(v1));
-                launchThread.start();
-                assertTrue(launchReachedCreate.await(5, TimeUnit.SECONDS),
-                        "v1's delayed re-launch never reached create()");
-
-                assertEquals(1, launcher.inFlightCount(volumeV1),
-                        "ensureCodeVolume must mark the volume in-flight before create() confirms it");
-
-                // A redeploy resolves v2 and supersedes v1's volume while v1's own launch is still stuck.
-                launcher.launch(v2);
-                time.advance(VOLUME_GRACE); // the grace period has elapsed
-
-                launcher.cleanupSupersededVolumes();
-                verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volumeV1);
-
-                // Let the delayed launch finish; it releases its in-flight reference on success.
-                releaseLaunch.countDown();
-                launchThread.join(5000);
-                assertEquals(0, launcher.inFlightCount(volumeV1),
-                        "in-flight count must be released once create() succeeds");
-
-                // The in-flight skip requeued the volume, so it gets a fresh grace period first.
-                time.advance(VOLUME_GRACE.minus(ONE_TICK));
-                launcher.cleanupSupersededVolumes();
-                verify(lifecycleManager, never()).removeOwnedVolumeOutcome(volumeV1);
-
-                // Nothing is in flight anymore, so the sweep after that is free to actually delete it.
-                time.advance(ONE_TICK);
-                launcher.cleanupSupersededVolumes();
-                verify(lifecycleManager, times(1)).removeOwnedVolumeOutcome(volumeV1);
-            } finally {
-                releaseLaunch.countDown();
-            }
-        });
-    }
-
-    @Test
-    void concurrentRedeploysOfTheSameFunction_serializeTheCurrentVolumeTransition() throws Exception {
-        // Regression: functionCurrentVolume/volumesPendingCleanup reconciliation ran under the
-        // per-volume lock only, but two code versions of the same function resolve to two different
-        // volume names and so hold two different per-volume locks - meaning that reconciliation
-        // could interleave across a rapid back-to-back redeploy (v2 then v3), leaving the actually-
-        // current v3 volume mistakenly queued for cleanup while stale v2 stayed recorded as current.
-        // The three statements involved (remove pending-cleanup entry, swap in the new current
-        // volume, queue whatever was displaced) are plain map operations with no interception point
-        // inside them, so forcing that exact interleaving isn't reliably doable in a test. This
-        // instead verifies the fix's actual mechanism directly - a concurrent launch for a second
-        // code version of the same function must block on the same per-function lock object while
-        // another is still transitioning - the same style cleanupAndAConcurrentRollback... already
-        // uses to prove the per-volume lock.
-        Path codePath = Files.createDirectory(tempDir.resolve("xfn-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("xfn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("xfn-sha-v1");
-
-        withLoweredCodeVolumeThreshold(() -> {
-
-            Object functionLock = launcher.functionVolumeTransitionLockFor("xfn");
-            CountDownLatch testHoldingLock = new CountDownLatch(1);
-            CountDownLatch releaseLock = new CountDownLatch(1);
-            Thread holderThread = new Thread(() -> {
-                synchronized (functionLock) {
-                    testHoldingLock.countDown();
-                    try {
-                        assertTrue(releaseLock.await(5, TimeUnit.SECONDS),
-                                "test did not release the function lock in time");
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                    }
-                }
-            });
-            holderThread.start();
-            assertTrue(testHoldingLock.await(5, TimeUnit.SECONDS),
-                    "test thread never acquired the function lock");
-
-            AtomicBoolean launchReturned = new AtomicBoolean(false);
-            Thread launchThread = new Thread(() -> {
-                launcher.launch(v1);
-                launchReturned.set(true);
-            });
-            launchThread.start();
-
-            // The launch must stop behind the holder of the function lock; if the transition weren't
-            // guarded by this same lock it would run to the end instead, which fails here.
-            LockWaits.awaitBlockedBehind(launchThread, holderThread);
-            assertFalse(launchReturned.get(),
-                    "launch must block on the function lock while another holder has it, not race past it");
-
-            releaseLock.countDown();
-            holderThread.join(5000);
-            launchThread.join(5000);
-            assertTrue(launchReturned.get(), "launch should complete once the function lock is released");
-        });
-    }
-
-    @Test
-    void codeVolumeLocks_isNeverPruned_evenAfterCleanupDeletesTheVolume() throws Exception {
-        // Regression: pruning a volume's lock entry while a waiter still held a reference to the
-        // removed entry's lock object let a third caller's computeIfAbsent create a *different* lock
-        // object for the same volume name, so the waiter (once granted the old lock) and that third
-        // caller (holding the new one) could run their supposedly mutually-exclusive sections
-        // concurrently - defeating the whole point. The actual JVM interleaving needed to trigger
-        // that is timing-dependent and not reliably forceable in a test, so this instead verifies the
-        // fix's real invariant directly: the lock entry must survive a full populate-then-delete
-        // cycle unchanged, which is what actually guarantees computeIfAbsent always returns the same
-        // object for a given volume name for the life of the process.
-        Path codePath = Files.createDirectory(tempDir.resolve("lock-persist-code"));
-        Files.write(codePath.resolve("bundle.bin"), new byte[8 * 1024]); // 8 KiB
-
-        LambdaFunction v1 = new LambdaFunction();
-        v1.setFunctionName("lock-persist-fn");
-        v1.setRuntime("nodejs20.x");
-        v1.setHandler("index.handler");
-        v1.setCodeLocalPath(codePath.toString());
-        v1.setCodeSha256("lock-persist-fn-sha-v1");
-        String volumeV1 = ContainerLauncher.codeVolumeName(v1);
-
-        LambdaFunction v2 = new LambdaFunction();
-        v2.setFunctionName("lock-persist-fn");
-        v2.setRuntime("nodejs20.x");
-        v2.setHandler("index.handler");
-        v2.setCodeLocalPath(codePath.toString());
-        v2.setCodeSha256("lock-persist-fn-sha-v2");
-
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(v1);
-            assertTrue(launcher.hasCodeVolumeLock(volumeV1), "lock must exist right after populate");
-
-            launcher.launch(v2); // supersedes v1's volume, queues it for cleanup
-            time.advance(VOLUME_GRACE);
-            launcher.cleanupSupersededVolumes(); // deletes v1's volume for real
-            verify(lifecycleManager).removeOwnedVolumeOutcome(volumeV1);
-
-            assertTrue(launcher.hasCodeVolumeLock(volumeV1),
-                    "lock must still exist even after the volume itself was deleted - "
-                            + "pruning it here is exactly the bug this test guards against");
-        });
     }
 
     /** Builds a tar archive matching what {@code docker cp}/{@code copyArchiveFromContainerCmd}
