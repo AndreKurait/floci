@@ -1167,6 +1167,29 @@ follow the generated resource. Layers default to `DeletionPolicy: Retain`;
 `RetentionPolicy: Delete` deletes the published version when the stack is deleted.
 An explicit resource `DeletionPolicy` is preserved unless `RetentionPolicy` overrides it.
 
+## SAM function role and URL
+
+An [`AWS::Serverless::Function`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-function.html)
+without a `Role` gets one with the logical ID `<Function>Role`, also when `Role` is an `Fn::If` with
+`AWS::NoValue` in one branch. It takes `AssumeRolePolicyDocument`, `RolePath`, `PermissionsBoundary` and `Tags`
+from the function, and AWS managed policies for its logs, a `Tracing` other than `Disabled` and a `VpcConfig`.
+`Policies` is one or a list of:
+
+- the ARN of a managed policy, or the name of an AWS managed policy
+- a policy document
+- an [AWS SAM policy template](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/serverless-policy-template-list.html)
+  with values for its parameters. `ServerlessRepoReadWriteAccessPolicy` allows what that page lists, which is less
+  than SAM's own template does.
+- an `Fn::If` with one kind of these in its branches
+
+Anything else fails the template, as in SAM. `DeadLetterQueue` sets the function's `DeadLetterConfig` and lets the
+generated role send to it. The function and the role have the tag `lambda:createdBy: SAM`, and with
+`PropagateTags: true` the queues and topics that the function generates have the function's `Tags`.
+
+`FunctionUrlConfig` creates `<Function>Url`, for the alias of an `AutoPublishAlias` if there is one. An `AuthType` of
+`NONE` also adds the two permissions with which everyone can call the URL. As in SAM, one given by an intrinsic
+function, such as a `Ref` to a parameter, adds none.
+
 ## SAM function events
 
 Each event of an `AWS::Serverless::Function` adds what SAM adds for its

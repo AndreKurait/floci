@@ -41,6 +41,15 @@ final class SamConditions {
         return name;
     }
 
+    /** The condition that holds when {@code condition} does not. */
+    String not(String condition) {
+        String name = SamTransformProcessor.generatedConditionName("NOT" + condition, "NOT" + condition);
+        ObjectNode not = mapper.createObjectNode();
+        not.putArray("Fn::Not").add(reference(condition));
+        SamTransformProcessor.conditions(template).set(name, not);
+        return name;
+    }
+
     /** The condition that holds when one of several does, called {@code name} unless there is only one. */
     String any(String name, List<String> conditions) {
         if (conditions.size() == 1) {
