@@ -1159,11 +1159,35 @@ follow the generated resource. Layers default to `DeletionPolicy: Retain`;
 `RetentionPolicy: Delete` deletes the published version when the stack is deleted.
 An explicit resource `DeletionPolicy` is preserved unless `RetentionPolicy` overrides it.
 
+## SAM function events
+
+Each event of an `AWS::Serverless::Function` adds what SAM adds for its
+[`Type`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-eventsource.html):
+
+| Type | Added |
+|------|-------|
+| `SQS`, `Kinesis`, `DynamoDB`, `MSK`, `MQ`, `SelfManagedKafka`, `DocumentDB` | an event source mapping with all properties of the event, and the policy the generated role needs to poll |
+| `Schedule`, `EventBridgeRule`, `CloudWatchEvent` | an EventBridge rule |
+| `ScheduleV2` | an EventBridge Scheduler schedule, with a role unless `RoleArn` names one |
+| `SNS` | a subscription, or with `SqsSubscription` a queue subscribed to the topic and a mapping |
+| `S3` | an entry in the `NotificationConfiguration` of a bucket of the template |
+| `CloudWatchLogs` | a subscription filter |
+| `Cognito` | an entry in the `LambdaConfig` of a user pool of the template |
+| `IoTRule` | a topic rule |
+| `AlexaSkill` | only the permission |
+| `Api`, `HttpApi` | an operation or route of the API |
+
+A service that calls the function gets an `AWS::Lambda::Permission`. The resource has the logical ID
+`<Function><Event>`. `DeadLetterConfig: {Type: SQS}` creates the queue, and a `Type` in
+`DestinationConfig.OnFailure` gives the generated role the policy to deliver there. Where the function has a
+`Condition`, everything its events add has it too. An unknown property, a missing required one, and an `S3` or
+`Cognito` event whose bucket or user pool is not in the template fail the template.
+
 ## SAM published aliases
 
 `AutoPublishAlias` creates a version and points the generated alias at that version's
 numeric `Version` attribute. CloudFormation resolves the version before creating the
-alias. As in SAM, `Api` and `HttpApi` events of the function then call the alias, and the permission is granted on it.
+alias. As in SAM, the events of the function then call the alias, and the permission is granted on it.
 As in SAM too, the version's logical id is `<Function>Version` followed by ten hex digits of a
 SHA-1 over the function's code, with its template parameter references resolved (pseudo
 parameters such as `${AWS::Region}` stay as written), its `Environment` and `MemorySize` as
@@ -1235,8 +1259,7 @@ update is expected to fail like the `Tags` change above, since
 nothing for a function whose code and configuration have not changed; this is not measured.
 
 Changes made to `$LATEST` outside the stack, including Lambda's reactive S3 sync, do not reach the
-alias until an update publishes a new version. Event sources and API integrations still invoke the
-function rather than the alias, so they run `$LATEST`.
+alias until an update publishes a new version. All events of the function call the alias.
 
 An `AWS::Lambda::Alias` with `UpdatePolicy.CodeDeployLambdaAliasUpdate` runs a
 CodeDeploy deployment when its version changes. CloudFormation waits for that
