@@ -312,9 +312,6 @@ AWS::RDS::DBCluster	StorageType	accepted and ignored
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
 AWS::RDS::DBInstance	AdditionalStorageVolumes	accepted and ignored
 AWS::RDS::DBInstance	ApplyImmediately	accepted and ignored
-AWS::RDS::DBInstance	AutomaticBackupReplicationKmsKeyId	accepted and ignored
-AWS::RDS::DBInstance	AutomaticBackupReplicationRegion	accepted and ignored
-AWS::RDS::DBInstance	AutomaticBackupReplicationRetentionPeriod	accepted and ignored
 AWS::RDS::DBInstance	BackupTarget	accepted and ignored
 AWS::RDS::DBInstance	CertificateRotationRestart	accepted and ignored
 AWS::RDS::DBInstance	CharacterSetName	accepted and ignored

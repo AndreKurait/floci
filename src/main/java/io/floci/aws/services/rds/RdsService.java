@@ -2404,28 +2404,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveRegion = effectiveRegion(region);
         DbInstance source = requireReplicationSource(sourceInstanceArn, effectiveRegion);
         String sourceId = source.getDbInstanceIdentifier();
-        if (!isBlank(source.getDbClusterIdentifier())) {
-            throw new AwsException("InvalidDBInstanceState",
-                    "DB instance " + sourceId + " belongs to DB cluster " + source.getDbClusterIdentifier()
-                    + ", and automated backup replication is not supported for it.", 400);
-        }
-        if (source.getStatus() != DbInstanceStatus.AVAILABLE) {
-            throw new AwsException("InvalidDBInstanceState",
-                    "DB instance " + sourceId + " is not in available state.", 400);
-        }
-        if (source.getBackupRetentionPeriod() <= 0) {
-            throw new AwsException("InvalidDBInstanceState",
-                    "Automated backups are not enabled for DB instance " + sourceId + ".", 400);
-        }
         int retention = backupRetentionPeriod != null ? backupRetentionPeriod : DEFAULT_REPLICATED_BACKUP_RETENTION_DAYS;
-        if (retention < 1 || retention > 35) {
-            throw new AwsException("InvalidParameterValue",
-                    "BackupRetentionPeriod must be between 1 and 35.", 400);
-        }
+        requireReplicableBackups(source, source.getBackupRetentionPeriod(), effectiveRegion, retention);
         String key = dbResourceKey(effectiveRegion, source.getDbiResourceId());
         // A replica kept as retained after a stop is replaced, so replication can start again.
-        if (instanceAutomatedBackups.get(key)
-                .filter(b -> DbInstanceAutomatedBackup.REPLICATING.equals(b.getStatus())).isPresent()) {
+        if (replicatingBackup(source, effectiveRegion).isPresent()) {
             throw new AwsException("InvalidDBInstanceAutomatedBackupState",
                     "DB instance " + sourceId + " is already replicating to " + effectiveRegion + ".", 400);
         }
@@ -2446,14 +2429,62 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return replica;
     }
 
+    /**
+     * Refuses a replication of {@code source}'s automated backups to {@code destination} that cannot start once the
+     * source keeps its own for {@code sourceRetention} days, so that a caller can ask before it changes the source.
+     */
+    public void requireReplicableBackups(DbInstance source, int sourceRetention, String destination, int retention) {
+        String sourceId = source.getDbInstanceIdentifier();
+        if (source.getStatus() != DbInstanceStatus.AVAILABLE) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "DB instance " + sourceId + " is not in available state.", 400);
+        }
+        requireReplicableBackups(sourceId, regionResolver.regionOf(source.getDbInstanceArn()),
+                source.getDbClusterIdentifier(), sourceRetention, destination, retention);
+    }
+
+    /** As {@link #requireReplicableBackups(DbInstance, int, String, int)}, for a source that is still to be created. */
+    public void requireReplicableBackups(String sourceId, String sourceRegion, String sourceClusterId,
+                                         int sourceRetention, String destination, int retention) {
+        requireOtherRegion(destination, sourceRegion);
+        if (regionResolver.refusesRegion(destination)) {
+            throw new AwsException("InvalidParameterValue", "Region " + destination + " is not supported.", 400);
+        }
+        if (!isBlank(sourceClusterId)) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "DB instance " + sourceId + " belongs to DB cluster " + sourceClusterId
+                    + ", and automated backup replication is not supported for it.", 400);
+        }
+        if (sourceRetention <= 0) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "Automated backups are not enabled for DB instance " + sourceId + ".", 400);
+        }
+        if (retention < 1 || retention > 35) {
+            throw new AwsException("InvalidParameterValue",
+                    "BackupRetentionPeriod must be between 1 and 35.", 400);
+        }
+    }
+
+    private static void requireOtherRegion(String destination, String sourceRegion) {
+        if (destination.equals(sourceRegion)) {
+            throw new AwsException("InvalidParameterValue",
+                    "The source DB instance must be in a Region other than " + destination + ".", 400);
+        }
+    }
+
+    /** The replica of {@code source}'s automated backups in {@code region}, while they are being replicated there. */
+    public Optional<DbInstanceAutomatedBackup> replicatingBackup(DbInstance source, String region) {
+        return instanceAutomatedBackups.get(dbResourceKey(region, source.getDbiResourceId()))
+                .filter(backup -> DbInstanceAutomatedBackup.REPLICATING.equals(backup.getStatus()));
+    }
+
     /** Stops replicating a source's backups to this Region; the replica is kept as retained. */
     public synchronized DbInstanceAutomatedBackup stopDbInstanceAutomatedBackupsReplication(
             String region, String sourceInstanceArn) {
         String effectiveRegion = effectiveRegion(region);
         DbInstance source = requireReplicationSource(sourceInstanceArn, effectiveRegion);
         String key = dbResourceKey(effectiveRegion, source.getDbiResourceId());
-        DbInstanceAutomatedBackup replica = instanceAutomatedBackups.get(key)
-                .filter(b -> DbInstanceAutomatedBackup.REPLICATING.equals(b.getStatus()))
+        DbInstanceAutomatedBackup replica = replicatingBackup(source, effectiveRegion)
                 .orElseThrow(() -> new AwsException("InvalidDBInstanceState",
                         "DB instance " + source.getDbInstanceIdentifier()
                         + " is not replicating to the current region.", 400));
@@ -2673,10 +2704,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterValue",
                     "SourceDBInstanceArn " + sourceInstanceArn + " is not a valid DB instance ARN.", 400);
         }
-        if (region.equals(arn.region())) {
-            throw new AwsException("InvalidParameterValue",
-                    "The source DB instance must be in a Region other than " + region + ".", 400);
-        }
+        requireOtherRegion(region, arn.region());
         String sourceId = arn.resource().substring(RdsResourceType.DB_INSTANCE.prefix().length());
         DbInstance source = findInstanceForScope(currentAccountId(), arn.region(), sourceId);
         // The whole ARN must name the instance, so another account's or partition's ARN finds nothing.

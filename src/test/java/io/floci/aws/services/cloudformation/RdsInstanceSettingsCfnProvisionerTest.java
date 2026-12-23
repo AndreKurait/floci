@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbInstance;
+import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
@@ -26,6 +27,8 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -62,7 +65,13 @@ class RdsInstanceSettingsCfnProvisionerTest {
              "DatabaseInsightsMode":"standard","AvailabilityZone":"us-east-1b","MultiAZ":true,
              "OptionGroupName":"options","AutoMinorVersionUpgrade":false,"Port":6000}""".formatted(ROLE);
 
+    private static final String ARN = "arn:aws:rds:us-east-1:000000000000:db:db";
+    private static final String START = "startDbInstanceAutomatedBackupsReplication";
+    private static final String WEST = "\"AutomaticBackupReplicationRegion\":\"us-west-2\"";
+
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    /** The replicas of the instance's automated backups, by Region. */
+    private final Map<String, DbInstanceAutomatedBackup> replicas = new TreeMap<>();
     private final RdsService rds = mock(RdsService.class, call -> switch (call.getMethod().getName()) {
         case "createDbInstance", "restoreDbInstanceFromDbSnapshot" -> created(call.getArgument(0));
         case "createDbInstanceReadReplica" ->
@@ -70,6 +79,9 @@ class RdsInstanceSettingsCfnProvisionerTest {
         case "restoreDbInstanceToPointInTime" ->
                 created(call.<PointInTimeRestoreRequest>getArgument(0).targetDbInstanceIdentifier());
         case "modifyDbInstance", "setInstancePromotionTier", "setInstanceNetworkType" -> onFile();
+        case START -> replicas.put(call.getArgument(0), replica(call.getArgument(2), call.getArgument(3)));
+        case "stopDbInstanceAutomatedBackupsReplication" -> replicas.remove(call.<String>getArgument(0));
+        case "replicatingBackup" -> Optional.ofNullable(replicas.get(call.<String>getArgument(1)));
         default -> Mockito.RETURNS_DEFAULTS.answer(call);
     });
     private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
@@ -85,8 +97,17 @@ class RdsInstanceSettingsCfnProvisionerTest {
         return onFile;
     }
 
+    private static DbInstanceAutomatedBackup replica(int retentionDays, String kmsKeyId) {
+        DbInstanceAutomatedBackup replica = new DbInstanceAutomatedBackup();
+        replica.setBackupRetentionPeriod(retentionDays);
+        replica.setKmsKeyId(kmsKeyId);
+        return replica;
+    }
+
     @BeforeEach
     void setUp() {
+        onFile.setDbInstanceArn(ARN);
+        onFile.setBackupRetentionPeriod(5);
         onFile.setAllocatedStorage(50);
         when(rds.instanceCertificate(any())).thenReturn(
                 new RdsService.InstanceCertificate("rds-ca-rsa2048-g1", Instant.parse("2061-05-25T23:34:57Z")));
@@ -383,6 +404,105 @@ class RdsInstanceSettingsCfnProvisionerTest {
         update(created, before, before.replace("one", "two"));
 
         assertEquals("two", arguments("modifyDbInstance").getFirst().get(12));
+    }
+
+    @Test
+    void aCreateReplicatesTheAutomatedBackupsAndDeletesTheInstanceWhenRdsRefuses() {
+        String template = "{" + WEST + """
+                ,"AutomaticBackupReplicationRetentionPeriod":14,"AutomaticBackupReplicationKmsKeyId":"key"}""";
+        create(template);
+        assertEquals(List.of(List.of("us-west-2", ARN, 14, "key")), arguments(START));
+        verify(rds, never()).deleteDbInstance(anyString(), anyString());
+
+        doThrow(new AwsException("InvalidDBInstanceState", "Automated backups are not enabled", 400))
+                .when(rds).startDbInstanceAutomatedBackupsReplication(any(), any(), any(), any());
+        StackResource refused = provision(template, null, null, Map.of());
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        verify(rds).deleteDbInstance(onFile.getDbInstanceIdentifier(), "us-east-1");
+    }
+
+    @Test
+    void aReplicationThatCannotStartIsRefusedBeforeTheInstanceIsCreated() {
+        doThrow(new AwsException("InvalidDBInstanceState", "belongs to DB cluster", 400))
+                .when(rds).requireReplicableBackups(anyString(), eq("us-east-1"), eq("cluster"), eq(1), eq("us-west-2"), eq(9));
+
+        StackResource refused = provision("{" + WEST + """
+                ,"DBClusterIdentifier":"cluster","AutomaticBackupReplicationRetentionPeriod":9}""", null, null, Map.of());
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertEquals(List.of(), arguments("createDbInstance"));
+    }
+
+    /** Without a period of their own the replicas are kept as long as the backups of the instance, 5 days here. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"Engine\":\"postgres\" | " + WEST + " | {us-west-2=5 null} | 1",
+            WEST + " | \"Engine\":\"postgres\" | {} | 0",
+            WEST + " | \"AutomaticBackupReplicationRegion\":\"eu-west-1\" | {eu-west-1=5 null} | 1",
+            WEST + " | " + WEST + ",\"AutomaticBackupReplicationRetentionPeriod\":9 | {us-west-2=9 null} | 1",
+            WEST + " | " + WEST + ",\"AutomaticBackupReplicationKmsKeyId\":\"key\" | {us-west-2=5 key} | 1",
+            WEST + " | " + WEST + ",\"BackupRetentionPeriod\":5 | {us-west-2=5 null} | 1",
+            WEST + ",\"AutomaticBackupReplicationRetentionPeriod\":9 | " + WEST
+                    + ",\"AutomaticBackupReplicationRetentionPeriod\":9,\"BackupRetentionPeriod\":5"
+                    + " | {us-west-2=9 null} | 0",
+            WEST + " | " + WEST + ",\"CopyTagsToSnapshot\":true | {us-west-2=5 null} | 0"})
+    void anUpdateMovesTheReplicationItChangesAndARollbackPutsItBack(String before, String after, String expected,
+                                                                    int starts) {
+        StackResource created = create("{" + before + "}");
+        String replicasBefore = replicas();
+        int startsBefore = arguments(START).size();
+
+        StackResource updated = update(created, "{" + before + "}", "{" + after + "}");
+        assertEquals(expected, replicas());
+        assertEquals(starts, arguments(START).size() - startsBefore);
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+        assertEquals(replicasBefore, replicas());
+    }
+
+    @Test
+    void aReplicationThatCannotStartIsRefusedBeforeTheUpdateChangesTheInstance() {
+        StackResource created = create("{" + WEST + "}");
+        doThrow(new AwsException("InvalidDBInstanceState", "Automated backups are not enabled", 400))
+                .when(rds).requireReplicableBackups(onFile, 0, "us-west-2", 0);
+
+        StackResource refused = provision("{" + WEST + ",\"BackupRetentionPeriod\":0}", created.getPhysicalId(),
+                "{" + WEST + "}", created.getAttributes());
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertEquals(List.of(), arguments("modifyDbInstance"));
+        assertEquals("{us-west-2=5 null}", replicas());
+    }
+
+    @Test
+    void theReplicationStartsAgainWhenTheOneThatReplacesItIsRefused() {
+        StackResource created = create("{" + WEST + "}");
+        doThrow(new AwsException("InvalidDBInstanceAutomatedBackupState", "already replicating", 400))
+                .when(rds).startDbInstanceAutomatedBackupsReplication(eq("eu-west-1"), any(), any(), any());
+
+        StackResource refused = provision("{" + WEST.replace("us-west-2", "eu-west-1") + "}", created.getPhysicalId(),
+                "{" + WEST + "}", created.getAttributes());
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertEquals("{us-west-2=5 null}", replicas());
+    }
+
+    /** A stack from before the property was applied, or whose replication a request stopped, has nothing to stop. */
+    @Test
+    void anUpdateDropsAReplicationThatIsNotThere() {
+        StackResource created = create("{" + WEST + "}");
+        replicas.clear();
+
+        update(created, "{" + WEST + "}", "{\"Engine\":\"postgres\"}");
+
+        assertEquals(List.of(), arguments("stopDbInstanceAutomatedBackupsReplication"));
+    }
+
+    private String replicas() {
+        Map<String, String> shown = new TreeMap<>();
+        replicas.forEach((region, replica) ->
+                shown.put(region, replica.getBackupRetentionPeriod() + " " + replica.getKmsKeyId()));
+        return shown.toString();
     }
 
     @ParameterizedTest

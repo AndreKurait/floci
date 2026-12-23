@@ -159,6 +159,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> DB_INSTANCE_SOURCES = List.of("DBSnapshotIdentifier", "SourceDBInstanceIdentifier",
             "SourceDbiResourceId", "SourceDBInstanceAutomatedBackupsArn", "RestoreTime");
 
+    private static final List<String> BACKUP_REPLICATION = List.of("AutomaticBackupReplicationRegion",
+            "AutomaticBackupReplicationRetentionPeriod", "AutomaticBackupReplicationKmsKeyId");
     private static final String DB_TAGS_PRIOR_ATTR = "__FlociDbTagsPrior";
     /**
      * What an update that changed the stored tags of a DB instance or cluster needs to undo it: a JSON object
@@ -558,6 +560,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             rdsService.restoreDbInstanceSettings(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(),
                     MAPPER.convertValue(prior.path("settings"), DbInstanceStoredSettings.class));
         }
+        // After the settings, since a source that keeps no backups of its own cannot replicate any.
+        if (prior.path("backupReplication").isObject()) {
+            restoreBackupReplication(rdsService.getDbInstance(resource.getPhysicalId(),
+                    JsonNodes.asText(prior.path("region"))), prior.path("backupReplication"));
+        }
         dropInPlaceRecord(resource);
         return !otherChanges;
     }
@@ -830,6 +837,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (desiredGroups != null) {
             rdsService.requireVpcSecurityGroupsFit(ctx.region(), id, subnetGroupName, desiredGroups);
         }
+        BackupReplication replication = backupReplication(props, engine);
+        if (created && replication != null) {
+            Integer declared = parseOptionalIntProp(props, "BackupRetentionPeriod", engine);
+            int retention = declared != null ? declared : 1;
+            rdsService.requireReplicableBackups(id, region, clusterMember, retention, replication.region(),
+                    replication.retentionDays(retention));
+        }
         if (!copies && networkType != null) {
             rdsService.requireInstanceNetworkType(networkType, created ? null : id, subnetGroupName, region);
         }
@@ -840,8 +854,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     .withCaCertificateIdentifier(caCertificate);
             requireMayPassMonitoringRole("rds:ModifyDBInstance", changes, region);
             // A template that drops the source of a read replica makes it an instance of its own.
-            if (ctx.previouslyDeclared("SourceDBInstanceIdentifier") && instance.hasReadReplicaSource()
-                    && blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine)) == null) {
+            boolean promotes = ctx.previouslyDeclared("SourceDBInstanceIdentifier") && instance.hasReadReplicaSource()
+                    && blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine)) == null;
+            if (replication != null && backupReplicationChanges(props, ctx)) {
+                Integer declared = parseOptionalIntProp(props, "BackupRetentionPeriod", engine);
+                int retention = declared != null ? declared : promotes ? 1 : instance.getBackupRetentionPeriod();
+                rdsService.requireReplicableBackups(instance, retention, replication.region(),
+                        replication.retentionDays(retention));
+            }
+            if (promotes) {
                 rdsService.promoteReadReplica(id, parseOptionalIntProp(props, "BackupRetentionPeriod", engine),
                         blankToNull(resolveOptional(props, "PreferredBackupWindow", engine)), region);
             }
@@ -898,6 +919,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // deletes only the new instance and the stack still has the old one to roll back to. A
         // replaced instance is kept until the update commits instead.
         instance = reconcileInstanceRoles(r, instance, roles, created, region);
+        if (created && replication != null) {
+            replicateNewInstanceBackups(instance, replication, region);
+        }
         ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
         if (created && !replacing) {
             deleteRenamedResource(priorPhysicalId, id, oldId -> rdsService.deleteDbInstance(oldId, region),
@@ -928,9 +952,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (created) {
             r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
         } else {
+            ObjectNode replicationUndo = null;
             try {
-                reconcileInstanceSecurityGroups(r, instance, desiredGroups, stateBefore, ctx);
+                replicationUndo = backupReplicationChanges(props, ctx)
+                        ? changeBackupReplication(instance, replication, ctx) : null;
+                reconcileInstanceSecurityGroups(r, instance, desiredGroups, stateBefore, replicationUndo, ctx);
             } catch (RuntimeException failure) {
+                if (replicationUndo != null) {
+                    undoBackupReplication(instance, replicationUndo, failure);
+                }
                 if (tagUndo != null) {
                     undoTagChange(instance.getDbInstanceArn(), tagUndo, failure);
                 }
@@ -1027,12 +1057,114 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     parseOptionalStrictBoolProp(props, "DeletionProtection", engine),
                     blankToNull(resolveOptional(props, "DBParameterGroupName", engine)));
         } catch (RuntimeException refusal) {
-            try {
-                rdsService.deleteDbInstance(id, region);
-            } catch (RuntimeException failure) {
-                refusal.addSuppressed(failure);
-            }
+            deleteRefusedInstance(id, region, refusal);
             throw refusal;
+        }
+    }
+
+    private void deleteRefusedInstance(String id, String region, RuntimeException refusal) {
+        try {
+            rdsService.deleteDbInstance(id, region);
+        } catch (RuntimeException failure) {
+            refusal.addSuppressed(failure);
+        }
+    }
+
+    /** The replication of automated backups to another Region that a template declares. */
+    private record BackupReplication(String region, Integer retentionDays, String kmsKeyId) {
+
+        /** The API reference gives the replicas the BackupRetentionPeriod of the instance unless one is declared. */
+        int retentionDays(int sourceRetention) {
+            return retentionDays != null ? retentionDays : sourceRetention;
+        }
+    }
+
+    private BackupReplication backupReplication(JsonNode props, CloudFormationTemplateEngine engine) {
+        String region = blankToNull(resolveOptional(props, "AutomaticBackupReplicationRegion", engine));
+        return region == null ? null : new BackupReplication(region,
+                parseOptionalIntProp(props, "AutomaticBackupReplicationRetentionPeriod", engine),
+                blankToNull(resolveOptional(props, "AutomaticBackupReplicationKmsKeyId", engine)));
+    }
+
+    /**
+     * Whether an update changes the replication, as AWS's handler answers it: a changed BackupRetentionPeriod does too,
+     * unless the template gives the replicas one of their own.
+     */
+    private boolean backupReplicationChanges(JsonNode props, ProvisionContext ctx) {
+        JsonNode prior = ctx.priorProperties();
+        if (prior == null) {
+            return false;
+        }
+        return BACKUP_REPLICATION.stream().anyMatch(name -> !Objects.equals(
+                        blankToNull(resolveOptional(props, name, ctx.engine())),
+                        blankToNull(resolveOptional(prior, name, ctx.priorEngine()))))
+                || (changedValue(props, "BackupRetentionPeriod", ctx) != null && blankToNull(resolveOptional(props,
+                "AutomaticBackupReplicationRetentionPeriod", ctx.engine())) == null);
+    }
+
+    /** Starts what the template of a new instance declares. A replication RDS refuses takes the instance with it. */
+    private void replicateNewInstanceBackups(DbInstance instance, BackupReplication wanted, String region) {
+        try {
+            startBackupReplication(instance, wanted);
+        } catch (RuntimeException refusal) {
+            deleteRefusedInstance(instance.getDbInstanceIdentifier(), region, refusal);
+            throw refusal;
+        }
+    }
+
+    private void startBackupReplication(DbInstance instance, BackupReplication wanted) {
+        rdsService.startDbInstanceAutomatedBackupsReplication(wanted.region(), instance.getDbInstanceArn(),
+                wanted.retentionDays(instance.getBackupRetentionPeriod()), wanted.kmsKeyId());
+    }
+
+    /**
+     * Moves the replication of a kept instance's automated backups to what the template now declares: stopped where the
+     * previous template had it, which keeps the replica there as retained, then started. Answers what
+     * {@link #restoreBackupReplication} puts back, or null when nothing changed.
+     */
+    private ObjectNode changeBackupReplication(DbInstance instance, BackupReplication wanted, ProvisionContext ctx) {
+        String previous = blankToNull(resolveOptional(ctx.priorProperties(), "AutomaticBackupReplicationRegion",
+                ctx.priorEngine()));
+        ObjectNode undo = MAPPER.createObjectNode();
+        // A stack from before Floci applied the property has no replica there, nor has one a request stopped.
+        if (previous != null) {
+            rdsService.replicatingBackup(instance, previous).ifPresent(replica -> {
+                undo.putObject("stopped").put("region", previous)
+                        .put("retentionDays", replica.getBackupRetentionPeriod()).put("kmsKeyId", replica.getKmsKeyId());
+                rdsService.stopDbInstanceAutomatedBackupsReplication(previous, instance.getDbInstanceArn());
+            });
+        }
+        if (wanted != null) {
+            try {
+                startBackupReplication(instance, wanted);
+            } catch (RuntimeException refusal) {
+                undoBackupReplication(instance, undo, refusal);
+                throw refusal;
+            }
+            undo.put("started", wanted.region());
+        }
+        return undo.isEmpty() ? null : undo;
+    }
+
+    /** Puts the replication back as {@link #changeBackupReplication} found it. A step already done is passed over. */
+    private void restoreBackupReplication(DbInstance instance, JsonNode undo) {
+        String started = textOrNull(undo.path("started"));
+        if (started != null && rdsService.replicatingBackup(instance, started).isPresent()) {
+            rdsService.stopDbInstanceAutomatedBackupsReplication(started, instance.getDbInstanceArn());
+        }
+        JsonNode stopped = undo.path("stopped");
+        String region = textOrNull(stopped.path("region"));
+        if (region != null && rdsService.replicatingBackup(instance, region).isEmpty()) {
+            startBackupReplication(instance, new BackupReplication(region,
+                    JsonNodes.intValue(stopped.path("retentionDays")), textOrNull(stopped.path("kmsKeyId"))));
+        }
+    }
+
+    private void undoBackupReplication(DbInstance instance, ObjectNode undo, RuntimeException cause) {
+        try {
+            restoreBackupReplication(instance, undo);
+        } catch (RuntimeException undoFailure) {
+            cause.addSuppressed(undoFailure);
         }
     }
 
@@ -1086,7 +1218,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * rollback does not move it back, and the old VPC's groups cannot go on it in the new one.
      */
     private void reconcileInstanceSecurityGroups(StackResource r, DbInstance instance, List<String> desired,
-                                                 DbInstanceInPlaceState stateBefore, ProvisionContext ctx) {
+                                                 DbInstanceInPlaceState stateBefore, ObjectNode replicationUndo,
+                                                 ProvisionContext ctx) {
         String id = instance.getDbInstanceIdentifier();
         List<String> groupsBefore = stateBefore.vpcSecurityGroups();
         boolean groupsChange = desired != null && !Set.copyOf(desired).equals(Set.copyOf(groupsBefore));
@@ -1100,6 +1233,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (!stateBefore.settings().equals(DbInstanceStoredSettings.of(instance))) {
             saved.set("settings", MAPPER.valueToTree(stateBefore.settings()));
+        }
+        if (replicationUndo != null) {
+            saved.set("backupReplication", replicationUndo);
         }
         saved.put("otherChanges", !stateBefore.sameSettingsAs(DbInstanceInPlaceState.of(instance)));
         r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, saved.toString());

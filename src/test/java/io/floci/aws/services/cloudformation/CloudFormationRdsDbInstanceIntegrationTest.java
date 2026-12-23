@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RdsMockProfile;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.rds.RdsClient;
@@ -34,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * through the AWS SDK: the groups follow the template in place, through a failed update, a group of
  * another VPC that RDS refuses, and a template that drops them, and a change of {@code StorageEncrypted}
  * either way replaces the instance. The backup, storage and monitoring settings follow the template too, and a failed
- * update puts them back. A read replica, a restored snapshot and a point in time copy their source, and a replica whose
+ * update puts them back, the replication of the automated backups included. A read replica, a restored snapshot and a point in time copy their source, and a replica whose
  * source the template drops is promoted. A cluster member's groups are its cluster's, so an update that
  * changes them fails, even when the template does so only through a parameter or a replaced group.
  */
@@ -179,6 +181,48 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         assertNull(instance(recovered).readReplicaSourceDBInstanceIdentifier());
         assertCopied(recovered);
         rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot));
+    }
+
+    @Test
+    void theAutomatedBackupsAreReplicatedWhereTheTemplateSaysAndARollbackPutsThatBack() {
+        String west = ", \"BackupRetentionPeriod\": 3, \"AutomaticBackupReplicationRegion\": \"us-west-2\"";
+        String id = output(stack.create(withSettings(west, false)), "DbId");
+        String resourceId = instance(id).dbiResourceId();
+        assertEquals("replicating 3", replicatedBackup(resourceId, Region.US_WEST_2));
+        assertEquals(1, instance(id).dbInstanceAutomatedBackupsReplications().size());
+
+        String ireland = west.replace("us-west-2", "eu-west-1") + ", \"AutomaticBackupReplicationRetentionPeriod\": 9";
+        stack.update(withSettings(ireland, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("replicating 3", replicatedBackup(resourceId, Region.US_WEST_2));
+        assertEquals("retained 9", replicatedBackup(resourceId, Region.EU_WEST_1));
+
+        stack.update(withSettings(ireland, false), "UPDATE_COMPLETE");
+        assertEquals("retained 3", replicatedBackup(resourceId, Region.US_WEST_2));
+        assertEquals("replicating 9", replicatedBackup(resourceId, Region.EU_WEST_1));
+
+        // The Region of the instance itself is refused before anything changes.
+        stack.update(withSettings(west.replace("us-west-2", "us-east-1").replace(": 3", ": 4"), false),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(failedResourceReason(stack.name()).contains("must be in a Region other than us-east-1"));
+        assertEquals(3, instance(id).backupRetentionPeriod());
+        assertEquals("replicating 9", replicatedBackup(resourceId, Region.EU_WEST_1));
+
+        stack.update(withSettings("", false), "UPDATE_COMPLETE");
+        assertEquals("retained 9", replicatedBackup(resourceId, Region.EU_WEST_1));
+        assertEquals(List.of(), instance(id).dbInstanceAutomatedBackupsReplications());
+        for (Region region : List.of(Region.US_WEST_2, Region.EU_WEST_1)) {
+            try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), "test", region)) {
+                rds.deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(resourceId));
+            }
+        }
+    }
+
+    private static String replicatedBackup(String resourceId, Region region) {
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), "test", region)) {
+            DBInstanceAutomatedBackup backup = rds.describeDBInstanceAutomatedBackups(request ->
+                    request.dbiResourceId(resourceId)).dbInstanceAutomatedBackups().getFirst();
+            return backup.status() + " " + backup.backupRetentionPeriod();
+        }
     }
 
     @Test

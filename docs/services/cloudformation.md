@@ -1152,6 +1152,20 @@ back.
 
 A changed `DBParameterGroupName` is applied to the instance too.
 
+### Replicated automated backups
+
+`AutomaticBackupReplicationRegion` replicates the instance's automated backups to that Region, as
+[`StartDBInstanceAutomatedBackupsReplication`](rds.md#automated-backups) does there. The replica reports
+`AutomaticBackupReplicationKmsKeyId`, which is stored and not checked, as in the direct request. It is kept for
+`AutomaticBackupReplicationRetentionPeriod` days, or as long as the instance's own backups when the template gives none.
+Without a Region the other two have no effect.
+
+- An update that changes one of the three stops the replication in the previous Region, where the replica stays as
+  `retained`, and starts it as the template now says. One that changes `BackupRetentionPeriod` does too, unless the
+  template has a period for the replica. One that drops the Region only stops it. A failed update puts it back.
+- The instance's own Region, one no partition has, an instance without automated backups and a cluster member are
+  refused, before anything is created or changed.
+
 ### Restored DB instances and read replicas
 
 A new `AWS::RDS::DBInstance` gets its data from what its template names, looked at in this order:
