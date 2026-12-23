@@ -16,6 +16,7 @@ import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -601,12 +602,15 @@ class NeptuneContainerManagerTest {
 
     // Catches: a purge that never finishes for a cluster made without a container where there is no Docker.
     @Test
-    void aClusterMadeWithoutDockerAsksNothingOfItWhenRemoved() {
+    void aClusterMadeWithoutDockerGoesWithAWarningNamingItsVolume() {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         NeptuneContainerManager manager = newManager(lifecycle, mock(ContainerBuilder.Builder.class),
                 storage("memory", "persistent", null, true));
 
-        manager.removeCluster(IDENTITY, cluster(null));
+        assertEquals(List.of("No Docker daemon answers, so the volume floci-aws-neptune-vol-1 was not looked for."
+                        + " If it exists, remove it yourself: docker volume rm floci-aws-neptune-vol-1"),
+                LogCapture.formattedFromThisThread(ContainerStorageHelper.class,
+                        () -> manager.removeCluster(IDENTITY, cluster(null))));
         verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
 
         when(lifecycle.isDockerReachable()).thenReturn(true);

@@ -323,7 +323,7 @@ public class MemoryDbContainerManager implements ShutdownHook {
      * Removes a stored cluster's container, and its volume as a delete does, or throws when one of them may still be
      * there. The container is looked for under the cluster's name too: a restore that failed clears it from the
      * record, and may have left one of an earlier run of Floci. A cluster with none on record where no Docker daemon
-     * answers was made without one, as {@link #tryStart} says.
+     * answers was made without one, as {@link #tryStart} says, or lost it to a restore that failed.
      */
     public void removeCluster(String runtimeIdentity, String accountId, String region, Cluster cluster) {
         MemoryDbContainerHandle active = activeContainers.get(runtimeIdentity);
@@ -332,6 +332,10 @@ public class MemoryDbContainerManager implements ShutdownHook {
         } else if (cluster.getContainerId() != null) {
             lifecycleManager.stopAndRemoveStrict(cluster.getContainerId(), null, 5, true);
         } else if (!isDockerReachable()) {
+            if (cluster.getVolumeId() != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
+                ContainerStorageHelper.warnVolumeNotLookedFor(config, ContainerStorageHelper.resourceName(config,
+                        "memorydb", cluster.getVolumeId(), runtimeIdentity), config.storage().mode());
+            }
             return;
         }
         ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager,

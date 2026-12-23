@@ -20,6 +20,7 @@ import io.floci.aws.services.timestreaminfluxdb.container.TimestreamInfluxDbCont
 import io.floci.aws.services.timestreaminfluxdb.container.TimestreamInfluxDbContainerManager.InfluxDbSetup;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
 import io.floci.aws.testing.SideBySideStops;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -343,6 +344,21 @@ class TimestreamInfluxDbContainerManagerTest {
         assertThrows(IllegalStateException.class, () -> manager.removeStorageStrict("volume-1"));
 
         verify(lifecycleManager).removeOwnedVolumeStrict("volume-1");
+    }
+
+    // Catches: a volume left behind without a word, or a warning for one the policy keeps anyway.
+    @Test
+    void theVolumesNobodyCouldLookForAreNamedOnlyWhenADeleteRemovesThem() {
+        when(storage.mode()).thenReturn("memory", "persistent");
+
+        assertEquals(List.of("volume-1", "volume-1-config"), warnedVolumes());
+        assertEquals(List.of(), warnedVolumes());
+    }
+
+    private List<String> warnedVolumes() {
+        return LogCapture.formattedFromThisThread(ContainerStorageHelper.class,
+                        () -> manager.warnStorageNotLookedFor("volume-1")).stream()
+                .map(text -> text.substring(text.lastIndexOf(' ') + 1)).toList();
     }
 
     @Test

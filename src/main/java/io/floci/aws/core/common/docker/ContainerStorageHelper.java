@@ -710,6 +710,17 @@ public final class ContainerStorageHelper {
     }
 
     /**
+     * Logs that the data volume {@code volumeName}, which the policy removes, was not looked for because no Docker
+     * daemon answers. For a resource that goes with nothing on record that says whether it ever got a volume.
+     */
+    public static void warnVolumeNotLookedFor(EmulatorConfig config, String volumeName, String storageMode) {
+        if ("memory".equals(storageMode) || config.storage().pruneVolumesOnDelete()) {
+            LOG.warnv("No Docker daemon answers, so the volume {0} was not looked for. If it exists, remove it"
+                    + " yourself: docker volume rm {0}", volumeName);
+        }
+    }
+
+    /**
      * Removes an exact named volume according to storage policy and propagates Docker failures.
      */
     public static void removeNamedVolumeStrict(

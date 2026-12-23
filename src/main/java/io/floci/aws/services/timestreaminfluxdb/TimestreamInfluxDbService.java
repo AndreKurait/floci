@@ -1029,6 +1029,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         if (containerId != null) {
             containerManager.removeContainerStrict(containerId);
         } else if (!containerManager.isDockerReachable()) {
+            containerManager.warnStorageNotLookedFor(dataVolumeName);
             return;
         }
         containerManager.removeStorageStrict(dataVolumeName);

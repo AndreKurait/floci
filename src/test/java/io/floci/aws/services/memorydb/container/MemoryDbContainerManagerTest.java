@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.memorydb.model.Cluster;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -348,11 +349,14 @@ class MemoryDbContainerManagerTest {
 
     // Catches: a purge that never finishes for a cluster made without a container where there is no Docker.
     @Test
-    void aClusterMadeWithoutDockerAsksNothingOfItWhenRemoved() {
+    void aClusterMadeWithoutDockerGoesWithAWarningNamingItsVolume() {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         MemoryDbContainerManager manager = removingVolumes(lifecycle);
 
-        remove(manager, cluster(null));
+        assertEquals(List.of("No Docker daemon answers, so the volume floci-aws-memorydb-vol-1 was not looked for."
+                        + " If it exists, remove it yourself: docker volume rm floci-aws-memorydb-vol-1"),
+                LogCapture.formattedFromThisThread(ContainerStorageHelper.class,
+                        () -> remove(manager, cluster(null))));
         verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
 
         when(lifecycle.isDockerReachable()).thenReturn(true);

@@ -259,6 +259,15 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
         }
     }
 
+    /** Logs the volumes {@link #removeStorage} removes, of a resource that goes while no Docker daemon answers. */
+    public void warnStorageNotLookedFor(String dataVolumeName) {
+        if (ContainerStorageHelper.isNamedVolumeMode(config)) {
+            String mode = config.storage().mode();
+            ContainerStorageHelper.warnVolumeNotLookedFor(config, dataVolumeName, mode);
+            ContainerStorageHelper.warnVolumeNotLookedFor(config, dataVolumeName + "-config", mode);
+        }
+    }
+
     /** {@link #removeStorage}, throwing when Docker cannot remove a volume the policy removes. */
     public void removeStorageStrict(String dataVolumeName) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {

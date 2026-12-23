@@ -743,8 +743,7 @@ public class FlinkContainerManager implements ShutdownHook {
         if (trackedTaskManager == null && trackedJobManager == null && app.getTaskManagerContainerId() == null
                 && app.getContainerId() == null && !lifecycleManager.isDockerReachable()) {
             // Nothing says whether an application that is not running ever ran, which is when it got its volume.
-            LOG.warnv("No Docker daemon answers, so the savepoints volume of application {0} was not looked for."
-                    + " If it exists, remove it yourself: docker volume rm {1}", app.getApplicationName(), volume);
+            ContainerStorageHelper.warnVolumeNotLookedFor(config, volume, config.storage().mode());
             return;
         }
         removeTracked(key);

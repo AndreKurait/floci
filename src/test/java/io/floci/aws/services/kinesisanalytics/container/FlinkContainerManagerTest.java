@@ -24,6 +24,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
 import io.floci.aws.testing.SideBySideStops;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -577,7 +578,12 @@ class FlinkContainerManagerTest {
     @Test
     void withoutDockerOnlyAnApplicationWithoutAClusterIsTakenForRemoved() {
         when(storage.mode()).thenReturn("memory");
-        manager.removeApplication(application("ready"));
+        FlinkApplication ready = application("ready");
+        ready.setDockerVolumeName("savepoints-of-ready");
+        assertEquals(List.of("No Docker daemon answers, so the volume savepoints-of-ready was not looked for."
+                        + " If it exists, remove it yourself: docker volume rm savepoints-of-ready"),
+                LogCapture.formattedFromThisThread(ContainerStorageHelper.class,
+                        () -> manager.removeApplication(ready)));
         verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
 
         FlinkApplication ran = application("ran");
