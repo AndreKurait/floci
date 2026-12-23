@@ -105,8 +105,8 @@ class AcmCfnProvisionerTest {
     }
 
     private void stubRequestCertificate(String domainName, Certificate result) {
-        when(acm.requestCertificate(eq(domainName), any(), any(), isNull(), any(), isNull(), any(), any(), eq(REGION)))
-                .thenReturn(result);
+        when(acm.requestCertificate(eq(domainName), any(), any(), isNull(), any(), isNull(), any(), any(),
+                eq(Map.of()), isNull(), eq(REGION))).thenReturn(result);
     }
 
     @Test
@@ -146,7 +146,7 @@ class AcmCfnProvisionerTest {
         // No CertificateExport or CertificateTransparencyLoggingPreference: the CloudFormation defaults apply.
         verify(acm).requestCertificate("api.example.com", List.of("www.example.com"), ValidationMethod.EMAIL,
                 null, KeyAlgorithm.EC_prime256v1, null, new CertificateOptions("ENABLED", "DISABLED"),
-                Map.of("env", "test"), REGION);
+                Map.of("env", "test"), Map.of(), null, REGION);
     }
 
     @Test
@@ -156,7 +156,7 @@ class AcmCfnProvisionerTest {
         provisioner.provision(resource(), mapper.createObjectNode().put("DomainName", "api.example.com"), ctx());
 
         verify(acm).requestCertificate(eq("api.example.com"), eq(List.of()), eq(ValidationMethod.DNS), isNull(),
-                eq(KeyAlgorithm.RSA_2048), isNull(), any(), eq(Map.of()), eq(REGION));
+                eq(KeyAlgorithm.RSA_2048), isNull(), any(), eq(Map.of()), eq(Map.of()), isNull(), eq(REGION));
     }
 
     @Test
@@ -170,7 +170,7 @@ class AcmCfnProvisionerTest {
         provisioner.provision(resource(), props, ctx());
 
         verify(acm).requestCertificate(eq("api.example.com"), any(), any(), isNull(), any(), isNull(),
-                eq(new CertificateOptions("DISABLED", "ENABLED")), any(), eq(REGION));
+                eq(new CertificateOptions("DISABLED", "ENABLED")), any(), eq(Map.of()), isNull(), eq(REGION));
     }
 
     @Test
@@ -186,7 +186,7 @@ class AcmCfnProvisionerTest {
         provisioner.provision(resource(), props, ctx());
 
         verify(acm).requestCertificate(eq("api.example.com"), any(), any(), isNull(), any(), isNull(),
-                eq(new CertificateOptions("ENABLED", "DISABLED")), any(), eq(REGION));
+                eq(new CertificateOptions("ENABLED", "DISABLED")), any(), eq(Map.of()), isNull(), eq(REGION));
     }
 
     @Test
@@ -231,7 +231,8 @@ class AcmCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx(ARN));
 
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         verify(acm, never()).deleteCertificate(any(), any());
         verify(acm, never()).updateCertificateOptions(any(), any(), any());
         verify(acm).removeTagsFromCertificate(ARN, List.of(Map.of("Key", "stale")), REGION);
@@ -248,7 +249,8 @@ class AcmCfnProvisionerTest {
         provisioner.provision(r, mapper.createObjectNode().put("DomainName", "api.example.com"), ctx(ARN));
 
         verify(acm, never()).updateCertificateOptions(any(), any(), any());
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         verify(acm, never()).deleteCertificate(any(), any());
         assertEquals(ARN, r.getPhysicalId());
     }
@@ -266,7 +268,8 @@ class AcmCfnProvisionerTest {
         provisioner.provision(r, props, ctx(ARN));
 
         verify(acm).updateCertificateOptions(ARN, new CertificateOptions("DISABLED", null), REGION);
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         verify(acm, never()).deleteCertificate(any(), any());
         assertEquals(ARN, r.getPhysicalId());
         assertEquals(Map.of("CertificateArn", ARN), r.getAttributes());
@@ -285,7 +288,8 @@ class AcmCfnProvisionerTest {
 
         verify(acm).updateCertificateOptions(ARN, new CertificateOptions("DISABLED", null), REGION);
         verify(acm).addTagsToCertificate(ARN, Map.of("env", "test"), REGION);
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -320,7 +324,8 @@ class AcmCfnProvisionerTest {
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx(ARN)));
 
         assertEquals("ResourceNotFoundException", failure.getErrorCode());
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         verify(acm, never()).deleteCertificate(any(), any());
         assertNull(r.getPhysicalId());
     }
@@ -332,7 +337,8 @@ class AcmCfnProvisionerTest {
         provisioner.provision(resource(), mapper.createObjectNode().put("DomainName", "api.example.com"), ctx(ARN));
 
         verify(acm).updateCertificateOptions(ARN, new CertificateOptions("ENABLED", null), REGION);
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -349,7 +355,7 @@ class AcmCfnProvisionerTest {
         provisioner.provision(r, props, ctx(ARN));
 
         verify(acm).requestCertificate(eq("api.example.com"), any(), any(), isNull(), any(), isNull(),
-                eq(new CertificateOptions("ENABLED", "ENABLED")), any(), eq(REGION));
+                eq(new CertificateOptions("ENABLED", "ENABLED")), any(), eq(Map.of()), isNull(), eq(REGION));
         verify(acm, never()).deleteCertificate(any(), any());
         verify(acm, never()).updateCertificateOptions(any(), any(), any());
         assertEquals(NEW_ARN, r.getPhysicalId());
@@ -365,7 +371,7 @@ class AcmCfnProvisionerTest {
         provisioner.provision(r, mapper.createObjectNode().put("DomainName", "api.example.com"), ctx(ARN));
 
         verify(acm).requestCertificate(eq("api.example.com"), any(), any(), isNull(), any(), isNull(),
-                eq(new CertificateOptions("ENABLED", "DISABLED")), any(), eq(REGION));
+                eq(new CertificateOptions("ENABLED", "DISABLED")), any(), eq(Map.of()), isNull(), eq(REGION));
         verify(acm, never()).deleteCertificate(any(), any());
         assertEquals(NEW_ARN, r.getPhysicalId());
     }
@@ -382,7 +388,7 @@ class AcmCfnProvisionerTest {
         provisioner.provision(resource(), props, ctx(ARN));
 
         verify(acm).requestCertificate(eq("api.example.com"), any(), any(), isNull(), any(), isNull(),
-                eq(new CertificateOptions("DISABLED", "ENABLED")), any(), eq(REGION));
+                eq(new CertificateOptions("DISABLED", "ENABLED")), any(), eq(Map.of()), isNull(), eq(REGION));
         verify(acm, never()).deleteCertificate(any(), any());
         verify(acm, never()).updateCertificateOptions(any(), any(), any());
     }
@@ -402,7 +408,7 @@ class AcmCfnProvisionerTest {
         provisioner.provision(resource(), props, ctx(ARN));
 
         verify(acm).requestCertificate(eq("new.example.com"), any(), any(), isNull(), any(), isNull(),
-                eq(new CertificateOptions("DISABLED", "DISABLED")), any(), eq(REGION));
+                eq(new CertificateOptions("DISABLED", "DISABLED")), any(), eq(Map.of()), isNull(), eq(REGION));
         verify(acm, never()).deleteCertificate(any(), any());
         verify(acm, never()).updateCertificateOptions(any(), any(), any());
     }
@@ -419,7 +425,8 @@ class AcmCfnProvisionerTest {
         provisioner.provision(resource(), props, ctx(ARN));
 
         verify(acm).updateCertificateOptions(ARN, new CertificateOptions("DISABLED", null), REGION);
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -525,7 +532,8 @@ class AcmCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx(ARN));
 
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         verify(acm, never()).deleteCertificate(any(), any());
         assertEquals(ARN, r.getPhysicalId());
     }
@@ -543,7 +551,7 @@ class AcmCfnProvisionerTest {
         provisioner.provision(r, props, ctx(ARN));
 
         verify(acm).requestCertificate(eq("api.example.com"), any(), any(), isNull(), any(), isNull(),
-                eq(new CertificateOptions("ENABLED", "ENABLED")), any(), eq(REGION));
+                eq(new CertificateOptions("ENABLED", "ENABLED")), any(), eq(Map.of()), isNull(), eq(REGION));
         verify(acm, never()).deleteCertificate(any(), any());
         assertEquals(ARN, r.getPhysicalId());
     }
@@ -615,7 +623,8 @@ class AcmCfnProvisionerTest {
                 () -> provisioner.provision(resource(), zonedProps("DNS", "example.com", "ZMISSING"), ctx()));
 
         assertEquals("NoSuchHostedZone", e.getErrorCode());
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         verify(route53, never()).changeResourceRecordSets(any(), any(), any());
     }
 
@@ -625,7 +634,8 @@ class AcmCfnProvisionerTest {
                 () -> provisioner.provision(resource(), zonedProps("EMAIL", "example.com", "Z1"), ctx()));
 
         assertEquals("ValidationError", e.getErrorCode());
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         verifyNoInteractions(route53);
     }
 
@@ -635,7 +645,8 @@ class AcmCfnProvisionerTest {
                 () -> provisioner.provision(resource(), zonedProps("DNS", "other.example.net", "Z1"), ctx()));
 
         assertEquals("ValidationError", e.getErrorCode());
-        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
