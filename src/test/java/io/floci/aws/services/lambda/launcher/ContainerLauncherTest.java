@@ -2343,6 +2343,17 @@ class ContainerLauncherTest {
     }
 
     @Test
+    void anOrdinaryLaunchTellsTheFunctionThatItStartsOnDemand() {
+        LambdaFunction fn = imageFunction();
+        fn.setEnvironment(Map.of("AWS_LAMBDA_INITIALIZATION_TYPE", "user-override"));
+
+        launcher.launch(fn);
+
+        assertEquals(List.of("AWS_LAMBDA_INITIALIZATION_TYPE=on-demand"), captureRealContainerSpec().env().stream()
+                .filter(value -> value.startsWith("AWS_LAMBDA_INITIALIZATION_TYPE=")).toList());
+    }
+
+    @Test
     void provisionedLaunchUsesTheImmutableVersionAndPlatformInitializationType() throws Exception {
         stubExtensionDiscovery("example-extension");
         when(logStreamer.execLogCallbackForAccount(anyString(), anyString(), anyString(), anyString(), anyString()))

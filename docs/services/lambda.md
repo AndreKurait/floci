@@ -841,6 +841,9 @@ On a cold launch, `AWS_LAMBDA_FUNCTION_VERSION` contains the executing version:
 version or alias invocation. This follows the
 [Lambda environment variable contract](https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html#configuration-envvars-runtime)
 and was checked against live AWS in `us-east-1` on October 12, 2026 at 19:49 UTC.
+`AWS_LAMBDA_INITIALIZATION_TYPE` is `on-demand`, or `provisioned-concurrency` in an environment of a
+provisioned concurrency configuration. A SnapStart version has `on-demand`, too, because Floci
+starts it without a snapshot.
 
 `DeleteFunction` honours `Qualifier` — it removes that published version only, leaving `$LATEST`,
 the other versions and the function's aliases in place; without a qualifier the whole function
