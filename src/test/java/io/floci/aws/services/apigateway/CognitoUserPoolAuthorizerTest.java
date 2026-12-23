@@ -8,9 +8,12 @@ import io.floci.aws.services.cognito.model.UserPool;
 import jakarta.ws.rs.core.HttpHeaders;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -113,6 +116,24 @@ class CognitoUserPoolAuthorizerTest {
         Map<?, ?> claims = (Map<?, ?>) result.context().get("claims");
         assertEquals(identity, MAPPER.readTree((String) claims.get("identities")));
         assertEquals("admins,auditors", claims.get("cognito:groups"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"app-.*,id,app-1,true", "app-.*,id,other,false", "app-.*,id,my-app-1,false", "app-.*,id,,false",
+            "[,id,[,false", "app-.*,access,,false"})
+    void theAudienceHasToMatchTheValidationExpression(String expression, String use, String audience, boolean accepted) {
+        apiGatewayService.getAuthorizer(REGION, API_ID, AUTHORIZER_ID).setIdentityValidationExpression(expression);
+        Map<String, Object> claims = new HashMap<>(Map.of("sub", "user-1", "scope", "email"));
+        if (audience != null) {
+            claims.put("aud", audience);
+        }
+        when(cognitoService.verifyApiGatewayToken("token"))
+                .thenReturn(new CognitoService.VerifiedApiGatewayToken("pool-1", use, claims));
+
+        CognitoUserPoolAuthorizer.Result result = authorizer.authorize(REGION, API_ID,
+                "access".equals(use) ? methodWithScopes("email") : methodWithoutScopes(), headers);
+
+        assertEquals(accepted ? null : CognitoUserPoolAuthorizer.Failure.UNAUTHORIZED, result.failure());
     }
 
     private MethodConfig methodWithoutScopes() {

@@ -489,6 +489,14 @@ A missing TOKEN identity header returns `401` without invoking Lambda. For a REQ
 authorizer with caching enabled, every configured identity source must be present and nonempty.
 Creating or updating a cached REQUEST authorizer without an identity source returns `400`.
 The default TTL is 300 seconds, so omitting the TTL still requires an identity source.
+
+With an [`identityValidationExpression`](https://docs.aws.amazon.com/apigateway/latest/api/API_Authorizer.html), the
+whole token of a TOKEN authorizer has to match it, or the request gets a `401` without a call to Lambda. For a
+`COGNITO_USER_POOLS` authorizer the `aud` claim has to match, so
+[an access token is always refused](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-enable-cognito-user-pool.html).
+An invalid expression refuses every request. OpenAPI imports read and exports write it, and a merge that does not name
+it keeps the one of a same-name authorizer of the same type.
+
 With caching disabled, REQUEST authorizers receive the request even when identity sources
 are missing. A Lambda `Unauthorized` error returns `401`; other function errors return `500`.
 
