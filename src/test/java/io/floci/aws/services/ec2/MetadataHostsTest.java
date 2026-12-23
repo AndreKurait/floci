@@ -100,6 +100,14 @@ class MetadataHostsTest {
     }
 
     @Test
+    void aContainerThatAsksBeforeDockerListsItIsLookedForAgain() {
+        fixture.run("web", fixture.label("web"), FIRST);
+        fixture.listNothingOnce();
+
+        assertTrue(hosts.at(FIRST).isPresent());
+    }
+
+    @Test
     void aNameWithAStarStandsForTheOneRoleThatBeginsWithIt() {
         fixture.run("web", fixture.label("web-*"), FIRST);
         MetadataHost host = hosts.at(FIRST).orElseThrow();
