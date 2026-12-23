@@ -39,6 +39,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String INLINE_SUBSCRIPTION_PREFIX = "__FlociInlineSubscription:";
     private static final String PRIOR_INLINE_ATTR = CfnRollback.SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR;
 
+    /** The ARNs of the topics a topic policy was written to, one on each line. */
+    private static final String POLICY_TOPICS_ATTR = "__FlociTopicPolicyTopics";
+
     private static final String TOPIC_SNAPSHOT_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
@@ -518,7 +521,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
      * A topic policy is not an entity of its own. It writes the Policy attribute of every topic the
      * template lists, so re-applying on UpdateStack is what an update means, and the physical id
      * only has to stay put across updates, as with {@code AWS::SQS::QueuePolicy}. {@code Ref} and
-     * {@code Fn::GetAtt Id} both return that id.
+     * {@code Fn::GetAtt Id} both return that id. A topic that leaves the list, or the policy's topics
+     * when it is deleted, get back the policy a new topic has.
      */
     private void provisionTopicPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         List<String> topics = ctx.resolveStringList(props, "Topics");
@@ -532,14 +536,43 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         // The document is JSON with intrinsics inside (topic ARNs in Resource, typically), so it
         // goes through resolveJsonAttribute like FilterPolicy above rather than the scalar resolve.
         String policy = ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
+        List<String> priorTopics = policyTopics(r, ctx);
         for (String topicArn : topics) {
             snsService.setTopicAttributes(topicArn, "Policy", policy, ctx.region());
         }
+        priorTopics.stream().filter(topicArn -> !topics.contains(topicArn))
+                .forEach(topicArn -> resetTopicPolicy(topicArn, ctx.region()));
+        r.getAttributes().put(POLICY_TOPICS_ATTR, String.join("\n", topics));
         String id = ctx.isUpdate()
                 ? ctx.priorPhysicalId()
                 : "topic-policy-" + UUID.randomUUID().toString().substring(0, 8);
         r.setPhysicalId(id);
         r.getAttributes().put("Id", id);
+    }
+
+    /** The topics the last deployment wrote the policy to, for a resource from before that was recorded the previous template's. */
+    private static List<String> policyTopics(StackResource r, ProvisionContext ctx) {
+        String recorded = r.getAttributes().get(POLICY_TOPICS_ATTR);
+        if (recorded != null) {
+            return recorded.lines().toList();
+        }
+        return ctx.isUpdate() && ctx.priorProperties() != null && ctx.priorProperties().hasNonNull("Topics")
+                ? ctx.priorEngine().resolveStringList(ctx.priorProperties().get("Topics")) : List.of();
+    }
+
+    private void resetTopicPolicy(String topicArn, String region) {
+        CfnDeletes.safeDelete("topic policy", topicArn,
+                () -> snsService.setTopicAttributes(topicArn, "Policy", "", region), "NotFound");
+    }
+
+    @Override
+    public void delete(StackResource resource, String region) {
+        String topics = resource.getAttributes().get(POLICY_TOPICS_ATTR);
+        if (TOPIC_POLICY.equals(resource.getResourceType()) && topics != null) {
+            topics.lines().forEach(topicArn -> resetTopicPolicy(topicArn, region));
+            return;
+        }
+        delete(resource.getResourceType(), resource.getPhysicalId(), region);
     }
 
     @Override
@@ -550,7 +583,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             case SUBSCRIPTION -> CfnDeletes.safeDelete("subscription", physicalId,
                     () -> snsService.unsubscribe(physicalId, AwsArnUtils.regionOrDefault(physicalId, region)),
                     "NotFound");
-            // No entity to remove; the topics keep the last policy written.
+            // No entity to remove, and the id does not name the topics.
             case TOPIC_POLICY -> { }
             default -> throw new IllegalStateException(
                     "SnsCfnProvisioner cannot delete " + resourceType);
