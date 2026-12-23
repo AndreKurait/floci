@@ -14,7 +14,7 @@
   "Role": {
     "type": "AWS::IAM::Role",
     "a": {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "ManagedPolicyArns": ["@{PolicyA}"], "Policies": [{"PolicyName": "one", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}]},
-    "b": {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}, "Description": "changed", "MaxSessionDuration": 7200, "PermissionsBoundary": "@{PolicyA}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "ManagedPolicyArns": ["@{PolicyB}"], "Policies": [{"PolicyName": "two", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}]}
+    "b": {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}, "Description": "changed", "MaxSessionDuration": 7200, "MaxSigninSessionDuration": 7200, "PermissionsBoundary": "@{PolicyA}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "ManagedPolicyArns": ["@{PolicyB}"], "Policies": [{"PolicyName": "two", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}]}
   },
   "Table": {
     "type": "AWS::DynamoDB::Table",

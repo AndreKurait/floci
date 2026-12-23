@@ -1491,8 +1491,9 @@ public class IamQueryHandler {
         // restricts one, and what the call asked for applies only when it does not.
         String boundary = iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId())
                 .orElseGet(() -> getParam(params, "PermissionsBoundary"));
-        IamRole role = iamService.createRole(roleName, path, trustPolicy, description, maxSession, tags,
-                boundary);
+        Integer maxSigninSession = getOptionalIntParam(params, "MaxSigninSessionDuration");
+        IamRole role = iamService.createRole(roleName, path, trustPolicy, description, maxSession,
+                maxSigninSession, tags, boundary);
         String result = new XmlBuilder().start("Role").raw(roleXml(role, true)).end("Role").build();
         return Response.ok(AwsQueryResponse.envelope("CreateRole", AwsNamespaces.IAM, result)).build();
     }
@@ -1537,7 +1538,9 @@ public class IamQueryHandler {
     private Response handleUpdateRole(MultivaluedMap<String, String> params) {
         iamService.updateRole(getParam(params, "RoleName"),
                 getParam(params, "Description"),
-                getIntParam(params, "MaxSessionDuration", 0));
+                getIntParam(params, "MaxSessionDuration", 0),
+                getOptionalIntParam(params, "MaxSigninSessionDuration"),
+                getBooleanParam(params, "ResetMaxSigninSessionDuration", false), null);
         return Response.ok(AwsQueryResponse.envelopeEmptyResult("UpdateRole", AwsNamespaces.IAM)).build();
     }
 
@@ -3973,6 +3976,9 @@ public class IamQueryHandler {
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
                 .elem("MaxSessionDuration", (long) r.getMaxSessionDuration())
+                .raw(r.getMaxSigninSessionDuration() == null ? ""
+                        : new XmlBuilder().elem("MaxSigninSessionDuration",
+                                (long) r.getMaxSigninSessionDuration()).build())
                 .elem("AssumeRolePolicyDocument", iamService.renderAssumeRolePolicy(r.getAssumeRolePolicyDocument()))
                 .elem("Description", r.getDescription())
                 .raw(detailed ? permissionsBoundaryXml(r.getPermissionsBoundaryArn()) : "")

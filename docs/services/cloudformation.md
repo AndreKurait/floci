@@ -81,6 +81,12 @@ uses 3,600 seconds. Updates preserve the role's identity, and failed updates
 restore its previous duration. The limit controls new STS sessions without
 changing credentials already issued.
 
+`MaxSigninSessionDuration` (3,600 to 7,776,000 seconds) is stored on the role and
+returned by `GetRole` and `ListRoles`. An update changes it, a template that
+stops declaring it takes it off the role, and a failed update restores the
+previous value. Floci does not apply it to a console sign-in, which it does not
+have.
+
 ## Load balancer target registrations
 
 `AWS::ElasticLoadBalancingV2::TargetGroup` registers its declared `Targets` through

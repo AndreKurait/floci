@@ -20,6 +20,8 @@ public class IamRole {
     private volatile String assumeRolePolicyDocument;
     private String description;
     private int maxSessionDuration = 3600;
+    /** Null until a request sets it: the role then has no console sign-in session limit of its own. */
+    private Integer maxSigninSessionDuration;
     private Instant createDate;
     private Map<String, String> tags = new ConcurrentHashMap<>();
     private volatile List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
@@ -49,6 +51,7 @@ public class IamRole {
         this.assumeRolePolicyDocument = source.assumeRolePolicyDocument;
         this.description = source.description;
         this.maxSessionDuration = source.maxSessionDuration;
+        this.maxSigninSessionDuration = source.maxSigninSessionDuration;
         this.createDate = source.createDate;
         this.tags = source.tags == null ? null : new ConcurrentHashMap<>(source.tags);
         this.attachedPolicyArns = source.attachedPolicyArns == null ? null
@@ -78,6 +81,11 @@ public class IamRole {
 
     public int getMaxSessionDuration() { return maxSessionDuration; }
     public void setMaxSessionDuration(int maxSessionDuration) { this.maxSessionDuration = maxSessionDuration; }
+
+    public Integer getMaxSigninSessionDuration() { return maxSigninSessionDuration; }
+    public void setMaxSigninSessionDuration(Integer maxSigninSessionDuration) {
+        this.maxSigninSessionDuration = maxSigninSessionDuration;
+    }
 
     public Instant getCreateDate() { return createDate; }
     public void setCreateDate(Instant createDate) { this.createDate = createDate; }

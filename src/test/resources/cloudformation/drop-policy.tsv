@@ -265,6 +265,7 @@ AWS::IAM::Role	AssumeRolePolicyDocument	clear	AWS requires it; without it the ro
 AWS::IAM::Role	Description	clear	emptied, as UpdateRole can only empty it; one set outside a stack that never declared it stays
 AWS::IAM::Role	ManagedPolicyArns	clear	detaches the policies the stack attached; ones attached outside the stack stay
 AWS::IAM::Role	MaxSessionDuration	default:3600	also when the template never declared it, so a duration set outside the stack goes
+AWS::IAM::Role	MaxSigninSessionDuration	clear	also when the template never declared it, so a limit set outside the stack goes
 AWS::IAM::Role	Path	create-only
 AWS::IAM::Role	PermissionsBoundary	clear	also when the template never declared it, so a boundary set outside the stack goes
 AWS::IAM::Role	Policies	clear	removes the inline policies the stack wrote; ones written outside the stack stay

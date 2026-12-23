@@ -57,28 +57,53 @@ public class CfnIam {
      * {@code iam:CreateRole} is not asked for, as nothing is created.
      */
     IamRole createRole(boolean owned, String roleName, String path, String trustPolicy, String description,
-                       int maxSessionDuration, Map<String, String> tags, String permissionsBoundary) {
+                       int maxSessionDuration, Integer maxSigninSessionDuration, Map<String, String> tags,
+                       String permissionsBoundary) {
         if (owned && access.enforces() && held(() -> iam.getRole(roleName)).isPresent()) {
             throw alreadyExists("Role with name " + roleName + " already exists.");
         }
         Map<String, String> form = form("RoleName", roleName, "Path", path, "AssumeRolePolicyDocument", trustPolicy,
-                "Description", description, "PermissionsBoundary", permissionsBoundary);
+                "Description", description, "PermissionsBoundary", permissionsBoundary,
+                "MaxSigninSessionDuration", maxSigninSessionDuration == null ? null
+                        : Integer.toString(maxSigninSessionDuration));
         putTags(form, tags);
         access.requireIam("iam:CreateRole", form);
-        return iam.createRole(roleName, path, trustPolicy, description, maxSessionDuration, tags, permissionsBoundary);
+        return iam.createRole(roleName, path, trustPolicy, description, maxSessionDuration, maxSigninSessionDuration,
+                tags, permissionsBoundary);
     }
 
     IamRole updateRole(String roleName, String description, int maxSessionDuration, String expectedRoleId) {
+        return updateRole(roleName, description, maxSessionDuration, null, false, expectedRoleId);
+    }
+
+    /**
+     * Updates a role. A {@code maxSigninSessionDuration} sets the console sign-in limit and
+     * {@code resetMaxSigninSessionDuration} takes it off the role; with neither the limit stays as it is.
+     */
+    IamRole updateRole(String roleName, String description, int maxSessionDuration, Integer maxSigninSessionDuration,
+                       boolean resetMaxSigninSessionDuration, String expectedRoleId) {
         if (access.enforces()) {
             IamRole role = iam.getRole(roleName);
             if (role.getRoleId().equals(expectedRoleId)
                     && (description == null || description.equals(Objects.requireNonNullElse(role.getDescription(), "")))
-                    && (maxSessionDuration <= 0 || maxSessionDuration == role.getMaxSessionDuration())) {
+                    && (maxSessionDuration <= 0 || maxSessionDuration == role.getMaxSessionDuration())
+                    && sameSigninLimit(role, maxSigninSessionDuration, resetMaxSigninSessionDuration)) {
                 return role;
             }
         }
-        access.requireIam("iam:UpdateRole", form("RoleName", roleName, "Description", description));
-        return iam.updateRole(roleName, description, maxSessionDuration, expectedRoleId);
+        access.requireIam("iam:UpdateRole", form("RoleName", roleName, "Description", description,
+                "MaxSigninSessionDuration", maxSigninSessionDuration == null ? null
+                        : Integer.toString(maxSigninSessionDuration),
+                "ResetMaxSigninSessionDuration", resetMaxSigninSessionDuration ? "true" : null));
+        return iam.updateRole(roleName, description, maxSessionDuration, maxSigninSessionDuration,
+                resetMaxSigninSessionDuration, expectedRoleId);
+    }
+
+    private static boolean sameSigninLimit(IamRole role, Integer limit, boolean reset) {
+        if (reset) {
+            return role.getMaxSigninSessionDuration() == null;
+        }
+        return limit == null || limit.equals(role.getMaxSigninSessionDuration());
     }
 
     void updateAssumeRolePolicy(String roleName, String document, String expectedRoleId) {

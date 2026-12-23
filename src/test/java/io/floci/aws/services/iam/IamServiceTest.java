@@ -331,6 +331,45 @@ class IamServiceTest {
     }
 
     @Test
+    void aRoleKeepsTheSigninLimitItWasCreatedWithAndNoneWhereNoneWasGiven() {
+        iamService.createRole("limited", "/", EMPTY_POLICY_DOCUMENT, null, 3600, 7200, Map.of(), null);
+        iamService.createRole("plain", "/", EMPTY_POLICY_DOCUMENT, null, 3600, Map.of());
+
+        assertEquals(7200, iamService.getRole("limited").getMaxSigninSessionDuration());
+        assertNull(iamService.getRole("plain").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void updateRoleSetsTheSigninLimitAndTheResetFlagTakesItOffBeforeAValueBesideItIsApplied() {
+        iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, 7200, Map.of(), null);
+
+        iamService.updateRole("R", "described", 0, null, false, null);
+        assertEquals(7200, iamService.getRole("R").getMaxSigninSessionDuration());
+        assertEquals("described", iamService.getRole("R").getDescription());
+
+        iamService.updateRole("R", null, 0, 10800, false, null);
+        assertEquals(10800, iamService.getRole("R").getMaxSigninSessionDuration());
+
+        iamService.updateRole("R", null, 0, null, true, null);
+        assertNull(iamService.getRole("R").getMaxSigninSessionDuration());
+
+        iamService.updateRole("R", null, 0, 5400, true, null);
+        assertEquals(5400, iamService.getRole("R").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void aServiceLinkedRoleRefusesASigninLimitLikeADuration() {
+        String roleName = iamService.createServiceLinkedRole("es.amazonaws.com", null, "created with")
+                .getRoleName();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> iamService.updateRole(roleName, null, 0, 7200, false, null));
+        assertEquals("UnmodifiableEntity", refused.getErrorCode());
+        assertThrows(AwsException.class, () -> iamService.updateRole(roleName, null, 0, null, true, null));
+        assertNull(iamService.getRole(roleName).getMaxSigninSessionDuration());
+    }
+
+    @Test
     void roleInlinePolicyQuotaIgnoresWhitespaceAndPreservesRejectedReplacement() {
         iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
         String exactLimit = policyWithNonWhitespaceLength(10_240);

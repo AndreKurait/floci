@@ -87,6 +87,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         MultivaluedMap<String, String> durationParams = new MultivaluedHashMap<>();
         durationParams.putSingle("RoleName", resolvedRoleName);
         durationParams.putSingle("MaxSessionDuration", Integer.toString(maxSessionDuration));
+        Integer declaredSignin = ctx.resolveOptionalInt(props, "MaxSigninSessionDuration");
+        if (declaredSignin != null) {
+            durationParams.putSingle("MaxSigninSessionDuration", Integer.toString(declaredSignin));
+        }
         IamRequestShapes.check("UpdateRole", durationParams);
         List<String> managedPolicyArns = ctx.resolveStringList(props, "ManagedPolicyArns");
         // Blank means absent: Fn::If with Ref AWS::NoValue resolves to "" (CDK bootstrap does this).
@@ -117,12 +121,14 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         // The adopted role's boundary before this attempt, restored on failure like the trust policy.
         String priorPermissionsBoundary = null;
         int priorMaxSessionDuration = 3600;
+        // The adopted role's console sign-in limit before this attempt, null where it had none.
+        Integer priorMaxSigninSessionDuration = null;
         // The description this update gives an adopted role, null where it keeps its own, and the one it had.
         String changedDescription = null;
         String priorDescription = null;
         try {
             role = iam.createRole(resolvedRoleName.equals(existingRoleName), resolvedRoleName, path, assumeDoc,
-                    description, maxSessionDuration, tags, permissionsBoundary);
+                    description, maxSessionDuration, declaredSignin, tags, permissionsBoundary);
             createdRole = true;
             r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         } catch (AwsException e) {
@@ -160,6 +166,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             priorAssumeRoleId = existingRoleId;
             priorPermissionsBoundary = role.getPermissionsBoundaryArn();
             priorMaxSessionDuration = role.getMaxSessionDuration();
+            priorMaxSigninSessionDuration = role.getMaxSigninSessionDuration();
             priorDescription = Objects.requireNonNullElse(role.getDescription(), "");
             // UpdateRole leaves a description it is not given, so one the template dropped is emptied.
             changedDescription = changedFrom(priorDescription, description == null
@@ -193,6 +200,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         final String roleIdToRestore = priorAssumeRoleId;
         final String boundaryToRestore = priorPermissionsBoundary;
         final int durationToRestore = priorMaxSessionDuration;
+        final Integer signinToRestore = priorMaxSigninSessionDuration;
         final String newDescription = changedDescription;
         final String descriptionToRestore = newDescription == null ? null : priorDescription;
         Set<String> ownedTags = ownedTagKeys;
@@ -201,8 +209,12 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         boolean boundaryChangedByThisAttempt = false;
         boolean roleUpdatedByThisAttempt = false;
         try {
-            if (!createdRole && (maxSessionDuration != durationToRestore || newDescription != null)) {
-                iam.updateRole(resolvedRoleName, newDescription, maxSessionDuration, roleIdToRestore);
+            // The sign-in limit has no default to fall back to: a template that does not declare one
+            // takes it off the role, also one set outside the stack.
+            if (!createdRole && (maxSessionDuration != durationToRestore || newDescription != null
+                    || !Objects.equals(declaredSignin, signinToRestore))) {
+                iam.updateRole(resolvedRoleName, newDescription, maxSessionDuration, declaredSignin,
+                        declaredSignin == null && signinToRestore != null, roleIdToRestore);
                 roleUpdatedByThisAttempt = true;
             }
             // createRole() only applies PermissionsBoundary on first create. On adoption, set a
@@ -345,8 +357,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             if (roleUpdatedByThisAttempt) {
                 if (!CfnRollback.attemptIamCleanup(failure,
                         "restore prior session duration and description on role " + resolvedRoleName,
-                        () -> iam.updateRole(
-                                resolvedRoleName, descriptionToRestore, durationToRestore, roleIdToRestore))) {
+                        () -> iam.updateRole(resolvedRoleName, descriptionToRestore, durationToRestore,
+                                signinToRestore, signinToRestore == null && declaredSignin != null,
+                                roleIdToRestore))) {
                     cleanupSucceeded = false;
                 }
             }
@@ -399,6 +412,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("name", role.getRoleName());
         snapshot.put("id", role.getRoleId());
         snapshot.put("duration", role.getMaxSessionDuration());
+        if (role.getMaxSigninSessionDuration() != null) {
+            snapshot.put("signin", role.getMaxSigninSessionDuration());
+        }
         snapshot.put("description", Objects.requireNonNullElse(role.getDescription(), ""));
         snapshot.set("otherConfiguration", otherConfiguration(role));
         CfnRollback.putTagSnapshot(snapshot, managedTagKeys, currentTags);
@@ -462,11 +478,16 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Invalid IAM role duration rollback snapshot", e);
         }
         String roleName = JsonNodes.asText(snapshot.path("name"));
-        String description = Objects.requireNonNullElse(iam.getRole(roleName).getDescription(), "");
+        IamRole current = iam.getRole(roleName);
+        String description = Objects.requireNonNullElse(current.getDescription(), "");
+        // The sign-in limit the role had comes back, and one the update gave a role without goes.
+        Integer signin = snapshot.has("signin") ? JsonNodes.asInt(snapshot.path("signin"), 0) : null;
         // A snapshot from before snapshots held the description leaves the role's own.
         IamRole role = iam.updateRole(roleName,
                 changedFrom(description, JsonNodes.asText(snapshot.path("description"), null)),
-                JsonNodes.asInt(snapshot.path("duration"), 0), JsonNodes.asText(snapshot.path("id")));
+                JsonNodes.asInt(snapshot.path("duration"), 0), signin,
+                signin == null && current.getMaxSigninSessionDuration() != null,
+                JsonNodes.asText(snapshot.path("id")));
         // Tags are put back from the snapshot the update took, like the duration: the touched keys
         // that the role had get their prior value again, and one the update added is removed.
         reconcileTags(JsonNodes.asText(snapshot.path("name")), CfnRollback.snapshotTagKeys(snapshot),

@@ -1593,13 +1593,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
                               String description, int maxSessionDuration, Map<String, String> tags,
                               String permissionsBoundaryArn) {
+        return createRole(roleName, path, assumeRolePolicyDocument, description, maxSessionDuration, null,
+                tags, permissionsBoundaryArn);
+    }
+
+    /** {@code maxSigninSessionDuration} is null where the request sets none, as CreateRole leaves it out. */
+    public IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
+                              String description, int maxSessionDuration, Integer maxSigninSessionDuration,
+                              Map<String, String> tags, String permissionsBoundaryArn) {
         return createRole(roleName, path, assumeRolePolicyDocument, description, maxSessionDuration,
-                tags, permissionsBoundaryArn, false, List.of());
+                maxSigninSessionDuration, tags, permissionsBoundaryArn, false, List.of());
     }
 
     private IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
-                              String description, int maxSessionDuration, Map<String, String> tags,
-                              String permissionsBoundaryArn, boolean serviceLinkedRole, List<String> attachedPolicyArns) {
+                              String description, int maxSessionDuration, Integer maxSigninSessionDuration,
+                              Map<String, String> tags, String permissionsBoundaryArn,
+                              boolean serviceLinkedRole, List<String> attachedPolicyArns) {
         validateRoleName(roleName);
         String normalizedPath = normalizePath(path);
         if (!serviceLinkedRole) {
@@ -1630,6 +1639,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (maxSessionDuration > 0) {
                 role.setMaxSessionDuration(maxSessionDuration);
             }
+            role.setMaxSigninSessionDuration(maxSigninSessionDuration);
             if (tags != null) {
                 role.setTags(mergeTagsWithinQuota(role.getTags(), tags, "TagsPerRole", true));
             }
@@ -2197,7 +2207,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             String trustPolicy = ServiceLinkedRoles.trustPolicy(principal);
             List<String> policyArns = serviceLinkedRolePolicyArns(awsServiceName);
             return createRole(roleName, ServiceLinkedRoles.PATH + principal + "/",
-                    trustPolicy, description, 0, Map.of(), null, true, policyArns);
+                    trustPolicy, description, 0, null, Map.of(), null, true, policyArns);
         }
     }
 
@@ -2347,12 +2357,24 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     /** Applies an update only to the verified role, even if another role has since taken its name. */
     public IamRole updateRole(String roleName, String description, int maxSessionDuration, String expectedRoleId) {
+        return updateRole(roleName, description, maxSessionDuration, null, false, expectedRoleId);
+    }
+
+    /**
+     * The same update with the console sign-in session limit: {@code maxSigninSessionDuration} sets it where not
+     * null, and {@code resetMaxSigninSessionDuration} takes it off first, as UpdateRole's
+     * {@code ResetMaxSigninSessionDuration} does, so a value given beside the flag is the one that stays. The
+     * limit is held back from a service-linked role like the session duration.
+     */
+    public IamRole updateRole(String roleName, String description, int maxSessionDuration,
+                              Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration,
+                              String expectedRoleId) {
         validateRoleName(roleName);
         validateRoleDescription(description);
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
             requireSameRole(role, roleName, expectedRoleId);
-            if (maxSessionDuration > 0) {
+            if (maxSessionDuration > 0 || maxSigninSessionDuration != null || resetMaxSigninSessionDuration) {
                 requireMaxSessionDurationChangeable(role, roleName);
             }
             if (description != null) {
@@ -2360,6 +2382,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             }
             if (maxSessionDuration > 0) {
                 role.setMaxSessionDuration(maxSessionDuration);
+            }
+            if (resetMaxSigninSessionDuration) {
+                role.setMaxSigninSessionDuration(null);
+            }
+            if (maxSigninSessionDuration != null) {
+                role.setMaxSigninSessionDuration(maxSigninSessionDuration);
             }
             roles.put(roleName, role);
             return role;

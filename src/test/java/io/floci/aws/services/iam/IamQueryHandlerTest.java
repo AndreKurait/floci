@@ -97,7 +97,8 @@ class IamQueryHandlerTest {
         role.setAssumeRolePolicyDocument("{}");
         role.setCreateDate(Instant.parse(stored));
         IamService service = mock(IamService.class);
-        when(service.createRole(ROLE_NAME, "/", EMPTY_POLICY_DOCUMENT, null, 3600, Map.of(), null)).thenReturn(role);
+        when(service.createRole(ROLE_NAME, "/", EMPTY_POLICY_DOCUMENT, null, 3600, null, Map.of(), null))
+                .thenReturn(role);
         when(service.getValidatedRole(ROLE_NAME)).thenReturn(role);
         IamQueryHandler handler = new IamQueryHandler(service, null, null, null, null, null, null, null, null,
                 new RequestContext(), null, mock(IamCloudTrailEvents.class), mock(SsoAdminService.class));

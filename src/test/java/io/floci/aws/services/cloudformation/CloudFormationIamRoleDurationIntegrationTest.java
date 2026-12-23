@@ -165,6 +165,78 @@ class CloudFormationIamRoleDurationIntegrationTest {
         assertEquals(roleId, role().roleId());
     }
 
+    @Test
+    void signinLimitIsReturnedChangedAndTakenOffWithTheProperty() throws Exception {
+        createWithSignin(7200);
+        String roleId = role().roleId();
+        assertEquals(7200, role().maxSigninSessionDuration());
+        assertEquals(3600, role().maxSessionDuration());
+
+        updateWithSignin(14400, false);
+        CfnStackWaits.awaitStatus(cfn, name, "UPDATE_COMPLETE");
+        assertEquals(14400, role().maxSigninSessionDuration());
+
+        updateWithSignin(null, false);
+        CfnStackWaits.awaitStatus(cfn, name, "UPDATE_COMPLETE");
+        assertNull(role().maxSigninSessionDuration());
+        assertEquals(roleId, role().roleId());
+    }
+
+    @Test
+    void failedUpdateRestoresTheSigninLimit() throws Exception {
+        createWithSignin(7200);
+        updateWithSignin(14400, true);
+        CfnStackWaits.awaitStatus(cfn, name, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(7200, role().maxSigninSessionDuration());
+
+        updateWithSignin(null, true);
+        CfnStackWaits.awaitStatus(cfn, name, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(7200, role().maxSigninSessionDuration());
+    }
+
+    @Test
+    void failedUpdateThatAddedASigninLimitLeavesTheRoleWithoutOne() throws Exception {
+        create(7200);
+        assertNull(role().maxSigninSessionDuration());
+        updateWithSignin(10800, true);
+        CfnStackWaits.awaitStatus(cfn, name, "UPDATE_ROLLBACK_COMPLETE");
+        assertNull(role().maxSigninSessionDuration());
+    }
+
+    @Test
+    void signinLimitOutsideTheRangeFailsTheResource() throws Exception {
+        String body = signinTemplate(100, false);
+        cfn.createStack(request -> request.stackName(name).templateBody(body)
+                .capabilitiesWithStrings("CAPABILITY_NAMED_IAM"));
+        stackCreated = true;
+        CfnStackWaits.awaitStatus(cfn, name, "ROLLBACK_COMPLETE");
+        assertThrows(NoSuchEntityException.class, () -> iam.getRole(request -> request.roleName(name)));
+    }
+
+    private void createWithSignin(int signin) throws Exception {
+        String body = signinTemplate(signin, false);
+        cfn.createStack(request -> request.stackName(name).templateBody(body)
+                .capabilitiesWithStrings("CAPABILITY_NAMED_IAM"));
+        stackCreated = true;
+        CfnStackWaits.awaitStatus(cfn, name, "CREATE_COMPLETE");
+    }
+
+    private void updateWithSignin(Integer signin, boolean missingManagedPolicy) throws Exception {
+        String body = signinTemplate(signin, missingManagedPolicy);
+        cfn.updateStack(request -> request.stackName(name).templateBody(body)
+                .capabilitiesWithStrings("CAPABILITY_NAMED_IAM"));
+    }
+
+    /** The role of {@link #template} with a console sign-in limit, or without one where {@code signin} is null. */
+    private String signinTemplate(Integer signin, boolean missingManagedPolicy) throws Exception {
+        ObjectNode template = (ObjectNode) mapper.readTree(template(null, missingManagedPolicy));
+        if (signin != null) {
+            ((ObjectNode) template.get("Resources").get("Role").get("Properties"))
+                    .put("MaxSigninSessionDuration", signin);
+        }
+        return template.toString();
+    }
+
     /** Updates the stack to a role with this description, and to a second role that IAM refuses where it has a name. */
     private void describe(String description, String invalidRole) throws Exception {
         ObjectNode template = (ObjectNode) mapper.readTree(template(7200, false));

@@ -31,6 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -39,6 +41,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** What {@link CfnIam} asks for, and that nothing it refuses reaches IAM. */
@@ -112,7 +115,7 @@ class CfnIamTest {
         Class<?>[] types = write.getParameterTypes();
         for (int i = 0; i < types.length; i++) {
             arguments[i] = types[i] == boolean.class ? false : types[i] == Boolean.class ? Boolean.TRUE
-                    : types[i] == int.class ? 7200 : types[i] == Map.class ? Map.of("team", "b")
+                    : types[i] == int.class || types[i] == Integer.class ? 7200 : types[i] == Map.class ? Map.of("team", "b")
                     : types[i] == List.class ? List.of("team") : ROLE_ID;
         }
         if ("createPolicy".equals(write.getName())) {
@@ -162,8 +165,42 @@ class CfnIamTest {
 
         verify(access).requireIam(eq("iam:UpdateRole"), anyMap());
         verify(access).requireIam(eq("iam:UpdateAssumeRolePolicy"), anyMap());
-        verify(iam).updateRole("app", "app role", 3600, "AROAOTHER");
+        verify(iam).updateRole("app", "app role", 3600, null, false, "AROAOTHER");
         verify(iam).updateAssumeRolePolicy("app", DOCUMENT, "AROAOTHER");
+    }
+
+    @Test
+    void aSigninLimitWriteIsAskedForWithTheLimitAndSkippedOnlyWhereTheRoleHasIt() {
+        role.setDescription("app role");
+        role.setMaxSessionDuration(3600);
+        role.setMaxSigninSessionDuration(7200);
+        when(iam.getRole("app")).thenReturn(role);
+
+        assertSame(role, checked.updateRole("app", null, 0, 7200, false, ROLE_ID));
+        verify(access, never()).requireIam(anyString(), anyMap());
+        verify(iam, never()).updateRole(anyString(), any(), anyInt(), any(), anyBoolean(), any());
+
+        checked.updateRole("app", null, 0, 10800, false, ROLE_ID);
+        checked.updateRole("app", null, 0, null, true, ROLE_ID);
+
+        verify(access).requireIam("iam:UpdateRole",
+                Map.of("RoleName", "app", "MaxSigninSessionDuration", "10800"));
+        verify(access).requireIam("iam:UpdateRole",
+                Map.of("RoleName", "app", "ResetMaxSigninSessionDuration", "true"));
+        verify(iam).updateRole("app", null, 0, 10800, false, ROLE_ID);
+        verify(iam).updateRole("app", null, 0, null, true, ROLE_ID);
+    }
+
+    @Test
+    void aRoleCreatedWithASigninLimitIsAskedForWithItAndRefusedBeforeAnythingIsMade() {
+        doThrow(new AwsException("AccessDenied", "no", 403)).when(access).requireIam(eq("iam:CreateRole"), anyMap());
+
+        assertThrows(AwsException.class,
+                () -> checked.createRole(false, "app", "/", DOCUMENT, null, 3600, 5400, Map.of(), null));
+
+        verify(access).requireIam("iam:CreateRole", Map.of("RoleName", "app", "Path", "/",
+                "AssumeRolePolicyDocument", DOCUMENT, "MaxSigninSessionDuration", "5400"));
+        verifyNoInteractions(iam);
     }
 
     @Test
@@ -171,12 +208,12 @@ class CfnIamTest {
         when(iam.getRole("app")).thenReturn(role);
 
         AwsException taken = assertThrows(AwsException.class,
-                () -> checked.createRole(true, "app", "/", DOCUMENT, null, 3600, Map.of(), null));
+                () -> checked.createRole(true, "app", "/", DOCUMENT, null, 3600, null, Map.of(), null));
         assertEquals("EntityAlreadyExists", taken.getErrorCode());
         verify(access, never()).requireIam(anyString(), anyMap());
 
         when(iam.getRole("app")).thenThrow(new AwsException("NoSuchEntity", "gone", 404));
-        checked.createRole(true, "app", "/", DOCUMENT, null, 3600, Map.of(), null);
+        checked.createRole(true, "app", "/", DOCUMENT, null, 3600, null, Map.of(), null);
         verify(access).requireIam(eq("iam:CreateRole"), anyMap());
     }
 
@@ -187,7 +224,7 @@ class CfnIamTest {
         doThrow(new AwsException("AccessDenied", "no", 403)).when(access).requireIam(eq("iam:CreateRole"), anyMap());
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> checked.createRole(false, "app", "/", DOCUMENT, null, 3600, Map.of(), null));
+                () -> checked.createRole(false, "app", "/", DOCUMENT, null, 3600, null, Map.of(), null));
 
         assertEquals("AccessDenied", refused.getErrorCode());
     }
@@ -232,11 +269,11 @@ class CfnIamTest {
 
         checked.putRolePolicy("app", "inline", DOCUMENT);
         checked.tagRole("app", Map.of());
-        checked.createRole(true, "app", "/", DOCUMENT, null, 3600, Map.of(), null);
+        checked.createRole(true, "app", "/", DOCUMENT, null, 3600, null, Map.of(), null);
 
         verify(iam).putRolePolicy("app", "inline", DOCUMENT);
         verify(iam).tagRole("app", Map.of());
-        verify(iam).createRole("app", "/", DOCUMENT, null, 3600, Map.of(), null);
+        verify(iam).createRole("app", "/", DOCUMENT, null, 3600, null, Map.of(), null);
         verify(iam, never()).getRole(any());
     }
 
