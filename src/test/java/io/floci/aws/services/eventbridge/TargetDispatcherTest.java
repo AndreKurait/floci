@@ -127,7 +127,7 @@ class TargetDispatcherTest {
         time.advanceTo(T0.plusSeconds(1));
         managed.tick();
 
-        verify(managedInvoker, times(2)).invokeManagedTarget(target, EVENT, REGION, RULE_ARN);
+        verify(managedInvoker, times(2)).invokeManagedTarget(refEq(target), eq(EVENT), eq(REGION), eq(RULE_ARN));
         verify(managedInvoker, never()).invokeTarget(any(), any(), any(), any());
     }
 

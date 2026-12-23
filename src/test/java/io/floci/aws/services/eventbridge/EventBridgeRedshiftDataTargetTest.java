@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
@@ -59,7 +60,7 @@ class EventBridgeRedshiftDataTargetTest {
         redshiftDataService = mock(RedshiftDataService.class);
         serviceRegistry = mock(ServiceRegistry.class);
         when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(true);
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         invoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
                 redshiftDataService, allowing(RedshiftTargetAuthorizer.class), serviceRegistry,
@@ -208,7 +209,7 @@ class EventBridgeRedshiftDataTargetTest {
 
     @Test
     void doesNotThrowWhenServiceRegistryIsNull() {
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         EventBridgeInvoker bareInvoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class),
                 mock(SnsService.class), redshiftDataService, allowing(RedshiftTargetAuthorizer.class), null,
@@ -226,7 +227,7 @@ class EventBridgeRedshiftDataTargetTest {
     void runsInRulesAccountRatherThanTargetArnAccount() {
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenReturn("999999999999");
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         EventBridgeInvoker scopedInvoker = new EventBridgeInvoker(
                 mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),

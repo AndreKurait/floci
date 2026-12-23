@@ -677,7 +677,7 @@ class EventBridgeInvokerTest {
                 sqsService,
                 mock(SnsService.class), allowing(RedshiftTargetAuthorizer.class),
                 JacksonConfig.jsonMapper(),
-                mock(EmulatorConfig.class));
+                mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS));
         Target target = new Target("id1",
                 "arn:aws:events:eu-west-1:000000000000:event-bus/my-target-bus",
                 null, null);

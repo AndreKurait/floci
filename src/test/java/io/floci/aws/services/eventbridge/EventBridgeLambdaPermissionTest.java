@@ -284,7 +284,7 @@ class EventBridgeLambdaPermissionTest {
         }
         dispatch(roleTarget(FUNCTION + ":live"));
         verifyCalls(FUNCTION + ":live", 0);
-        assertDeadLetter("0");
+        assertDeadLetter("0", "trust".equals(deniedBy) ? "FAILED_TO_ASSUME_ROLE" : "NO_PERMISSIONS");
         now.updateAndGet(time -> time.plusSeconds(1));
         dispatcher.tick();
         verifyCalls(FUNCTION + ":live", 0);
@@ -386,12 +386,16 @@ class EventBridgeLambdaPermissionTest {
     }
 
     private void assertDeadLetter(String attempts) {
+        assertDeadLetter(attempts, "NO_PERMISSIONS");
+    }
+
+    private void assertDeadLetter(String attempts, String errorCode) {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, MessageAttributeValue>> attributes = ArgumentCaptor.forClass(Map.class);
         // No DelaySeconds is sent, so the dead-letter queue's own delay applies (upstream #11293).
         verify(sqs).sendMessage(eq("http://localhost:4566/" + SOURCE + "/errors"), eq(EVENT), isNull(),
                 isNull(), isNull(), attributes.capture(), eq(REGION));
-        assertEquals("NO_PERMISSIONS", attributes.getValue().get("ERROR_CODE").getStringValue());
+        assertEquals(errorCode, attributes.getValue().get("ERROR_CODE").getStringValue());
         assertEquals(RULE, attributes.getValue().get("RULE_ARN").getStringValue());
         assertEquals(attempts, attributes.getValue().get("RETRY_ATTEMPTS").getStringValue());
         assertFalse(attributes.getValue().containsKey("EXHAUSTED_RETRY_CONDITION"));
