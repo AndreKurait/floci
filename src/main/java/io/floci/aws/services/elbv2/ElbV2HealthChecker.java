@@ -171,12 +171,15 @@ public class ElbV2HealthChecker implements Resettable {
     }
 
     private long effectiveIntervalMillis(TargetGroup group) {
-        long interval = (group.getHealthCheckIntervalSeconds() != null
-                ? group.getHealthCheckIntervalSeconds() : 30) * 1000L;
+        long interval = groupIntervalSeconds(group) * 1000L;
         if (interval <= 0) {
             throw new IllegalArgumentException("The target group health-check interval must be positive");
         }
         return maxHealthCheckIntervalMillis > 0 ? Math.min(interval, maxHealthCheckIntervalMillis) : interval;
+    }
+
+    private static int groupIntervalSeconds(TargetGroup group) {
+        return group.getHealthCheckIntervalSeconds() != null ? group.getHealthCheckIntervalSeconds() : 30;
     }
 
     public synchronized void stopMonitoring(String tgArn) {
@@ -246,6 +249,22 @@ public class ElbV2HealthChecker implements Resettable {
 
     public boolean isHealthy(String tgArn, TargetDescription target, int port) {
         return "healthy".equals(getState(tgArn, target.getId(), port));
+    }
+
+    /**
+     * Whether the target has failed its checks for as long as its group asks before a target is unhealthy: at least
+     * {@code UnhealthyThresholdCount} probes in a row, over {@code UnhealthyThresholdCount} times the group's own
+     * {@code HealthCheckIntervalSeconds}. {@code max-health-check-interval-millis} speeds the probes up, and with them
+     * the state {@link #getHealth} reports, so a target that takes a while to start reads {@code unhealthy} long before
+     * it would on AWS.
+     */
+    public synchronized boolean failedForGroupInterval(String tgArn, TargetGroup group, String targetId, int port) {
+        Map<String, TargetState> targets = states.get(tgArn);
+        TargetState state = targets == null ? null : targets.get(stateKey(targetId, port));
+        int threshold = ProbeSettings.of(group).unhealthyThreshold();
+        return state != null && state.consecutiveFailures >= threshold
+                && nanoTime.getAsLong() - state.failingSinceNanos
+                        >= TimeUnit.SECONDS.toNanos((long) threshold * groupIntervalSeconds(group));
     }
 
     /** Probe queue counters; a probe is counted as completed only after its result was published or dropped. */
@@ -393,7 +412,9 @@ public class ElbV2HealthChecker implements Resettable {
             }
         } else {
             state.consecutiveSuccesses = 0;
-            state.consecutiveFailures++;
+            if (state.consecutiveFailures++ == 0) {
+                state.failingSinceNanos = nanoTime.getAsLong();
+            }
             if (state.consecutiveFailures >= settings.unhealthyThreshold()) {
                 if (failure == null) {
                     state.health = new TargetHealthStatus("unhealthy", "Target.ResponseCodeMismatch",
@@ -547,5 +568,6 @@ public class ElbV2HealthChecker implements Resettable {
         volatile TargetHealthStatus health = TargetHealthStatus.registrationInProgress();
         int consecutiveSuccesses;
         int consecutiveFailures;
+        long failingSinceNanos;
     }
 }

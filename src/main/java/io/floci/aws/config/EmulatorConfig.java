@@ -5578,7 +5578,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("60")
         int backendKeepAliveTimeoutSeconds();
 
-        /** Optional local probe interval ceiling; zero preserves each target group's interval. */
+        /**
+         * Optional local probe interval ceiling; zero preserves each target group's interval. ECS replaces a task
+         * for its failing target only after the time the target group's own interval and threshold ask for.
+         */
         @WithDefault("0")
         long maxHealthCheckIntervalMillis();
 

@@ -2111,6 +2111,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }).collect(Collectors.toList());
     }
 
+    /** As {@link ElbV2HealthChecker#failedForGroupInterval}, for a target of the target group {@code tgArn}. */
+    public boolean targetFailedForGroupInterval(String region, String tgArn, TargetDescription target) {
+        TargetGroup tg = requireTargetGroup(region, tgArn);
+        return healthChecker.failedForGroupInterval(tgArn, tg, target.getId(),
+                ElbV2HealthChecker.effectivePort(target, tg));
+    }
+
     private static boolean isRegisteredTarget(TargetGroup targetGroup, TargetDescription candidate) {
         return targetGroup.getTargets().stream()
                 .anyMatch(registered -> ElbV2HealthChecker.sameTarget(registered, candidate, targetGroup));

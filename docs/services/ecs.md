@@ -787,10 +787,13 @@ Known differences from AWS:
   `alarms`. Enabled
   CloudWatch deployment alarms are also checked during reconciliation and fail the deployment
   when any configured alarm is in `ALARM`. Floci stops monitoring alarms when tasks converge;
-  AWS continues monitoring through the deployment bake time. A task of a service with `loadBalancers` whose
-  load balancer targets report `unhealthy` is stopped once `healthCheckGracePeriodSeconds` has passed since it
-  started, and the reconciler starts its replacement, as AWS's scheduler does; during the grace period, and
-  while a target is `initial`, `draining` or `unused`, the task is left alone. This runs in Docker mode only,
+  AWS continues monitoring through the deployment bake time. A task of a service with `loadBalancers` is
+  stopped when one of its load balancer targets has failed its health checks for as long as the target group
+  asks, `UnhealthyThresholdCount` times `HealthCheckIntervalSeconds`, and `healthCheckGracePeriodSeconds` has
+  passed since the task started. The reconciler then starts its replacement, as AWS's scheduler does. During
+  the grace period, and while a target is `initial`, `draining` or `unused`, the task is left alone. Faster
+  local probes ([`FLOCI_SERVICES_ELBV2_MAX_HEALTH_CHECK_INTERVAL_MILLIS`](elb.md)) do not shorten that time, so
+  they never replace a task that is only slow to start. This runs in Docker mode only,
   where the target groups run their health checks. `serviceRegistries` and placement constraints and
   strategies are stored and reported but are not enforced; task placement does not evaluate constraints.
 - `StopServiceDeployment` is not implemented.

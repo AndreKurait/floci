@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -633,6 +634,52 @@ class ElbV2HealthCheckerTest {
             assertEquals("healthy", checker.getState(group.getTargetGroupArn(), target.getId(), target.getPort()));
             assertEquals(30, group.getHealthCheckIntervalSeconds());
             assertEquals(2, group.getHealthyThresholdCount());
+        } finally {
+            close(server);
+        }
+    }
+
+    @Test
+    void acceleratedFailuresCountForTheGroupOnlyAfterTheTimeItsOwnIntervalTakes() throws Exception {
+        AtomicInteger statusCode = new AtomicInteger(503);
+        HttpServer server = vertx.createHttpServer()
+                .requestHandler(request -> request.response().setStatusCode(statusCode.get()).end())
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        try {
+            Duration ceiling = Duration.ofSeconds(5);
+            EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+            when(config.services().elbv2().maxHealthCheckIntervalMillis()).thenReturn(ceiling.toMillis());
+            ElbV2HealthChecker checker = timedHealthChecker(config);
+            TargetGroup group = targetGroup(server.actualPort(), "200", 2, 3);
+            group.setHealthCheckIntervalSeconds(30);
+            String arn = group.getTargetGroupArn();
+            TargetDescription target = target("127.0.0.1", server.actualPort());
+            assertFalse(checker.failedForGroupInterval(arn, group, target.getId(), target.getPort()),
+                    "a target that was never registered has not failed");
+
+            checker.addTargets(arn, List.of(target), group);
+            time.advance(REGISTRATION_PROBE_DELAY);
+            awaitCompletedProbes(checker, 1);
+            checker.startMonitoring(group);
+            // Three failures 5 seconds apart turn the target unhealthy; the group asks for three of them 30 seconds apart
+            for (int probes = 2; probes <= 18; probes++) {
+                time.advance(ceiling);
+                awaitCompletedProbes(checker, probes);
+                assertEquals(probes < 3 ? "initial" : "unhealthy", checker.getState(arn, target.getId(), target.getPort()));
+                assertFalse(checker.failedForGroupInterval(arn, group, target.getId(), target.getPort()),
+                        "after " + ceiling.multipliedBy(probes - 1));
+            }
+            time.advance(ceiling);
+            awaitCompletedProbes(checker, 19);
+            assertTrue(checker.failedForGroupInterval(arn, group, target.getId(), target.getPort()),
+                    "after three times the group's 30 seconds");
+
+            // One passing probe ends the run of failures, though the target stays unhealthy until it has passed two
+            statusCode.set(200);
+            time.advance(ceiling);
+            awaitCompletedProbes(checker, 20);
+            assertEquals("unhealthy", checker.getState(arn, target.getId(), target.getPort()));
+            assertFalse(checker.failedForGroupInterval(arn, group, target.getId(), target.getPort()));
         } finally {
             close(server);
         }

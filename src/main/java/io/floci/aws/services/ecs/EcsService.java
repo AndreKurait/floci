@@ -3355,20 +3355,16 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /**
-     * Whether a task's load balancer targets pass their health checks, as ECS waits for before it
-     * stops the task a rolling deployment replaces. As on AWS, a replacement that never turns
-     * healthy holds the deployment.
-     */
     private static boolean deploymentInProgress(ServiceDeployment deployment) {
         return deployment != null && DEPLOYMENT_STATUS_IN_PROGRESS.equals(deployment.getStatus());
     }
 
     /**
-     * Stops one current task per tick whose load balancer targets report {@code unhealthy} once its service's health
-     * check grace period has passed since it started, so the reconciler starts the replacement, as AWS's scheduler
-     * does. One stop per tick keeps the replacement on the reconciler's own cadence rather than a burst of them. During
-     * the grace period, and while a target is still initial, draining or unused, a task is left alone.
+     * Stops one current task per tick with a load balancer target that has failed its checks for as long as its target
+     * group asks, once its service's health check grace period has passed since it started, so the reconciler starts
+     * the replacement, as AWS's scheduler does. One stop per tick keeps the replacement on the reconciler's own cadence
+     * rather than a burst of them. During the grace period, and while a target is still initial, draining or unused, a
+     * task is left alone.
      */
     private void replaceTasksFailingLoadBalancerChecks(EcsServiceModel svc, List<EcsTask> currentTasks, String region) {
         if (!dockerMode || lbRegistrar == null || svc.getLoadBalancers().isEmpty()) {
@@ -3402,6 +3398,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return !now.isBefore(started.plusSeconds(grace != null ? grace : 0));
     }
 
+    /**
+     * Whether a task's load balancer targets pass their health checks, as ECS waits for before it
+     * stops the task a rolling deployment replaces. As on AWS, a replacement that never turns
+     * healthy holds the deployment.
+     */
     private boolean loadBalancerTargetsHealthy(EcsTask task, EcsServiceModel svc) {
         if (!dockerMode || lbRegistrar == null || svc.getLoadBalancers().isEmpty()) {
             return true;
