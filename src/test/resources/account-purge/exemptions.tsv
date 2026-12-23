@@ -61,7 +61,7 @@ services.eventbridgev2.EventBridgeV2DeduplicationSweepScheduler	no account state
 services.floci.duck.FlociDuckManager	no account state: one stateless container that every account shares
 services.glue.DockerGlueScriptRunner	to do: job run containers
 services.glue.GlueJobRunService	to do: running and waiting job runs
-services.identitystore.IdentityStoreService	to do: users and groups, stored under one account id for every account
+services.identitystore.IdentityStoreService	no account state: its users, groups and memberships sit under one shared partition keyed by identity store id, which only an SSO instance maps to an account, so SsoAdminService.purgeAccount deletes the closed account's own store through deleteIdentityStore
 services.inspector2.Inspector2Service	storage only
 services.iot.IotMqttBrokerService	to do: MQTT sessions and their timers
 services.kinesisvideo.KinesisVideoService	storage only
@@ -126,7 +126,6 @@ services.ssm.SsmPatchBaselineService	storage only
 services.ssm.SsmResourceDataSyncService	storage only
 services.ssm.SsmStateManagerService	storage only
 services.ssm.session.SsmSessionService	storage only
-services.ssoadmin.SsoAdminService	to do: the index of who owns an identity store
 services.ssooidc.SsoOidcService	storage only
 services.swf.SwfService	to do: decision and activity task tokens
 services.textract.TextractService	to do: asynchronous jobs
