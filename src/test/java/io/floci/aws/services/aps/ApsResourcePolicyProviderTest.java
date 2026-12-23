@@ -61,10 +61,16 @@ class ApsResourcePolicyProviderTest {
     }
 
     @Test
-    void noPolicyIsSuppliedForAWorkspaceWithoutOneOrAnArnNamingNoOneWorkspace() {
-        when(service.resourcePolicyOf(anyString())).thenReturn(Optional.empty());
-        assertEquals(List.of(), provider.getResourcePolicies("aps", "aps:RemoteWrite", OWNER_ARN));
+    void aWorkspaceWithoutAPolicyIsStillItsArnsAccounts() {
+        when(service.resourcePolicyOf(OWNER_ARN)).thenReturn(Optional.empty());
 
+        // No document, but the owner: another account's request is then decided across accounts, where nothing grants it.
+        assertEquals(List.of(new ResourcePolicy(null, OWNER)),
+                provider.getResourcePolicies("aps", "aps:RemoteWrite", OWNER_ARN));
+    }
+
+    @Test
+    void noPolicyIsSuppliedForAnArnNamingNoOneWorkspace() {
         when(service.resourcePolicyOf(anyString())).thenReturn(Optional.of(POLICY));
         for (String arn : List.of("arn:aws:aps:us-east-1:" + OWNER + ":workspace/*",
                 "arn:aws:aps:us-east-1:" + OWNER + ":workspace/",
