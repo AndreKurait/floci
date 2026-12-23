@@ -57,9 +57,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     /** A member the API takes as a map of free keys, and the members it takes as integers. */
     private static final ApiShapeConverter.Rules MEMBER_SHAPE = new ApiShapeConverter.Rules(Map.of(),
             Set.of("Options"), Set.of("Port", "IdleTimeoutSeconds", "PerRequestTimeoutSeconds", "ContainerPort",
-            "Weight", "Base", "IngressPortOverride"), true);
+            "Weight", "Base", "IngressPortOverride", "SizeInGiB", "Iops", "Throughput", "VolumeInitializationRate",
+            "ResolutionSeconds", "TimeoutSeconds", "HealthCheckIntervalSeconds", "HealthCheckPort",
+            "HealthCheckTimeoutSeconds", "HealthyThresholdCount", "UnhealthyThresholdCount"), true);
     private static final Set<String> FLAG_MEMBERS = Set.of("enabled", "cloudWatchEncryptionEnabled",
-            "s3EncryptionEnabled");
+            "s3EncryptionEnabled", "encrypted");
     static final ApiShapeConverter.Rules API_SHAPE = new ApiShapeConverter.Rules(
             Map.of("EFSVolumeConfiguration", "efsVolumeConfiguration",
                     "FSxWindowsFileServerVolumeConfiguration", "fsxWindowsFileServerVolumeConfiguration",
@@ -408,7 +410,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         String deploymentController = parseDeploymentController(props, ctx);
         String role = ctx.resolveOptional(props, "Role");
         Map<String, Object> serviceConnect = objectMember(props, "ServiceConnectConfiguration", ctx);
-        Map<String, Object> placement = placementMembers(props, ctx);
+        Map<String, Object> storedMembers = storedMembers(props, ctx);
+        boolean forceNewDeployment = forceNewDeployment(props, ctx);
         Map<String, String> tags = declaredTags(props, ctx);
         PropertyChanges changes = ctx.changes(SERVICE, props);
         Set<String> dropped = changes.dropped();
@@ -470,7 +473,10 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             update.setEnableECSManagedTags(enableManagedTags);
             update.setAvailabilityZoneRebalancing(zoneRebalancing);
             update.setServiceConnectConfiguration(serviceConnect);
-            update.setUnparsed(placement);
+            update.setUnparsed(storedMembers);
+            // The update runs only for a service whose declaration changed, and a deployment forced by it ends
+            // with the rest of the update; a restore needs no such flag.
+            update.setForceNewDeployment(forceNewDeployment);
             clearDeploymentConfiguration = deploymentConfiguration == null
                     && dropped.contains("DeploymentConfiguration");
             // Built before updateService, which changes this same model in place.
@@ -503,7 +509,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setDeploymentControllerType(deploymentController);
             create.setRoleArn(role);
             create.setServiceConnectConfiguration(serviceConnect);
-            create.setUnparsed(placement);
+            create.setUnparsed(storedMembers);
             create.setTags(tags.isEmpty() ? null : tags);
             restore = null;
             svc = ecsService.createService(create, ctx.region());
@@ -597,6 +603,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (update.getServiceConnectConfiguration() != null && prior.getServiceConnectConfiguration() != null) {
             restore.setServiceConnectConfiguration(prior.getServiceConnectConfiguration());
+        }
+        if (update.getUnparsed() != null) {
+            restore.setUnparsed(restoredMembers(update.getUnparsed(), prior.getUnparsed()));
         }
         return restore;
     }
@@ -943,21 +952,53 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The placement constraints and strategies in the API's names, which a service keeps as members
-     * it does not act on. An update replaces only the member it names, so an explicit empty list clears
-     * one and an undeclared one is left alone.
+     * The members a service keeps without acting on them, in the API's names: placement constraints and
+     * strategies, volume and VPC Lattice configurations, gateway connectors and monitoring. An update
+     * replaces only the member it names, so an explicit empty list clears one and an undeclared one is left alone.
      */
-    private static Map<String, Object> placementMembers(JsonNode props, ProvisionContext ctx) {
-        Map<String, Object> placement = new LinkedHashMap<>();
-        List<Map<String, Object>> constraints = objectListMember(props, "PlacementConstraints", ctx);
-        if (constraints != null) {
-            placement.put("placementConstraints", constraints);
+    private static Map<String, Object> storedMembers(JsonNode props, ProvisionContext ctx) {
+        Map<String, Object> members = new LinkedHashMap<>();
+        putList(members, "placementConstraints", objectListMember(props, "PlacementConstraints", ctx));
+        putList(members, "placementStrategy", objectListMember(props, "PlacementStrategies", ctx));
+        putList(members, "volumeConfigurations", objectListMember(props, "VolumeConfigurations", ctx));
+        putList(members, "vpcLatticeConfigurations", objectListMember(props, "VpcLatticeConfigurations", ctx));
+        putList(members, "gatewayConnectors", objectListMember(props, "GatewayConnectors", ctx));
+        Map<String, Object> monitoring = objectMember(props, "Monitoring", ctx);
+        if (monitoring != null) {
+            members.put("monitoring", monitoring);
         }
-        List<Map<String, Object>> strategy = objectListMember(props, "PlacementStrategies", ctx);
-        if (strategy != null) {
-            placement.put("placementStrategy", strategy);
+        return members.isEmpty() ? null : members;
+    }
+
+    private static void putList(Map<String, Object> members, String name, List<Map<String, Object>> value) {
+        if (value != null) {
+            members.put(name, value);
         }
-        return placement.isEmpty() ? null : placement;
+    }
+
+    /**
+     * What puts the stored members an update named back where {@code prior} had them: the prior value, or null
+     * for a member it did not have, which an update takes as removing it.
+     */
+    private static Map<String, Object> restoredMembers(Map<String, Object> named, Map<String, Object> prior) {
+        Map<String, Object> restored = new LinkedHashMap<>();
+        for (String member : named.keySet()) {
+            restored.put(member, prior == null ? null : prior.get(member));
+        }
+        return restored;
+    }
+
+    /**
+     * Whether the template asks for a new deployment: its ForceNewDeployment declares EnableForceNewDeployment as
+     * true. The nonce only makes the declaration differ, so that the update runs.
+     */
+    private static boolean forceNewDeployment(JsonNode props, ProvisionContext ctx) {
+        JsonNode member = apiMember(props, "ForceNewDeployment", ctx);
+        if (member == null || !member.isObject()) {
+            return false;
+        }
+        return Boolean.TRUE.equals(parseFlag(JsonNodes.asText(member.path("enableForceNewDeployment"), null),
+                "ForceNewDeployment.EnableForceNewDeployment"));
     }
 
     /** The {@code Tags} the template declares, as the key and value pairs ECS stores. */

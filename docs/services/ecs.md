@@ -414,6 +414,11 @@ applied without rolling anything. An update replaces only the members it names: 
 `placementStrategy` alone leaves a `placementConstraints` stored earlier in place, and an empty
 array clears a member the way AWS clears it.
 
+A service stores and returns `volumeConfigurations`, `vpcLatticeConfigurations`,
+`gatewayConnectors` and `monitoring`, whether they come from the API or from a stack, and acts on
+none of them: no EBS volume is attached, no target group is registered with VPC Lattice, no gateway
+is started and no metric is sampled at the requested resolution.
+
 When a service replaces or stops a task in Docker mode, the task remains `STOPPING` until its
 containers are removed. The service scheduler runs these Docker stops in the background, up to
 eight at a time, so a container waiting out its `stopTimeout` does not hold up the reconciliation

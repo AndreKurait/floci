@@ -3999,16 +3999,20 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * Folds an update's passthrough members into the ones the service already carries. UpdateService
      * replaces only the members a request names, so a service created with {@code
      * placementConstraints} and updated with only {@code placementStrategy} keeps its constraints.
-     * A member the update does name is replaced outright, which is how an empty array clears one.
+     * A member the update does name is replaced outright, which is how an empty array clears one; one it names
+     * as null is removed, which is how a caller puts back a service that never had it.
      */
     private static Map<String, Object> mergedUnparsed(Map<String, Object> current,
                                                        Map<String, Object> update) {
-        if (current == null || current.isEmpty()) {
-            return update;
-        }
-        Map<String, Object> merged = new LinkedHashMap<>(current);
-        merged.putAll(update);
-        return merged;
+        Map<String, Object> merged = current == null ? new LinkedHashMap<>() : new LinkedHashMap<>(current);
+        update.forEach((member, value) -> {
+            if (value == null) {
+                merged.remove(member);
+            } else {
+                merged.put(member, value);
+            }
+        });
+        return merged.isEmpty() ? null : merged;
     }
 
     /** Whether an update's awsvpc configuration differs from the one the service already had. */

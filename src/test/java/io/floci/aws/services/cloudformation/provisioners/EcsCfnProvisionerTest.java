@@ -2607,4 +2607,132 @@ class EcsCfnProvisionerTest {
         assertEquals("ENABLED", restore.getAvailabilityZoneRebalancing());
         assertEquals(Map.of("enabled", false), restore.getServiceConnectConfiguration());
     }
+
+    /** A String parameter gives the numbers and the flag as text; the API takes them typed. */
+    private ObjectNode serviceWithStoredMembers() {
+        ObjectNode props = serviceProps();
+        ObjectNode volume = props.putArray("VolumeConfigurations").addObject().put("Name", "data")
+                .putObject("ManagedEBSVolume");
+        volume.put("RoleArn", "arn:aws:iam::000000000000:role/infra").put("SizeInGiB", "10").put("Iops", "3000")
+                .put("Throughput", "125").put("Encrypted", "true").put("KmsKeyId", "alias/ebs");
+        volume.putArray("TagSpecifications").addObject().put("ResourceType", "volume").put("PropagateTags", "SERVICE");
+        props.putArray("VpcLatticeConfigurations").addObject().put("RoleArn", "arn:aws:iam::000000000000:role/lattice")
+                .put("TargetGroupArn", "arn:aws:vpc-lattice:us-east-1:000000000000:targetgroup/tg-1")
+                .put("PortName", "http");
+        ObjectNode connector = props.putArray("GatewayConnectors").addObject().put("PortName", "http");
+        connector.putObject("DeregistrationDelay").put("TimeoutSeconds", "30");
+        connector.putObject("Filters").putArray("AccessTypes").add("PUBLIC");
+        connector.putObject("HealthCheck").put("HealthCheckPath", "/").put("HealthCheckPort", "8080")
+                .put("HealthyThresholdCount", "3");
+        props.putObject("Monitoring").putArray("MetricConfigurations").addObject().put("ResolutionSeconds", "20")
+                .putArray("MetricNames").add("CPUUtilization").add("MemoryUtilization");
+        return props;
+    }
+
+    private static final Map<String, Object> STORED_MEMBERS = Map.of(
+            "volumeConfigurations", List.of(Map.of("name", "data", "managedEBSVolume", Map.of(
+                    "roleArn", "arn:aws:iam::000000000000:role/infra", "sizeInGiB", 10, "iops", 3000,
+                    "throughput", 125, "encrypted", true, "kmsKeyId", "alias/ebs",
+                    "tagSpecifications", List.of(Map.of("resourceType", "volume", "propagateTags", "SERVICE"))))),
+            "vpcLatticeConfigurations", List.of(Map.of("roleArn", "arn:aws:iam::000000000000:role/lattice",
+                    "targetGroupArn", "arn:aws:vpc-lattice:us-east-1:000000000000:targetgroup/tg-1",
+                    "portName", "http")),
+            "gatewayConnectors", List.of(Map.of("portName", "http",
+                    "deregistrationDelay", Map.of("timeoutSeconds", 30),
+                    "filters", Map.of("accessTypes", List.of("PUBLIC")),
+                    "healthCheck", Map.of("healthCheckPath", "/", "healthCheckPort", 8080,
+                            "healthyThresholdCount", 3))),
+            "monitoring", Map.of("metricConfigurations", List.of(Map.of("resolutionSeconds", 20,
+                    "metricNames", List.of("CPUUtilization", "MemoryUtilization")))));
+
+    @Test
+    void aServiceIsCreatedWithItsVolumeLatticeGatewayAndMonitoringMembersTyped() {
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+
+        provisioner.provision(resource("AWS::ECS::Service", "Service"), serviceWithStoredMembers(), ctx());
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        assertEquals(STORED_MEMBERS, create.getValue().getUnparsed());
+    }
+
+    @Test
+    void anInPlaceServiceUpdateSendsTheVolumeLatticeGatewayAndMonitoringMembersItDeclares() {
+        UpdateServiceRequest request = updateFrom(serviceProps(), serviceWithStoredMembers());
+
+        assertEquals(STORED_MEMBERS, request.getUnparsed());
+        assertFalse(request.isForceNewDeployment());
+    }
+
+    @Test
+    void aDeclaredEmptyListClearsAMemberSoItIsSentAsAnEmptyList() {
+        ObjectNode props = serviceProps();
+        props.putArray("VolumeConfigurations");
+        props.putArray("GatewayConnectors");
+
+        UpdateServiceRequest request = updateFrom(serviceWithStoredMembers(), props);
+
+        assertEquals(Map.of("volumeConfigurations", List.of(), "gatewayConnectors", List.of()), request.getUnparsed());
+    }
+
+    @Test
+    void aDroppedStoredMemberIsLeftOutOfTheUpdateSoTheStoredOneStays() {
+        UpdateServiceRequest request = updateFrom(serviceWithStoredMembers(), serviceProps());
+
+        assertNull(request.getUnparsed());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, true", "TRUE, true", "false, false"})
+    void anInPlaceUpdateForcesANewDeploymentWhenForceNewDeploymentIsEnabled(String enabled, boolean forced) {
+        ObjectNode props = serviceProps();
+        props.putObject("ForceNewDeployment").put("EnableForceNewDeployment", enabled).put("ForceNewDeploymentNonce", "n1");
+
+        UpdateServiceRequest request = updateFrom(serviceProps(), props);
+
+        assertEquals(forced, request.isForceNewDeployment());
+    }
+
+    @Test
+    void aServiceThatDeclaresNoForceNewDeploymentForcesNoneAndOneThatNeverEnabledItIsLeftAlone() {
+        assertFalse(updateFrom(serviceProps(), serviceProps()).isForceNewDeployment());
+        ObjectNode noFlag = serviceProps();
+        noFlag.putObject("ForceNewDeployment").put("ForceNewDeploymentNonce", "n1");
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+
+        provisioner.provision(resource("AWS::ECS::Service", "Service"), noFlag, ctx());
+
+        verify(ecs).createService(any(CreateServiceRequest.class), eq(REGION));
+    }
+
+    @Test
+    void aForceNewDeploymentFlagThatIsNotABooleanIsRefused() {
+        ObjectNode props = serviceProps();
+        props.putObject("ForceNewDeployment").put("EnableForceNewDeployment", "sometimes");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ECS::Service", "Service"), props, ctx()));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verifyNoInteractions(ecs);
+    }
+
+    @Test
+    void theRestoreOfAnUpdatePutsBackTheStoredMembersItNamedAndRemovesTheOnesTheServiceNeverHad() {
+        UpdateServiceRequest update = new UpdateServiceRequest();
+        update.setCluster("web");
+        update.setService("front");
+        update.setUnparsed(Map.of("monitoring", Map.of("x", 1), "gatewayConnectors", List.of(),
+                "volumeConfigurations", List.of(Map.of("name", "new"))));
+        EcsServiceModel prior = service("front");
+        prior.setUnparsed(Map.of("volumeConfigurations", List.of(Map.of("name", "old")), "placementStrategy", List.of()));
+
+        UpdateServiceRequest restore = EcsCfnProvisioner.restoreRequest(update, prior);
+
+        Map<String, Object> expected = new LinkedHashMap<>();
+        expected.put("monitoring", null);
+        expected.put("gatewayConnectors", null);
+        expected.put("volumeConfigurations", List.of(Map.of("name", "old")));
+        assertEquals(expected, restore.getUnparsed());
+    }
 }

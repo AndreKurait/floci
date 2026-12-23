@@ -29,6 +29,7 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * The service and task definition settings an ECS stack declares reach ECS, so DescribeServices
@@ -585,6 +586,73 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
         describeService(name)
             .body("services[0]", not(hasKey("deploymentConfiguration")))
             .body("services[0].capacityProviderStrategy[0].capacityProvider", equalTo("FARGATE_SPOT"));
+    }
+
+    private static final String MONITORING_SETTING = "\"Monitoring\": {\"MetricConfigurations\": "
+            + "[{\"MetricNames\": [\"CPUUtilization\", \"MemoryUtilization\"], \"ResolutionSeconds\": \"20\"}]}";
+    private static final String VOLUMES_SETTING = "\"VolumeConfigurations\": [{\"Name\": \"data\", "
+            + "\"ManagedEBSVolume\": {\"RoleArn\": \"arn:aws:iam::000000000000:role/ecs-infrastructure\", "
+            + "\"SizeInGiB\": \"10\", \"VolumeType\": \"gp3\", \"Encrypted\": \"true\"}}]";
+    private static final String LATTICE_SETTING = "\"VpcLatticeConfigurations\": [{\"PortName\": \"http\", "
+            + "\"RoleArn\": \"arn:aws:iam::000000000000:role/ecs-infrastructure\", "
+            + "\"TargetGroupArn\": \"arn:aws:vpc-lattice:us-east-1:000000000000:targetgroup/tg-0123456789abcdef0\"}]";
+    private static final String GATEWAY_SETTING = "\"GatewayConnectors\": [{\"PortName\": \"http\", "
+            + "\"Filters\": {\"AccessTypes\": [\"PUBLIC\"]}, "
+            + "\"HealthCheck\": {\"HealthCheckPath\": \"/\", \"HealthCheckPort\": \"8080\"}}]";
+
+    @Test
+    void createStack_monitoringVolumesLatticeAndGatewayConnectors_reachTheServiceTyped() {
+        String name = stackName();
+        createServiceStack(name, MONITORING_SETTING, VOLUMES_SETTING, LATTICE_SETTING, GATEWAY_SETTING);
+
+        describeService(name)
+            .body("services[0].monitoring.metricConfigurations[0].metricNames",
+                    equalTo(List.of("CPUUtilization", "MemoryUtilization")))
+            .body("services[0].monitoring.metricConfigurations[0].resolutionSeconds", equalTo(20))
+            .body("services[0].volumeConfigurations[0].name", equalTo("data"))
+            .body("services[0].volumeConfigurations[0].managedEBSVolume.sizeInGiB", equalTo(10))
+            .body("services[0].volumeConfigurations[0].managedEBSVolume.encrypted", equalTo(true))
+            .body("services[0].volumeConfigurations[0].managedEBSVolume.volumeType", equalTo("gp3"))
+            .body("services[0].vpcLatticeConfigurations[0].portName", equalTo("http"))
+            .body("services[0].vpcLatticeConfigurations[0].targetGroupArn", containsString(":targetgroup/"))
+            .body("services[0].gatewayConnectors[0].filters.accessTypes", equalTo(List.of("PUBLIC")))
+            .body("services[0].gatewayConnectors[0].healthCheck.healthCheckPort", equalTo(8080));
+    }
+
+    @Test
+    void updateStack_volumesAndMonitoring_areChangedClearedByAnEmptyListAndKeptWhenDropped() {
+        String name = stackName();
+        createServiceStack(name, MONITORING_SETTING, VOLUMES_SETTING, GATEWAY_SETTING);
+
+        updateServiceStack(name, 1, MONITORING_SETTING, "\"VolumeConfigurations\": []", GATEWAY_SETTING);
+        describeService(name)
+            .body("services[0].volumeConfigurations", equalTo(List.of()))
+            .body("services[0].monitoring.metricConfigurations[0].resolutionSeconds", equalTo(20));
+
+        updateServiceStack(name, 1, VOLUMES_SETTING);
+        describeService(name)
+            .body("services[0].volumeConfigurations[0].managedEBSVolume.sizeInGiB", equalTo(10))
+            .body("services[0].monitoring.metricConfigurations[0].resolutionSeconds", equalTo(20))
+            .body("services[0].gatewayConnectors[0].portName", equalTo("http"));
+    }
+
+    @Test
+    void updateStack_forceNewDeployment_startsADeploymentOnlyWhenEnabled() {
+        String name = stackName();
+        createServiceStack(name, MONITORING_SETTING);
+        String first = primaryDeploymentId(name);
+
+        updateServiceStack(name, 1, MONITORING_SETTING, "\"ForceNewDeployment\": "
+                + "{\"EnableForceNewDeployment\": false, \"ForceNewDeploymentNonce\": \"one\"}");
+        assertEquals(first, primaryDeploymentId(name));
+
+        updateServiceStack(name, 1, MONITORING_SETTING, "\"ForceNewDeployment\": "
+                + "{\"EnableForceNewDeployment\": true, \"ForceNewDeploymentNonce\": \"two\"}");
+        assertNotEquals(first, primaryDeploymentId(name));
+    }
+
+    private static String primaryDeploymentId(String name) {
+        return describeService(name).extract().path("services[0].deployments.find { it.status == 'PRIMARY' }.id");
     }
 
     /**
