@@ -2251,7 +2251,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
                 if (!copied) {
                     LOG.infov("The image the bootstrap actions of EMR cluster {0} left holds no {1}, which its"
-                            + " password authenticator names: {2}'s own image may", clusterId, file,
+                            + " password authenticator names: {2}''s own image may", clusterId, file,
                             engine.application());
                 }
             }
@@ -3107,7 +3107,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
             }
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not remove the containers of EMR clusters' kept histories: {0}", e.getMessage());
+            LOG.warnv(e, "Could not remove the containers of EMR clusters'' kept histories: {0}", e.getMessage());
         }
     }
 

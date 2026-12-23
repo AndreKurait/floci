@@ -994,7 +994,7 @@ public class EcrRegistryManager implements ShutdownHook {
             warnedSharedNetwork = true;
             LOG.warnv("The pinned Docker network (floci.services.ecr.docker-network, or floci.docker.network with "
                     + "floci.docker.backends-on-docker-network) puts the ECR backing registry on Docker network {0}, "
-                    + "beside every other container there, which can reach it past ECR's own checks", configured.get());
+                    + "beside every other container there, which can reach it past ECR''s own checks", configured.get());
         }
         return backendNetworks.network(SERVICE, configured);
     }

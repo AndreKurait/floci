@@ -4064,7 +4064,7 @@ public class EksClusterManager
         } catch (Exception e) {
             // The relabelling below still runs, so the renamed provisioner keeps the volumes it made; then this try
             // counts as failed.
-            LOG.warnv("Could not prepare the EKS Auto Mode block storage driver's image for cluster {0}: {1}",
+            LOG.warnv("Could not prepare the EKS Auto Mode block storage driver''s image for cluster {0}: {1}",
                     cluster.getName(), e.getMessage());
             dockerImage = null;
         }
@@ -5071,7 +5071,7 @@ public class EksClusterManager
         forgetContainerStart(containerId);
         ContainerLiveness liveness = lifecycleManager.probeContainer(containerId);
         if (liveness == ContainerLiveness.UNKNOWN) {
-            LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}), and Docker can't say whether "
+            LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}), and Docker can''t say whether "
                     + "it runs again; it isn''t started", containerId, cluster.getName(), String.valueOf(exitCode));
             return NodeExitOutcome.LEFT_STOPPED;
         }
@@ -6546,7 +6546,7 @@ public class EksClusterManager
                     result.summary());
         } else {
             LOG.infov(refuses ? "EKS cluster {0}''s node runs no user pods: other nodes run them, or none do"
-                    : "EKS cluster {0}''s node runs user pods, standing in for nodes Floci doesn't run", cluster.getName());
+                    : "EKS cluster {0}''s node runs user pods, standing in for nodes Floci doesn''t run", cluster.getName());
         }
     }
 

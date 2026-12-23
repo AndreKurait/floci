@@ -139,10 +139,10 @@ public final class RuntimeApiPeers implements ConnectionAdmission {
             return;
         }
         if (pinned == null) {
-            LOG.warnv("Refused a Lambda Runtime API connection from {0}: its environment's addresses were never pinned",
+            LOG.warnv("Refused a Lambda Runtime API connection from {0}: its environment''s addresses were never pinned",
                     peer.getHostAddress());
         } else {
-            LOG.warnv("Refused a Lambda Runtime API connection from {0}: the environment's runtime is pinned to {1}",
+            LOG.warnv("Refused a Lambda Runtime API connection from {0}: the environment''s runtime is pinned to {1}",
                     peer.getHostAddress(), pinned.stream().map(InetAddress::getHostAddress).sorted().toList());
         }
     }
@@ -170,7 +170,7 @@ public final class RuntimeApiPeers implements ConnectionAdmission {
     public CompletionStage<Boolean> awaitVerdict(InetAddress local, InetAddress peer) {
         if (waiting.incrementAndGet() > MAX_WAITING) {
             waiting.decrementAndGet();
-            LOG.debugv("Refused a Runtime API connection from {0}: {1} already wait for its environment's addresses",
+            LOG.debugv("Refused a Runtime API connection from {0}: {1} already wait for its environment''s addresses",
                     peer.getHostAddress(), String.valueOf(MAX_WAITING));
             return CompletableFuture.completedFuture(false);
         }

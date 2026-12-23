@@ -1323,7 +1323,7 @@ public class NeptuneService {
                             current.getProxyPort());
                 }).orElse(null);
             } catch (RuntimeException e) {
-                LOG.warnv("Neptune cluster {0}'s record could not be read for a connection: {1}", id,
+                LOG.warnv("Neptune cluster {0}''s record could not be read for a connection: {1}", id,
                         e.getMessage());
                 return null;
             }

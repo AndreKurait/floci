@@ -1414,7 +1414,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             if (backend == null || backend.equals(transport) || members == null || members.values().stream()
                     .map(Network.ContainerNetworkConfig::getIpv4Address)
                     .noneMatch(value -> value != null && value.startsWith(backend + "/"))) {
-                LOG.warnv("Gateway endpoint serves subnet {0} but the public API backend is not on ENI {1}'s"
+                LOG.warnv("Gateway endpoint serves subnet {0} but the public API backend is not on ENI {1}''s"
                         + " transport bridge; S3 and DynamoDB stay unrouted", endpoint.subnet, identity.eniId());
                 return List.of();
             }
@@ -1657,7 +1657,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 LOG.warnv("Could not create the public transport network on {0}: {1}", subnet, unavailable.getMessage());
             }
         }
-        LOG.warnv("No reserved range is free for the public transport network; using Docker's choice (first refusal: {0})",
+        LOG.warnv("No reserved range is free for the public transport network; using Docker''s choice (first refusal: {0})",
                 firstRefusal == null ? "none" : firstRefusal.getMessage());
         return createPublicNetwork(name, null);
     }
