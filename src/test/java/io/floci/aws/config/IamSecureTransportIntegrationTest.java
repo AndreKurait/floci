@@ -19,16 +19,20 @@ import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectsResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.services.sts.model.StsException;
 
 import javax.net.ssl.TrustManagerFactory;
 import java.net.URI;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -221,6 +225,38 @@ class IamSecureTransportIntegrationTest {
         }
     }
 
+    // Catches: a trust policy that requires TLS refusing a request sent over it, or allowing one that was not.
+    @Test
+    void aTrustPolicyReadsTheActualTransport() {
+        policy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"*"}]}
+                """);
+        String role = user + "-role";
+        String arn = iam.createRole(request -> request.roleName(role).assumeRolePolicyDocument("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                "Principal":{"AWS":"arn:aws:iam::000000000000:root"},
+                "Condition":{"Bool":{"aws:SecureTransport":true}}},
+                {"Effect":"Deny","Principal":{"AWS":"*"},"Action":"sts:AssumeRole",
+                "Condition":{"Bool":{"aws:SecureTransport":false}}}]}
+                """)).role().arn();
+        try {
+            for (StaticCredentialsProvider credentials : List.of(root, caller)) {
+                try (StsClient https = sts(credentials, true); StsClient http = sts(credentials, false)) {
+                    assertNotNull(https.assumeRole(request -> request.roleArn(arn).roleSessionName("tls")
+                            .overrideConfiguration(configuration ->
+                                    configuration.putHeader("X-Forwarded-Proto", "http"))).credentials());
+                    StsException denied = assertThrows(StsException.class,
+                            () -> http.assumeRole(request -> request.roleArn(arn).roleSessionName("plain")
+                                    .overrideConfiguration(configuration ->
+                                            configuration.putHeader("X-Forwarded-Proto", "https"))));
+                    assertEquals("AccessDenied", denied.awsErrorDetails().errorCode());
+                }
+            }
+        } finally {
+            iam.deleteRole(request -> request.roleName(role));
+        }
+    }
+
     private void policy(String document) {
         iam.putUserPolicy(request -> request.userName(user).policyName("transport").policyDocument(document));
     }
@@ -232,6 +268,11 @@ class IamSecureTransportIntegrationTest {
     private S3Client s3(StaticCredentialsProvider credentials, boolean secure) {
         return S3Client.builder().endpointOverride(endpoint(secure)).region(Region.US_EAST_1)
                 .credentialsProvider(credentials).forcePathStyle(true).httpClient(transport).build();
+    }
+
+    private StsClient sts(StaticCredentialsProvider credentials, boolean secure) {
+        return StsClient.builder().endpointOverride(endpoint(secure)).region(Region.US_EAST_1)
+                .credentialsProvider(credentials).httpClient(transport).build();
     }
 
     private EcrClient ecr(StaticCredentialsProvider credentials, boolean secure) {

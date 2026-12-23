@@ -289,10 +289,60 @@ class CognitoIdentityCredentialsIamIntegrationTest {
         }
     }
 
+    // Catches: the basic flow's trust policy read without the application's connection, or the enhanced flow's with it.
+    @Test
+    void onlyTheBasicFlowsTrustPolicyReadsTheClientsConnection() {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String roleName = "cognito-connection-" + suffix;
+        List<String> sessions = new ArrayList<>();
+        try (CognitoIdentityClient admin = identities(ROOT); IamClient iam = iam(ROOT);
+             CognitoIdentityClient publicClient = identities(AnonymousCredentialsProvider.create());
+             StsClient anonymousSts = sts(AnonymousCredentialsProvider.create())) {
+            String pool = pool(admin, suffix);
+            String createdRoleArn = null;
+            try {
+                String roleArn = iam.createRole(r -> r.roleName(roleName)
+                        .assumeRolePolicyDocument(trust(pool, "Allow"))).role().arn();
+                createdRoleArn = roleArn;
+                admin.setIdentityPoolRoles(r -> r.identityPoolId(pool).roles(Map.of("unauthenticated", roleArn)));
+                String identity = publicClient.getId(r -> r.identityPoolId(pool)).identityId();
+                String token = publicClient.getOpenIdToken(r -> r.identityId(identity)).token();
+                exchange(anonymousSts, roleArn, token, sessions);
+
+                for (String denied : List.of("\"Bool\":{\"aws:SecureTransport\":\"false\"}",
+                        "\"IpAddress\":{\"aws:SourceIp\":[\"127.0.0.0/8\",\"::1/128\"]}",
+                        "\"StringLike\":{\"aws:UserAgent\":\"aws-sdk-java/*\"}")) {
+                    iam.updateAssumeRolePolicy(r -> r.roleName(roleName).policyDocument(trustDenying(pool, denied)));
+
+                    StsException refused = assertThrows(StsException.class,
+                            () -> exchange(anonymousSts, roleArn, token, sessions), denied);
+                    assertEquals("AccessDenied", refused.awsErrorDetails().errorCode());
+                    sessions.add(publicClient.getCredentialsForIdentity(r -> r.identityId(identity)).credentials()
+                            .accessKeyId());
+                }
+            } finally {
+                sessions.forEach(key -> iamService.unregisterSession(ACCOUNT, key));
+                admin.deleteIdentityPool(r -> r.identityPoolId(pool));
+                if (createdRoleArn != null) {
+                    iam.deleteRole(r -> r.roleName(roleName));
+                }
+            }
+        }
+    }
+
     private void exchange(StsClient sts, String roleArn, String token, List<String> sessions) {
         AssumeRoleWithWebIdentityResponse response = sts.assumeRoleWithWebIdentity(r -> r.roleArn(roleArn)
                 .roleSessionName("classic-state").webIdentityToken(token));
         sessions.add(response.credentials().accessKeyId());
+    }
+
+    /** A trust policy allowing the pool's identities the role, but not where {@code denied}, an operator, holds. */
+    private String trustDenying(String pool, String denied) {
+        String poolOnly = "\"StringEquals\":{\"" + PRINCIPAL + ":aud\":\"" + pool + "\"}";
+        String federated = "\"Principal\":{\"Federated\":\"" + PRINCIPAL
+                + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{" + poolOnly;
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\"," + federated
+                + "}},{\"Effect\":\"Deny\"," + federated + "," + denied + "}}]}";
     }
 
     private String trust(String pool, String effect) {
