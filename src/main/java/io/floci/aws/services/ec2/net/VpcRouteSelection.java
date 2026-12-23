@@ -190,7 +190,7 @@ public final class VpcRouteSelection {
         return targets == 1;
     }
 
-    static boolean sameTarget(Route first, Route second) {
+    public static boolean sameTarget(Route first, Route second) {
         return target(first).equals(target(second));
     }
 
