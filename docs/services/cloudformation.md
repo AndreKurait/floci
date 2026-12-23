@@ -1238,6 +1238,12 @@ Creating a function under a name that already exists fails the resource. Rollbac
 - Hot-reload code (`S3Bucket: hot-reload`) is compared by host path: the same path is a no-op, a different path updates the bind mount in place.
 - `Tags` are applied when the function is created, including a replacement function. On `UpdateStack` the template's tags are applied and only the keys the previous template set and the new one drops are removed, so a tag added outside the template is kept, as in AWS.
 
+## SAM Globals
+
+[`Globals`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-template-anatomy-globals.html)
+takes the sections and properties SAM supports there. Any other one, such as a misspelled `Auth` or
+`Api.StageName`, fails the template instead of being ignored.
+
 ## SAM function code
 
 `CodeUri` of an `AWS::Serverless::Function` accepts what a layer's `ContentUri` does: an S3 URI

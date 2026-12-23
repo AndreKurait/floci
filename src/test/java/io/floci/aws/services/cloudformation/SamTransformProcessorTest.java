@@ -961,6 +961,32 @@ class SamTransformProcessorTest {
         assertEquals("Delete", resources.path("MyFuncVersion47bfbbdee0").path("DeletionPolicy").asString());
     }
 
+    /** A setting no resource would get, such as the Auth of a misspelled section, is refused as in SAM. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"HttpAPI":{"Auth":{"EnableIamAuthorizer":true}}} | 'HttpAPI' is not supported. Must be one of the following values - ['Api', '
+            {"GraphQLApi":{}} | 'GraphQLApi' is not supported. Must be one of the following values - ['Api', '
+            {"Api":{"Name":"shared","Auht":{}}} | 'Auht' is not a supported property of 'Api'.
+            {"Api":{"StageName":"live"}} | 'StageName' is not a supported property of 'Api'.
+            {"Function":{"Role":"arn"}} | 'Role' is not a supported property of 'Function'.
+            {"Api":[{"Auth":{}}]} | Value of 'Api' must be a dictionary
+            {"Api":null} | Value of 'Api' must be a dictionary
+            [{"Api":{}}] | It must be a non-empty dictionary
+            null | It must be a non-empty dictionary
+            """)
+    void globalsThatSamDoesNotSupportAreRefused(String globals, String message) {
+        for (String resources : List.of("", ",\"Resources\":{}")) {
+            JsonNode template = objectMapper.readTree("{\"Transform\":\"AWS::Serverless-2016-10-31\",\"Globals\":"
+                    + globals + resources + "}");
+
+            AwsException refused = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+
+            assertEquals("ValidationError", refused.getErrorCode());
+            assertTrue(refused.getMessage().startsWith("'Globals' section is invalid. " + message),
+                    refused.getMessage());
+        }
+    }
+
     /** SAM's Globals do not take AutoPublishCodeSha256, which would name every function's version. */
     @Test
     void expandSamTemplate_globalsRefuseAutoPublishCodeSha256() throws Exception {
