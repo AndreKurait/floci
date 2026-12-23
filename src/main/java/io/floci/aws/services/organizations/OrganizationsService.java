@@ -221,6 +221,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         this.purgedAccounts = storageFactory::isPurged;
         this.postClosurePeriod = requireValidPostClosurePeriod(
                 Duration.ofDays(organizationsConfig.postClosurePeriodDays()));
+        registerLegacyOwners();
     }
 
     OrganizationsService(ObjectMapper objectMapper,
@@ -310,6 +311,24 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         this.accountPurge = accountPurge;
         this.purgedAccounts = purgedAccounts;
         this.postClosurePeriod = requireValidPostClosurePeriod(postClosurePeriod);
+        registerLegacyOwners();
+    }
+
+    /**
+     * An entry stored without an account prefix belongs to the account its ARN names, the management
+     * account of its organization. A create-account status carries no ARN and stays the default account's.
+     */
+    private void registerLegacyOwners() {
+        AccountAwareStorageBackend.registerLegacyOwner(organizations,
+                organization -> AwsArnUtils.accountOrDefault(organization.getArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(accounts,
+                account -> AwsArnUtils.accountOrDefault(account.getArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(organizationalUnits,
+                unit -> AwsArnUtils.accountOrDefault(unit.getArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(policies,
+                policy -> AwsArnUtils.accountOrDefault(policy.getArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(handshakes,
+                handshake -> AwsArnUtils.accountOrDefault(handshake.getArn(), null));
     }
 
     /** A parent reference as returned by {@code ListParents}. */
