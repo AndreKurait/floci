@@ -164,9 +164,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                 deleteReplacedLambda(region, r.getPhysicalId());
             }
         } else {
-            func = updateLambdaFunction(region, existing, desired, r);
-            reconcileTags(func.getFunctionArn(), r.getAttributes().get(LAMBDA_TEMPLATE_TAG_KEYS_ATTR),
-                    desired.tags());
+            func = updateLambdaFunction(region, existing, desired, r, codeEdited(ctx, props));
+            reconcileTags(func.getFunctionArn(), templateTagKeys(r, ctx), desired.tags());
         }
 
         applyLambdaReservedConcurrency(region, func, desired);
@@ -494,7 +493,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     private LambdaFunction updateLambdaFunction(String region,
                                                 LambdaFunction existing,
                                                 LambdaDesiredState desired,
-                                                StackResource r) {
+                                                StackResource r, boolean codeEdited) {
         LambdaFunction current = existing;
         if (lambdaConfigurationChanged(current, desired.configRequest())) {
             Map<String, Object> configuration = new HashMap<>(desired.configRequest());
@@ -504,7 +503,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             current = lambdaService.updateFunctionConfiguration(region, current.getFunctionName(), configuration,
                     operationCaller.caller(region));
         }
-        if (lambdaCodeChanged(current, desired.code(), r.getAttributes().get(LAMBDA_CODE_IDENTITY_ATTR))) {
+        if (lambdaCodeChanged(current, desired.code(), r.getAttributes().get(LAMBDA_CODE_IDENTITY_ATTR))
+                || (codeEdited && lambdaCodeChanged(current, desired.code(), null))) {
             current = lambdaService.updateFunctionCode(region, current.getFunctionName(), desired.code().request(),
                     operationCaller.caller(region));
         }
@@ -512,17 +512,43 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * Whether the other template this call compares with declares a different {@code Code}. The code
+     * identity a function records is the one its last successful provision wrote, which is no help when
+     * a rollback puts the previous template back on a function that already runs the attempted code: it
+     * then reads the identity of the code to restore, so this tells the update to look at the function.
+     */
+    private static boolean codeEdited(ProvisionContext ctx, JsonNode props) {
+        PropertyChanges.Kind kind = ctx.changes(FUNCTION, props).kindOf("Code");
+        return kind == PropertyChanges.Kind.CHANGED || kind == PropertyChanges.Kind.ADDED;
+    }
+
+    /**
+     * The tag keys a template set on the function: the keys recorded by the last provision, and those
+     * of the template this call compares with, which a rollback needs to take back the tags the
+     * attempted template added.
+     */
+    private static Set<String> templateTagKeys(StackResource r, ProvisionContext ctx) {
+        Set<String> keys = new TreeSet<>();
+        String recorded = r.getAttributes().get(LAMBDA_TEMPLATE_TAG_KEYS_ATTR);
+        if (recorded != null && !recorded.isEmpty()) {
+            keys.addAll(Arrays.asList(recorded.split(",")));
+        }
+        if (ctx.priorProperties() != null && ctx.priorEngine() != null) {
+            keys.addAll(ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine()).keySet());
+        }
+        return keys;
+    }
+
+    /**
      * Applies the template's tags to an in-place updated function and untags only the keys the
      * previous template set and this one drops, so a tag added outside the template stays, as in
-     * AWS. A function provisioned before the keys were recorded has none to drop. A created
-     * function already carries its tags in the create request.
+     * AWS. A function provisioned before the keys were recorded has none to drop, unless the other
+     * template is known. A created function already carries its tags in the create request.
      */
-    private void reconcileTags(String functionArn, String previousTemplateKeys, Map<String, String> desired) {
-        List<String> dropped = previousTemplateKeys == null || previousTemplateKeys.isEmpty()
-                ? List.of()
-                : Arrays.stream(previousTemplateKeys.split(","))
-                        .filter(key -> !desired.containsKey(key))
-                        .toList();
+    private void reconcileTags(String functionArn, Set<String> previousTemplateKeys, Map<String, String> desired) {
+        List<String> dropped = previousTemplateKeys.stream()
+                .filter(key -> !desired.containsKey(key))
+                .toList();
         if (!dropped.isEmpty()) {
             lambdaService.untagResource(functionArn, dropped);
         }

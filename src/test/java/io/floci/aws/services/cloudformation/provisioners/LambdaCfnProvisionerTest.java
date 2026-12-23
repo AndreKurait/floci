@@ -375,6 +375,51 @@ class LambdaCfnProvisionerTest {
         verify(lambda).tagResource(FUNCTION_ARN + "my-fn", Map.of("team", "b"));
     }
 
+    /** What a rollback hands the provisioner: the attempted properties as prior, the previous ones to restore. */
+    private ProvisionContext replayCtx(String physicalId, JsonNode attempted, JsonNode previous) {
+        ProvisionContext create = ctx();
+        PropertyChanges changes = PropertyChanges.between("AWS::Lambda::Function", true, attempted, previous);
+        return new ProvisionContext(create.engine(), create.region(), create.accountId(), create.stackName(),
+                physicalId, event -> {}, attempted, changes);
+    }
+
+    @Test
+    void rollbackWritesBackTheCodeTheAttemptedTemplateReplaced() {
+        LambdaFunction running = stubInPlaceUpdate("my-fn", Map.of());
+        running.setCodeSha256("sha-of-the-attempted-code");
+        ObjectNode previous = props("my-fn");
+        previous.putObject("Code").put("ZipFile", "exports.handler = async () => 'original';");
+        ObjectNode attempted = props("my-fn");
+        attempted.putObject("Code").put("ZipFile", "exports.handler = async () => 'attempted';");
+        // The attributes a rollback hands over are the ones the function had before the update.
+        StackResource r = function("my-fn");
+        r.getAttributes().put("FlociLambdaCodeIdentity",
+                "inline:nodejs18.x\nindex.handler\nexports.handler = async () => 'original';");
+
+        provisioner.provision(r, previous, replayCtx("my-fn", attempted, previous));
+
+        // Catches: a rollback that compared the identity recorded before the update with the identity of the
+        // code it restores, found them equal, and left the function running the code the update wrote.
+        verify(lambda).updateFunctionCode(eq(REGION), eq("my-fn"), argThat(request -> request.containsKey("ZipFile")),
+                eq(CALLER));
+    }
+
+    @Test
+    void rollbackTakesBackTheTagsTheAttemptedTemplateAdded() {
+        stubInPlaceUpdate("my-fn", Map.of("team", "b", "stage", "prod", "added", "yes", "oob", "x"));
+        ObjectNode previous = props("my-fn", "team", "a", "stage", "prod");
+        ObjectNode attempted = props("my-fn", "team", "b", "added", "yes");
+        StackResource r = function("my-fn", "stage,team");
+
+        provisioner.provision(r, previous, replayCtx("my-fn", attempted, previous));
+
+        // Catches: a rollback that untagged only the keys the previous template recorded, which left every
+        // tag the attempted template added on the function.
+        verify(lambda).untagResource(FUNCTION_ARN + "my-fn", List.of("added"));
+        verify(lambda).tagResource(FUNCTION_ARN + "my-fn", Map.of("team", "a", "stage", "prod"));
+        assertEquals("stage,team", r.getAttributes().get(TEMPLATE_TAG_KEYS_ATTR));
+    }
+
     @Test
     void addingDurableConfigToANamedFunctionCannotReplaceIt() {
         stubInPlaceUpdate("my-fn", Map.of());

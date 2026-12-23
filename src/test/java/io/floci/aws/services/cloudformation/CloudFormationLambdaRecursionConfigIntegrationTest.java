@@ -155,7 +155,7 @@ class CloudFormationLambdaRecursionConfigIntegrationTest {
     }
 
     @Test
-    void laterResourceFailureReportsExistingUnsupportedFunctionRollbackAndRetainsAppliedSetting() {
+    void laterResourceFailureRollsBackTheFunctionToItsPreviousSettingAndDescription() {
         String stackName = "rec-rollback-" + UUID.randomUUID();
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
              LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, Region.US_EAST_1)) {
@@ -166,12 +166,11 @@ class CloudFormationLambdaRecursionConfigIntegrationTest {
                         ,"Later":{"Type":"AWS::EC2::Instance","DependsOn":"Fn","Properties":{
                           "LaunchTemplate":{"LaunchTemplateId":"lt-0123456789abcdef0","Version":"1"}}}
                         """;
-                update(cfn, stackName, template(",\"RecursiveLoop\":\"Terminate\"", later, "applied"), "UPDATE_ROLLBACK_FAILED");
-                assertTrue(cfn.describeStackEvents(r -> r.stackName(stackName)).stackEvents().stream().anyMatch(event ->
-                        "Fn".equals(event.logicalResourceId()) && event.resourceStatusReason() != null
-                                && event.resourceStatusReason().contains("Rollback is not implemented")));
-                assertSetting(lambda, function, "Terminate");
-                assertEquals("applied", lambda.getFunctionConfiguration(r -> r.functionName(function)).description());
+                update(cfn, stackName, template(",\"RecursiveLoop\":\"Terminate\"", later, "applied"), "UPDATE_ROLLBACK_COMPLETE");
+                // Catches: a function whose update completed before a later resource failed stayed on the
+                // setting and description the update applied, and left the stack in UPDATE_ROLLBACK_FAILED.
+                assertSetting(lambda, function, "Allow");
+                assertEquals("original", lambda.getFunctionConfiguration(r -> r.functionName(function)).description());
             } finally {
                 cfn.deleteStack(r -> r.stackName(stackName));
                 CfnStackWaits.awaitStackDeleted(stackName);
