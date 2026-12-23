@@ -1374,7 +1374,6 @@ public class Ec2ContainerManager {
                 }
                 if (vpcAddress != null) {
                     configureGuestIpv6(helperId, instance, region, vpcNetwork.get(), vpcAddress);
-                    nameOwnAddress(helperId, instance, vpcAddress);
                 }
                 instance.setContainerBridgeIp(containerIp);
                 metadataServer.registerContainer(containerIp, instanceId, instance);
@@ -1386,6 +1385,10 @@ public class Ec2ContainerManager {
                 String publishedPublicAddress = null;
                 if (instance.getPublicIpAddress() != null || AutomaticPublicAddress.isDue(instance, false)) {
                     publishedPublicAddress = exposeReachablePublicAddress(instance);
+                }
+                if (vpcAddress != null) {
+                    // Once the helper is on all its networks: Docker writes a line for each one that it joins.
+                    nameOwnAddress(helperId, instance, vpcAddress);
                 }
                 if (isLaunchCancelled(instance)) {
                     throw new IllegalStateException("EC2 launch was canceled before guest startup");
