@@ -264,8 +264,12 @@ NOT_READ: dict[str, str] = {}
 # its user guide has a StackSet request pass its default administration role "Even when you don't specify the
 # AdministrationRoleARN parameter", its API reference has service-managed StackSets make their roles themselves and an
 # update not modify the permission model, and has the execution role one "that CloudFormation uses for StackSet
-# operations in your target accounts"; `vendored_default` reads them. Each file is written by its own script from the
-# pages, unchanged, and nothing about an operation is stated here.
+# operations in your target accounts"; `vendored_default` reads them. And granted for S3: the pages of a bucket's
+# metadata annotation table say the caller must pass its role ("If you are specifying or changing the IAM role, you
+# must also have iam:PassRole permission for the role", "iam:PassRole - required if you include an
+# AnnotationTableConfiguration with an IAM role") and carry a trust policy for "metadata.s3.amazonaws.com", which the
+# reference does not list for those operations; `checked_operations` reads them. Each file is written by its own
+# script from the pages, unchanged, and nothing about an operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
     "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",
@@ -532,12 +536,19 @@ INTO_RE = re.compile(r"\[(?P<list>[A-Za-z0-9_]*)\]|\{(?P<key>[A-Za-z0-9_]*)\}")
 def _walk(model: dict, operation: str, path: str) -> tuple[str, str, dict] | None:
     """The structure shape holding the member `path` ends at, that member's name, and the shape it holds past the
     path's last step; None for a path the operation's request does not have, a `{KEY}` step naming a key the map's
-    key enum does not list."""
+    key enum does not list. A path whose first step is none of the request's own members is one of its payload
+    member's, as `role_members` reads a body by the members below its payload."""
     spec = model["operations"].get(operation)
     if spec is None or "input" not in spec or not readable(model):
         return None
     owner = spec["input"]["shape"]
     shape = model["shapes"][owner]
+    first = PATH_STEP_RE.match(path.split(".")[0])
+    payload = shape.get("members", {}).get(shape.get("payload"))
+    if payload is not None and first is not None and not any(
+            serialized_name(name, member, model) == first["name"] for name, member in shape["members"].items()):
+        owner = payload["shape"]
+        shape = model["shapes"][owner]
     walked = None
     for step in path.split("."):
         match = PATH_STEP_RE.match(step)
@@ -677,19 +688,22 @@ def launch_template_members(namespace: str, model: dict, operation: str) -> dict
 
 def checked_operations(upstream: dict[str, dict]) -> dict[str, dict]:
     """The reference's operations, with those a namespace's vendored role source names as checking iam:PassRole for
-    what a kind of member names (`checks`), and the services the roles of those members go to (`passedToService`): Auto
-    Scaling's guide's "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup , or StartInstanceRefresh
-    APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch template", whose instance
-    profile's roles go to ec2, where the reference passes UpdateAutoScalingGroup's roles to autoscaling alone and does
-    not list StartInstanceRefresh. An operation the reference does not list is listed for the SDK clients of the
-    namespace's others."""
+    what a kind of member names (`checks`), and the services the roles of those members go to (`passedToService`, or
+    for an operation whose own page says its caller must pass the role, the services the trust policy on that page
+    names, `trustedBy`): Auto Scaling's guide's "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup
+    , or StartInstanceRefresh APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch
+    template", whose instance profile's roles go to ec2, where the reference passes UpdateAutoScalingGroup's roles to
+    autoscaling alone and does not list StartInstanceRefresh. An operation the reference does not list is listed for
+    the SDK clients of the namespace's others."""
     found = {operation: {"passedTo": list(entry["passedTo"]), "clients": list(entry["clients"])}
              for operation, entry in upstream.items()}
     for namespace in sorted(ROLE_SOURCES):
         document = _role_document(namespace)
         for check in document.get("checks", ()):
-            services = {service.removesuffix(SERVICE_SUFFIX) for member in document.get("members", ())
-                        if member.get(check["reads"]) for service in member.get("passedToService", ())}
+            named = check.get("trustedBy") or [service for member in document.get("members", ())
+                                                if member.get(check["reads"])
+                                                for service in member.get("passedToService", ())]
+            services = {service.removesuffix(SERVICE_SUFFIX) for service in named}
             if not services:
                 raise ValueError(f"{namespace}'s vendored role source names operations checking iam:PassRole for "
                                  f"what its {check['reads']} members name, but gives those members no service")

@@ -143,6 +143,81 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void updatingTheAnnotationTableOfABucketsMetadataNeedsPassRoleOnItsRoleForTheMetadataService() {
+        // S3 authorizes the update as s3:UpdateBucketMetadataAnnotationTableConfiguration, and its role is the Role of
+        // the AnnotationTableConfiguration its XML body is. The role goes to the metadata service, not to S3.
+        String role = role("annotations");
+        String bucket = "passrole-annotations-" + suffix();
+        EnforcementFixtures.createVersionedBucket(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), bucket);
+        User user = user("passrole-annotations");
+        String configuration = """
+                <AnnotationTableConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">\
+                <ConfigurationState>ENABLED</ConfigurationState><Role>%s</Role>\
+                </AnnotationTableConfiguration>""".formatted(role);
+        String allowed = allow("s3:UpdateBucketMetadataAnnotationTableConfiguration", "*");
+
+        user.policy(allowed);
+        denied(user.s3().body(configuration).put("/" + bucket + "?metadataAnnotationTable").then());
+        // Addressed by its virtual host, with the role set off by whitespace, which S3 accepts.
+        denied(user.s3().header("Host", bucket + ".localhost").body(configuration)
+                .put("/?metadataAnnotationTable").then());
+        denied(user.s3().body(configuration.replace(role, "\n  " + role + "\n"))
+                .put("/" + bucket + "?metadataAnnotationTable").then());
+
+        // A role passed to S3 itself, or to EC2, is not one passed to the metadata service.
+        user.policy(allowed + "," + passRole(role, "s3.amazonaws.com"));
+        denied(user.s3().body(configuration).put("/" + bucket + "?metadataAnnotationTable").then());
+        user.policy(allowed + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.s3().body(configuration).put("/" + bucket + "?metadataAnnotationTable").then());
+
+        // Passing the role is what the filter asks of the caller: past it, S3 does not serve the operation.
+        user.policy(allowed + "," + passRole(role, "metadata.s3.amazonaws.com"));
+        user.s3().body(configuration).put("/" + bucket + "?metadataAnnotationTable").then()
+                .statusCode(501).body(containsString("NotImplemented"));
+    }
+
+    @Test
+    void creatingABucketsMetadataConfigurationNeedsPassRoleOnItsAnnotationTableRoleForTheMetadataService() {
+        // S3 authorizes the creation as s3:CreateBucketMetadataTableConfiguration, and the role is the Role of the
+        // AnnotationTableConfiguration inside the MetadataConfiguration its XML body is.
+        String role = role("annotations-create");
+        String other = role("journal");
+        String bucket = "passrole-metadata-" + suffix();
+        EnforcementFixtures.createVersionedBucket(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), bucket);
+        User user = user("passrole-metadata");
+        String configuration = """
+                <MetadataConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">\
+                <JournalTableConfiguration><RecordExpiration><Expiration>DISABLED</Expiration></RecordExpiration>\
+                </JournalTableConfiguration>\
+                <AnnotationTableConfiguration><ConfigurationState>ENABLED</ConfigurationState><Role>%s</Role>\
+                </AnnotationTableConfiguration></MetadataConfiguration>""".formatted(role);
+        String allowed = allow("s3:CreateBucketMetadataTableConfiguration", "*");
+
+        user.policy(allowed);
+        denied(user.s3().body(configuration).post("/" + bucket + "?metadataConfiguration").then());
+        denied(user.s3().header("Host", bucket + ".localhost").body(configuration)
+                .post("/?metadataConfiguration").then());
+        denied(user.s3().body(configuration.replace(role, "\n  " + role + "\n"))
+                .post("/" + bucket + "?metadataConfiguration").then());
+
+        user.policy(allowed + "," + passRole(role, "s3.amazonaws.com"));
+        denied(user.s3().body(configuration).post("/" + bucket + "?metadataConfiguration").then());
+        user.policy(allowed + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.s3().body(configuration).post("/" + bucket + "?metadataConfiguration").then());
+        // Passing some other role to the metadata service does not cover this one.
+        user.policy(allowed + "," + passRole(other, "metadata.s3.amazonaws.com"));
+        denied(user.s3().body(configuration).post("/" + bucket + "?metadataConfiguration").then());
+
+        user.policy(allowed + "," + passRole(role, "metadata.s3.amazonaws.com"));
+        user.s3().body(configuration).post("/" + bucket + "?metadataConfiguration").then()
+                .statusCode(501).body(containsString("NotImplemented"));
+        // A configuration with no annotation table names no role to pass.
+        user.s3().body(configuration.replaceAll("<AnnotationTableConfiguration>.*</AnnotationTableConfiguration>", ""))
+                .post("/" + bucket + "?metadataConfiguration").then()
+                .statusCode(501).body(containsString("NotImplemented"));
+    }
+
+    @Test
     void anEmrClusterNeedsPassRoleOnItsServiceRoleForEmrAndItsInstanceProfilesRoleForEc2() {
         // ServiceRole is given by name and goes to EMR; JobFlowRole names an instance profile, whose role goes to EC2.
         String service = role("emr-service");

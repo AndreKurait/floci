@@ -2038,8 +2038,14 @@
     "s3:CreateAccessGrantsLocation": {"passedTo": [], "roles": [
       {"member": "IAMRoleArn"}
     ]},
+    "s3:CreateBucketMetadataConfiguration": {"passedTo": ["metadata.s3"], "roles": [
+      {"member": "AnnotationTableConfiguration.Role", "passedTo": "metadata.s3"}
+    ]},
     "s3:PutBucketReplication": {"passedTo": ["s3"], "roles": [
       {"member": "Role", "passedTo": "s3"}
+    ]},
+    "s3:UpdateBucketMetadataAnnotationTableConfiguration": {"passedTo": ["metadata.s3"], "roles": [
+      {"member": "Role", "passedTo": "metadata.s3"}
     ]},
     "s3tables:PutTableBucketReplication": {"passedTo": ["replication.s3tables"], "roles": [
       {"member": "configuration.role", "passedTo": "replication.s3tables"}

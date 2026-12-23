@@ -234,6 +234,20 @@ def test_an_xml_body_is_read_below_its_payload_by_the_names_its_members_are_seri
     assert r.role_members(m, "Op") == {"Role": False, "Target[].RoleArn": False}
 
 
+def test_a_path_below_the_payload_is_walked_from_it_and_one_naming_a_member_of_the_request_from_the_request():
+    # S3's CreateBucketMetadataConfiguration: the vendored role source names the Role below the body's own members.
+    m = model({"Op": "In"}, {"In": {"type": "structure", "payload": "Configuration", "members": {
+                                 "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"},
+                                 "Configuration": {"shape": "Configuration", "locationName": "Configuration"}}},
+                             "Configuration": structure(Role="String", Bucket="String")}, protocol="rest-xml")
+    assert r._walk(m, "Op", "Role")[:2] == ("Configuration", "Role")
+    assert r._walk(m, "Op", "Bucket")[:2] == ("In", "Bucket")
+    assert r._walk(m, "Op", "Missing") is None
+    # A request with no payload walks from the request alone.
+    plain = model({"Op": "In"}, {"In": structure(Bucket="String")}, protocol="rest-xml")
+    assert r._walk(plain, "Op", "Role") is None
+
+
 @pytest.mark.parametrize("nesting", [{"type": "list", "member": {"shape": "Target"}, "flattened": True},
                                      {"type": "map", "key": {"shape": "String"}, "value": {"shape": "Target"}}])
 def test_an_xml_role_member_reached_through_a_map_or_a_flattened_list_fails(nesting):
@@ -866,6 +880,22 @@ def test_operations_a_source_says_check_pass_role_are_listed_with_its_members_se
         [{"operations": ["StartRefresh"], "reads": "namesLaunchTemplate"}]))
     with pytest.raises(ValueError, match="gives those members no service"):
         r.checked_operations(upstream)
+
+
+def test_an_operation_whose_own_page_says_its_caller_passes_the_role_goes_to_the_services_its_trust_policy_names(
+        corrections, tmp_path):
+    # S3's pages for a bucket's annotation table: "you must also have iam:PassRole permission for the role" beside a
+    # trust policy for the metadata service, for operations the reference lists with no passed role.
+    role_document(corrections, tmp_path, {"members": [], "checks": [
+        {"operations": ["PutNote"], "reads": "trustedBy", "trustedBy": ["notes.svc.amazonaws.com"]},
+        {"operations": ["PutPlan"], "reads": "trustedBy", "trustedBy": ["a.svc.amazonaws.com", "b.svc.amazonaws.com"]}]})
+    upstream = {"svc:PutHook": {"passedTo": ["svc"], "clients": ["svc"]},
+                "svc:PutPlan": {"passedTo": ["svc"], "clients": ["svc"]}}
+    assert r.checked_operations(upstream) == {
+        "svc:PutHook": {"passedTo": ["svc"], "clients": ["svc"]},
+        "svc:PutNote": {"passedTo": ["notes.svc"], "clients": ["svc"]},
+        "svc:PutPlan": {"passedTo": ["a.svc", "b.svc", "svc"], "clients": ["svc"]}}
+    assert upstream["svc:PutPlan"]["passedTo"] == ["svc"]
 
 
 def test_a_query_map_a_key_step_cannot_match_is_not_read_by_its_key():

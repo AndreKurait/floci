@@ -1,0 +1,70 @@
+{
+  "_source": {
+    "namespace": "s3",
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_AnnotationTableConfigurationUpdates.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UpdateBucketMetadataAnnotationTableConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_AnnotationTableConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucketMetadataConfiguration.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-23",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. The operations a guide's sentence names as checking iam:PassRole for what a kind of member names, or an operation's own page says its caller must pass the role of, with the services the trust policies on that page name (checks, trustedBy)."
+  },
+  "members": [
+    {
+      "operation": "UpdateBucketMetadataAnnotationTableConfiguration",
+      "member": "Role",
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_AnnotationTableConfigurationUpdates.html",
+      "description": "The new IAM role ARN to apply.",
+      "sentence": "The new IAM role ARN to apply.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UpdateBucketMetadataAnnotationTableConfiguration.html",
+      "guideSentence": "If you are specifying or changing the IAM role, you must also have iam:PassRole permission for the role.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UpdateBucketMetadataAnnotationTableConfiguration.html",
+      "title": "UpdateBucketMetadataAnnotationTableConfiguration - Amazon S3",
+      "roleSentence": "The IAM role must have a trust policy that allows the Amazon S3 metadata service to assume it",
+      "trustedBy": [
+        "metadata.s3.amazonaws.com"
+      ]
+    },
+    {
+      "type": "AnnotationTableConfiguration",
+      "member": "Role",
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_AnnotationTableConfiguration.html",
+      "description": "The ARN of the IAM role used to manage the annotation table.",
+      "sentence": "The ARN of the IAM role used to manage the annotation table.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucketMetadataConfiguration.html",
+      "guideSentence": "iam:PassRole - required if you include an AnnotationTableConfiguration with an IAM role.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucketMetadataConfiguration.html",
+      "title": "CreateBucketMetadataConfiguration - Amazon S3",
+      "roleSentence": "If you include an AnnotationTableConfiguration with an IAM role, the role must have a trust policy that allows the Amazon S3 metadata service to assume it",
+      "trustedBy": [
+        "metadata.s3.amazonaws.com"
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UpdateBucketMetadataAnnotationTableConfiguration.html",
+      "sentence": "If you are specifying or changing the IAM role, you must also have iam:PassRole permission for the role.",
+      "operations": [
+        "UpdateBucketMetadataAnnotationTableConfiguration"
+      ],
+      "reads": "trustedBy",
+      "trustedBy": [
+        "metadata.s3.amazonaws.com"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucketMetadataConfiguration.html",
+      "sentence": "iam:PassRole - required if you include an AnnotationTableConfiguration with an IAM role.",
+      "operations": [
+        "CreateBucketMetadataConfiguration"
+      ],
+      "reads": "trustedBy",
+      "trustedBy": [
+        "metadata.s3.amazonaws.com"
+      ]
+    }
+  ]
+}
