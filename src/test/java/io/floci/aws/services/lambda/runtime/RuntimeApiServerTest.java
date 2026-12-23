@@ -1015,7 +1015,6 @@ class RuntimeApiServerTest {
         assertTrue(payload.contains("req-exit"), payload);
         assertTrue(payload.contains("exit status 1"), payload);
         assertTrue(server.isFaulted());
-        assertTrue(server.hasRuntimeExited());
     }
 
     /**
@@ -1032,7 +1031,6 @@ class RuntimeApiServerTest {
     void processExitBeforeEnqueue_completesTheLaterInvocationWithRuntimeExitError() throws Exception {
         server.handleRuntimeProcessExited(1);
         assertTrue(server.isFaulted(), "a condemned environment must never be pooled or reused");
-        assertTrue(server.hasRuntimeExited());
 
         CompletableFuture<InvokeResult> resultFuture = new CompletableFuture<>();
         server.enqueue(new PendingInvocation(

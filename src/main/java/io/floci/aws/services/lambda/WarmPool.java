@@ -392,7 +392,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
         // here rather than at fault time so the invocation that was in flight when the extension
         // failed still completes normally through the runtime.
         if (handle.isFaulted()) {
-            LOG.infov("Retiring container {0} for function {1}: an extension reported a fatal error",
+            LOG.infov("Retiring container {0} for function {1}: its runtime or an extension failed",
                     handle.getContainerId(), handle.getFunctionName());
             stopQuietly(handle);
             return;

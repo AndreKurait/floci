@@ -910,24 +910,24 @@ class LambdaExecutorServiceTest {
         verify(router).route(eq(fn), eq(payload), eq(failure), eq(3), eq(0), isNull());
     }
 
-    @ParameterizedTest(name = "exits at each of its first {0} starts")
+    @ParameterizedTest(name = "fails at each of its first {0} starts")
     @ValueSource(ints = {1, 2})
-    void aRuntimeThatExitsBeforeItTakesTheInvocationIsStartedOnceMore(int exits) {
-        InvokeResult exited = new InvokeResult(200, "Unhandled", "{\"errorType\":\"Runtime.ExitError\"}".getBytes(), null, "r");
+    void anEnvironmentThatFailsBeforeItTakesTheInvocationIsStartedOnceMore(int failures) {
+        InvokeResult failed = new InvokeResult(200, "Unhandled", "{\"errorType\":\"Runtime.ExitError\"}".getBytes(), null, "r");
         InvokeResult answered = new InvokeResult(200, null, "{}".getBytes(), null, "r");
         List<ContainerHandle> handles = new ArrayList<>();
         for (int start = 1; start <= 3; start++) {
             RuntimeApiServer runtime = mock(RuntimeApiServer.class);
-            when(runtime.hasRuntimeExited()).thenReturn(start <= exits);
+            when(runtime.isFaulted()).thenReturn(start <= failures);
             ContainerHandle handle = new ContainerHandle("cid-" + start, "test-fn", runtime, ContainerState.WARM);
-            stubInvocationResult(handle, start <= exits ? exited : answered);
+            stubInvocationResult(handle, start <= failures ? failed : answered);
             handles.add(handle);
         }
         when(warmPool.acquire(fn)).thenReturn(handles.get(0), handles.get(1), handles.get(2));
 
         InvokeResult result = executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
 
-        assertSame(exits == 1 ? answered : exited, result);
+        assertSame(failures == 1 ? answered : failed, result);
         verify(warmPool, times(2)).acquire(fn);
         verify(warmPool).release(handles.get(0));
         verify(warmPool).release(handles.get(1));
@@ -936,7 +936,7 @@ class LambdaExecutorServiceTest {
     @Test
     void anInvocationARuntimeTookIsNotRunAgainWhenTheRuntimeExits() {
         RuntimeApiServer runtime = mock(RuntimeApiServer.class);
-        when(runtime.hasRuntimeExited()).thenReturn(true);
+        when(runtime.isFaulted()).thenReturn(true);
         when(warmPool.acquire(fn)).thenReturn(new ContainerHandle("cid-took-it", "test-fn", runtime, ContainerState.WARM));
         InvokeResult exited = new InvokeResult(200, "Unhandled", "{}".getBytes(), null, "r");
         doAnswer(call -> {
