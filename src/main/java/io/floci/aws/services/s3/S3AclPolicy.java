@@ -132,6 +132,10 @@ record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
         boolean allowsCanonicalUserRead(String canonicalUserId) {
             return grantee.isCanonicalUser(canonicalUserId) && permission.allowsRead();
         }
+
+        boolean allowsCanonicalUserReadAcp(String canonicalUserId) {
+            return grantee.isCanonicalUser(canonicalUserId) && permission.allowsReadAcp();
+        }
     }
 
     record Grantee(String uri, String id) {
@@ -169,6 +173,10 @@ record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
 
         boolean allowsRead() {
             return this == READ || this == FULL_CONTROL;
+        }
+
+        boolean allowsReadAcp() {
+            return this == READ_ACP || this == FULL_CONTROL;
         }
 
         boolean allowsWrite() {

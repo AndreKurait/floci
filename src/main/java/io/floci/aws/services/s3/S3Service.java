@@ -2590,6 +2590,10 @@ public class S3Service implements Resettable, ResourceProvider {
                 && S3PublicAccessEvaluator.policyIsPublic(objectMapper, bucket.getPolicy());
     }
 
+    boolean restrictsPublicPolicy(S3OwnedBucket bucket) {
+        return restrictsPublicPolicy(blockPublicAccessFor(bucket.bucket(), bucket.account()), bucket.bucket());
+    }
+
     /**
      * {@code requestConditions} with {@code s3:ExistingObjectTag/<key>} for each tag of the object version the request
      * targets, when the Service Reference gives {@code action} the key ({@link S3ControlTagConditionKeys}), as
@@ -3122,6 +3126,29 @@ public class S3Service implements Resettable, ResourceProvider {
                     .anyMatch(grant -> grant.allowsCanonicalUserRead(canonicalUserId));
         } catch (S3AclPolicy.AclParseException e) {
             LOG.debugv(e, "Failed to parse S3 ACL for CloudFront OAI access");
+            return false;
+        }
+    }
+
+    /**
+     * Whether the owner of {@code bucket} may replicate {@code object}: an object of another account needs an ACL that
+     * gives the bucket owner {@code READ} and {@code READ_ACP}.
+     */
+    static boolean bucketOwnerMayReplicate(S3OwnedBucket bucket, S3Object object) {
+        if (bucket.account().equals(effectiveObjectOwnerAccount(object, bucket.account(),
+                ownershipIsEnforced(bucket.bucket())))) {
+            return true;
+        }
+        if (object.getAcl() == null) {
+            return false;
+        }
+        String bucketOwner = AwsCanonicalUserId.forAccount(bucket.account());
+        try {
+            List<S3AclPolicy.Grant> grants = S3AclPolicy.parse(object.getAcl()).grants();
+            return grants.stream().anyMatch(grant -> grant.allowsCanonicalUserRead(bucketOwner))
+                    && grants.stream().anyMatch(grant -> grant.allowsCanonicalUserReadAcp(bucketOwner));
+        } catch (S3AclPolicy.AclParseException e) {
+            LOG.debugv(e, "Failed to parse the ACL of an object to replicate");
             return false;
         }
     }

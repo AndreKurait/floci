@@ -23,11 +23,13 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /** S3's delegated KMS calls retain the original caller and use the native key policy and key material. */
@@ -86,6 +88,36 @@ public class S3KmsEncryption {
      */
     Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
                       Map<String, String> providedContext, String callerRole) {
+        return generate(bucket, object, keyId, region, bucketKey, providedContext, callerRole,
+                IamAuthorizedActions.forwarded(PUT_OBJECT).stream().filter(use -> !use.source()).toList());
+    }
+
+    /**
+     * As above, for the replica S3 writes as the role {@code replicationRole}. The S3 user guide has the role need
+     * {@code kms:Encrypt} on the replica's key, or {@code kms:GenerateDataKey} where the source object is not
+     * encrypted ("Replicating encrypted objects"), and {@code kms:Decrypt} too with an S3 Bucket Key ("Using an S3
+     * Bucket Key with replication").
+     */
+    Material generateReplica(String bucket, String object, String keyId, String region, boolean bucketKey,
+                             boolean encryptedSource, String replicationRole) {
+        IamAuthorizedActions.Forwarded put = IamAuthorizedActions.forwarded(PUT_OBJECT).getFirst();
+        List<IamAuthorizedActions.Forwarded> uses = new ArrayList<>();
+        uses.add(encryptedSource ? withAction(put, "kms:Encrypt") : put);
+        if (bucketKey) {
+            uses.add(withAction(put, "kms:Decrypt"));
+        }
+        return generate(bucket, object, keyId, region, bucketKey, null, Objects.requireNonNull(replicationRole), uses);
+    }
+
+    /** The request {@code use} gives, for another KMS action on the same key with the same encryption context. */
+    private static IamAuthorizedActions.Forwarded withAction(IamAuthorizedActions.Forwarded use, String action) {
+        return new IamAuthorizedActions.Forwarded(action, use.type(), use.viaService(), use.endpoint(), false, null,
+                null, use.context(), use.calledVia(), Map.of(), Set.of(), Set.of());
+    }
+
+    private Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
+                              Map<String, String> providedContext, String callerRole,
+                              List<IamAuthorizedActions.Forwarded> roleUses) {
         String selected = keyId == null || keyId.isBlank() ? KmsResourceType.ALIAS.resource("aws/s3") : keyId;
         String owner = keyOwner(selected, region, callerRole);
         String arn = withOwner(owner, () -> kms.describeKey(selected, region).getArn());
@@ -102,7 +134,7 @@ public class S3KmsEncryption {
         if (callerRole == null) {
             authorize(arn, "kms:GenerateDataKey", context, region);
         } else {
-            authorizeRole(callerRole, arn, context, region);
+            authorizeRole(callerRole, roleUses, arn, context, region);
         }
         Map<String, Object> result = withOwner(owner,
                 () -> kms.generateDataKey(arn, "AES_256", null, context, region));
@@ -153,6 +185,34 @@ public class S3KmsEncryption {
         try (Material material = unwrap(envelope, arn)) {
             return S3KmsCipher.decrypt(body, material.plaintextKey(), envelope.noncePrefix(), size);
         }
+    }
+
+    /**
+     * As {@link #decrypt(InputStream, S3KmsEnvelope, long)}, for the source of a replica S3 reads as the role
+     * {@code replicationRole}, whose policies decide the {@code kms:Decrypt} S3 asks for.
+     */
+    InputStream decryptForReplica(InputStream body, S3KmsEnvelope envelope, long size, String replicationRole) {
+        requireEnvelope(envelope);
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(envelope.keyArn());
+        authorizeRole(Objects.requireNonNull(replicationRole),
+                List.of(IamAuthorizedActions.forwarded(GET_OBJECT).getFirst()), envelope.keyArn(),
+                envelope.encryptionContext(), arn.region());
+        try (Material material = unwrap(envelope, arn)) {
+            return S3KmsCipher.decrypt(body, material.plaintextKey(), envelope.noncePrefix(), size);
+        }
+    }
+
+    /**
+     * Checks the {@code kms:Decrypt} of {@link #decryptForReplica} for an object that is stored without an envelope,
+     * as one encrypted with {@code aws:kms:dsse} is, by the key it names.
+     */
+    void authorizeReplicaRead(String bucket, String object, String keyId, String region, String replicationRole) {
+        String selected = keyId == null || keyId.isBlank() ? KmsResourceType.ALIAS.resource("aws/s3") : keyId;
+        String arn = withOwner(keyOwner(selected, region, replicationRole),
+                () -> kms.describeKey(selected, region).getArn());
+        authorizeRole(Objects.requireNonNull(replicationRole),
+                List.of(IamAuthorizedActions.forwarded(GET_OBJECT).getFirst()), arn, Map.of("aws:s3:arn",
+                        S3ResourceArns.object(AwsRegions.partitionFor(region), bucket, object)), region);
     }
 
     static long storedSize(long size, S3KmsEnvelope envelope) {
@@ -219,23 +279,23 @@ public class S3KmsEncryption {
     }
 
     /**
-     * Checks the requests S3 makes to KMS for a PutObject made as the role {@code roleArn}, which the generated table
-     * gives from the S3 user guide ({@link IamAuthorizedActions#forwarded}): {@code kms:GenerateDataKey} on the key
-     * {@code keyArn}, with {@code encryptionContext}, the pairs S3 sends. The role's policies and the key's decide it as
+     * Checks the requests S3 makes to KMS for an operation made as the role {@code roleArn}, {@code uses}, such as the
+     * {@code kms:GenerateDataKey} of a PutObject the generated table gives from the S3 user guide
+     * ({@link IamAuthorizedActions#forwarded}): each on the key {@code keyArn}, with {@code encryptionContext}, the
+     * pairs S3 sends. The role's policies and the key's decide it as
      * they decide the KMS requests any service makes for a role ({@link RoleResourceAccessAuthorizer#forwardedRefusal}),
      * refusing it as S3 refuses a caller KMS refuses.
      */
-    private void authorizeRole(String roleArn, String keyArn, Map<String, String> encryptionContext, String region) {
+    private void authorizeRole(String roleArn, List<IamAuthorizedActions.Forwarded> uses, String keyArn,
+                               Map<String, String> encryptionContext, String region) {
         if (!authorization.enforces()) {
             return;
         }
-        for (IamAuthorizedActions.Forwarded use : IamAuthorizedActions.forwarded(PUT_OBJECT)) {
-            if (!use.source()) {
-                roleAccess.forwardedRefusal(roleArn, use, keyArn, region,
-                        forwardedRequest(use.context(), encryptionContext)).ifPresent(refusal -> {
-                            throw new AwsException("AccessDenied", refusal, 403);
-                        });
-            }
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            roleAccess.forwardedRefusal(roleArn, use, keyArn, region,
+                    forwardedRequest(use.context(), encryptionContext)).ifPresent(refusal -> {
+                        throw new AwsException("AccessDenied", refusal, 403);
+                    });
         }
     }
 
