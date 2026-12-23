@@ -138,9 +138,7 @@ final class RedshiftDestinationValidator {
             violations.add(violation(shape, "retryOptions.durationInSeconds",
                     "Member must have value between 0 and 7200"));
         }
-        if (dest.getS3BackupMode() != null && !BACKUP_MODES.contains(dest.getS3BackupMode())) {
-            violations.add(violation(shape, "s3BackupMode", "Member must satisfy enum value set: [Disabled, Enabled]"));
-        }
+        collectBackupModeViolations(dest.getS3BackupMode(), shape, violations);
         collectSecretsViolations(dest.getSecretsManagerConfiguration(), shape, violations);
         collectS3RoleViolations(dest.getS3(), shape, "s3Configuration", violations);
         collectS3RoleViolations(dest.getS3Backup(), shape, "s3BackupConfiguration", violations);
@@ -154,6 +152,12 @@ final class RedshiftDestinationValidator {
                 && UNSUPPORTED_COMPRESSION.contains(s3.getCompressionFormat().toLowerCase(Locale.ROOT))) {
             violations.add(violation(shape, "s3Configuration.compressionFormat",
                     "Member must not be SNAPPY or ZIP: the Amazon Redshift COPY command cannot read these formats"));
+        }
+    }
+
+    static void collectBackupModeViolations(String mode, String shape, List<String> violations) {
+        if (mode != null && !BACKUP_MODES.contains(mode)) {
+            violations.add(violation(shape, "s3BackupMode", "Member must satisfy enum value set: [Disabled, Enabled]"));
         }
     }
 
@@ -188,8 +192,7 @@ final class RedshiftDestinationValidator {
      * The role Firehose assumes for an S3 location has the same length and pattern as the destination's own, so a blank
      * one is refused here rather than reaching a delivery that would skip the role checks.
      */
-    private static void collectS3RoleViolations(S3Destination s3, String shape, String member,
-                                                List<String> violations) {
+    static void collectS3RoleViolations(S3Destination s3, String shape, String member, List<String> violations) {
         if (s3 == null || s3.getRoleArn() == null) {
             return;
         }
@@ -198,7 +201,7 @@ final class RedshiftDestinationValidator {
     }
 
     /** The bucket and role an S3 configuration cannot do without: with no bucket, staging falls back to a shared one. */
-    private static void requireS3Locators(S3Destination s3, String shape, String member, List<String> violations) {
+    static void requireS3Locators(S3Destination s3, String shape, String member, List<String> violations) {
         require(s3.getBucketArn(), shape, member + ".bucketARN", violations);
         require(s3.getRoleArn(), shape, member + ".roleARN", violations);
     }

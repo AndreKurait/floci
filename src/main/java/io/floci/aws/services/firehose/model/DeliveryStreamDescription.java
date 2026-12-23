@@ -1,5 +1,6 @@
 package io.floci.aws.services.firehose.model;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -301,6 +302,9 @@ public class DeliveryStreamDescription {
         private EncryptionConfiguration encryptionConfiguration;
         @JsonProperty("S3BackupMode")
         private String s3BackupMode;
+        @JsonProperty("S3BackupDescription")
+        @JsonAlias({"S3BackupConfiguration", "S3BackupUpdate"})
+        private S3Destination s3Backup;
         @JsonProperty("DataFormatConversionConfiguration")
         private DataFormatConversionConfiguration dataFormatConversionConfiguration;
         @JsonProperty("ProcessingConfiguration")
@@ -331,6 +335,11 @@ public class DeliveryStreamDescription {
         public void setEncryptionConfiguration(EncryptionConfiguration encryptionConfiguration) { this.encryptionConfiguration = encryptionConfiguration; }
         public String getS3BackupMode() { return s3BackupMode; }
         public void setS3BackupMode(String s3BackupMode) { this.s3BackupMode = s3BackupMode; }
+        public S3Destination getS3Backup() { return s3Backup; }
+        /** AWS models the backup location as the plain shape, so a member only the extended one has is dropped. */
+        public void setS3Backup(S3Destination s3Backup) {
+            this.s3Backup = s3Backup == null ? null : s3Backup.standardView();
+        }
         public DataFormatConversionConfiguration getDataFormatConversionConfiguration() {
             return dataFormatConversionConfiguration;
         }
@@ -385,6 +394,10 @@ public class DeliveryStreamDescription {
             }
             if (s3BackupMode == null) {
                 s3BackupMode = "Disabled";
+            }
+            if (s3Backup != null) {
+                s3Backup.applyDefaults();
+                s3Backup.s3BackupMode = null;
             }
             if (encryptionConfiguration == null) {
                 encryptionConfiguration = EncryptionConfiguration.noEncryption();
@@ -500,7 +513,7 @@ public class DeliveryStreamDescription {
 
         /**
          * A view of this config with only the fields AWS's plain S3DestinationDescription
-         * actually has - FileExtension, CustomTimeZone, and S3BackupMode are extended-only.
+         * actually has - FileExtension, CustomTimeZone, S3BackupMode and the backup are extended-only.
          * Used for the standard/legacy wire shape; ExtendedS3DestinationDescription serializes
          * this same object directly instead, with every field included.
          */

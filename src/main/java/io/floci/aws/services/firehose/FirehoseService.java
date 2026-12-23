@@ -485,6 +485,10 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
 
         validateLogging(null, s3Config);
         validateBufferingHints(s3Config);
+        if (s3Config != null) {
+            validateLogging(null, s3Config.getS3Backup());
+            validateBufferingHints(s3Config.getS3Backup());
+        }
         if (redshift != null) {
             validateLogging(null, redshift.getS3());
             validateLogging(null, redshift.getS3Backup());
@@ -591,6 +595,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         validateLogging(destination.getExtendedS3DestinationDescription(), update);
         validateBufferingHints(update);
         S3Destination current = destination.getExtendedS3DestinationDescription();
+        validateBackupUpdate(current, update);
         if (current == null) {
             DataFormatConversionValidator.validateEffective(update);
             ProcessingConfigurationValidator.validateEffective(update);
@@ -616,6 +621,18 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         stream.setLastUpdateTimestamp(clock.instant());
         streamPut(streamKey, stream);
         LOG.infov("Updated destination {0} of Firehose delivery stream {1}", destinationId, name);
+    }
+
+    private static void validateBackupUpdate(S3Destination current, S3Destination update) {
+        S3Destination stored = current == null ? null : current.getS3Backup();
+        S3Destination backup = update.getS3Backup();
+        RedshiftDestinationValidator.validateBackupTransition(
+                current == null ? null : current.getS3BackupMode(), update.getS3BackupMode());
+        validateLogging(stored, backup);
+        validateBufferingHints(backup);
+        if (backup != null && stored == null) {
+            RedshiftDestinationValidator.validateNewBackup(backup, "extendedS3DestinationUpdate");
+        }
     }
 
     public void updateRedshiftDestination(String name, String currentVersionId, String destinationId,
@@ -933,6 +950,13 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         if (update.getBufferingHints() != null) current.setBufferingHints(update.getBufferingHints());
         if (update.getEncryptionConfiguration() != null) current.setEncryptionConfiguration(update.getEncryptionConfiguration());
         if (update.getS3BackupMode() != null) current.setS3BackupMode(update.getS3BackupMode());
+        if (update.getS3Backup() != null) {
+            if (current.getS3Backup() == null) {
+                current.setS3Backup(update.getS3Backup());
+            } else {
+                mergeDestination(current.getS3Backup(), update.getS3Backup());
+            }
+        }
         if (update.getCloudWatchLoggingOptions() != null) {
             current.setCloudWatchLoggingOptions(mergeLogging(
                     current.getCloudWatchLoggingOptions(), update.getCloudWatchLoggingOptions()));
@@ -1524,10 +1548,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 records = transformed.records();
                 partitionKeys = transformed.partitionKeys();
                 if (records.isEmpty()) {
-                    if (isRedshiftStream(stream)) {
-                        RedshiftDestination redshift = stream.getDestinations().get(0).getRedshiftDestinationDescription();
-                        writeRedshiftBackup(stream, redshift, toFlush);
-                    }
+                    writeBackup(stream, toFlush);
                     // Nothing survived the transform. The batch is accounted for, dropped
                     // records deliberately leaving no trace and failed ones already in the
                     // error output, so the source may advance past it.
@@ -1542,7 +1563,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 LOG.infov("Converted {0} records ({1} failed) from stream {2} to s3://{3}/{4}",
                         outcome.convertedRecords(), outcome.failedRecords(), streamName, bucket,
                         outcome.dataKey() != null ? outcome.dataKey() : outcome.errorKey());
-                commitSourceIterators(streamName, checkpoint);
+                finishS3Delivery(streamName, stream, toFlush, checkpoint);
                 return;
             }
             FirehoseCompression compression =
@@ -1550,7 +1571,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             if (partitionKeys != null && s3.isDynamicPartitioningEnabled() && !isRedshiftStream(stream)) {
                 ensureBucket(bucket, stream);
                 deliverPartitioned(streamName, stream, s3, bucket, compression, records, partitionKeys);
-                commitSourceIterators(streamName, checkpoint);
+                finishS3Delivery(streamName, stream, toFlush, checkpoint);
                 return;
             }
             String key = S3ObjectKeyResolver.resolveKey(s3, stream.getDeliveryStreamName(),
@@ -1570,7 +1591,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 return;
             }
             // Only now: the records these iterators were read past are durable.
-            commitSourceIterators(streamName, checkpoint);
+            finishS3Delivery(streamName, stream, toFlush, checkpoint);
         } catch (Exception e) {
             synchronized (redshiftUpdateLocks.computeIfAbsent(streamName, k -> new Object())) {
                 if (buffers.get(streamName) == state) {
@@ -1580,6 +1601,17 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 }
             }
         }
+    }
+
+    /**
+     * What a delivery to an S3 destination ends with: the backup of its source records, then the source checkpoint. A
+     * failing backup write is logged: handing the batch back to the buffer would deliver it a second time.
+     */
+    private void finishS3Delivery(String streamName, DeliveryStreamDescription stream, List<byte[]> sourceRecords,
+                                  Map<String, String> checkpoint) {
+        writeBackupSafely(streamName, stream, sourceRecords,
+                "Backup write for stream {0} failed; the batch is delivered but has no backup copy: {1}");
+        commitSourceIterators(streamName, checkpoint);
     }
 
     private record Partition(Map<String, String> partitionKeys, List<byte[]> records) {}
@@ -1623,8 +1655,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private void deliverRedshiftBatch(String streamName, DeliveryStreamDescription stream,
                                      String bucket, String key, List<byte[]> toFlush,
                                      Map<String, String> checkpoint) {
-        RedshiftDestination redshift = stream.getDestinations().get(0).getRedshiftDestinationDescription();
-        writeRedshiftBackupSafely(streamName, stream, redshift, toFlush,
+        writeBackupSafely(streamName, stream, toFlush,
                 "Backup write for stream {0} failed; the batch is staged in S3 and loads normally but "
                         + "has no backup copy: {1}");
         try {
@@ -1789,21 +1820,29 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         return e.getMessage() != null ? e.getMessage() : e.toString();
     }
 
-    private void writeRedshiftBackupSafely(String streamName, DeliveryStreamDescription stream,
-                                          RedshiftDestination redshift, List<byte[]> sourceRecords,
-                                          String failureMessage) {
+    private void writeBackupSafely(String streamName, DeliveryStreamDescription stream, List<byte[]> sourceRecords,
+                                   String failureMessage) {
         try {
-            writeRedshiftBackup(stream, redshift, sourceRecords);
+            writeBackup(stream, sourceRecords);
         } catch (IOException | RuntimeException e) {
             LOG.errorv(e, failureMessage, streamName, describe(e));
         }
     }
 
     /** Writes the untransformed source records to the backup location under that location's own prefix, compression and bucket. */
-    private void writeRedshiftBackup(DeliveryStreamDescription stream, RedshiftDestination redshift,
-                                     List<byte[]> sourceRecords) throws IOException {
-        S3Destination backup = redshift.getS3Backup();
-        if (!"Enabled".equals(redshift.getS3BackupMode()) || backup == null || backup.bucketName() == null) {
+    private void writeBackup(DeliveryStreamDescription stream, List<byte[]> sourceRecords) throws IOException {
+        S3Destination s3 = stream.s3Destination();
+        if (s3 == null) {
+            return;
+        }
+        String mode = s3.getS3BackupMode();
+        S3Destination backup = s3.getS3Backup();
+        if (isRedshiftStream(stream)) {
+            RedshiftDestination redshift = stream.getDestinations().get(0).getRedshiftDestinationDescription();
+            mode = redshift.getS3BackupMode();
+            backup = redshift.getS3Backup();
+        }
+        if (!"Enabled".equals(mode) || backup == null || backup.bucketName() == null) {
             return;
         }
         byte[] rawPayload = concatenateRecords(sourceRecords);

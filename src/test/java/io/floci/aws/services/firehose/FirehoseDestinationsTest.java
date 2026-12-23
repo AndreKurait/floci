@@ -1,6 +1,7 @@
 package io.floci.aws.services.firehose;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -40,6 +41,24 @@ class FirehoseDestinationsTest {
 
         assertNull(redshift.getS3());
         assertEquals("arn:aws:iam::000000000000:role/asked", redshift.getS3Backup().getRoleArn());
+    }
+
+    @Test
+    void anExtendedS3ConfigurationTakesNoRoleFromTheMembersOfAnUpdateOrADescription() {
+        S3Destination s3 = FirehoseDestinations.extendedS3Configuration(mapper, mapper.readTree("""
+                {"S3BackupConfiguration": %1$s, "S3BackupUpdate": %2$s, "S3BackupDescription": %2$s}
+                """.formatted(s3("asked"), s3("unasked"))));
+
+        assertEquals("arn:aws:iam::000000000000:role/asked", s3.getS3Backup().getRoleArn());
+    }
+
+    @Test
+    void anExtendedS3UpdateTakesNoRoleFromTheMembersOfAConfigurationOrADescription() {
+        S3Destination s3 = FirehoseDestinations.extendedS3Update(mapper, mapper.readTree("""
+                {"S3BackupConfiguration": %1$s, "S3BackupDescription": %1$s}
+                """.formatted(s3("unasked"))));
+
+        assertNull(s3.getS3Backup());
     }
 
     private static String s3(String role) {

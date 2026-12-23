@@ -54,8 +54,8 @@ public class FirehoseJsonHandler {
                     FirehoseDestinations.dropExtendedOnlyMembers(s3);
                     S3DestinationValidator.validateWireShape(s3, "s3DestinationConfiguration");
                 } else if (request.has("ExtendedS3DestinationConfiguration")) {
-                    s3 = mapper.treeToValue(request.get("ExtendedS3DestinationConfiguration"), S3Destination.class);
-                    S3DestinationValidator.validateWireShape(s3, "extendedS3DestinationConfiguration");
+                    s3 = FirehoseDestinations.extendedS3Configuration(mapper,
+                            request.get("ExtendedS3DestinationConfiguration"));
                 }
                 RedshiftDestination redshift = null;
                 if (request.hasNonNull("RedshiftDestinationConfiguration")) {
@@ -107,8 +107,7 @@ public class FirehoseJsonHandler {
                 String destinationId = request.has("DestinationId") ? JsonNodes.asText(request.get("DestinationId")) : "";
                 S3Destination update = null;
                 if (request.has("ExtendedS3DestinationUpdate")) {
-                    update = mapper.treeToValue(request.get("ExtendedS3DestinationUpdate"), S3Destination.class);
-                    S3DestinationValidator.validateWireShape(update, "extendedS3DestinationUpdate");
+                    update = FirehoseDestinations.extendedS3Update(mapper, request.get("ExtendedS3DestinationUpdate"));
                 } else if (request.has("S3DestinationUpdate")) {
                     update = mapper.treeToValue(request.get("S3DestinationUpdate"), S3Destination.class);
                     FirehoseDestinations.dropExtendedOnlyMembers(update);

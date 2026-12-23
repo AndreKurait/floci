@@ -151,6 +151,26 @@ class CloudFormationFirehoseDestinationsIntegrationTest {
         assertEquals("events", s3.dataFormatConversionConfiguration().schemaConfiguration().tableName());
     }
 
+    /** "If backup is enabled, you can't update the Firehose stream to disable it." */
+    @Test
+    void anS3DestinationTakesItsSourceRecordBackupAndItsUpdates() {
+        Stack created = stack.create(template(backup("Disabled", ""), ""));
+        ExtendedS3DestinationDescription first = extendedS3(created);
+        assertEquals("Disabled", first.s3BackupModeAsString());
+        assertEquals("arn:aws:s3:::backup", first.s3BackupDescription().bucketARN());
+        assertEquals("UNCOMPRESSED", first.s3BackupDescription().compressionFormatAsString());
+
+        stack.update(template(backup("Enabled", ", \"Prefix\": \"source/\", \"CompressionFormat\": \"GZIP\""), ""),
+                "UPDATE_COMPLETE");
+        ExtendedS3DestinationDescription second = extendedS3(created);
+        assertEquals("Enabled", second.s3BackupModeAsString());
+        assertEquals("source/", second.s3BackupDescription().prefix());
+        assertEquals("GZIP", second.s3BackupDescription().compressionFormatAsString());
+
+        stack.update(template(backup("Disabled", ""), ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(second, extendedS3(created));
+    }
+
     @Test
     void aRefusedEncryptionLeavesNoStreamBehind() {
         try {
@@ -163,6 +183,17 @@ class CloudFormationFirehoseDestinationsIntegrationTest {
         } finally {
             CfnStackWaits.deleteStack(stack.name());
         }
+    }
+
+    private static String backup(String mode, String more) {
+        return """
+                "ExtendedS3DestinationConfiguration": {"BucketARN": "arn:aws:s3:::delivery", "RoleARN": "%s",
+                  "S3BackupMode": "%s", "S3BackupConfiguration": {"BucketARN": "arn:aws:s3:::backup", "RoleARN": "%s"%s}}"""
+                .formatted(ROLE, mode, ROLE, more);
+    }
+
+    private ExtendedS3DestinationDescription extendedS3(Stack created) {
+        return describe(output(created, "Name")).destinations().getFirst().extendedS3DestinationDescription();
     }
 
     private static String http(String url, String interval) {

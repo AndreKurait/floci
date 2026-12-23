@@ -41,6 +41,20 @@ Floci emulates Amazon Data Firehose for streaming data ingestion and delivery to
     - **Record separator.** Floci appends a newline after any record that does not already end with one, so the delivered object is newline-delimited. Real AWS concatenates the record bytes verbatim and inserts no separator. Three records of `abc` are delivered as the 9 bytes `abcabcabc`, not as 12 bytes with separators. Producers that rely on the delimiter therefore work against Floci and not against AWS, which is why AWS's own guidance is to put the delimiter inside the record. The newline also breaks binary records, such as a processor that gzips each record into one member of a multi-member gzip object. Set `floci.services.firehose.append-record-newline` (env: `FLOCI_SERVICES_FIREHOSE_APPEND_RECORD_NEWLINE`) to `false` to concatenate records verbatim, as AWS does.
     - **Optional destination.** Floci accepts a delivery stream with no destination configuration at all, and one whose destination omits `BucketARN` or `RoleARN`; with no destination it delivers to `floci-firehose-results`. AWS requires exactly one complete destination: it answers `InvalidArgumentException` ("Exactly one destination configuration is supported for a Firehose") when none is given, and `ValidationException` ("Member must not be null") for a destination missing `bucketARN` or `roleARN`. The default bucket is a local-development convenience with no AWS equivalent.
 
+### Source record backup
+
+With `S3BackupMode` set to `Enabled`, an extended S3 destination also writes the records as the producers sent them,
+before any transformation or format conversion, to its `S3BackupConfiguration`, under that location's own bucket, prefix
+and compression, as AWS [backs up all untransformed
+records](https://docs.aws.amazon.com/firehose/latest/dev/data-transformation-source-record-backup.html). Records a
+Lambda processor drops are in the backup too. `UpdateDestination` takes the location as `S3BackupUpdate` and can switch the backup on, but [not off
+again](https://docs.aws.amazon.com/firehose/latest/APIReference/API_ExtendedS3DestinationUpdate.html).
+
+Deviations from AWS: the backup has no buffer of its own, so it is written with each delivered batch and its
+`BufferingHints` are only stored; and a backup write that fails is logged, without delivering the batch again, so that
+batch has no backup copy. A mode of `Enabled` with no location is accepted and backs up nothing: the AWS pages do not say
+how AWS answers it.
+
 ### Writing as the destination's role
 
 With [IAM enforcement](iam.md) on, Firehose writes to a stream's own S3 destination as that destination's `RoleARN`, as
@@ -51,7 +65,9 @@ destination](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.
 its identity policies, permissions boundary, the account's SCPs and the bucket's policy must allow `s3:PutObject` on
 each object written: the delivered data, a dynamic partition's object, a converted Parquet object and the error output
 of a conversion or a transformation. A refused write delivers nothing, keeps the records buffered and tries again at
-the next flush, as AWS retries a delivery S3 refuses. The destination bucket has to exist: Floci creates none for the
+the next flush, as AWS retries a delivery S3 refuses. The [source record backup](#source-record-backup) is written as the
+`RoleARN` of its own location in the same way, but a refused backup write only leaves that batch without a backup copy.
+The destination bucket has to exist: Floci creates none for the
 role. `floci-duck` converts a Parquet batch with a short-lived session that reaches only that batch's objects in the
 staging bucket. A stream with no S3 destination of its own delivers nothing under enforcement: its records stay
 buffered, since Floci's default `floci-firehose-results` is an ordinary bucket of the account that no role governs,
