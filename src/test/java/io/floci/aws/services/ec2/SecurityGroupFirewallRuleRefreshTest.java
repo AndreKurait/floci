@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
@@ -12,6 +13,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -146,6 +149,32 @@ class SecurityGroupFirewallRuleRefreshTest extends SecurityGroupFirewallPeerFixt
         assertEquals(Set.of(helper(0), helper(1)), Set.copyOf(touched()));
         assertPolicies(List.of(first, other), Map.of());
         assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    /** Each change is one of another caller, whose own pass waits for this one: this pass sees the edited group. */
+    @Test
+    void ruleChangesDuringALaunchCutOffNoNamespace() {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint first = endpoint(0);
+        SecurityGroupNftCompiler.Endpoint other = peer(1, "222222222222", "us-east-1", "sg-b");
+        manager.register(first, helper(0), Map.of());
+        SecurityGroup group = first.groups().getFirst();
+        AtomicInteger port = new AtomicInteger(9000);
+        beforeInstall = (helper, script) -> {
+            if (port.get() < 9005) {
+                IpPermission added = tcp();
+                added.setFromPort(port.get());
+                added.setToPort(port.getAndIncrement());
+                added.setIpRanges(List.of(new IpRange("0.0.0.0/0")));
+                group.setIpPermissions(Stream.concat(group.getIpPermissions().stream(), Stream.of(added)).toList());
+            }
+        };
+
+        manager.register(other, helper(1), Map.of());
+
+        assertEquals(9005, port.get());
+        assertTrue(installs.stream().noneMatch(install -> SecurityGroupNftCompiler.quarantineRuleset().equals(install[1])));
+        assertPolicies(List.of(first, other), Map.of());
     }
 
     @Test
