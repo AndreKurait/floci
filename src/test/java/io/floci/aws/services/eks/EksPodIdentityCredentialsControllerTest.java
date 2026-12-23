@@ -28,6 +28,7 @@ import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -308,6 +309,54 @@ class EksPodIdentityCredentialsControllerTest {
         assertEquals("AccessDeniedException: The role of the association cannot be assumed: " + otherAccountsRole
                 + "\n", response.getEntity());
         verify(iamService, times(1)).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aRoleThatDoesNotTrustPodIdentityGetsNoCredentials() throws Exception {
+        when(serviceRoleAuthorizer.refusalWithRequestKeys(eq(ROLE_ARN), eq(ACCOUNT_ID), eq("pods.eks.amazonaws.com"),
+                any(), any(), any(), any()))
+                .thenReturn(Optional.of("The role " + ROLE_ARN + " does not trust pods.eks.amazonaws.com."));
+
+        Response response = controller.getCredentials("Bearer " + validToken());
+
+        assertEquals(400, response.getStatus());
+        assertEquals("AccessDeniedException: The role of the association cannot be assumed: The role " + ROLE_ARN
+                + " does not trust pods.eks.amazonaws.com.\n", response.getEntity());
+        verify(iamService, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void asksTheRolesTrustWithTheSessionTagsPodIdentitySends() throws Exception {
+        cluster.setArn("arn:aws:eks:us-east-1:" + ACCOUNT_ID + ":cluster/" + CLUSTER_NAME);
+
+        assertEquals(200, controller.getCredentials("Bearer " + validToken()).getStatus());
+
+        assertEquals(Map.of(
+                "aws:RequestTag/eks-cluster-arn", List.of(cluster.getArn()),
+                "aws:RequestTag/eks-cluster-name", List.of(CLUSTER_NAME),
+                "aws:RequestTag/kubernetes-namespace", List.of(NAMESPACE),
+                "aws:RequestTag/kubernetes-service-account", List.of(SERVICE_ACCOUNT)), requestKeysAsked());
+    }
+
+    @Test
+    void sendsNoSessionTagKeysWhenTheAssociationDisablesThem() throws Exception {
+        PodIdentityAssociation untagged = new PodIdentityAssociation(CLUSTER_NAME, NAMESPACE, SERVICE_ACCOUNT,
+                ROLE_ARN, "arn:aws:eks:us-east-1:" + ACCOUNT_ID + ":podidentityassociation/" + CLUSTER_NAME
+                + "/assoc-1", "assoc-1", null, 1000.0, 1000.0, null, null, true, null, null, null);
+        when(associationService.findAssociation(cluster, NAMESPACE, SERVICE_ACCOUNT))
+                .thenReturn(Optional.of(untagged));
+
+        assertEquals(200, controller.getCredentials("Bearer " + validToken()).getStatus());
+
+        assertEquals(Map.of(), requestKeysAsked());
+    }
+
+    private Map<String, List<String>> requestKeysAsked() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, List<String>>> keys = ArgumentCaptor.forClass(Map.class);
+        verify(serviceRoleAuthorizer).refusalWithRequestKeys(eq(ROLE_ARN), eq(ACCOUNT_ID),
+                eq("pods.eks.amazonaws.com"), any(), any(), keys.capture(), eq(List.of()));
+        return keys.getValue();
     }
 
     @Test

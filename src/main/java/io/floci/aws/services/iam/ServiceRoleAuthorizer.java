@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 
 /**
  * Decides whether a customer's service role may be assumed by an AWS service to perform actions on
@@ -88,6 +89,24 @@ public class ServiceRoleAuthorizer {
     /** As above, with the source account independent of the account that owns the service role. */
     public Optional<String> refusal(String roleArn, String accountId, String servicePrincipal,
                                     String sourceArn, String sourceAccountId, List<Permission> permissions) {
+        return refusal(roleArn, accountId, servicePrincipal, sourceArn, sourceAccountId, Map.of(), permissions);
+    }
+
+    /**
+     * As above, with {@code requestKeys} the service's assume request also carries, such as the
+     * {@code aws:RequestTag/...} session tags EKS Pod Identity sends. A key the service does not send is left out, so a
+     * trust condition on it does not match.
+     */
+    public Optional<String> refusalWithRequestKeys(String roleArn, String accountId, String servicePrincipal,
+                                                   String sourceArn, String sourceAccountId,
+                                                   Map<String, List<String>> requestKeys,
+                                                   List<Permission> permissions) {
+        return refusal(roleArn, accountId, servicePrincipal, sourceArn, sourceAccountId, requestKeys, permissions);
+    }
+
+    private Optional<String> refusal(String roleArn, String accountId, String servicePrincipal,
+                                     String sourceArn, String sourceAccountId, Map<String, List<String>> requestKeys,
+                                     List<Permission> permissions) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
@@ -109,8 +128,7 @@ public class ServiceRoleAuthorizer {
         if (role.isEmpty()) {
             return Optional.of("The role " + roleArn + " does not exist.");
         }
-        if (!trustEvaluator.allowsService(role.get(), servicePrincipal,
-                sourceArn, sourceAccountId)) {
+        if (!trusts(role.get(), servicePrincipal, sourceArn, sourceAccountId, requestKeys)) {
             return Optional.of("The role " + roleArn + " does not trust " + servicePrincipal + ".");
         }
         CallerContext caller = iamService.resolvePrincipalContext(role.get().getArn());
@@ -125,6 +143,22 @@ public class ServiceRoleAuthorizer {
             }
         }
         return Optional.empty();
+    }
+
+    /** Whether the trust policy of {@code role} lets the service assume it, given the role tags and request keys. */
+    private boolean trusts(IamRole role, String servicePrincipal, String sourceArn, String sourceAccountId,
+                           Map<String, List<String>> requestKeys) {
+        if (requestKeys == null || requestKeys.isEmpty()) {
+            return trustEvaluator.allowsService(role, servicePrincipal, sourceArn, sourceAccountId);
+        }
+        Map<String, List<String>> keys = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, List<String>> tags = IamConditionContextResolver.resourceTagKeys(role.getArn(), role.getTags());
+        if (tags != null) {
+            keys.putAll(tags);
+        }
+        keys.putAll(requestKeys);
+        return trustEvaluator.allowsService(role.getAssumeRolePolicyDocument(), servicePrincipal, sourceArn,
+                sourceAccountId, keys, null);
     }
 
     /**

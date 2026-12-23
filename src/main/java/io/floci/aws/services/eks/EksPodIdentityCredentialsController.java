@@ -31,7 +31,9 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
@@ -62,6 +64,9 @@ public class EksPodIdentityCredentialsController {
     private final WebIdentityTokenVerifier tokenVerifier;
     private final EksBlockStorageCredentials blockStorageCredentials;
     private final ServiceRoleAuthorizer serviceRoleAuthorizer;
+
+    /** The principal EKS Pod Identity assumes an association's role as. */
+    private static final String POD_IDENTITY_PRINCIPAL = ServicePrincipals.of("pods.eks");
 
     /** The principal EKS assumes a cluster role as. */
     private static final String EKS_SERVICE_PRINCIPAL = ServicePrincipals.of("eks");
@@ -165,9 +170,40 @@ public class EksPodIdentityCredentialsController {
         }
 
         PodIdentityAssociation association = maybeAssociation.get();
+        // As Pod Identity assumes the association's role: in the cluster's own account, trusting
+        // pods.eks.amazonaws.com, with the session tags it sends (which a trust condition may name) unless the
+        // association turns them off.
+        Optional<String> refusal = serviceRoleAuthorizer.refusalWithRequestKeys(association.roleArn(),
+                callerAccountId, POD_IDENTITY_PRINCIPAL, null, null, sessionTagKeys(cluster, association), List.of());
+        if (refusal.isPresent()) {
+            return error(400, "AccessDeniedException: The role of the association cannot be assumed: "
+                    + refusal.get() + "\n");
+        }
         return roleCredentials(callerAccountId, association.roleArn(),
                 podIdentitySessionName(cluster.getName(), association.serviceAccount()), association.policy(),
                 "The role of the association cannot be assumed: ");
+    }
+
+    /**
+     * The {@code aws:RequestTag} keys of the session tags Pod Identity sends with the assume: the cluster's ARN and
+     * name, and the namespace and service account of the association. None when the association disables session tags.
+     */
+    private static Map<String, List<String>> sessionTagKeys(Cluster cluster, PodIdentityAssociation association) {
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        if (Boolean.TRUE.equals(association.disableSessionTags())) {
+            return keys;
+        }
+        putSessionTag(keys, "eks-cluster-arn", cluster.getArn());
+        putSessionTag(keys, "eks-cluster-name", cluster.getName());
+        putSessionTag(keys, "kubernetes-namespace", association.namespace());
+        putSessionTag(keys, "kubernetes-service-account", association.serviceAccount());
+        return keys;
+    }
+
+    private static void putSessionTag(Map<String, List<String>> keys, String tag, String value) {
+        if (value != null && !value.isBlank()) {
+            keys.put("aws:RequestTag/" + tag, List.of(value));
+        }
     }
 
     /**
