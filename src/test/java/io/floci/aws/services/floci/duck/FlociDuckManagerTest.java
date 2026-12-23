@@ -3,10 +3,11 @@ package io.floci.aws.services.floci.duck;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -107,7 +108,7 @@ class FlociDuckManagerTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().duck().url()).thenReturn(Optional.empty());
         when(config.services().duck().defaultImage()).thenReturn("duck-test-image");
-        when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker().network()).thenReturn(Optional.empty());
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         when(config.docker().logMaxSize()).thenReturn("10m");
         when(config.docker().logMaxFile()).thenReturn("3");
@@ -124,6 +125,8 @@ class FlociDuckManagerTest {
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycle).createAndStart(spec.capture());
         assertTrue(spec.getValue().init());
+        assertEquals("duck", spec.getValue().labels().get(ContainerStorageHelper.SERVICE_LABEL),
+                "the sidecar's service names it in floci.docker.service-memory-mb");
     }
 
     @Test
@@ -156,7 +159,7 @@ class FlociDuckManagerTest {
         when(config.services().duck().url()).thenReturn(Optional.empty());
         when(config.services().duck().defaultImage()).thenReturn("duck-test-image");
         when(config.services().duck().token()).thenReturn(Optional.ofNullable(token));
-        when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker().network()).thenReturn(Optional.empty());
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         when(config.docker().logMaxSize()).thenReturn("10m");
         when(config.docker().logMaxFile()).thenReturn("3");

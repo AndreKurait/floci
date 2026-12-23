@@ -38,6 +38,7 @@ public class TableDefinition {
     private String billingMode; // "PROVISIONED" or "PAY_PER_REQUEST"
     private String ttlAttributeName;
     private boolean ttlEnabled;
+    private Instant ttlChangedAt;
     private boolean pointInTimeRecoveryEnabled;
     private int pointInTimeRecoveryRecoveryPeriodInDays;
     private Instant pointInTimeRecoveryStartDateTime;
@@ -46,6 +47,8 @@ public class TableDefinition {
     private boolean streamEnabled;
     private String streamArn;
     private String streamViewType;
+    /** When the latest stream was disabled, so a restart keeps its 24-hour retention deadline. */
+    private Instant streamDisabledAt;
     private boolean sseEnabled;
     private String sseType;
     private String kmsMasterKeyArn;
@@ -64,6 +67,8 @@ public class TableDefinition {
     // attached. The revision id outlives a delete, so the next policy never reuses it.
     private String resourcePolicy;
     private String resourcePolicyRevisionId;
+    // Keyed by stream label, null in tables stored before streams kept a policy.
+    private Map<String, StreamResourcePolicy> streamResourcePolicies;
     // Null until the first UpdateContributorInsights call on the table itself.
     private ContributorInsights contributorInsights;
 
@@ -89,6 +94,14 @@ public class TableDefinition {
                             List<KeySchemaElement> keySchema,
                             List<AttributeDefinition> attributeDefinitions,
                             String region, String accountId) {
+        this(tableName, keySchema, attributeDefinitions,
+                AwsArnUtils.Arn.of("dynamodb", region, accountId, "table/" + tableName).toString());
+    }
+
+    public TableDefinition(String tableName,
+                            List<KeySchemaElement> keySchema,
+                            List<AttributeDefinition> attributeDefinitions,
+                            String tableArn) {
         this.tableName = tableName;
         this.keySchema = keySchema;
         this.attributeDefinitions = attributeDefinitions;
@@ -96,7 +109,7 @@ public class TableDefinition {
         this.creationDateTime = Instant.now();
         this.itemCount = 0;
         this.tableSizeBytes = 0;
-        this.tableArn = AwsArnUtils.Arn.of("dynamodb", region, accountId, "table/" + tableName).toString();
+        this.tableArn = tableArn;
         this.tableId = UUID.randomUUID().toString();
         this.provisionedThroughput = new ProvisionedThroughput(5, 5);
         this.warmReadUnitsPerSecond = 5;
@@ -230,6 +243,12 @@ public class TableDefinition {
     public boolean isTtlEnabled() { return ttlEnabled; }
     public void setTtlEnabled(boolean ttlEnabled) { this.ttlEnabled = ttlEnabled; }
 
+    @JsonIgnore
+    public boolean isTtlActive() { return ttlEnabled && ttlAttributeName != null; }
+
+    public Instant getTtlChangedAt() { return ttlChangedAt; }
+    public void setTtlChangedAt(Instant ttlChangedAt) { this.ttlChangedAt = ttlChangedAt; }
+
     public boolean isPointInTimeRecoveryEnabled() { return pointInTimeRecoveryEnabled; }
     public void setPointInTimeRecoveryEnabled(boolean pointInTimeRecoveryEnabled) {
         this.pointInTimeRecoveryEnabled = pointInTimeRecoveryEnabled;
@@ -259,6 +278,9 @@ public class TableDefinition {
 
     public String getStreamViewType() { return streamViewType; }
     public void setStreamViewType(String streamViewType) { this.streamViewType = streamViewType; }
+
+    public Instant getStreamDisabledAt() { return streamDisabledAt; }
+    public void setStreamDisabledAt(Instant streamDisabledAt) { this.streamDisabledAt = streamDisabledAt; }
 
     public boolean isSseEnabled() { return sseEnabled; }
     public void setSseEnabled(boolean sseEnabled) { this.sseEnabled = sseEnabled; }
@@ -314,6 +336,9 @@ public class TableDefinition {
 
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
+
+    public Map<String, StreamResourcePolicy> getStreamResourcePolicies() { return streamResourcePolicies; }
+    public void setStreamResourcePolicies(Map<String, StreamResourcePolicy> streamResourcePolicies) { this.streamResourcePolicies = streamResourcePolicies; }
 
     public String getResourcePolicyRevisionId() { return resourcePolicyRevisionId; }
     public void setResourcePolicyRevisionId(String resourcePolicyRevisionId) { this.resourcePolicyRevisionId = resourcePolicyRevisionId; }

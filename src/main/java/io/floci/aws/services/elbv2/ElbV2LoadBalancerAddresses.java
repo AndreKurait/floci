@@ -1,14 +1,11 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -20,6 +17,9 @@ import io.floci.aws.services.ec2.VpcRouteTableListener;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -172,9 +172,13 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
         return changed;
     }
 
-    // A relay reaches the listeners at Floci's address on the network it joins besides its VPC's.
+    // A relay reaches the listeners at Floci's address on the network it joins besides its VPC's, as EC2's instance
+    // metadata reaches Floci: a listener's socket is Floci's own and isn't published, so a configured Docker host
+    // override, which names Floci as other hosts reach it, doesn't lead there. The override, or the host alias, only
+    // when Floci isn't on that network.
     private String relayTarget() {
-        return dockerHostResolver.resolveOn(relays.network().orElse(null));
+        String network = relays.network().orElse(null);
+        return dockerHostResolver.attachedAddressOn(network).orElseGet(() -> dockerHostResolver.resolveOn(network));
     }
 
     /**

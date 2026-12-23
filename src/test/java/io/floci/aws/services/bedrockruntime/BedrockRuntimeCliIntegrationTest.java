@@ -11,11 +11,7 @@ import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.document.Document;
-import software.amazon.awssdk.http.Protocol;
-import software.amazon.awssdk.http.nio.netty.NettyNioAsyncHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeAsyncClient;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
@@ -46,7 +42,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -63,6 +58,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -237,6 +233,23 @@ class BedrockRuntimeCliIntegrationTest {
             .body("stop_reason", equalTo("end_turn"))
             .body("usage.input_tokens", equalTo(3))
             .body("usage.output_tokens", equalTo(5));
+    }
+
+    @Test
+    void invokeModel_setsTheTokenCountAndLatencyHeadersFromTheCommandsAnswer() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/anthropic.cli-text/invoke")
+        .then()
+            .statusCode(200)
+            .header("X-Amzn-Bedrock-Input-Token-Count", equalTo("3"))
+            .header("X-Amzn-Bedrock-Output-Token-Count", equalTo("5"))
+            .header("X-Amzn-Bedrock-Cache-Read-Input-Token-Count", equalTo("0"))
+            .header("X-Amzn-Bedrock-Cache-Write-Input-Token-Count", equalTo("0"))
+            .header("X-Amzn-Bedrock-Invocation-Latency", matchesPattern("\\d+"));
     }
 
     @Test
@@ -535,7 +548,8 @@ class BedrockRuntimeCliIntegrationTest {
                 .subscriber(events::add)
                 .build();
 
-        try (BedrockRuntimeAsyncClient client = bedrockRuntimeAsync()) {
+        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
+                ACCESS_KEY, Region.US_EAST_1)) {
             client.converseStream(request -> request.modelId(TOOL_MODEL)
                     .toolConfig(weatherToolConfig())
                     .messages(weatherQuestion()), handler)
@@ -673,16 +687,6 @@ class BedrockRuntimeCliIntegrationTest {
 
     private static BedrockRuntimeClient bedrockRuntime(Region region) {
         return AwsTestClients.create(BedrockRuntimeClient.builder(), ACCESS_KEY, "test", region);
-    }
-
-    /** ConverseStream needs the async client; HTTP/1.1, as Floci serves the event stream over it. */
-    private static BedrockRuntimeAsyncClient bedrockRuntimeAsync() {
-        return BedrockRuntimeAsyncClient.builder()
-                .endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCESS_KEY, "test")))
-                .httpClientBuilder(NettyNioAsyncHttpClient.builder().protocol(Protocol.HTTP1_1))
-                .build();
     }
 
     private static ToolConfiguration weatherToolConfig() {

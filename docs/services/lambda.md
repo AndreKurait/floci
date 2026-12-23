@@ -12,7 +12,7 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `CreateFunction` | Deploy a Lambda function |
 | `GetFunction` | Get function details and download URL |
 | `GetFunctionConfiguration` | Get runtime configuration |
-| `ListFunctions` | List all functions |
+| `ListFunctions` | List all functions. `FunctionVersion=ALL` also lists each published version, under its qualified ARN, with `$LATEST` as `<function ARN>:$LATEST`; any other value is a `ValidationException`. A marker from one listing is refused by the other |
 | `UpdateFunctionCode` | Upload new code; with `DryRun`, answers with the function as it is, changing nothing and publishing no version, once the function, its `RevisionId`, the architectures and the code source pass the real call's checks: an inline ZIP's size, an S3 object that can be read, a hot-reload path that may be mounted. A ZIP's contents are read only by the real call |
 | `UpdateFunctionConfiguration` | Update runtime, handler, memory, timeout, environment, architectures, tracing, layers, and more |
 | `DeleteFunction` | Remove a function |
@@ -132,12 +132,22 @@ shared deployment bucket for subsequent functions.
 With [IAM enforcement](iam.md#resource-based-policies) on, the statements `AddPermission` adds take
 part in authorizing calls to the function:
 
+- A statement's condition is written as Lambda writes it: `SourceArn` under `ArnLike` as
+  `AWS:SourceArn`, and `SourceAccount` under `StringEquals` as `AWS:SourceAccount`, as the developer
+  guide's `add-permission` examples print the statement Lambda added (the
+  [AWS IoT page](https://docs.aws.amazon.com/lambda/latest/dg/services-iot.html) gives both).
+  `lambda-permission-conditions.json` gives each member's operator and key, generated from those
+  examples.
+
 - An invoke of a function named by a full or partial ARN runs the function in the account in the
   ARN. An invoke of another account's function needs its function policy to allow the caller as
   well as the caller's own identity policy.
 - A Step Functions Lambda task is authorized the same way, as the state machine's execution role or
   the role the task's `Credentials` name; see
   [Step Functions](step-functions.md#lambda-tasks-under-iam-enforcement).
+- An SNS topic invokes a subscribed function only when the function policy allows
+  `sns.amazonaws.com` for the topic, as `AddPermission --principal sns.amazonaws.com --source-arn
+  <topic-arn>` grants; see [SNS to SQS fan-out](sns.md#sns-sqs-fan-out).
 - `GetFunction`, `GetFunctionConfiguration` and `ListDurableExecutionsByFunction`, given a full ARN
   with a version or alias, read the function in the account in the ARN, and need its function
   policy to allow the caller in the same way.
@@ -202,11 +212,22 @@ part in authorizing calls to the function:
 
 ### Qualified reads
 
+`Invoke` and `GetFunction` accept `function:NAME` in the caller's account.
+Use `function:NAME:live` or pass `live` as the `Qualifier` to select the alias.
+
 `GetFunction` and `GetFunctionConfiguration` preserve an alias in the returned
 `FunctionArn`, while `Version` identifies that alias's primary published version.
 This applies to a `Qualifier` parameter and aliases embedded in a name, full ARN
 or partial ARN. Reading an alias does not change the stored version or the
 identities returned by subsequent unqualified and numeric-version reads.
+
+### Invoke payload
+
+`Invoke` and `InvokeWithResponseStream` refuse a payload that is not JSON with
+`InvalidRequestContentException`, after the `Qualifier` and size checks and before the function is
+looked up. The message is the one AWS returns from its Jackson 2 parser, location included. An
+empty payload is accepted, a payload of only white space is not, and text after the first JSON
+value is ignored. A field name may be up to 131072 bytes long.
 
 ### Reserved Concurrency
 
@@ -813,6 +834,8 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 `ResourceNotFoundException` for an unknown configuration. A malformed ARN or out-of-range
 `MaxItems` is rejected with `InvalidParameterValueException` first.
 
+`PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` serve Lambda web functions only. A function's whole resource policy can be written through CloudFormation (`AWS::Lambda::ResourcePolicy`) and read with `GetPolicy`, but not through these three operations. Floci also does not advance a policy `RevisionId` on each write, as AWS does; `GetPolicy` returns the function's revision. For a policy written through CloudFormation, `GetPolicy` also reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says, where AWS returns the document's own `Version` and `Id`, and no `Id` when it has none. What `AWS::Lambda::ResourcePolicy` checks, and where it differs from AWS: [Lambda resource policies](cloudformation.md#lambda-resource-policies).
+
 ## Configuration
 
 !!! warning "Lambda container architecture"
@@ -848,7 +871,7 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS` | *(unset)* | Comma-separated allowlist of host paths that may be bind-mounted; required with hot-reload on, unset refuses every path |
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ENABLED` | `true` | Re-deploy a function when its S3 deployment object is overwritten. See [Reactive S3 Sync](#reactive-s3-sync-configuration) |
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ASYNC` | `false` | Run that re-deploy in the background so the upload does not wait for it |
-| `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | *(unset)* | Docker network to attach Lambda containers to (overrides `FLOCI_SERVICES_DOCKER_NETWORK`) |
+| `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | *(unset)* | Docker network to attach Lambda containers to (overrides `FLOCI_DOCKER_NETWORK`) |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` | *(unset)* | Additional Docker flags applied to Lambda containers, including `--env`, `--volume`, `--tmpfs`, `--storage-opt`, `--publish`, `--add-host`, `--dns`, `--label`, `--network`, `--user`, `--privileged`, and `--platform`. See [Ephemeral storage](#ephemeral-storage-tmp) for size limits. Explicit `--dns` entries replace automatic embedded DNS and public fallback resolvers. Published ports support `host:container` and `127.0.0.1:host:container` forms. A `host:container` port binds where Floci publishes its other container ports (see [Published Port Address](../configuration/docker.md#published-port-address)) |
 | `FLOCI_SERVICES_LAMBDA_SCALE_CPU_WITH_MEMORY` | `false` | Set the Lambda Docker CPU quota at one vCPU per 1,769 MB of function memory, capped by the Docker host's CPU count. Floci skips the quota if the daemon info request fails or reports quotas are unsupported. Rootless Linux needs a delegated CPU controller |
 | `FLOCI_SERVICES_LAMBDA_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to each Lambda container's `/etc/hosts`; `ip` may be `host-gateway`, mirroring `docker run --add-host` |
@@ -1592,6 +1615,8 @@ For both stream sources, the first retry waits twice `FLOCI_SERVICES_LAMBDA_POLL
 
 For SQS mappings, a function error returns every delivered message to the queue with the queue's `VisibilityTimeout`, so it is received again after that timeout and the queue's `RedrivePolicy` applies as usual. With `FunctionResponseTypes: ["ReportBatchItemFailures"]`, only the messages the function reports are returned and the rest are deleted; a malformed response returns the whole batch.
 
+With [IAM enforcement](iam.md) on, `CreateEventSourceMapping` maps a queue only when the function's execution role is allowed `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on it, whether the mapping is enabled or not. These are the queue actions of `AWSLambdaSQSQueueExecutionRole`, the managed policy the Lambda developer guide names for reading a queue, generated into `iam-authorized-actions.json` (`eventSourceMappingRoleActions`). Otherwise it fails with an `InvalidParameterValueException` naming the first of the three, in that order, that the role lacks: `The function execution role does not have permissions to call ReceiveMessage on SQS`. A mapping to a published version or an alias is checked against the role that version was published with, not the role `$LATEST` has now. Kinesis and DynamoDB Streams mappings are not checked this way.
+
 A DynamoDB Streams mapping created with `StartingPosition: LATEST` delivers only records written after it is created, so a stream that is empty at creation delivers everything written later. After a restart it still resumes from the trim horizon, because native stream records are volatile. Deleting or disabling a mapping stops any poll that has not yet invoked the function. An invocation already running completes, but its checkpoint is not saved: a deleted mapping is never recreated and its result is dropped, and a disabled mapping re-reads that batch when it is enabled again.
 
 ```bash
@@ -1608,6 +1633,12 @@ aws lambda create-event-source-mapping \
   --batch-size 10 \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
+
+`ListEventSourceMappings` accepts `MaxItems` from 1 to 10,000 and returns at most 100
+mappings in each response, as AWS does, with `NextMarker` when more remain. Pass that
+value as `Marker` to continue listing. Markers are signed and scoped to the account,
+region, `FunctionName` and `EventSourceArn` of the listing that issued them; the final
+page omits `NextMarker`.
 
 ### MaximumBatchingWindowInSeconds (SQS)
 

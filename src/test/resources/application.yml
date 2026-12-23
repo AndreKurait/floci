@@ -167,6 +167,7 @@ floci:
       table-updating-ms: 0
       gsi-allocation-ms: 0
       gsi-backfill-ms: 0
+      ttl-change-interval-ms: 0
       latest-restorable-lag-seconds: 0
       randomize-attribute-order: true
       backend: native
@@ -253,6 +254,7 @@ floci:
     rds:
       enabled: true
       mock: false
+      postgres-telemetry-interval-seconds: 1
       proxy-base-port: 7001
       proxy-max-port: 7099
       default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
@@ -324,6 +326,8 @@ floci:
       staging-bucket: floci-firehose-staging
     kms:
       enabled: true
+      xks:
+        allowed-private-proxy-hosts: []
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com
@@ -431,6 +435,8 @@ floci:
       enabled: true
     bedrock-runtime:
       enabled: true
+      guardrails:
+        enabled: false
     eks:
       enabled: true
       mock: true
@@ -636,6 +642,7 @@ floci:
       enabled: true
     aps:
       enabled: true
+      endpoint-strategy: floci
     lakeformation:
       enabled: true
     resource-groups:

@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -379,19 +381,72 @@ class AthenaServiceTest {
 
     @Test
     void aTimestampWithTimeZoneIsRenderedWithMillisecondsAndItsZone() {
-        assertEquals("2026-12-02 08:22:50.000 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50+00"));
-        assertEquals("2026-12-02 08:22:50.900 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.9+00"));
+        assertEquals("2026-12-02 08:22:50.000 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50+00", null));
+        assertEquals("2026-12-02 08:22:50.900 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.9+00", null));
         assertEquals("2026-12-02 08:22:50.946123 UTC",
-                AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.946123+00"));
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.946123+00", null));
     }
 
     @Test
     void aTimestampWithTimeZoneThatIsNotAUtcTimeKeepsDuckDbsForm() {
-        assertEquals("2026-12-02 17:22:50+09", AthenaService.athenaTimestampWithTimeZone("2026-12-02 17:22:50+09"));
-        assertEquals("2026-12-02 13:52:50+05:30", AthenaService.athenaTimestampWithTimeZone("2026-12-02 13:52:50+05:30"));
-        assertEquals("infinity", AthenaService.athenaTimestampWithTimeZone("infinity"));
-        assertEquals("", AthenaService.athenaTimestampWithTimeZone(""));
-        assertNull(AthenaService.athenaTimestampWithTimeZone(null));
+        assertEquals("2026-12-02 17:22:50+09", AthenaService.athenaTimestampWithTimeZone("2026-12-02 17:22:50+09", null));
+        assertEquals("2026-12-02 13:52:50+05:30", AthenaService.athenaTimestampWithTimeZone("2026-12-02 13:52:50+05:30", null));
+        assertEquals("infinity", AthenaService.athenaTimestampWithTimeZone("infinity", null));
+        assertEquals("", AthenaService.athenaTimestampWithTimeZone("", null));
+        assertNull(AthenaService.athenaTimestampWithTimeZone(null, null));
+    }
+
+    @Test
+    void aTimestampWithTimeZoneIsMovedToTheZoneItsColumnCarries() {
+        assertEquals("2026-12-03 05:00:00.946 Asia/Tokyo",
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 20:00:00.946+00", ZoneId.of("Asia/Tokyo")));
+        assertEquals("2026-12-02 15:00:00.000 America/New_York",
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 20:00:00+00", ZoneId.of("America/New_York")));
+        assertEquals("2026-12-03 05:00:00.946123 +09:00",
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 20:00:00.946123+00", ZoneId.of("+09:00")));
+        assertEquals("2026-12-03 01:45:00.900 +05:45",
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 20:00:00.9+00", ZoneId.of("+05:45")));
+        assertEquals("2026-03-08 03:30:00.000 America/New_York",
+                AthenaService.athenaTimestampWithTimeZone("2026-03-08 07:30:00+00", ZoneId.of("America/New_York")));
+    }
+
+    @Test
+    void aValueThatIsNotATimeKeepsItsFormInAZoneToo() {
+        assertEquals("infinity", AthenaService.athenaTimestampWithTimeZone("infinity", ZoneId.of("Asia/Tokyo")));
+        assertNull(AthenaService.athenaTimestampWithTimeZone(null, ZoneId.of("Asia/Tokyo")));
+    }
+
+    /** floci-duck keeps a zone name as the query spells it, and reads it in any letter case. */
+    @Test
+    void theZoneAColumnIsShownInIsTheOneItsTypeCarries() {
+        assertEquals(ZoneId.of("Asia/Tokyo"), AthenaService.displayZone("tstz_Asia_sTokyo"));
+        assertEquals(ZoneId.of("Asia/Tokyo"), AthenaService.displayZone("tstz_asia_stokyo"));
+        assertEquals("+09:00", AthenaService.displayZone("tstz__p09_c00").getId());
+        assertNull(AthenaService.displayZone("tstz_Nowhere_sZone"));
+        assertNull(AthenaService.displayZone("TIMESTAMP WITH TIME ZONE"));
+    }
+
+    /** floci-duck reports the zone a value is shown in as its column's type, and writes the instant in UTC. */
+    @Test
+    void getQueryResultsShowsAZoneTypedColumnInItsZone() throws Exception {
+        String query = "SELECT tokyo, offset, plain FROM zoned";
+        when(duckClient.query(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
+                Map.of("column_name", "tokyo", "column_type", "tstz_Asia_sTokyo"),
+                Map.of("column_name", "offset", "column_type", "tstz__p09_c00"),
+                Map.of("column_name", "plain", "column_type", "TIMESTAMP WITH TIME ZONE")));
+
+        ResultSet results = results(query, "tokyo,offset,plain\n"
+                + "2026-12-02 20:00:00.946+00,2026-12-02 20:00:00.946+00,2026-12-02 20:00:00.946+00\n"
+                + ",,\n");
+
+        assertEquals(List.of("timestamp with time zone", "timestamp with time zone", "timestamp with time zone"),
+                results.getMetadata().getColumnInfo().stream().map(ResultSet.ColumnInfo::getType).toList());
+        assertEquals(List.of(
+                List.of("tokyo", "offset", "plain"),
+                List.of("2026-12-03 05:00:00.946 Asia/Tokyo", "2026-12-03 05:00:00.946 +09:00",
+                        "2026-12-02 20:00:00.946 UTC"),
+                Arrays.asList(null, null, null)),
+                values(results));
     }
 
     @Test
@@ -565,5 +620,41 @@ class AthenaServiceTest {
     void engineStatementTypesEndALeadingLineCommentAtACarriageReturn() {
         assertEquals(List.of("INSERT"), AthenaService.engineStatementTypes("-- c\rINSERT INTO t VALUES (1)"));
         assertEquals(List.of("CREATE"), AthenaService.engineStatementTypes("-- c\rCREATE TABLE t AS SELECT 1 AS a"));
+    }
+
+    @Test
+    void everyStatementReportsWhereItsResultGoes() {
+        ResultConfiguration results = new ResultConfiguration("s3://athena-results/");
+        String select = service.startQueryExecution("SELECT 1", "primary", null, results);
+        String insert = service.startQueryExecution("INSERT INTO t VALUES (1)", "primary", null, results);
+        String ddl = service.startQueryExecution("CREATE DATABASE sales", "primary", null, results);
+
+        assertEquals("s3://athena-results/" + select + ".csv", outputLocation(select));
+        assertEquals("s3://athena-results/" + insert, outputLocation(insert));
+        assertEquals("s3://athena-results/" + ddl + ".txt", outputLocation(ddl));
+    }
+
+    @Test
+    void aStatementThatReturnsNoRowsIsNotRunAsAResultCopyAndHasNoResults() {
+        String id = service.startQueryExecution("INSERT INTO t VALUES (1)", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        verify(duckClient).execute(anyString(), any(), isNull(), any(), eq(List.of("INSERT")));
+        assertEquals(List.of(), service.getQueryResults(REGION, id).getRows());
+    }
+
+    @Test
+    void ddlLeavesAnEmptyTextFileAtItsOutputLocation() {
+        String id = service.startQueryExecution("CREATE DATABASE sales", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+
+        assertEquals(QueryExecutionState.SUCCEEDED, readQueryState(id));
+        verify(s3Service).putObject(eq("athena-results"), eq(id + ".txt"), eq(new byte[0]), eq("text/plain"), any());
+        assertEquals(List.of(), service.getQueryResults(REGION, id).getRows());
+    }
+
+    private String outputLocation(String id) {
+        return service.getQueryExecution(REGION, id).getResultConfiguration().getOutputLocation();
     }
 }

@@ -10,12 +10,10 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.model.Instance;
@@ -25,6 +23,8 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -306,7 +306,8 @@ class EksClusterGuestSetupTest {
 
         manager.podIdentityAgentChanged(cluster);
 
-        verify(addons, never()).isInstalled(any(), anyString());
+        // the launch reads the vpc-cni add-on to write its manifest before the node starts; the Pod Identity one waits for the API
+        verify(addons, never()).isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON));
         verify(dockerClient, never()).execCreateCmd(anyString());
     }
 

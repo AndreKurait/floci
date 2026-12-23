@@ -14,7 +14,6 @@ import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.Statistics;
 import com.github.dockerjava.api.model.StatsConfig;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -33,6 +32,7 @@ import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -485,10 +485,20 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             + "if [ -n \"$" + EmrPhoenix.QUERY_SERVER_VARIABLE + "\" ]; then " + EmrPhoenix.COMMAND_FOLDER + "/"
             + EmrPhoenix.COMMAND_NAME + " & n=$((n + 1)); fi; "
             + "fi; ";
+    /**
+     * Makes {@code $FLOCI_HDFS_HOST} name {@code $address} alone. Docker's own line for that host name comes first and
+     * names the address on the network the node joined, so it goes: the DataNode would look for the NameNode there.
+     * {@code /etc/hosts} is a mount, so it is written in place.
+     */
+    static final String HOSTS_SETUP = String.join("\n",
+            "awk -v h=\"$FLOCI_HDFS_HOST\" '{ for (i = 2; i <= NF; i++) if ($i == h) next; print }' /etc/hosts"
+                    + " > /tmp/floci-hosts || exit",
+            "echo \"$address $FLOCI_HDFS_HOST\" >> /tmp/floci-hosts || exit",
+            "cat /tmp/floci-hosts > /etc/hosts && rm /tmp/floci-hosts || exit");
     private static final String HDFS_SCRIPT = String.join("\n",
             BIND_SETUP,
             "address=$FLOCI_HDFS_BIND; [ \"$address\" != 0.0.0.0 ] || address=$(hostname -i | awk '{print $1}')",
-            "echo \"$address $FLOCI_HDFS_HOST\" >> /etc/hosts || exit",
+            HOSTS_SETUP,
             "chown hadoop:hadoop " + SparkJobRunner.Storage.METRICS_COLLECTOR + " || exit",
             NODE_SETUP,
             "exec setpriv --reuid=hadoop --regid=hadoop --clear-groups bash -c '"
@@ -2381,6 +2391,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         try {
             lifecycleManager.ensureConnected(floci.get(), network, FLOCI_ALIAS);
+            currentContainer.membershipChanged();
             return true;
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not connect Floci''s container {0} to the Docker network {1}, so the Hive metastore"
@@ -2392,9 +2403,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // Floci's container leaves a cluster's network, which it joined for the metastore service, so the network can go,
     // and Floci's container, restarted, does not find itself on it. Whether it is off it.
     private boolean detachFloci(String network) {
-        return currentContainer.resolveContainerId()
-                .map(floci -> lifecycleManager.disconnectFromNetwork(floci, network))
-                .orElse(true);
+        Optional<String> floci = currentContainer.resolveContainerId();
+        if (floci.isEmpty()) {
+            return true;
+        }
+        boolean off = lifecycleManager.disconnectFromNetwork(floci.get(), network);
+        currentContainer.membershipChanged();
+        return off;
     }
 
     // A session of role for the container named so, which reaches Floci's S3 at endpoint with it, held until the

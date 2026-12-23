@@ -709,7 +709,8 @@
     "Name",
     "VpcId",
     "Protocol",
-    "IpAddressType"
+    "IpAddressType",
+    "QuicCidEncryptionEnabled"
   ],
   "AWS::Events::ApiDestination": [
     "Name"
@@ -733,6 +734,9 @@
   ],
   "AWS::EventsV2::EventBus": [
     "Name"
+  ],
+  "AWS::EventsV2::ResourcePolicy": [
+    "EventBusArn"
   ],
   "AWS::EventsV2::Subscriber": [
     "Name",
@@ -760,6 +764,10 @@
   "AWS::IAM::Role": [
     "Path",
     "RoleName"
+  ],
+  "AWS::IAM::ServiceLinkedRole": [
+    "CustomSuffix",
+    "AWSServiceName"
   ],
   "AWS::IAM::User": [
     "UserName"
@@ -848,6 +856,9 @@
     "PrincipalOrgID",
     "Action",
     "EventSourceToken"
+  ],
+  "AWS::Lambda::ResourcePolicy": [
+    "ResourceArn"
   ],
   "AWS::Lambda::Url": [
     "TargetFunctionArn",
@@ -1107,6 +1118,10 @@
     "ProfileName",
     "PlatformId",
     "SignatureValidityPeriod"
+  ],
+  "AWS::StepFunctions::Activity": [
+    "Name",
+    "EncryptionConfiguration"
   ],
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",
