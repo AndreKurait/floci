@@ -266,10 +266,22 @@ public class KmsJsonHandler {
         rejectUnknownReservedTags(tags,"TagException");
         String origin = JsonNodes.asText(request.path("Origin"), null);
         boolean multiRegion = booleanMember(request, "MultiRegion");
-        KmsKey key = service.createKey(description, keyUsage, keySpec, policy, tags, origin, multiRegion, region);
+        KmsKey key = service.createKey(description, keyUsage, keySpec, policy, tags, origin, multiRegion, region,
+                lockoutCaller(request, policy));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("KeyMetadata", addKeyMetadata(key));
         return Response.ok(response).build();
+    }
+
+    /**
+     * The caller a key policy must leave able to make a later PutKeyPolicy ({@link KmsPolicyLockout}), or null when
+     * the request has no policy to check or sets {@code BypassPolicyLockoutSafetyCheck}.
+     */
+    private KmsService.GrantCaller lockoutCaller(JsonNode request, String policy) {
+        if (policy == null || grantCallers == null || booleanMember(request, "BypassPolicyLockoutSafetyCheck")) {
+            return null;
+        }
+        return grantCallers.current();
     }
 
     private Response handleReplicateKey(JsonNode request, String region) {
@@ -281,7 +293,7 @@ public class KmsJsonHandler {
         rejectUnknownReservedTags(tags, "TagException");
 
         KmsKey replica = service.replicateKey(JsonNodes.asText(request.path("KeyId")), description, policy,
-                tags, replicaRegion, region);
+                tags, replicaRegion, region, lockoutCaller(request, policy));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ReplicaKeyMetadata", addKeyMetadata(replica));
         response.put("ReplicaPolicy", replica.getPolicy());
@@ -997,10 +1009,12 @@ public class KmsJsonHandler {
 
     private Response handlePutKeyPolicy(JsonNode request, String region) {
         policyName("PutKeyPolicy", request);
+        String policy = JsonNodes.asText(request.path("Policy"));
         service.putKeyPolicy(
                 JsonNodes.asText(request.path("KeyId")),
-                JsonNodes.asText(request.path("Policy")),
-                region);
+                policy,
+                region,
+                lockoutCaller(request, policy));
         return Response.ok().build();
     }
 

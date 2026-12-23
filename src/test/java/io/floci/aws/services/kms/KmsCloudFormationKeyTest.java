@@ -107,22 +107,24 @@ class KmsCloudFormationKeyTest {
     @Test
     void resolvedStringPolicyIsStoredAsADocumentOnCreateAndUpdate() throws Exception {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"${AWS::AccountId}\"}";
-        JsonNode properties = mapper.createObjectNode().set("KeyPolicy",
-                mapper.createObjectNode().put("Fn::Sub", policy));
+        ObjectNode properties = mapper.createObjectNode().put("BypassPolicyLockoutSafetyCheck", true);
+        properties.set("KeyPolicy", mapper.createObjectNode().put("Fn::Sub", policy));
         StackResource resource = create(properties.toString());
         String expected = policy.replace("${AWS::AccountId}", "111111111111");
         assertEquals(expected, kms.describeKey(resource.getPhysicalId(), REGION).getPolicy());
         assertTrue(mapper.readTree(kms.describeKey(resource.getPhysicalId(), REGION).getPolicy()).isObject());
 
         String updated = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"updated\"}";
-        JsonNode next = mapper.createObjectNode().put("KeyPolicy", updated);
+        JsonNode next = mapper.createObjectNode().put("KeyPolicy", updated)
+                .put("BypassPolicyLockoutSafetyCheck", true);
         provisioner.provision(resource, next, context(resource.getPhysicalId(), properties));
         assertEquals(updated, kms.describeKey(resource.getPhysicalId(), REGION).getPolicy());
     }
 
     @Test
     void removingDeclaredPolicyRestoresAccountDefaultWithoutReplacingKey() throws Exception {
-        JsonNode prior = mapper.readTree("{\"KeyPolicy\":{\"Statement\":[]}}");
+        JsonNode prior = mapper.readTree(
+                "{\"BypassPolicyLockoutSafetyCheck\":true,\"KeyPolicy\":{\"Statement\":[]}}");
         StackResource resource = create(prior.toString());
         String id = resource.getPhysicalId();
         provisioner.provision(resource, mapper.createObjectNode(), context(id, prior));
@@ -138,7 +140,8 @@ class KmsCloudFormationKeyTest {
 
     @Test
     void rollbackRestoresPolicyAfterItsRemoval() throws Exception {
-        JsonNode prior = mapper.readTree("{\"KeyPolicy\":{\"Statement\":[],\"Id\":\"managed\"}}");
+        JsonNode prior = mapper.readTree(
+                "{\"BypassPolicyLockoutSafetyCheck\":true,\"KeyPolicy\":{\"Statement\":[],\"Id\":\"managed\"}}");
         StackResource resource = create(prior.toString());
         String id = resource.getPhysicalId();
         String policy = kms.describeKey(id, REGION).getPolicy();
@@ -157,6 +160,7 @@ class KmsCloudFormationKeyTest {
     void rollbackRestoresEverySettingAnUpdateChanged(boolean initiallyEnabled) throws Exception {
         JsonNode before = mapper.readTree("""
                 {"Enabled":%s,"Description":"before","KeyPolicy":{"Statement":[]},
+                 "BypassPolicyLockoutSafetyCheck":true,
                  "Tags":[{"Key":"original","Value":"before"}]}
                 """.formatted(initiallyEnabled));
         StackResource resource = create(before.toString());
@@ -164,6 +168,7 @@ class KmsCloudFormationKeyTest {
         String policy = kms.describeKey(id, REGION).getPolicy();
         ObjectNode after = (ObjectNode) mapper.readTree("""
                 {"Enabled":%s,"Description":"after","KeyPolicy":{"Id":"changed","Statement":[]},
+                 "BypassPolicyLockoutSafetyCheck":true,
                  "Tags":[{"Key":"added","Value":"after"}]}
                 """.formatted(!initiallyEnabled));
         if (!initiallyEnabled) {
@@ -270,6 +275,7 @@ class KmsCloudFormationKeyTest {
         StackResource resource = create(prior.toString());
         JsonNode next = mapper.readTree("""
                 {"Description":"after","Enabled":false,"KeyPolicy":{"Statement":[]},
+                "BypassPolicyLockoutSafetyCheck":true,
                 "Tags":[{"Key":"floci:override-id","Value":"different-key"}]}
                 """);
         String policy = kms.describeKey("fixed-key", REGION).getPolicy();
@@ -357,7 +363,8 @@ class KmsCloudFormationKeyTest {
         StackResource resource = create(prior.toString());
         String id = resource.getPhysicalId();
         JsonNode next = mapper.readTree("""
-                {"Description":"after","Enabled":false,"KeyPolicy":{"Statement":[]},"Tags":[{"Key":"new","Value":"v2"}]}
+                {"Description":"after","Enabled":false,"KeyPolicy":{"Statement":[]},
+                 "BypassPolicyLockoutSafetyCheck":true,"Tags":[{"Key":"new","Value":"v2"}]}
                 """);
         provisioner.provision(resource, next, context(id, prior));
         KmsKey key = kms.describeKey(id, REGION);

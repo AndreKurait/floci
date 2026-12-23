@@ -101,10 +101,9 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         Boolean enabled = ctx.resolveOptionalBoolean(props, "Enabled");
         Integer rotationPeriod = rotationPeriod(props, ctx);
         Integer pendingWindow = pendingWindow(props, ctx);
-        // The shorter overload is the same call with the origin and multi-region defaults.
-        KmsKey key = origin == null && !multiRegion
-                ? kmsService.createKey(description, usage, spec, policy, tags, ctx.region())
-                : kmsService.createKey(description, usage, spec, policy, tags, origin, multiRegion, ctx.region());
+        KmsService.GrantCaller caller = lockoutCaller(props, ctx);
+        KmsKey key = kmsService.createKey(description, usage, spec, policy, tags, origin, multiRegion, ctx.region(),
+                caller);
         String keyId = key.getKeyId();
         r.setPhysicalId(keyId);
         r.getAttributes().put("Arn", key.getArn());
@@ -123,6 +122,29 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                         kmsService.disableKey(keyId, ctx.region());
                     }
                 });
+    }
+
+    /**
+     * Who the template's key policy must leave able to PutKeyPolicy ({@code KmsPolicyLockout}): the principal the
+     * stack operation runs as, and the account's root. Null when the template sets
+     * {@code BypassPolicyLockoutSafetyCheck}, which skips the check as it does on CreateKey and PutKeyPolicy.
+     */
+    private KmsService.GrantCaller lockoutCaller(JsonNode props, ProvisionContext ctx) {
+        if (Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "BypassPolicyLockoutSafetyCheck"))) {
+            return null;
+        }
+        List<String> principals = new ArrayList<>();
+        ctx.executionIdentity().ifPresent(identity -> {
+            if (identity.caller() != null) {
+                for (String arn : List.of(Objects.toString(identity.caller().callerArn(), ""),
+                        Objects.toString(identity.caller().principalArn(), ""))) {
+                    if (!arn.isEmpty() && !principals.contains(arn)) {
+                        principals.add(arn);
+                    }
+                }
+            }
+        });
+        return kmsService.callerOf(principals);
     }
 
     /** The template's RotationPeriodInDays, which counts only while rotation is on, or null when it has none. */
@@ -224,6 +246,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         managedTagKeys.addAll(desiredTags.keySet());
         // Resolved before the snapshot: a template that cannot be read changes nothing.
         String declaredPolicy = keyPolicy(props, ctx);
+        KmsService.GrantCaller caller = lockoutCaller(props, ctx);
         // AWS's KMS resource provider defaults both models before comparing their policies.
         // Removing a managed policy restores the account default; omission in both models leaves live drift alone.
         String policy = declaredPolicy == null && dropped.contains("KeyPolicy")
@@ -248,7 +271,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         Integer finalRotationPeriod = rotationPeriod;
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () ->
                 converge(key, finalDescription, policy, finalEnabled, finalRotation, finalRotationPeriod,
-                        desiredTags, managedTagKeys, region));
+                        desiredTags, managedTagKeys, region, caller));
         recordPendingWindow(r, pendingWindow);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
     }
@@ -257,10 +280,12 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
      * Drives {@code key} to the given state, calling only what differs: the one path both an update
      * and its rollback take. A null {@code description}, {@code policy}, {@code enabled},
      * {@code rotation} or {@code rotationPeriod} leaves that setting as it is; only {@code managedTagKeys}
-     * absent from {@code tags} are removed, so a tag added outside the stack stays.
+     * absent from {@code tags} are removed, so a tag added outside the stack stays. A {@code caller} makes the
+     * policy change refuse a policy that would lock it out; a rollback passes none, as it restores what the key held.
      */
     private void converge(KmsKey key, String description, String policy, Boolean wantEnabled, Boolean wantRotation,
-                          Integer wantRotationPeriod, Map<String, String> tags, Collection<String> managedTagKeys, String region) {
+                          Integer wantRotationPeriod, Map<String, String> tags, Collection<String> managedTagKeys,
+                          String region, KmsService.GrantCaller caller) {
         String keyId = key.getKeyId();
         // Read before the first call: the service may change the stored key object in place.
         boolean enabledNow = key.isEnabled();
@@ -274,7 +299,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
             kmsService.updateKeyDescription(keyId, description, region);
         }
         if (policy != null && !policy.equals(policyNow)) {
-            kmsService.putKeyPolicy(keyId, policy, region);
+            kmsService.putKeyPolicy(keyId, policy, region, caller);
         }
         // Rotation changes need an enabled key: enable first, and disable only after rotation is set.
         if (enabled && !enabledNow) {
@@ -332,7 +357,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                 CfnRollback.snapshotText(snapshot, "policy"), JsonNodes.asBoolean(snapshot.path("enabled"), false),
                 JsonNodes.asBoolean(snapshot.path("rotation"), false),
                 JsonNodes.asInt(snapshot.path("rotationPeriod"), KmsService.DEFAULT_ROTATION_PERIOD_DAYS),
-                CfnRollback.snapshotTags(snapshot), touchedKeys(snapshot), region);
+                CfnRollback.snapshotTags(snapshot), touchedKeys(snapshot), region, null);
     }
 
     private static List<String> touchedKeys(JsonNode snapshot) {
