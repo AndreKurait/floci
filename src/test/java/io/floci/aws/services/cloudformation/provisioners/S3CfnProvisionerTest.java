@@ -162,8 +162,8 @@ class S3CfnProvisionerTest {
     @Test
     void websiteIndexAndErrorDocumentsAreSetOnCreate() {
         provisionBucket("""
-                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":{"Suffix":"index.html"},
-                 "ErrorDocument":{"Key":"error.html"}}}
+                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":"index.html",
+                 "ErrorDocument":"error.html"}}
                 """);
 
         ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
@@ -188,7 +188,7 @@ class S3CfnProvisionerTest {
     @Test
     void websiteRoutingRulesAreStoredAsTheTemplateGivesThem() {
         provisionBucket("""
-                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":{"Suffix":"index.html"},
+                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":"index.html",
                  "RoutingRules":[{"Condition":{"KeyPrefixEquals":"docs/"},
                   "RedirectRule":{"HostName":"example.com","ReplaceKeyPrefixWith":"documents/"}}]}}
                 """);
@@ -226,7 +226,7 @@ class S3CfnProvisionerTest {
     @Test
     void removingWebsiteAndAccelerationReturnsThemToTheirDefaults() {
         updateBucket("""
-                {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":{"Suffix":"index.html"}},
+                {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":"index.html"},
                  "AccelerateConfiguration":{"AccelerationStatus":"Enabled"}}
                 """, """
                 {"BucketName":"b"}

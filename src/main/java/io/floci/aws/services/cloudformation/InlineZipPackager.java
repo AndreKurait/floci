@@ -117,6 +117,10 @@ public final class InlineZipPackager {
                     zos.putNextEntry(new ZipEntry("node_modules/cfn-response/cfn-response.js"));
                     zos.write(CFN_RESPONSE_JS.getBytes(StandardCharsets.UTF_8));
                     zos.closeEntry();
+                    // AWS puts the file beside the code, so require('./cfn-response') works there, too.
+                    zos.putNextEntry(new ZipEntry("cfn-response.js"));
+                    zos.write(CFN_RESPONSE_JS.getBytes(StandardCharsets.UTF_8));
+                    zos.closeEntry();
                 } else if (runtime.startsWith("python")) {
                     zos.putNextEntry(new ZipEntry("cfnresponse.py"));
                     zos.write(CFN_RESPONSE_PY.getBytes(StandardCharsets.UTF_8));
