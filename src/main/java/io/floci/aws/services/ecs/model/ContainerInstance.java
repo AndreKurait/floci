@@ -32,6 +32,8 @@ public class ContainerInstance {
     private List<Map<String, Object>> remainingResources;
     private List<Attribute> attributes = new ArrayList<>();
     private volatile Map<String, String> tags = new HashMap<>();
+    /** The profile of the EC2 instance behind it, whose role its tasks get from IMDS; not part of the API's shape. */
+    private String iamInstanceProfileArn;
 
     public String getContainerInstanceArn() { return containerInstanceArn; }
     public void setContainerInstanceArn(String containerInstanceArn) { this.containerInstanceArn = containerInstanceArn; }
@@ -84,6 +86,9 @@ public class ContainerInstance {
 
     public List<Attribute> getAttributes() { return attributes; }
     public void setAttributes(List<Attribute> attributes) { this.attributes = attributes; }
+
+    public String getIamInstanceProfileArn() { return iamInstanceProfileArn; }
+    public void setIamInstanceProfileArn(String iamInstanceProfileArn) { this.iamInstanceProfileArn = iamInstanceProfileArn; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }

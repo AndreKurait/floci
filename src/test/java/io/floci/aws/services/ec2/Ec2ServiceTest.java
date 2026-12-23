@@ -10979,6 +10979,49 @@ class Ec2ServiceTest {
         verify(listener).instanceNetworkReady(gone, null);
     }
 
+    /** What a service runs on an instance ends with it, so it hears of the end before the container goes, and once. */
+    @Test
+    void aTerminationReachesTheLaunchListenersBeforeTheTeardown() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.246.0.0/24"), null);
+        Ec2InstanceLaunchListener listener = mock(Ec2InstanceLaunchListener.class);
+        service.addInstanceLaunchListener(listener);
+        doAnswer(call -> {
+            call.<Instance>getArgument(0).setState(InstanceState.shuttingDown());
+            return null;
+        }).when(manager).terminate(any(), any());
+
+        service.terminateInstances(region, List.of(instance.getInstanceId()));
+        service.terminateInstances(region, List.of(instance.getInstanceId()));
+
+        InOrder order = inOrder(listener, manager);
+        order.verify(listener).onInstanceTerminating(eq("000000000000"), eq(region),
+                argThat(ended -> instance.getInstanceId().equals(ended.getInstanceId())));
+        order.verify(manager, atLeastOnce()).terminate(any(), any());
+        verify(listener, times(1)).onInstanceTerminating(any(), any(), any());
+    }
+
+    @Test
+    void aMockedInstanceStopsStartsAndEndsForTheListenersToo() {
+        Ec2Service service = mockModeService();
+        String region = "us-east-1";
+        Instance instance = service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null, List.of(), null,
+                null, List.of(), null, null).getInstances().getFirst();
+        Ec2InstanceNetworkListener network = mock(Ec2InstanceNetworkListener.class);
+        Ec2InstanceLaunchListener launch = mock(Ec2InstanceLaunchListener.class);
+        service.addInstanceNetworkListener(network);
+        service.addInstanceLaunchListener(launch);
+
+        service.stopInstances(region, List.of(instance.getInstanceId()));
+        verify(network).instanceNetworkGone(any());
+        service.startInstances(region, List.of(instance.getInstanceId()));
+        verify(network).instanceNetworkReady(any(), any());
+        service.terminateInstances(region, List.of(instance.getInstanceId()));
+        verify(launch).onInstanceTerminating(eq("000000000000"), eq(region), any());
+    }
+
     @Test
     void restoreRebuildsTheVpcNetworkPlanOfEveryAccount() {
         // Startup runs with no request account, so an account-scoped keys() sees only the default
