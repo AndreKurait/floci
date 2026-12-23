@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -138,6 +139,8 @@ class CloudFormationConcurrentCreateTest {
         });
         creates.put("Bad", value -> {
             await(creating);
+            // Nothing starts after a failure, so the wait condition has to have started for it to be cancelled.
+            awaitEvent("Wait CREATE_IN_PROGRESS");
             failed.countDown();
             throw new AwsException("ValidationError", "bad value", 400);
         });
@@ -244,6 +247,14 @@ class CloudFormationConcurrentCreateTest {
                 .filter(event -> logicalId.equals(event.getLogicalResourceId())
                         && "CREATE_FAILED".equals(event.getResourceStatus()))
                 .map(StackEvent::getResourceStatusReason).findFirst().orElse(null);
+    }
+
+    private void awaitEvent(String event) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!events(service.describeStacks("concurrent", REGION).getFirst()).contains(event)) {
+            assertTrue(System.nanoTime() < end, event);
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
+        }
     }
 
     private static void pause() {
