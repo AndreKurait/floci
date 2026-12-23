@@ -124,7 +124,14 @@ public class LambdaWebIamAuth {
         return distributionArn;
     }
 
-    /** CloudFront calls as its service principal, so the function's resource policy decides alone. */
+    /**
+     * CloudFront calls as its service principal, so the function's resource policy decides alone. It sends the
+     * request to the HTTPS endpoint of the function ("The request body is protected in transit by the HTTPS
+     * connection between CloudFront and the endpoint", CloudFront Developer Guide, restricting access to a Lambda web
+     * function), whatever protocol the viewer used, so the request carries aws:SecureTransport as true. This
+     * request is the one CloudFront signed with the key of this process; a caller's own request is decided by
+     * {@link #authorize} on the transport its connection really has.
+     */
     private boolean authorizeCloudFront(String distributionArn, WebFunctionTarget target) {
         if (!config.services().iam().enforcementEnabled()) {
             return true;
@@ -136,6 +143,7 @@ public class LambdaWebIamAuth {
                 distributionArn, AwsArnUtils.parse(distributionArn).accountId()));
         // The endpoint ARN names the home region, not the region that serves.
         IamConditionContextResolver.putRegionCalled(context, target.servingRegion());
+        IamConditionContextResolver.putServiceCallTransport(context);
         String policy = target.function().policy;
         boolean allowed = evaluator.evaluateServicePrincipal(isBlank(policy) ? null : List.of(policy), principal,
                 ACTION, endpointArn, context) == Decision.ALLOW;

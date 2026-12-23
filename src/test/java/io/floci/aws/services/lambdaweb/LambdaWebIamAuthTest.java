@@ -348,6 +348,39 @@ class LambdaWebIamAuthTest {
         assertTrue(allowsCloudFront(signature, WEST_HOST, "us-west-2"));
     }
 
+    /** CloudFront reaches the HTTPS endpoint of the function, so a policy that reads the transport key finds it set. */
+    @Test
+    void underEnforcementCloudFrontReachesTheEndpointOverTls() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        Map<String, String> signature = iamAuth.cloudFrontSignature(DISTRIBUTION_ARN);
+        function.policy = cloudFrontPolicy(cloudFrontStatement("Allow", "Bool", "aws:SecureTransport", "true"));
+        assertTrue(allowsCloudFront(signature));
+
+        String allow = cloudFrontStatement("Allow", "aws:SourceArn", DISTRIBUTION_ARN);
+        function.policy = cloudFrontPolicy(allow, cloudFrontStatement("Deny", "BoolIfExists", "aws:SecureTransport",
+                "false"));
+        assertTrue(allowsCloudFront(signature));
+        function.policy = cloudFrontPolicy(allow, cloudFrontStatement("Deny", "Bool", "aws:SecureTransport", "false"));
+        assertTrue(allowsCloudFront(signature));
+    }
+
+    /** Guard, it holds with or without the CloudFront transport: a caller's own plain HTTP request is not TLS. */
+    @Test
+    void aCallersOwnPlainHttpRequestIsNotTakenForTlsWhereCloudFrontIs() {
+        enforceFor(ACCOUNT);
+        String allowCaller = """
+                {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:user/caller"},
+                 "Action":"lambda:InvokeWebFunctionEndpoint","Resource":"%s"}""".formatted(ACCOUNT, ENDPOINT_ARN);
+        String denyPlainHttp = """
+                {"Effect":"Deny","Principal":"*","Action":"lambda:InvokeWebFunctionEndpoint","Resource":"%s",
+                 "Condition":{"Bool":{"aws:SecureTransport":"false"}}}""".formatted(ENDPOINT_ARN);
+        function.policy = cloudFrontPolicy(allowCaller, denyPlainHttp,
+                cloudFrontStatement("Allow", "aws:SourceArn", DISTRIBUTION_ARN));
+        assertTrue(allowsCloudFront(iamAuth.cloudFrontSignature(DISTRIBUTION_ARN)));
+        assertFalse(allowsUserOver(new RequestConnection(CLIENT, false, Map.of())));
+        assertTrue(allowsUserOver(new RequestConnection(CLIENT, true, Map.of())));
+    }
+
     private boolean allowsCloudFront(Map<String, String> signature) {
         return allowsCloudFront(signature, HOST, "us-east-1");
     }
@@ -363,11 +396,16 @@ class LambdaWebIamAuthTest {
     }
 
     private static String cloudFrontStatement(String effect, String conditionKey, String conditionValue) {
+        return cloudFrontStatement(effect, "StringEquals", conditionKey, conditionValue);
+    }
+
+    private static String cloudFrontStatement(String effect, String operator, String conditionKey,
+                                              String conditionValue) {
         return """
                 {"Effect":"%s","Principal":{"Service":"cloudfront.amazonaws.com"},
                  "Action":"lambda:InvokeWebFunctionEndpoint","Resource":"%s",
-                 "Condition":{"StringEquals":{"%s":"%s"}}}"""
-                .formatted(effect, ENDPOINT_ARN, conditionKey, conditionValue);
+                 "Condition":{"%s":{"%s":"%s"}}}"""
+                .formatted(effect, ENDPOINT_ARN, operator, conditionKey, conditionValue);
     }
 
     private void enforceFor(String callerAccount) {
