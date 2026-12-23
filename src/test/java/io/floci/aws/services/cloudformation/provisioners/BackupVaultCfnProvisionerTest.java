@@ -677,6 +677,22 @@ class BackupVaultCfnProvisionerTest {
         assertTrue(provisioner.retainsFailedUpdateState(r));
     }
 
+    // Catches: a rollback that fails with ResourceNotFoundException because the vault it created again was
+    // deleted a second time before it ran, leaving the stack in UPDATE_ROLLBACK_FAILED over nothing.
+    @Test
+    void aVaultTheUpdateCreatedAgainThatIsGoneByTheRollbackIsTakenAsDeleted() {
+        vaultGone();
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, props("my-vault", null, null), ctx("my-vault"));
+        doThrow(NOT_FOUND).when(backup).deleteBackupVault("my-vault", REGION);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("my-vault", r.getPhysicalId());
+        assertEquals("my-vault", r.getAttributes().get("BackupVaultName"));
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
     @Test
     void aVaultCreatedByTheStackLeavesNoSnapshotToUndo() {
         when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))

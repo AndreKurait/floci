@@ -354,8 +354,9 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts back what the update's snapshot holds: the policy first, since it decides who may act on the
      * vault, then the notification target and the tags. An update that recorded nothing changed nothing
-     * in place. A vault the update created again is deleted instead. The vault's lock is left as the
-     * update set it.
+     * in place. A vault the update created again is deleted instead, and one that is already gone is
+     * taken as deleted; any other refusal, such as recovery points in it, fails the rollback. The
+     * vault's lock is left as the update set it.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -363,9 +364,10 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return true;
         }
-        // A vault the update created because the prior one was gone is deleted again.
+        // A vault the update created because the prior one was gone is deleted again; one that is gone
+        // by now has nothing left to delete, so the rollback goes on to name the prior vault again.
         if (CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT, "BackupVaultName",
-                backupService::deleteBackupVault)) {
+                (createdName, createdRegion) -> delete(TYPE, createdName, createdRegion))) {
             return true;
         }
         String name = CfnRollback.snapshotText(snapshot, "vaultName");
