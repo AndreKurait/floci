@@ -99,6 +99,29 @@ class DenyStatementsTest {
                 .decide(policy, new IamService.CallerArns(CALLER, CALLER), "111122223333", Map.of()));
     }
 
+    /** A trust policy's NotAction without a string leaves no action out, so its Deny covers the assume. */
+    @ParameterizedTest
+    @ValueSource(strings = {"[[\"%s\"]]", "7", "[]"})
+    void aTrustPolicyRefusesEveryActionByANotActionThatNamesNone(String notAction) {
+        String service = notAction("Service", "lambda.amazonaws.com", "sts:AssumeRole", notAction);
+        AssumeRolePolicyEvaluator services = new AssumeRolePolicyEvaluator(MAPPER, evaluator);
+        assertFalse(services.allowsService(service, "lambda.amazonaws.com"));
+        assertFalse(services.allowsService(service, "lambda.amazonaws.com", null, null));
+        assertEquals(TrustDecision.EXPLICIT_DENY, services.decide(
+                notAction("AWS", CALLER, "sts:AssumeRole", notAction), new IamService.CallerArns(CALLER, CALLER),
+                "111122223333", Map.of()));
+
+        String oidc = "arn:aws:iam::111122223333:oidc-provider/idp.example.com";
+        assertFalse(new WebIdentityTrustPolicyEvaluator(MAPPER, evaluator).allows(
+                notAction("Federated", oidc, "sts:AssumeRoleWithWebIdentity", notAction), oidc, "idp.example.com",
+                Map.of("sub", List.of("user")), "session"));
+
+        String saml = "arn:aws:iam::111122223333:saml-provider/idp";
+        assertFalse(new SAMLTrustPolicyEvaluator(MAPPER, evaluator).allows(
+                notAction("Federated", saml, "sts:AssumeRoleWithSAML", notAction), saml, Map.of(), "session",
+                Map.of()));
+    }
+
     @Test
     void aTrustPolicyRefusesTheServiceOrProviderOfSuchADeny() {
         String service = federated("Service", "lambda.amazonaws.com", "sts:AssumeRole");
@@ -120,6 +143,14 @@ class DenyStatementsTest {
     void theSameTrustPolicyWithoutTheDenyAllows() {
         String allow = federated("Service", "lambda.amazonaws.com", "sts:AssumeRole").replace("\"Deny\"", "\"Allow\"");
         assertTrue(new AssumeRolePolicyEvaluator(MAPPER, evaluator).allowsService(allow, "lambda.amazonaws.com"));
+    }
+
+    private static String notAction(String type, String name, String action, String notAction) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"%1$s":"%2$s"},"Action":"%3$s"},
+                  {"Effect":"Deny","Principal":{"%1$s":"%2$s"},"NotAction":%4$s}]}
+                """.formatted(type, name, action, notAction.formatted(action));
     }
 
     private static String federated(String type, String name, String action) {
