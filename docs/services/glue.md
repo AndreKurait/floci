@@ -342,7 +342,7 @@ restarts while persistent definitions remain.
 List filters match every supplied tag key-value pair. Results are ordered by name, with opaque
 continuation tokens bound to the account, Region, and tag filter. Definitions retain their regular
 expression and context words without evaluating them; this configuration lifecycle does not perform
-sensitive-data detection or register CloudFormation custom-entity resources.
+sensitive-data detection.
 
 With IAM enforcement enabled, these operations use their corresponding Glue action on `Resource: "*"`.
 Create also supports `aws:RequestTag` and `aws:TagKeys` conditions and requires `glue:TagResource` when
@@ -399,7 +399,7 @@ ARN `arn:aws:glue:<region>:<account>:dataQualityRuleset/<name>`.
 | GetSchemaByDefinition | Finds a schema version that matches a supplied definition. |
 | GetSchemaVersion | Returns a stored schema version. |
 | ListSchemaVersions | Lists versions for a schema. |
-| DeleteSchemaVersions | Deletes schema versions from a schema. |
+| DeleteSchemaVersions | Deletes schema versions from a schema. The checkpoint version is refused. |
 | GetSchemaVersionsDiff | Returns the diff between two schema version numbers. |
 | CheckSchemaVersionValidity | Validates a schema definition for the supplied data format. |
 

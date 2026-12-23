@@ -110,6 +110,8 @@ AWS::EventsV2::EventBus
 AWS::EventsV2::ResourcePolicy
 AWS::EventsV2::Subscriber
 AWS::Glue::DataCatalogEncryptionSettings
+AWS::Glue::SchemaVersion
+AWS::Glue::SchemaVersionMetadata
 AWS::GuardDuty::MalwareProtectionPlan
 AWS::IAM::AccessKey
 AWS::IAM::ServerCertificate

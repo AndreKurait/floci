@@ -209,6 +209,10 @@ AWS::Glue::DataQualityRuleset	own
 AWS::Glue::Database	own
 AWS::Glue::Job	own
 AWS::Glue::Partition	own
+AWS::Glue::Registry	own
+AWS::Glue::Schema	own
+AWS::Glue::SchemaVersion	own
+AWS::Glue::SchemaVersionMetadata	own
 AWS::Glue::SecurityConfiguration	own
 AWS::Glue::Table	own
 AWS::Glue::Trigger	own

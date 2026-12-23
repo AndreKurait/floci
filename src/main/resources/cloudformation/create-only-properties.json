@@ -1020,6 +1020,24 @@
     "PartitionInput/Values",
     "TableName"
   ],
+  "AWS::Glue::Registry": [
+    "Name"
+  ],
+  "AWS::Glue::Schema": [
+    "DataFormat",
+    "Name",
+    "Registry",
+    "SchemaDefinition"
+  ],
+  "AWS::Glue::SchemaVersion": [
+    "Schema",
+    "SchemaDefinition"
+  ],
+  "AWS::Glue::SchemaVersionMetadata": [
+    "Key",
+    "SchemaVersionId",
+    "Value"
+  ],
   "AWS::Glue::SecurityConfiguration": [
     "Name"
   ],

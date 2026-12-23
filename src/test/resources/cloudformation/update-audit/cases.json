@@ -967,6 +967,19 @@
     "a": {"ClassName": "com.example.One", "OwnerName": "one", "OwnerType": "USER", "ResourceUris": [{"ResourceType": "JAR", "Uri": "s3://audit/one.jar"}]},
     "b": {"ClassName": "com.example.Two", "OwnerName": "two", "OwnerType": "ROLE"}
   },
+  "GlueRegistry": {
+    "type": "AWS::Glue::Registry",
+    "fixed": {"Name": "r-{S}"},
+    "a": {"Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "GlueSchema": {
+    "type": "AWS::Glue::Schema",
+    "extra": {"G": {"Type": "AWS::Glue::Registry", "Properties": {"Name": "g-{S}"}}},
+    "fixed": {"Name": "s-{S}", "Registry": {"Arn": {"Ref": "G"}}, "DataFormat": "JSON", "SchemaDefinition": "{\"type\":\"object\"}"},
+    "a": {"Compatibility": "NONE", "Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Compatibility": "BACKWARD", "Description": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

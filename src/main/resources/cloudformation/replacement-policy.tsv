@@ -209,6 +209,10 @@ AWS::Glue::DataQualityRuleset	engine
 AWS::Glue::Database	engine
 AWS::Glue::Job	engine
 AWS::Glue::Partition	engine
+AWS::Glue::Registry	engine
+AWS::Glue::Schema	engine
+AWS::Glue::SchemaVersion	engine
+AWS::Glue::SchemaVersionMetadata	engine
 AWS::Glue::SecurityConfiguration	engine
 AWS::Glue::Table	engine
 AWS::Glue::Trigger	engine

@@ -209,6 +209,10 @@ AWS::Glue::DataQualityRuleset	GlueDefinitionCfnProvisioner
 AWS::Glue::Database	GlueCatalogCfnProvisioner
 AWS::Glue::Job	GlueDefinitionCfnProvisioner
 AWS::Glue::Partition	GlueTableCfnProvisioner
+AWS::Glue::Registry	GlueSchemaRegistryCfnProvisioner
+AWS::Glue::Schema	GlueSchemaRegistryCfnProvisioner
+AWS::Glue::SchemaVersion	GlueSchemaRegistryCfnProvisioner
+AWS::Glue::SchemaVersionMetadata	GlueSchemaRegistryCfnProvisioner
 AWS::Glue::SecurityConfiguration	GlueDefinitionCfnProvisioner
 AWS::Glue::Table	GlueTableCfnProvisioner
 AWS::Glue::Trigger	GlueDefinitionCfnProvisioner

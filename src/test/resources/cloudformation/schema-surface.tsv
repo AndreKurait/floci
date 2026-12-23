@@ -208,6 +208,10 @@ AWS::Glue::DataQualityRuleset		ClientToken,Description,Name,Ruleset,Tags,TargetT
 AWS::Glue::Database		CatalogId,DatabaseInput,DatabaseName
 AWS::Glue::Job		AllocatedCapacity,Command,Connections,DefaultArguments,Description,ExecutionClass,ExecutionProperty,GlueVersion,JobMode,JobRunQueuingEnabled,LogUri,MaintenanceWindow,MaxCapacity,MaxRetries,Name,NonOverridableArguments,NotificationProperty,NumberOfWorkers,Role,SecurityConfiguration,Tags,Timeout,WorkerType	iam:PassRole
 AWS::Glue::Partition	IdentifierPartitionInputValues	CatalogId,DatabaseName,PartitionInput,TableName
+AWS::Glue::Registry	Arn	Description,Name,Tags
+AWS::Glue::Schema	Arn,InitialSchemaVersionId	CheckpointVersion,Compatibility,DataFormat,Description,Name,Registry,SchemaDefinition,Tags
+AWS::Glue::SchemaVersion	VersionId	Schema,SchemaDefinition
+AWS::Glue::SchemaVersionMetadata		Key,SchemaVersionId,Value
 AWS::Glue::SecurityConfiguration		EncryptionConfiguration,Name
 AWS::Glue::Table		CatalogId,DatabaseName,Name,OpenTableFormatInput,TableInput	iam:PassRole
 AWS::Glue::Trigger		Actions,Description,EventBatchingCondition,Name,Predicate,Schedule,StartOnCreation,Tags,Type,WorkflowName
