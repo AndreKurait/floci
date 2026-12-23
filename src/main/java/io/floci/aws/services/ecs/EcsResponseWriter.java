@@ -920,6 +920,10 @@ public class EcsResponseWriter {
         if (cp.getAutoScalingGroupProvider() != null) {
             n.set("autoScalingGroupProvider", objectMapper.valueToTree(cp.getAutoScalingGroupProvider()));
         }
+        if (cp.getCluster() != null) { n.put("cluster", cp.getCluster()); }
+        if (cp.getManagedInstancesProvider() != null) {
+            n.set("managedInstancesProvider", objectMapper.valueToTree(cp.getManagedInstancesProvider()));
+        }
         if (includeTags && cp.getTags() != null && !cp.getTags().isEmpty()) {
             n.set("tags", tagsNode(cp.getTags()));
         }

@@ -50,8 +50,8 @@ class EcsCapacityProviderLegacyKeyTest {
 
         assertEquals(List.of(LEGACY_ARN), arns(service.describeCapacityProviders(List.of(NAME), REGION)));
         assertTrue(service.describeCapacityProviders(List.of(NAME), OTHER).isEmpty());
-        CapacityProvider other = service.createCapacityProvider(NAME, Map.of(), Map.of(), OTHER);
-        service.updateCapacityProvider(NAME, Map.of(), REGION);
+        CapacityProvider other = service.createCapacityProvider(NAME, null, Map.of(), null, Map.of(), OTHER);
+        service.updateCapacityProvider(NAME, Map.of(), null, REGION);
 
         assertEquals(Set.of(REGION + "::" + NAME, OTHER + "::" + NAME), Set.copyOf(providers.keys()));
         assertEquals(List.of(LEGACY_ARN), arns(service.describeCapacityProviders(List.of(NAME), REGION)));
@@ -88,10 +88,10 @@ class EcsCapacityProviderLegacyKeyTest {
         assertTrue(restored.describeCapacityProviders(List.of(), REGION).stream()
                 .noneMatch(provider -> NAME.equals(provider.getName())));
         AwsException update = assertThrows(AwsException.class,
-                () -> restored.updateCapacityProvider(NAME, Map.of(), REGION));
+                () -> restored.updateCapacityProvider(NAME, Map.of(), null, REGION));
         assertEquals("ClientException", update.getErrorCode());
 
-        restored.createCapacityProvider(NAME, Map.of(), Map.of(), REGION);
+        restored.createCapacityProvider(NAME, null, Map.of(), null, Map.of(), REGION);
         List<CapacityProvider> replacements = restored.describeCapacityProviders(List.of(LEGACY_ARN), REGION);
         assertEquals(1, replacements.size());
         assertTrue(arns(restored.describeCapacityProviders(List.of(), REGION)).contains(LEGACY_ARN));

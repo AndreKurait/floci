@@ -5449,23 +5449,38 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             List.of("aws", "ecs", "fargate");
     private static final int MAX_CAPACITY_PROVIDER_NAME_LENGTH = 255;
     private static final Pattern CAPACITY_PROVIDER_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
-    /** The only provider type Floci mints: a created provider always wraps an Auto Scaling group. */
+    /** The type of a provider created with an Auto Scaling group. */
     private static final String CAPACITY_PROVIDER_TYPE_EC2 = "EC2_AUTOSCALING";
+    /** The type of a provider created with a {@code managedInstancesProvider}. */
+    private static final String CAPACITY_PROVIDER_TYPE_MANAGED_INSTANCES = "MANAGED_INSTANCES";
 
-    public synchronized CapacityProvider createCapacityProvider(String name, Map<String, Object> asgProvider,
+    /**
+     * Creates a capacity provider. A {@code managedInstancesProvider} makes it a {@code MANAGED_INSTANCES} one, any
+     * other an {@code EC2_AUTOSCALING} one. {@code cluster}, the cluster a Managed Instances provider belongs to,
+     * must exist when given. Both are stored as given and returned by the describe calls.
+     */
+    public synchronized CapacityProvider createCapacityProvider(String name, String cluster,
+                                                                Map<String, Object> asgProvider,
+                                                                Map<String, Object> managedInstancesProvider,
                                                                 Map<String, String> tags, String region) {
         validateCapacityProviderName(name);
         if (findActiveCapacityProvider(name, region) != null) {
             throw new AwsException("InvalidParameterException",
                     "A capacity provider with name " + name + " already exists.", 400);
         }
+        if (cluster != null && !cluster.isBlank()) {
+            resolveClusterOrDefault(cluster, region);
+        }
         CapacityProvider cp = new CapacityProvider();
         cp.setName(name);
         cp.setCapacityProviderArn(regionResolver.buildArn("ecs", region, EcsResourceType.CAPACITY_PROVIDER.prefix() + name));
         cp.setStatus("ACTIVE");
         cp.setUpdateStatus("CREATE_COMPLETE");
-        cp.setType(CAPACITY_PROVIDER_TYPE_EC2);
+        cp.setType(managedInstancesProvider != null
+                ? CAPACITY_PROVIDER_TYPE_MANAGED_INSTANCES : CAPACITY_PROVIDER_TYPE_EC2);
+        cp.setCluster(cluster == null || cluster.isBlank() ? null : cluster);
         cp.setAutoScalingGroupProvider(asgProvider);
+        cp.setManagedInstancesProvider(managedInstancesProvider);
         if (tags != null) {
             cp.setTags(tags);
         }
@@ -5473,7 +5488,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return cp;
     }
 
+    /**
+     * Updates a capacity provider's settings. A {@code managedInstancesProvider} is laid over the one stored, member
+     * by member and its {@code instanceLaunchTemplate} the same, because the update shape leaves out what a
+     * provider cannot change once created ({@code capacityOptionType}, {@code fipsEnabled}).
+     */
     public synchronized CapacityProvider updateCapacityProvider(String name, Map<String, Object> asgProvider,
+                                                                Map<String, Object> managedInstancesProvider,
                                                                 String region) {
         CapacityProvider cp = capacityProviders.find(name, region);
         if (cp == null) {
@@ -5484,9 +5505,27 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "The capacity provider could not be updated because it has been deleted.", 400);
         }
         cp.setAutoScalingGroupProvider(asgProvider);
+        if (managedInstancesProvider != null) {
+            cp.setManagedInstancesProvider(overlayManagedInstancesProvider(cp.getManagedInstancesProvider(),
+                    managedInstancesProvider));
+        }
         cp.setUpdateStatus("UPDATE_COMPLETE");
         capacityProviders.save(cp);
         return cp;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> overlayManagedInstancesProvider(Map<String, Object> stored,
+                                                                       Map<String, Object> update) {
+        Map<String, Object> merged = stored == null ? new LinkedHashMap<>() : new LinkedHashMap<>(stored);
+        merged.putAll(update);
+        if (stored != null && stored.get("instanceLaunchTemplate") instanceof Map<?, ?> storedTemplate
+                && update.get("instanceLaunchTemplate") instanceof Map<?, ?> updatedTemplate) {
+            Map<String, Object> template = new LinkedHashMap<>((Map<String, Object>) storedTemplate);
+            template.putAll((Map<String, Object>) updatedTemplate);
+            merged.put("instanceLaunchTemplate", template);
+        }
+        return merged;
     }
 
     /**

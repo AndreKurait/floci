@@ -19,6 +19,9 @@ public class CapacityProvider {
     private String updateStatus;
     private String type;
     private Map<String, Object> autoScalingGroupProvider;
+    /** The cluster a Managed Instances provider belongs to; such a provider is usable only inside it. */
+    private String cluster;
+    private Map<String, Object> managedInstancesProvider;
     private volatile Map<String, String> tags = new HashMap<>();
 
     /** Deleted records remain available for explicit descriptions by name or ARN. */
@@ -35,6 +38,8 @@ public class CapacityProvider {
         copy.updateStatus = newUpdateStatus;
         copy.type = type;
         copy.autoScalingGroupProvider = autoScalingGroupProvider;
+        copy.cluster = cluster;
+        copy.managedInstancesProvider = managedInstancesProvider;
         copy.tags = tags;
         return copy;
     }
@@ -57,6 +62,14 @@ public class CapacityProvider {
     public Map<String, Object> getAutoScalingGroupProvider() { return autoScalingGroupProvider; }
     public void setAutoScalingGroupProvider(Map<String, Object> autoScalingGroupProvider) {
         this.autoScalingGroupProvider = autoScalingGroupProvider;
+    }
+
+    public String getCluster() { return cluster; }
+    public void setCluster(String cluster) { this.cluster = cluster; }
+
+    public Map<String, Object> getManagedInstancesProvider() { return managedInstancesProvider; }
+    public void setManagedInstancesProvider(Map<String, Object> managedInstancesProvider) {
+        this.managedInstancesProvider = managedInstancesProvider;
     }
 
     public Map<String, String> getTags() { return tags; }

@@ -1178,6 +1178,18 @@ reports its `capacityProviderArn`, a `type` of `EC2_AUTOSCALING`, and the
 `autoScalingGroupProvider` it was created with, so a client that wrote one reads back what it
 registered instead of seeing drift.
 
+A provider created with a `managedInstancesProvider` has the `type` `MANAGED_INSTANCES`, and
+reports that setting and the `cluster` it was created for. A `cluster` that does not exist is
+refused with `ClusterNotFoundException`. `UpdateCapacityProvider` lays the members of a
+`managedInstancesProvider` over the stored ones, and the members of its `instanceLaunchTemplate`
+the same way, so what the update shape leaves out (`capacityOptionType`, `fipsEnabled`) stays as
+created. Floci stores the setting and does not launch instances for it. The `cluster` of an
+update is not read.
+
+`AWS::ECS::CapacityProvider` carries `ClusterName` and `ManagedInstancesProvider` the same way. A
+change to `ClusterName` is a replacement in AWS, which a stack update here refuses with a
+`ValidationError` and rolls back, as it does a change to `Name` or `AutoScalingGroupArn`.
+
 `DescribeCapacityProviders` returns tags only for `include: ["TAGS"]`, and reports a name that
 resolves to nothing as a `MISSING` entry in `failures` rather than dropping it. The built-in
 `FARGATE` and `FARGATE_SPOT` providers are described with their own ARNs and a `type` matching
