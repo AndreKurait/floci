@@ -1004,7 +1004,7 @@ public class AutoScalingService implements PassedRoleLookup {
         withRegionLockForEksGroup(region, name, () -> deleteGroup(region, name, forceDelete, terminating));
         if (forceDeleteAwaitsInstances && !terminating.isEmpty()) {
             // The group is gone and its lock free, so this holds up nothing but the answer.
-            ec2Service.awaitTermination(region, terminating, INSTANCES_WAIT);
+            ec2Service.awaitFreedInterfaces(region, terminating, INSTANCES_WAIT);
         }
     }
 

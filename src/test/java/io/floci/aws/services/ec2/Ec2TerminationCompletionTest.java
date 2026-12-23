@@ -119,7 +119,7 @@ class Ec2TerminationCompletionTest {
     }
 
     @Test
-    void awaitTerminationWaitsForTheInstanceAndItsInterfaces() throws Exception {
+    void theWaitForFreedInterfacesEndsWithTheGuestOrWithTheInterfaces() throws Exception {
         NativeFixture fixture = new NativeFixture();
         Instance instance = launch(fixture.service);
         fixture.nativeMode();
@@ -131,18 +131,28 @@ class Ec2TerminationCompletionTest {
         }).when(fixture.containers).terminate(eq(instance), any(Runnable.class));
         List<String> ids = List.of("i-00000000000000000", instance.getInstanceId());
         fixture.service.terminateInstances(REGION, List.of(instance.getInstanceId()));
-        fixture.service.awaitTermination(REGION, ids, Duration.ofMillis(30));
+        fixture.service.awaitFreedInterfaces(REGION, ids, Duration.ofMillis(30));
         assertEquals("shutting-down", instance.getState().getName(), "It returns at its limit");
 
-        CompletableFuture<Void> waiting = CompletableFuture.runAsync(
-                () -> fixture.service.awaitTermination(REGION, ids, Duration.ofSeconds(30)));
-        assertThrows(TimeoutException.class, () -> waiting.get(100, TimeUnit.MILLISECONDS));
-        instance.setState(InstanceState.terminated());
-        assertThrows(TimeoutException.class, () -> waiting.get(100, TimeUnit.MILLISECONDS),
-                "The instance still has its interface");
-        afterTeardown.get().run();
+        CompletableFuture<Void> waiting = awaitFreedInterfaces(fixture, ids);
+        assertThrows(TimeoutException.class, () -> waiting.get(100, TimeUnit.MILLISECONDS), "The guest still runs");
+        instance.setInterfacesFreed(true);
         waiting.get(10, TimeUnit.SECONDS);
+        assertEquals("shutting-down", instance.getState().getName());
+
+        // One that outlives the instance is in use until its address is free too.
+        instance.getNetworkInterfaces().getFirst().setDeleteOnTermination(false);
+        CompletableFuture<Void> waitingLonger = awaitFreedInterfaces(fixture, ids);
+        assertThrows(TimeoutException.class, () -> waitingLonger.get(100, TimeUnit.MILLISECONDS));
+        instance.setState(InstanceState.terminated());
+        afterTeardown.get().run();
+        waitingLonger.get(10, TimeUnit.SECONDS);
         assertTrue(instance.getNetworkInterfaces().isEmpty());
+    }
+
+    private static CompletableFuture<Void> awaitFreedInterfaces(NativeFixture fixture, List<String> ids) {
+        return CompletableFuture.runAsync(
+                () -> fixture.service.awaitFreedInterfaces(REGION, ids, Duration.ofSeconds(30)));
     }
 
     private static Instance launch(Ec2Service service) {

@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.autoscaling.model.Instance;
 import software.amazon.awssdk.services.autoscaling.model.LifecycleState;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Filter;
+import software.amazon.awssdk.services.ec2.model.NetworkInterfaceStatus;
 
 import java.time.Duration;
 import java.util.List;
@@ -29,8 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.when;
 
 /**
- * With their settings, an updated group has its instances in service, and nothing is left of a force-deleted group's
- * instances, once the request has its answer.
+ * With their settings, an updated group has its instances in service, and no instance of a force-deleted group uses a
+ * network interface any more, once the request has its answer.
  */
 @QuarkusTest
 @TestProfile(AutoScalingForceDeleteDockerIntegrationTest.Profile.class)
@@ -55,7 +56,7 @@ class AutoScalingForceDeleteDockerIntegrationTest {
     AmiImageResolver images;
 
     @Test
-    void itsInstancesAndTheirInterfacesAreGoneWithTheAnswer() {
+    void noInstanceUsesAnInterfaceAnyMoreWithTheAnswer() {
         try {
             docker.pingCmd().exec();
         } catch (RuntimeException unavailable) {
@@ -86,13 +87,17 @@ class AutoScalingForceDeleteDockerIntegrationTest {
 
             groups.deleteAutoScalingGroup(b -> b.autoScalingGroupName(name).forceDelete(true));
 
-            assertEquals(List.of(), ec2.describeNetworkInterfaces(b -> b.filters(ofTheGroup)).networkInterfaces());
-            assertEquals(List.of("terminated", "terminated"), ec2.describeInstances(b -> b.instanceIds(ids))
-                    .reservations().stream().flatMap(reservation -> reservation.instances().stream())
-                    .map(instance -> instance.state().nameAsString()).toList());
-            assertEquals(List.of(), docker.listContainersCmd().withShowAll(true).exec().stream()
-                    .flatMap(container -> List.of(container.getNames()).stream())
-                    .filter(container -> ids.stream().anyMatch(container::contains)).toList());
+            assertEquals(List.of(), ec2.describeNetworkInterfaces(b -> b.filters(ofTheGroup)).networkInterfaces()
+                    .stream().filter(eni -> eni.status() == NetworkInterfaceStatus.IN_USE).toList());
+            await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                assertEquals(List.of(), docker.listContainersCmd().withShowAll(true).exec().stream()
+                        .flatMap(container -> List.of(container.getNames()).stream())
+                        .filter(container -> ids.stream().anyMatch(container::contains)).toList());
+                assertEquals(List.of(), ec2.describeNetworkInterfaces(b -> b.filters(ofTheGroup)).networkInterfaces());
+                assertEquals(List.of("terminated", "terminated"), ec2.describeInstances(b -> b.instanceIds(ids))
+                        .reservations().stream().flatMap(reservation -> reservation.instances().stream())
+                        .map(instance -> instance.state().nameAsString()).toList());
+            });
             ec2.deleteSecurityGroup(b -> b.groupId(security));
             groups.deleteLaunchConfiguration(b -> b.launchConfigurationName(name));
         }
