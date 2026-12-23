@@ -352,6 +352,26 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
+     * Resolves an optional property that narrows whom a permission lets in, or null where the template has none. One
+     * that is there but empty, such as a {@code Ref} to a parameter without a value, is refused: without it the
+     * permission would let in everyone its principal names.
+     */
+    public String resolveOptionalLimit(JsonNode props, String name, String resourceType) {
+        if (props == null || !props.has(name)) {
+            return null;
+        }
+        JsonNode written = engine.omitNoValue(props.get(name));
+        if (written != null && written.isMissingNode()) {
+            return null;
+        }
+        String value = resolveOptional(props, name);
+        if (value == null || value.isBlank()) {
+            throw new AwsException("ValidationError", resourceType + " " + name + " must not be empty.", 400);
+        }
+        return value;
+    }
+
+    /**
      * Resolves an optional integer property, or null where {@link #resolveOptionalWritten} is. A value
      * written into the template has to be an integer, a literal blank included, as CloudFormation's
      * schema type check requires.

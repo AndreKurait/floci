@@ -642,6 +642,27 @@ class EventsCfnProvisionerTest {
         assertTrue(thrown.getMessage().contains("StatementId"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{}",
+        "{\"Type\":\"StringEquals\",\"Key\":\"aws:PrincipalOrgID\"}",
+        "{\"Type\":\"StringEquals\",\"Value\":\"o-1234567890\"}",
+        "{\"Type\":\"StringEquals\",\"Key\":\"aws:PrincipalOrgID\",\"Value\":\"\"}",
+        "\"\"",
+        "null",
+    })
+    void aPolicyWhoseConditionIsIncompleteIsRefused(String condition) throws Exception {
+        ObjectNode props = mapper.createObjectNode().put("StatementId", "sid-1")
+                .put("Action", "events:PutEvents").put("Principal", "*");
+        props.set("Condition", mapper.readTree(condition));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::Events::EventBusPolicy", "Policy"), props, ctx(null)));
+
+        assertEquals("EventBusPolicy Condition requires Type, Key and Value.", thrown.getMessage());
+        verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
+    }
+
     // ── the event bus reads its prior identity from the provision context ─────
 
     @Test

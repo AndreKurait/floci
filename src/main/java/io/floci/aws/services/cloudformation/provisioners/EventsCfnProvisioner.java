@@ -1119,16 +1119,20 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String action = ctx.resolveOptional(props, "Action");
         String principal = ctx.resolveOptional(props, "Principal");
         String conditionJson = null;
-        if (props != null && props.has("Condition") && !props.get("Condition").isNull()) {
-            JsonNode c = ctx.engine().resolveNode(props.get("Condition"));
-            String type = JsonNodes.asText(c.path("Type"), null);
-            String key = JsonNodes.asText(c.path("Key"), null);
-            String value = JsonNodes.asText(c.path("Value"), null);
-            if (type != null && key != null && value != null) {
-                ObjectNode condition = MAPPER.createObjectNode();
-                condition.set(type, MAPPER.createObjectNode().put(key, value));
-                conditionJson = condition.toString();
+        JsonNode declared = ctx.engine().omitNoValue(props == null ? null : props.get("Condition"));
+        if (declared != null && !declared.isMissingNode()) {
+            JsonNode c = ctx.engine().resolveNode(declared);
+            String type = JsonNodes.asText(c.path("Type"), "");
+            String key = JsonNodes.asText(c.path("Key"), "");
+            String value = JsonNodes.asText(c.path("Value"), "");
+            if (type.isBlank() || key.isBlank() || value.isBlank()) {
+                // Without the condition the statement would let in everyone its principal names.
+                throw new AwsException("ValidationException",
+                        "EventBusPolicy Condition requires Type, Key and Value.", 400);
             }
+            ObjectNode condition = MAPPER.createObjectNode();
+            condition.set(type, MAPPER.createObjectNode().put(key, value));
+            conditionJson = condition.toString();
         }
         eventBridgeService.putPermission(busName, action, principal, statementId, conditionJson, null, ctx.region());
 

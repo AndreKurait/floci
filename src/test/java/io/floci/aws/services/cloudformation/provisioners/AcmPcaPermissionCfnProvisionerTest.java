@@ -73,6 +73,17 @@ class AcmPcaPermissionCfnProvisionerTest {
     }
 
     @Test
+    void anEmptySourceAccountIsRefusedInsteadOfGrantingOneForEverySource() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(resource(null), json("""
+                {"CertificateAuthorityArn": "%s", "Principal": "acm.amazonaws.com", "Actions": ["IssueCertificate"],
+                 "SourceAccount": {"Fn::Join": ["", []]}}
+                """.formatted(authority)), standalone(null, null)));
+
+        assertEquals(TYPE + " SourceAccount must not be empty.", refused.getMessage());
+        assertEquals(0, permissions().size());
+    }
+
+    @Test
     void aMissingAuthorityOrPrincipalIsAValidationErrorBeforeAnythingIsGranted() {
         AwsException noAuthority = assertThrows(AwsException.class, () -> provisioner.provision(resource(null),
                 json("{\"Principal\": \"acm.amazonaws.com\", \"Actions\": [\"IssueCertificate\"]}"),

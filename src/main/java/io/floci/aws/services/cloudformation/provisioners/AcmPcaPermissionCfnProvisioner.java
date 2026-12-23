@@ -56,7 +56,7 @@ public class AcmPcaPermissionCfnProvisioner implements CfnResourceProvisioner {
         }
         String authority = required(ctx, props, "CertificateAuthorityArn");
         String principal = required(ctx, props, "Principal");
-        String source = ctx.resolveOptionalWritten(props, "SourceAccount");
+        String source = ctx.resolveOptionalLimit(props, "SourceAccount", TYPE);
         ObjectNode request = MAPPER.createObjectNode()
                 .put("CertificateAuthorityArn", authority).put("Principal", principal);
         if (source != null) {
