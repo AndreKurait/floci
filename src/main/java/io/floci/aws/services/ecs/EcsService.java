@@ -3379,6 +3379,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The one task among {@code taskArns} that has a network interface of its own, as the network mode {@code awsvpc}
+     * gives it, and has not stopped. Empty when none is, and when two are: nothing tells which of them is meant.
+     */
+    public Optional<EcsTask> awsvpcTaskOf(Set<String> taskArns) {
+        List<EcsTask> found = taskArns.stream().map(tasks::get).filter(Objects::nonNull)
+                .filter(task -> task.getNetworkInterfaceId() != null
+                        && !TaskStatus.STOPPED.name().equals(task.getLastStatus()))
+                .toList();
+        return found.size() == 1 ? Optional.of(found.getFirst()) : Optional.empty();
+    }
+
+    /**
      * The task's definition, or null when it has since been deleted. It is read in the account its ARN names: a
      * container asks for its metadata, and the scheduler for a host's ports, with no account of a request's.
      */

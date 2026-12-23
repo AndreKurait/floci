@@ -1234,6 +1234,7 @@ floci:
         enabled: false
         ttl-seconds: 21600
         port: 51679
+        proxied-port: 51680                  # the per-network proxies connect here, with a PROXY preface
         # host: unset listens only where the per-network proxies forward: every address in a container
         # with a wildcard API (the images), otherwise 127.0.0.1, the docker0 bridge and an own-address host override.
         # In a container it also listens on Floci's own Docker network addresses, as it joins those networks.

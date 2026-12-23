@@ -16,12 +16,16 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static io.floci.aws.services.ecs.EcsServiceFixtures.ACCOUNT;
 import static io.floci.aws.services.ecs.EcsServiceFixtures.REGION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** Which tasks a task-role session is good for: {@link EcsService#runningTask}. */
+/**
+ * Which tasks a task-role session is good for, {@link EcsService#runningTask}, and which one an address means,
+ * {@link EcsService#awsvpcTaskOf}.
+ */
 class EcsServiceRunningTaskTest {
 
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/web-task";
@@ -108,6 +112,25 @@ class EcsServiceRunningTaskTest {
         service.stopTask("cluster", task.getTaskArn(), null, REGION);
 
         assertEquals(Optional.empty(), service.runningTask(task.getTaskArn(), ROLE));
+    }
+
+    @Test
+    void anAddressMeansTheOneTaskWithAnInterfaceOfItsOwn() {
+        EcsTask bridge = run(null, null);
+        EcsTask awsvpc = run(null, null);
+        EcsTask other = run(null, null);
+        awsvpc.setNetworkInterfaceId("eni-1");
+        other.setNetworkInterfaceId("eni-2");
+        String build = "arn:aws:codebuild:us-east-1:" + ACCOUNT + ":build/project:1";
+        Set<String> two = Set.of(awsvpc.getTaskArn(), other.getTaskArn());
+
+        assertEquals(Optional.of(awsvpc),
+                service.awsvpcTaskOf(Set.of(bridge.getTaskArn(), awsvpc.getTaskArn(), build)));
+        assertEquals(Optional.empty(), service.awsvpcTaskOf(Set.of(bridge.getTaskArn(), build)));
+        assertEquals(Optional.empty(), service.awsvpcTaskOf(two), "nothing tells which of two is meant");
+
+        other.setLastStatus("STOPPED");
+        assertEquals(Optional.of(awsvpc), service.awsvpcTaskOf(two));
     }
 
     @Test

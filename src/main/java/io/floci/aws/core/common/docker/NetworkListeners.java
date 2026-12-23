@@ -4,6 +4,7 @@ import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.HttpServerListener;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServer;
 import io.vertx.ext.web.Router;
 import org.jboss.logging.Logger;
 
@@ -43,6 +44,7 @@ public final class NetworkListeners {
     private final Supplier<List<String>> addresses;
     private final Supplier<CurrentContainerNetworkResolver> membershipSource;
     private final RetryTimer retryTimer;
+    private final Supplier<HttpServer> createServer;
     private final Runnable membershipListener = this::sync;
     /** Serializes {@link #sync}, so one reading older addresses cannot apply them after a newer one. */
     private final Object syncLock = new Object();
@@ -75,6 +77,14 @@ public final class NetworkListeners {
      */
     public NetworkListeners(Vertx vertx, String name, Supplier<List<String>> addresses,
                             Supplier<CurrentContainerNetworkResolver> membershipSource, RetryTimer retryTimer) {
+        this(vertx, name, addresses, membershipSource, retryTimer, () -> vertx.createHttpServer());
+    }
+
+    /** {@code createServer} makes each listener's server, which neither has a handler yet nor listens. */
+    public NetworkListeners(Vertx vertx, String name, Supplier<List<String>> addresses,
+                            Supplier<CurrentContainerNetworkResolver> membershipSource, RetryTimer retryTimer,
+                            Supplier<HttpServer> createServer) {
+        this.createServer = createServer;
         this.vertx = vertx;
         this.name = name;
         this.addresses = addresses;
@@ -299,7 +309,7 @@ public final class NetworkListeners {
     private CompletableFuture<Void> listen(String address) {
         int boundPort = port;
         Router handler = router;
-        HttpServerListener listener = new HttpServerListener(vertx, vertx::createHttpServer,
+        HttpServerListener listener = new HttpServerListener(vertx, createServer,
                 server -> server.requestHandler(handler).listen(boundPort, address));
         listeners.put(address, listener);
         boolean rebind = closedSinceListening.contains(address);

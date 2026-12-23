@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.SocatProxyPreface;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,8 +27,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -55,6 +58,8 @@ class EcsCredentialsProxyTest {
     private EmulatorConfig config;
     private EcsCredentialsProxy proxy;
     private String helperRecipe;
+    /** The commands run in the proxy launched last. */
+    private List<List<String>> probes;
 
     @BeforeEach
     void setUp() throws IOException {
@@ -72,12 +77,44 @@ class EcsCredentialsProxyTest {
 
     @Test
     void credentialsRelayTargetsFlociOnTheWorkloadNetwork() {
-        when(config.services().ecs().taskRoleCredentials().port()).thenReturn(9150);
+        when(config.services().ecs().taskRoleCredentials().proxiedPort()).thenReturn(9151);
         when(dockerHostResolver.resolveOn("floci-net")).thenReturn("172.30.0.7");
         ContainerBuilder.Builder builder = stubSuccessfulLaunch("proxy-1");
         proxy.ensureProxyOn("floci-net");
+        verify(builder).withEnv(List.of("FLOCI_ECS_CREDENTIALS_SERVER=TCP:172.30.0.7:9151,nodelay"));
+    }
+
+    /** Version 2 of the task metadata knows a task by the address the PROXY preface names. */
+    @Test
+    void theProxyNamesItsClientsToFloci() {
+        ContainerBuilder.Builder builder = stubSuccessfulLaunch("proxy-1");
+
+        proxy.ensureProxyOn("floci-net");
+
+        verify(builder).withEntrypoint(List.of("sh", "-c"));
+        verify(builder).withCmd(List.of("printf '%s' \"$1\" > /tmp/floci-ecs-connect.sh && exec socat \"$2\" \"$3\"", "sh",
+                SocatProxyPreface.script("\"$FLOCI_ECS_CREDENTIALS_SERVER\""),
+                "TCP-LISTEN:80,fork,reuseaddr,nodelay,backlog=4096",
+                SocatProxyPreface.run("/tmp/floci-ecs-connect.sh")));
+        assertTrue(probes.getFirst().contains("http://169.254.170.2" + proxy.probePath()),
+                "another Floci may hold that port: " + probes);
+        assertTrue(proxy.isProxy("proxy-1"));
+        assertFalse(proxy.isProxy("proxy-2"));
+    }
+
+    /** As where a firewall lets containers reach the first port alone, or another process has the second one. */
+    @Test
+    void aProxyThatDoesNotReachThePortForProxiesConnectsToTheFirst() {
+        when(config.services().ecs().taskRoleCredentials().port()).thenReturn(9150);
+        ContainerBuilder.Builder builder = stubSuccessfulLaunch("proxy-1");
+        when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("not reachable"))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("proxy-1", Map.of()));
+
+        proxy.ensureProxyOn("floci-net");
+
+        verify(builder).withEntrypoint(List.of("socat"));
         verify(builder).withCmd(List.of("TCP-LISTEN:80,fork,reuseaddr,nodelay,backlog=4096",
-                "TCP:172.30.0.7:9150,nodelay"));
+                "TCP:host.docker.internal:9150,nodelay"));
     }
 
     @Test
@@ -286,19 +323,8 @@ class EcsCredentialsProxyTest {
         when(inspectResponse.getState()).thenReturn(running);
         when(running.getRunning()).thenReturn(true);
 
-        ContainerExecStubs.completeEveryExec(dockerClient, containerId, 0, "404", "");
+        probes = ContainerExecStubs.completeEveryExec(dockerClient, containerId, 0, "204", "");
         return builder;
-    }
-
-    @Test
-    void theProxyRelaysTheCredentialsAddressToFlociOnTheSharedRelayAddresses() {
-        when(config.services().ecs().taskRoleCredentials().port()).thenReturn(9150);
-        ContainerBuilder.Builder builder = stubSuccessfulLaunch("proxy-1");
-
-        proxy.ensureProxyOn("floci-net");
-
-        verify(builder).withCmd(List.of("TCP-LISTEN:80,fork,reuseaddr,nodelay,backlog=4096",
-                "TCP:host.docker.internal:9150,nodelay"));
     }
 
     @Test

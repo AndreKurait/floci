@@ -170,10 +170,25 @@ public interface ConnectionAdmission {
      * {@link NetworkListeners} does: the routes after it see only the requests {@code admission} admits.
      */
     static Handler<RoutingContext> routing(Vertx vertx, ConnectionAdmission admission) {
+        return routing(vertx, admission, HttpServerRequest::localAddress, HttpServerRequest::remoteAddress);
+    }
+
+    /**
+     * {@link #routing} for listeners that read a PROXY preface: judged by the addresses of the connection itself,
+     * whatever its preface says they are.
+     */
+    static Handler<RoutingContext> prefacedRouting(Vertx vertx, ConnectionAdmission admission) {
+        return routing(vertx, admission, request -> request.connection().localAddress(true),
+                request -> request.connection().remoteAddress(true));
+    }
+
+    private static Handler<RoutingContext> routing(Vertx vertx, ConnectionAdmission admission,
+                                                   Function<HttpServerRequest, SocketAddress> local,
+                                                   Function<HttpServerRequest, SocketAddress> peer) {
         if (admission == ALL) {
             return RoutingContext::next;
         }
-        return ctx -> gate(vertx, admission, ctx.request().localAddress(), ctx.request().remoteAddress(), ctx,
+        return ctx -> gate(vertx, admission, local.apply(ctx.request()), peer.apply(ctx.request()), ctx,
                 (admitted, go) -> {
                     if (!go) {
                         admitted.request().connection().close();

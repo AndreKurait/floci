@@ -76,6 +76,8 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
             uri = os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]
             creds = json.loads(urllib.request.urlopen("http://169.254.170.2" + uri, timeout=10).read())
             print("CREDENTIALS " + creds["AccessKeyId"], flush=True)
+            metadata = json.loads(urllib.request.urlopen("http://169.254.170.2/v2/metadata", timeout=10).read())
+            print("METADATA V2 " + metadata["TaskARN"], flush=True)
             print("LOCALHOST", sorted({found[4][0] for found in socket.getaddrinfo("localhost", 80)}), flush=True)
             try:
                 advertised = urllib.parse.urlparse(os.environ["AWS_ENDPOINT_URL"])
@@ -121,16 +123,17 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
     public static class ProtectedTaskRoleProfile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
-            return Map.of("floci.services.ecs.mock", "false",
-                    "floci.services.ecs.docker-network", NETWORK,
-                    "floci.services.ecs.task-role-credentials.enabled", "true",
-                    "floci.services.ecs.task-role-credentials.port", String.valueOf(CREDENTIALS_PORT),
-                    "floci.port", API_PORT,
-                    "quarkus.http.port", API_PORT,
-                    "quarkus.http.test-port", API_PORT,
-                    "quarkus.http.host", "127.0.0.1",
-                    "quarkus.http.test-host", "localhost",
-                    "floci.docker.resource-namespace", "ecs-sg-task-role-it");
+            return Map.ofEntries(Map.entry("floci.services.ecs.mock", "false"),
+                    Map.entry("floci.services.ecs.docker-network", NETWORK),
+                    Map.entry("floci.services.ecs.task-role-credentials.enabled", "true"),
+                    Map.entry("floci.services.ecs.task-role-credentials.port", String.valueOf(CREDENTIALS_PORT)),
+                    Map.entry("floci.services.ecs.task-role-credentials.proxied-port", String.valueOf(freePort())),
+                    Map.entry("floci.port", API_PORT),
+                    Map.entry("quarkus.http.port", API_PORT),
+                    Map.entry("quarkus.http.test-port", API_PORT),
+                    Map.entry("quarkus.http.host", "127.0.0.1"),
+                    Map.entry("quarkus.http.test-host", "localhost"),
+                    Map.entry("floci.docker.resource-namespace", "ecs-sg-task-role-it"));
         }
     }
 
@@ -211,6 +214,7 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
                     .pollInterval(Duration.ofMillis(500))
                     .until(() -> logs(dockerId), output -> output.contains("DENIED_PORT "));
             assertTrue(logs.contains("CREDENTIALS ASIA"), logs);
+            assertTrue(logs.contains("METADATA V2 " + taskArn), logs);
             assertTrue(logs.contains("LOCALHOST ['127.0.0.1']"), logs);
             if (guestReachesApi()) {
                 assertTrue(logs.contains("IDENTITY arn:aws:sts::000000000000:assumed-role/" + roleName + "/"), logs);

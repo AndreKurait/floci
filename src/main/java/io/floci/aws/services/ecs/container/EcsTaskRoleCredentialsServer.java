@@ -8,9 +8,12 @@ import io.floci.aws.core.common.docker.NetworkListeners;
 import io.floci.aws.core.common.docker.NetworksUnreadable;
 import io.floci.aws.core.common.docker.RetryTimer;
 import io.floci.aws.services.ecs.EcsTaskMetadataController;
+import io.floci.aws.services.ecs.EcsTaskMetadataV2;
 import io.floci.aws.services.ecs.EcsTaskMetadataV3Controller;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
@@ -29,6 +32,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -55,6 +59,10 @@ import java.util.function.Supplier;
  * routing, still reads it. On the Docker bridge side it answers only a source on a Docker network or this
  * host ({@link HostListenerAddresses}).
  *
+ * <p>Version 2 of the endpoint tells the task by the address of the client, which behind a proxy only the proxy knows.
+ * So the proxies connect to a second port, where a PROXY preface names their client. It serves the same as the first,
+ * and version 2 as well, to a connection that comes from one of the proxies: another could name any client.
+ *
  * <p>Tasks on an EC2 instance that mount the instance's Docker socket get their answers from here as well
  * ({@link EcsInstanceDockerView}).
  */
@@ -76,10 +84,22 @@ public class EcsTaskRoleCredentialsServer {
     private final ConnectionAdmission admission;
     /** The listeners, on the addresses {@link EcsTaskRoleCredentialsBindAddresses} gives and following them. */
     private final NetworkListeners listeners;
+    /** The proxies' listeners on the same addresses, whose connections begin with a PROXY preface. */
+    private final NetworkListeners proxied;
+    /** Tells the containers that connect; null outside CDI. */
+    private final HostListenerAddresses hostListeners;
 
     /** Answers on the Docker sockets of EC2 instances; null outside CDI. */
     @Inject
     EcsInstanceDockerView dockerView;
+
+    /** Version 2 of the task metadata, looked up as the other versions are; null outside CDI. */
+    @Inject
+    Instance<EcsTaskMetadataV2> metadataV2;
+
+    /** The proxies, which say whom they connect for; null outside CDI, where no second port is opened. */
+    @Inject
+    EcsCredentialsProxy proxy;
 
     /** The start in progress or done, so that a start during another's waits on it; guarded by this monitor. */
     private CompletableFuture<Void> listening;
@@ -133,9 +153,14 @@ public class EcsTaskRoleCredentialsServer {
         this.credentials = credentials;
         this.metadataV4 = metadataV4;
         this.metadataV3 = metadataV3;
+        this.hostListeners = hostListeners;
         this.admission = hostListeners == null ? ConnectionAdmission.ALL : hostListeners;
-        this.listeners = new NetworkListeners(vertx, "ECS task-role credentials server",
-                guarded(config, hostListeners, bindAddresses::resolve), bindAddresses::membershipSource, retryTimer);
+        Supplier<List<String>> addresses = guarded(config, hostListeners, bindAddresses::resolve);
+        this.listeners = new NetworkListeners(vertx, "ECS task-role credentials server", addresses,
+                bindAddresses::membershipSource, retryTimer);
+        this.proxied = new NetworkListeners(vertx, "ECS task-role credentials server for its proxies", addresses,
+                bindAddresses::membershipSource, retryTimer,
+                () -> vertx.createHttpServer(new HttpServerOptions().setUseProxyProtocol(true)));
     }
 
     /**
@@ -169,7 +194,8 @@ public class EcsTaskRoleCredentialsServer {
      * where those addresses do ({@link NetworkListeners}). Completes when every listener listens, also when Docker
      * cannot list Floci's networks yet, which are then read again until it can. Completes exceptionally when the
      * addresses cannot be chosen or one cannot be bound, once every listener is closed, so the next start binds them
-     * all again; a start until then waits on the failing one.
+     * all again; a start until then waits on the failing one. The proxies' port alone fails no start: its listeners log
+     * what they cannot open and try again, and a proxy that does not reach them connects to the first port.
      */
     public synchronized CompletableFuture<Void> start() {
         if (listening != null) {
@@ -178,15 +204,16 @@ public class EcsTaskRoleCredentialsServer {
         CompletableFuture<Void> future = new CompletableFuture<>();
         // Set before the listeners start: a bind that has already failed completes on this thread.
         listening = future;
-        Router router = Router.router(vertx);
-        // First: the routes after it see only the requests a bridge-side listener admits.
-        router.route().handler(ConnectionAdmission.routing(vertx, admission));
-        router.get("/v2/credentials/:id").blockingHandler(this::handleCredentials);
-        addMetadataRoutes(router);
-        if (dockerView != null) {
-            router.route(EcsInstanceDockerView.PATH + ":id/*").blockingHandler(dockerView::handle, false);
+        EmulatorConfig.EcsTaskRoleCredentialsConfig settings = config.services().ecs().taskRoleCredentials();
+        CompletableFuture<Void> second = CompletableFuture.completedFuture(null);
+        if (proxy != null) {
+            Router router = router(ConnectionAdmission.prefacedRouting(vertx, admission));
+            router.get(proxy.probePath()).handler(ctx -> ctx.response().setStatusCode(204).end());
+            addVersion2Routes(router);
+            second = proxied.start(router, settings.proxiedPort()).exceptionally(failure -> null);
         }
-        listeners.start(router, config.services().ecs().taskRoleCredentials().port()).whenComplete((ok, failure) -> {
+        listeners.start(router(ConnectionAdmission.routing(vertx, admission)), settings.port())
+                .thenCombine(second, (opened, alsoOpened) -> opened).whenComplete((ok, failure) -> {
             Throwable cause = failure instanceof CompletionException && failure.getCause() != null
                     ? failure.getCause() : failure;
             if (cause == null || cause instanceof NetworksUnreadable) {
@@ -195,7 +222,7 @@ public class EcsTaskRoleCredentialsServer {
             }
             LOG.warnv("ECS task-role credentials server failed to start: {0}", cause.getMessage());
             // A start meanwhile waits on this one, so it cannot open listeners this cleanup would close.
-            listeners.stop().whenComplete((closed, ignored) -> {
+            CompletableFuture.allOf(listeners.stop(), proxied.stop()).whenComplete((closed, ignored) -> {
                 synchronized (this) {
                     if (listening == future) {
                         listening = null;
@@ -205,6 +232,19 @@ public class EcsTaskRoleCredentialsServer {
             });
         });
         return future;
+    }
+
+    /** What both ports serve, to the requests {@code admitted} lets through. */
+    private Router router(Handler<RoutingContext> admitted) {
+        Router router = Router.router(vertx);
+        // First: the routes after it see only the requests a bridge-side listener admits.
+        router.route().handler(admitted);
+        router.get("/v2/credentials/:id").blockingHandler(this::handleCredentials);
+        addMetadataRoutes(router);
+        if (dockerView != null) {
+            router.route(EcsInstanceDockerView.PATH + ":id/*").blockingHandler(dockerView::handle, false);
+        }
+        return router;
     }
 
     /**
@@ -223,6 +263,7 @@ public class EcsTaskRoleCredentialsServer {
     public synchronized void stop() {
         listening = null;
         listeners.stop();
+        proxied.stop();
     }
 
     private void addMetadataRoutes(Router router) {
@@ -243,14 +284,38 @@ public class EcsTaskRoleCredentialsServer {
     }
 
     private static void metadataRoute(Router router, String path, Function<String, Response> handler) {
-        router.get(path).blockingHandler(ctx -> serveMetadata(ctx, handler), false);
+        router.get(path).blockingHandler(ctx -> serveMetadata(ctx, () -> handler.apply(ctx.pathParam("id"))), false);
     }
 
-    private static void serveMetadata(RoutingContext ctx, Function<String, Response> handler) {
+    /**
+     * Version 2, for the client a proxy names. Any other connection is closed unanswered. {@code taskWithTags} has the
+     * path of AWS's guide and the one of the ECS agent's source.
+     */
+    private void addVersion2Routes(Router router) {
+        Handler<RoutingContext> fromAProxy = ConnectionAdmission.prefacedRouting(vertx,
+                hostListeners.forContainers(proxy::isProxy));
+        version2Route(router, fromAProxy, "/v2/metadata", (client, id) -> metadataV2.get().task(client));
+        for (String path : List.of("/v2/metadata/taskWithTags", "/v2/metadataWithTags")) {
+            version2Route(router, fromAProxy, path, (client, id) -> metadataV2.get().taskWithTags(client));
+        }
+        version2Route(router, fromAProxy, "/v2/metadata/:id",
+                (client, id) -> metadataV2.get().container(client, id));
+        version2Route(router, fromAProxy, "/v2/stats", (client, id) -> metadataV2.get().taskStats(client));
+        version2Route(router, fromAProxy, "/v2/stats/:id",
+                (client, id) -> metadataV2.get().containerStats(client, id));
+    }
+
+    private static void version2Route(Router router, Handler<RoutingContext> admitted, String path,
+                                      BiFunction<String, String, Response> document) {
+        router.get(path).handler(admitted).blockingHandler(ctx -> serveMetadata(ctx,
+                () -> document.apply(ctx.request().remoteAddress().hostAddress(), ctx.pathParam("id"))), false);
+    }
+
+    private static void serveMetadata(RoutingContext ctx, Supplier<Response> document) {
         Response response;
         String body;
         try {
-            response = handler.apply(ctx.pathParam("id"));
+            response = document.get();
             Object entity = response.getEntity();
             body = entity == null ? "" : METADATA_MAPPER.writeValueAsString(entity);
         } catch (RuntimeException e) {

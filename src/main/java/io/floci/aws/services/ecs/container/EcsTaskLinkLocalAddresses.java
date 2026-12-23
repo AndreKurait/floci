@@ -2,12 +2,9 @@ package io.floci.aws.services.ecs.container;
 
 import jakarta.enterprise.context.ApplicationScoped;
 
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Optional;
 
 /**
  * Hands each task container its own address in 169.254.0.0/16, which is what lets it reach the
@@ -17,9 +14,10 @@ import java.util.Set;
  *
  * <p>Uniqueness is this class's job because Docker will not do it: two containers can be given the
  * same link-local address on one network and the daemon accepts both, after which which one
- * answers depends on whose ARP reply wins. Addresses are tracked per network, since separate
- * Docker networks are separate L2 segments and can reuse the same address safely, and released
- * when the task they belong to goes away so a long-running emulator does not leak the range.
+ * answers depends on whose ARP reply wins. No two tasks hold one address, not even on separate
+ * networks, where Docker's own answer would be right: version 2 of the task metadata endpoint
+ * tells a task by its address alone. An address is released when its task goes away, so a
+ * long-running emulator does not leak the range.
  */
 @ApplicationScoped
 public class EcsTaskLinkLocalAddresses {
@@ -33,17 +31,16 @@ public class EcsTaskLinkLocalAddresses {
      */
     private static final int FIRST_THIRD_OCTET = 170;
 
-    private final Map<String, Set<String>> takenByNetwork = new HashMap<>();
-    private final Map<String, List<Allocation>> byTaskArn = new HashMap<>();
+    /** The task that holds each address handed out. */
+    private final Map<String, String> holders = new HashMap<>();
 
     /**
-     * Reserves an unused address on this network for a container of this task.
+     * Reserves an unused address for a container of this task.
      *
-     * @throws IllegalStateException if the whole range is already spoken for on that network,
-     *         which takes more than 16,000 simultaneous task containers on one network
+     * @throws IllegalStateException if the whole range is already spoken for, which takes more than
+     *         65,000 simultaneous task containers
      */
-    public synchronized String allocate(String network, String taskArn) {
-        Set<String> taken = takenByNetwork.computeIfAbsent(network, ignored -> new HashSet<>());
+    public synchronized String allocate(String taskArn) {
         // Linear from the start of the range each time rather than a moving cursor: a released
         // address becomes immediately reusable, which matters more here than the scan cost at
         // these sizes, and it keeps the addresses a person sees while debugging low and stable.
@@ -51,35 +48,22 @@ public class EcsTaskLinkLocalAddresses {
             int third = (FIRST_THIRD_OCTET + offset) % 256;
             for (int fourth = 1; fourth <= 254; fourth++) {
                 String candidate = "169.254." + third + "." + fourth;
-                if (CREDENTIALS_ENDPOINT_ADDRESS.equals(candidate) || taken.contains(candidate)) {
-                    continue;
+                if (!CREDENTIALS_ENDPOINT_ADDRESS.equals(candidate)
+                        && holders.putIfAbsent(candidate, taskArn) == null) {
+                    return candidate;
                 }
-                taken.add(candidate);
-                byTaskArn.computeIfAbsent(taskArn, ignored -> new ArrayList<>())
-                        .add(new Allocation(network, candidate));
-                return candidate;
             }
         }
-        throw new IllegalStateException(
-                "No link-local address left in 169.254.0.0/16 on network " + network);
+        throw new IllegalStateException("No link-local address left in 169.254.0.0/16");
+    }
+
+    /** The task that holds {@code address}. */
+    public synchronized Optional<String> holderOf(String address) {
+        return Optional.ofNullable(holders.get(address));
     }
 
     /** Releases every address held by a task, on stop, exit, or a launch that failed part way. */
     public synchronized void releaseAll(String taskArn) {
-        List<Allocation> allocations = byTaskArn.remove(taskArn);
-        if (allocations == null) {
-            return;
-        }
-        for (Allocation allocation : allocations) {
-            Set<String> taken = takenByNetwork.get(allocation.network());
-            if (taken != null) {
-                taken.remove(allocation.address());
-                if (taken.isEmpty()) {
-                    takenByNetwork.remove(allocation.network());
-                }
-            }
-        }
+        holders.values().removeIf(taskArn::equals);
     }
-
-    private record Allocation(String network, String address) {}
 }
