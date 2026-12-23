@@ -43,6 +43,8 @@
 | `UpdateStreamMode` | - |
 | `UpdateMaxRecordSize` | - |
 | `UpdateShardCount` | - |
+| `UpdateStreamRecordDistributionStrategy` | Choose whether an on-demand stream places records by partition key |
+| `UpdateStreamWarmThroughput` | Set the warm throughput of an on-demand stream |
 <!-- floci:actions:end -->
 
 ## Stream Listing
@@ -97,6 +99,21 @@ aws kinesis describe-stream --stream-name events --endpoint-url $AWS_ENDPOINT_UR
 # By ARN
 aws kinesis describe-stream --stream-arn arn:aws:kinesis:us-east-1:000000000000:stream/events --endpoint-url $AWS_ENDPOINT_URL
 ```
+
+## Record Distribution and Warm Throughput
+
+An on-demand stream has two settings of its own, given to `CreateStream`, changed with their own
+`Update` call and returned by `DescribeStreamSummary`. A provisioned stream refuses both, and a stream
+that is switched to provisioned loses them.
+
+- `RecordDistributionStrategy`: with `USER_PARTITION_KEY`, the default, a record needs a partition key,
+  which chooses its shard. With `AUTO` the records go to the open shards in turn: the partition key is
+  optional, and it and `ExplicitHashKey` are ignored. `GetRecords` returns the partition key a record was
+  written with, and none for a record written without one.
+- `WarmThroughputMiBps`: 0 to 10240. It is kept and reported as both the target and the current warm
+  throughput, and changes neither the shards nor any limit. AWS takes it only in accounts that have
+  `MinimumThroughputBillingCommitment` enabled. Floci does not have that account setting and takes it in
+  every account.
 
 ## Shard Iterators
 

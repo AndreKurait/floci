@@ -14,7 +14,7 @@ AWS::EC2::Subnet	Ipv6CidrBlocks	IPv6 CIDR association is not emulated
 AWS::EC2::Subnet	NetworkAclAssociationId	the subnet's default network ACL association is not created with the subnet
 AWS::EC2::VPCEndpoint	NetworkInterfaceIds	endpoint ENIs are not created
 AWS::EC2::VPCGatewayAttachment	AttachmentType	the exact literal AWS returns (internet vs vpn gateway) is not given by the schema
-AWS::Kinesis::Stream	WarmThroughputObject	warm throughput is not an emulated Kinesis feature
+AWS::Kinesis::Stream	WarmThroughputObject	the dotted WarmThroughputObject.TargetMiBps and WarmThroughputObject.CurrentMiBps are set instead, the form AWS's GetAtt exposes for the nested object
 AWS::Lambda::MicrovmImage	CreatedAt	microvm image lifecycle fields are not tracked
 AWS::Lambda::MicrovmImage	LatestFailedImageVersion	failure history is not tracked
 AWS::Lambda::MicrovmImage	State	microvm image state is not modelled

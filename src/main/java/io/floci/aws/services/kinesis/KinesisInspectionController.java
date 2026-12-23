@@ -153,7 +153,9 @@ public class KinesisInspectionController {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("ShardId", shardId);
         node.put("SequenceNumber", record.getSequenceNumber());
-        node.put("PartitionKey", record.getPartitionKey());
+        if (record.getPartitionKey() != null) {
+            node.put("PartitionKey", record.getPartitionKey());
+        }
         byte[] data = record.getData();
         node.put("Data", data == null ? "" : Base64.getEncoder().encodeToString(data));
         if (record.getApproximateArrivalTimestamp() != null) {

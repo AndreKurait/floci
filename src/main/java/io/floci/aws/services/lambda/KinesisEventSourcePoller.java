@@ -603,7 +603,9 @@ public class KinesisEventSourcePoller implements Resettable {
             for (KinesisRecord rec : records) {
                 ObjectNode kinesisNode = objectMapper.createObjectNode();
                 kinesisNode.put("kinesisSchemaVersion", "1.0");
-                kinesisNode.put("partitionKey", rec.getPartitionKey());
+                if (rec.getPartitionKey() != null) {
+                    kinesisNode.put("partitionKey", rec.getPartitionKey());
+                }
                 kinesisNode.put("sequenceNumber", rec.getSequenceNumber());
                 kinesisNode.put("data", Base64.getEncoder().encodeToString(rec.getData()));
                 kinesisNode.put("approximateArrivalTimestamp",
@@ -640,7 +642,9 @@ public class KinesisEventSourcePoller implements Resettable {
      */
     private JsonNode buildKinesisFilterNode(KinesisRecord rec) {
         ObjectNode node = objectMapper.createObjectNode();
-        node.put("partitionKey", rec.getPartitionKey());
+        if (rec.getPartitionKey() != null) {
+            node.put("partitionKey", rec.getPartitionKey());
+        }
         String decoded = new String(rec.getData(), StandardCharsets.UTF_8);
         try {
             JsonNode parsed = objectMapper.readTree(decoded);

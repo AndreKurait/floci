@@ -6,6 +6,8 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.services.kinesis.model.OnDemandSettings;
+import io.floci.aws.services.kinesis.model.RecordDistributionStrategy;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -31,6 +33,8 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
     private static final String DEFAULT_STREAM_MODE = "PROVISIONED";
     private static final String NO_ENCRYPTION = "NONE";
     private static final String KMS_ENCRYPTION = "KMS";
+    private static final String TARGET_WARM_THROUGHPUT = "WarmThroughputObject.TargetMiBps";
+    private static final String CURRENT_WARM_THROUGHPUT = "WarmThroughputObject.CurrentMiBps";
     private static final String RESOURCE_TYPE = "AWS::Kinesis::Stream";
 
     private final KinesisService kinesisService;
@@ -86,6 +90,10 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         Integer maxRecordSize = ctx.resolveOptionalInt(props, "MaxRecordSizeInKiB");
+        RecordDistributionStrategy strategy =
+                recordDistributionStrategy(ctx.resolveOptional(props, "RecordDistributionStrategy"));
+        Integer warmThroughput = ctx.resolveOptionalInt(props, "WarmThroughputMiBps");
+        OnDemandSettings onDemand = new OnDemandSettings(strategy, warmThroughput);
         List<String> metrics = shardLevelMetrics(ctx.engine(), props);
         Map<String, String> tags = new LinkedHashMap<>();
         JsonNode tagsNode = props != null ? ctx.engine().resolveNode(props.get("Tags")) : null;
@@ -114,6 +122,7 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         if (stream != null) {
             String desiredMode = streamMode != null ? streamMode : DEFAULT_STREAM_MODE;
             KinesisService.validateStreamMode(desiredMode);
+            onDemand.requireValidFor(desiredMode);
             Map<String, String> existingTags = kinesisService.listTagsForStream(name, ctx.region());
             List<String> tagsToRemove = existingTags.keySet().stream()
                     .filter(key -> !tags.containsKey(key))
@@ -161,6 +170,7 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             if (resize) {
                 kinesisService.updateMaxRecordSize(name, maxRecordSize, ctx.region());
             }
+            reconcileOnDemandSettings(name, stream, desiredMode, onDemand, ctx);
             reconcileShardLevelMetrics(name, stream, metrics, ctx);
             // UpdateShardCount's own limits hold: at most twice and at least half the shards the stream has.
             if (shards != null && DEFAULT_STREAM_MODE.equals(desiredMode)
@@ -170,7 +180,7 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             stream = kinesisService.describeStream(name, ctx.region());
         } else {
             stream = kinesisService.createStream(name, shardCount, streamMode, maxRecordSize, tags, retention,
-                    encryptionType, encryptionKeyId, ctx.region());
+                    encryptionType, encryptionKeyId, onDemand, ctx.region());
             if (!metrics.isEmpty()) {
                 r.setPhysicalId(name);
                 CfnRollback.guarded(r, ctx, true, () -> kinesisService.deleteStream(name, ctx.region()), () -> { },
@@ -181,6 +191,14 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         // Ref returns the stream name; Fn::GetAtt Arn returns the stream ARN.
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", stream.getStreamArn());
+        // WarmThroughputObject is present only for a stream that has warm throughput.
+        if (stream.getWarmThroughputMiBps() == null) {
+            r.getAttributes().remove(TARGET_WARM_THROUGHPUT);
+            r.getAttributes().remove(CURRENT_WARM_THROUGHPUT);
+        } else {
+            r.getAttributes().put(TARGET_WARM_THROUGHPUT, String.valueOf(stream.getWarmThroughputMiBps()));
+            r.getAttributes().put(CURRENT_WARM_THROUGHPUT, String.valueOf(stream.getWarmThroughputMiBps()));
+        }
         ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && !ctx.reusesPriorEntity(name));
     }
 
@@ -204,6 +222,38 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         if (!desired.isEmpty() && (dropped.contains(ALL_METRICS)
                 || !stream.getEnhancedMonitoringMetrics().containsAll(desired))) {
             kinesisService.enableEnhancedMonitoring(name, desired, ctx.region());
+        }
+    }
+
+    /**
+     * Runs after the stream's mode is the template's. A strategy the template drops goes back to USER_PARTITION_KEY, as
+     * its page says; AWS says nothing of a warm throughput it drops, so that one stays.
+     */
+    private void reconcileOnDemandSettings(String name, KinesisStream stream, String mode, OnDemandSettings desired,
+                                           ProvisionContext ctx) {
+        if (DEFAULT_STREAM_MODE.equals(mode)) {
+            return;
+        }
+        RecordDistributionStrategy strategy = desired.strategy();
+        if (strategy == null && ctx.previouslyDeclared("RecordDistributionStrategy")) {
+            strategy = RecordDistributionStrategy.USER_PARTITION_KEY;
+        }
+        if (strategy != null && strategy != stream.getRecordDistributionStrategy()) {
+            kinesisService.updateStreamRecordDistributionStrategy(name, strategy, ctx.region());
+        }
+        Integer warmThroughput = desired.warmThroughputMiBps();
+        if (warmThroughput != null && !warmThroughput.equals(stream.getWarmThroughputMiBps())) {
+            kinesisService.updateStreamWarmThroughput(name, warmThroughput, ctx.region());
+        }
+    }
+
+    private static RecordDistributionStrategy recordDistributionStrategy(String value) {
+        try {
+            return RecordDistributionStrategy.of(blankToNull(value));
+        } catch (AwsException notAStrategy) {
+            LOG.debugv(notAStrategy, "Refusing the record distribution strategy {0}", value);
+            throw CfnPropertyTypes.modelValidation(
+                    "#/RecordDistributionStrategy: failed validation constraint for keyword [enum])");
         }
     }
 

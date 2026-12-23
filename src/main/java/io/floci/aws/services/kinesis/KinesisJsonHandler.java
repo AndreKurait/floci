@@ -14,6 +14,8 @@ import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.services.kinesis.model.OnDemandSettings;
+import io.floci.aws.services.kinesis.model.RecordDistributionStrategy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -134,6 +136,9 @@ public class KinesisJsonHandler {
             case "UpdateStreamMode" -> () -> handleUpdateStreamMode(request, region);
             case "UpdateMaxRecordSize" -> () -> handleUpdateMaxRecordSize(request, region);
             case "UpdateShardCount" -> () -> handleUpdateShardCount(request, region);
+            case "UpdateStreamRecordDistributionStrategy" ->
+                    () -> handleUpdateStreamRecordDistributionStrategy(request, region);
+            case "UpdateStreamWarmThroughput" -> () -> handleUpdateStreamWarmThroughput(request, region);
             default -> null;
         };
         if (operation == null) {
@@ -197,8 +202,10 @@ public class KinesisJsonHandler {
         // Parsed before the stream exists so a malformed Tags member rejects the whole
         // request instead of leaving an untagged stream behind.
         Map<String, String> tags = parseTags(request);
-        service.createStream(streamName, shardCount, streamMode,
-                optionalMaxRecordSize(request), tags, region);
+        OnDemandSettings onDemand = new OnDemandSettings(recordDistributionStrategy(request),
+                optionalInt(request, "WarmThroughputMiBps"));
+        service.createStream(streamName, shardCount, streamMode, optionalInt(request, "MaxRecordSizeInKiB"), tags,
+                null, null, null, onDemand, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -217,16 +224,44 @@ public class KinesisJsonHandler {
             throw new AwsException("InvalidArgumentException", "StreamModeDetails.StreamMode is required", 400);
         }
         String streamName = extractStreamNameFromArn(streamArn);
-        service.updateStreamMode(streamName, streamMode, region);
+        service.updateStreamMode(streamName, streamMode, optionalInt(request, "WarmThroughputMiBps"), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    private Integer optionalMaxRecordSize(JsonNode request) {
-        JsonNode size = request.path("MaxRecordSizeInKiB");
-        if (size.isMissingNode() || size.isNull()) {
+    private static Integer optionalInt(JsonNode request, String member) {
+        JsonNode value = request.path(member);
+        if (value.isMissingNode() || value.isNull()) {
             return null;
         }
-        return JsonNodes.intValue(size);
+        return JsonNodes.intValue(value);
+    }
+
+    private static RecordDistributionStrategy recordDistributionStrategy(JsonNode request) {
+        return RecordDistributionStrategy.of(JsonNodes.asText(request.path("RecordDistributionStrategy"), null));
+    }
+
+    private Response handleUpdateStreamRecordDistributionStrategy(JsonNode request, String region) {
+        // StreamARN alone names the stream per the AWS API; StreamName is not valid.
+        service.updateStreamRecordDistributionStrategy(
+                extractStreamNameFromArn(JsonNodes.asText(request.path("StreamARN"))),
+                recordDistributionStrategy(request), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleUpdateStreamWarmThroughput(JsonNode request, String region) {
+        KinesisStream stream = service.updateStreamWarmThroughput(resolveStreamName(request),
+                JsonNodes.intValue(request.path("WarmThroughputMiBps")), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("StreamARN", stream.getStreamArn());
+        response.put("StreamName", stream.getStreamName());
+        addWarmThroughputNode(response, stream);
+        return Response.ok(response).build();
+    }
+
+    private static void addWarmThroughputNode(ObjectNode parent, KinesisStream stream) {
+        parent.putObject("WarmThroughput")
+                .put("TargetMiBps", stream.getWarmThroughputMiBps())
+                .put("CurrentMiBps", stream.getWarmThroughputMiBps());
     }
 
     private Response handleUpdateMaxRecordSize(JsonNode request, String region) {
@@ -385,6 +420,13 @@ public class KinesisJsonHandler {
         }
         addStreamModeDetailsNode(summary, stream);
 
+        if ("ON_DEMAND".equals(stream.getStreamMode())) {
+            summary.put("RecordDistributionStrategy", stream.getRecordDistributionStrategy().name());
+        }
+        if (stream.getWarmThroughputMiBps() != null) {
+            addWarmThroughputNode(summary, stream);
+        }
+
         addEnhancedMonitoringNode(summary, stream);
 
         return Response.ok(response).build();
@@ -487,8 +529,8 @@ public class KinesisJsonHandler {
         for (KinesisRecord rec : records) {
             ObjectNode recordNode = recordsNode.addObject()
                     .put("Data", Base64.getEncoder().encodeToString(rec.getData()))
-                    .put("PartitionKey", rec.getPartitionKey())
                     .put("SequenceNumber", rec.getSequenceNumber());
+            addPartitionKey(recordNode, rec);
             if (rec.getApproximateArrivalTimestamp() != null) {
                 recordNode.put("ApproximateArrivalTimestamp", epochSeconds(rec.getApproximateArrivalTimestamp()));
             }
@@ -653,6 +695,22 @@ public class KinesisJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    /** The record's partition key, which only a stream with the AUTO record distribution strategy can do without. */
+    private static String readPartitionKey(KinesisStream stream, JsonNode record, String path) {
+        String partitionKey = JsonNodes.asText(record.path("PartitionKey"), null);
+        if (partitionKey == null && !stream.ignoresPartitionKeys()) {
+            throw new AwsException("InvalidArgumentException", path + ".PartitionKey is required.", 400);
+        }
+        return partitionKey;
+    }
+
+    /** A record written without a partition key is read without one. */
+    private static void addPartitionKey(ObjectNode node, KinesisRecord record) {
+        if (record.getPartitionKey() != null) {
+            node.put("PartitionKey", record.getPartitionKey());
+        }
+    }
+
     // ExplicitHashKey is a string-shaped field in the AWS Kinesis JSON protocol. A JSON number
     // such as 12345 is malformed input the real service rejects, so reject non-string nodes here
     // rather than letting asText coerce them into an accepted decimal string. A missing or null
@@ -691,9 +749,10 @@ public class KinesisJsonHandler {
         } catch (IllegalArgumentException e) {
             throw new AwsException("SerializationException", "Data is not valid base64.", 400);
         }
-        String partitionKey = JsonNodes.asText(request.path("PartitionKey"));
+        KinesisStream stream = service.describeStream(streamName, region);
+        String partitionKey = readPartitionKey(stream, request, "PutRecord");
         String explicitHashKey = readExplicitHashKey(request);
-        keyAuthorizer.require(caller, "PutRecord", service.describeStream(streamName, region).getStreamArn());
+        keyAuthorizer.require(caller, "PutRecord", stream.getStreamArn());
         if (dryRun) {
             service.checkPutRecord(streamName, data, partitionKey, explicitHashKey, region);
             throw KinesisService.dryRunOperation("PutRecord");
@@ -723,7 +782,7 @@ public class KinesisJsonHandler {
         // check. The count cap is checked upfront and the byte cap as the
         // loop goes, so neither an over-long batch nor an oversized one is
         // fully decoded before it is rejected.
-        record Entry(JsonNode node, byte[] data, String explicitHashKey) {}
+        record Entry(JsonNode node, byte[] data, String partitionKey, String explicitHashKey) {}
         List<Entry> entries = new ArrayList<>();
         long totalBytes = 0;
         for (JsonNode node : recordsNode) {
@@ -736,9 +795,11 @@ public class KinesisJsonHandler {
                     data = null;
                 }
             }
-            String partitionKey = JsonNodes.asText(node.path("PartitionKey"));
+            String partitionKey = readPartitionKey(stream, node, "PutRecords.Records[" + entries.size() + "]");
             String explicitHashKey = readExplicitHashKey(node);
-            service.validateExplicitHashKey(explicitHashKey);
+            if (!stream.ignoresPartitionKeys()) {
+                service.validateExplicitHashKey(explicitHashKey);
+            }
             service.validateRecordSize(stream, data, partitionKey);
             // Data that did not decode still travelled in the request, so it counts toward the
             // request cap at the bytes the caller sent rather than as nothing — otherwise a batch
@@ -750,7 +811,7 @@ public class KinesisJsonHandler {
                             : dataNode.toString().getBytes(StandardCharsets.UTF_8).length,
                     partitionKey);
             service.validateRequestSize(totalBytes);
-            entries.add(new Entry(node, data, explicitHashKey));
+            entries.add(new Entry(node, data, partitionKey, explicitHashKey));
         }
         keyAuthorizer.require(caller, "PutRecords", stream.getStreamArn());
         if (dryRun) {
@@ -771,9 +832,8 @@ public class KinesisJsonHandler {
                     }
                     data = Base64.getDecoder().decode(JsonNodes.asText(dataNode));
                 }
-                String partitionKey = JsonNodes.asText(entry.node().path("PartitionKey"));
                 KinesisService.PutRecordResult result = service.putRecordWithShardId(
-                        streamName, data, partitionKey, entry.explicitHashKey(), region);
+                        streamName, data, entry.partitionKey(), entry.explicitHashKey(), region);
                 results.addObject()
                         .put("SequenceNumber", result.sequenceNumber())
                         .put("ShardId", result.shardId());
@@ -841,7 +901,7 @@ public class KinesisJsonHandler {
         for (KinesisRecord rec : records) {
             ObjectNode rNode = recordsArray.addObject();
             rNode.put("Data", Base64.getEncoder().encodeToString(rec.getData()));
-            rNode.put("PartitionKey", rec.getPartitionKey());
+            addPartitionKey(rNode, rec);
             rNode.put("SequenceNumber", rec.getSequenceNumber());
             if (rec.getApproximateArrivalTimestamp() != null) {
                 rNode.put("ApproximateArrivalTimestamp", epochSeconds(rec.getApproximateArrivalTimestamp()));

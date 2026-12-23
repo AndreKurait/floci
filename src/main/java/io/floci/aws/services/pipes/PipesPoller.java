@@ -1227,7 +1227,9 @@ public class PipesPoller implements Resettable {
             eventRecord.put("awsRegion", region);
             eventRecord.put("eventSourceARN", pipe.getSource());
             eventRecord.put("kinesisSchemaVersion", "1.0");
-            eventRecord.put("partitionKey", kr.getPartitionKey());
+            if (kr.getPartitionKey() != null) {
+                eventRecord.put("partitionKey", kr.getPartitionKey());
+            }
             eventRecord.put("sequenceNumber", kr.getSequenceNumber());
             eventRecord.put("approximateArrivalTimestamp",
                     kr.getApproximateArrivalTimestamp() != null

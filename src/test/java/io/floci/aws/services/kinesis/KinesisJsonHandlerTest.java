@@ -25,12 +25,14 @@ import tools.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,6 +42,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -1018,7 +1021,8 @@ class KinesisJsonHandlerTest {
             "SplitShard", "MergeShards", "PutRecord", "PutRecords", "GetShardIterator", "GetRecords",
             "ListShards", "IncreaseStreamRetentionPeriod", "DecreaseStreamRetentionPeriod",
             "EnableEnhancedMonitoring", "DisableEnhancedMonitoring", "UpdateStreamMode",
-            "UpdateMaxRecordSize", "UpdateShardCount"})
+            "UpdateMaxRecordSize", "UpdateShardCount", "UpdateStreamRecordDistributionStrategy",
+            "UpdateStreamWarmThroughput"})
     void everyServedOperationChecksItsModeledInputBeforeDispatch(String action) {
         AwsException error = assertThrows(AwsException.class,
                 () -> handler.handle(action, MAPPER.createArrayNode(), REGION));
@@ -2520,6 +2524,179 @@ class KinesisJsonHandlerTest {
                 () -> zeroTtlHandler.handle("ListShards", second, REGION));
         assertEquals("ExpiredNextTokenException", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
+    }
+
+    private void createOnDemandStream(String name, int shardCount, String strategy, Integer warmThroughputMiBps) {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("StreamName", name);
+        req.put("ShardCount", shardCount);
+        req.putObject("StreamModeDetails").put("StreamMode", "ON_DEMAND");
+        if (strategy != null) {
+            req.put("RecordDistributionStrategy", strategy);
+        }
+        if (warmThroughputMiBps != null) {
+            req.put("WarmThroughputMiBps", warmThroughputMiBps);
+        }
+        assertThat(handler.handle("CreateStream", req, REGION).getStatus(), is(200));
+    }
+
+    private JsonNode streamSummary(String name) {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("StreamName", name);
+        return responseEntity(handler.handle("DescribeStreamSummary", req, REGION)).get("StreamDescriptionSummary");
+    }
+
+    private ObjectNode record(String stream, String partitionKey, String explicitHashKey) {
+        ObjectNode req = MAPPER.createObjectNode();
+        if (stream != null) {
+            req.put("StreamName", stream);
+        }
+        req.put("Data", Base64.getEncoder().encodeToString("x".getBytes(StandardCharsets.UTF_8)));
+        if (partitionKey != null) {
+            req.put("PartitionKey", partitionKey);
+        }
+        if (explicitHashKey != null) {
+            req.put("ExplicitHashKey", explicitHashKey);
+        }
+        return req;
+    }
+
+    private String shardOfPut(ObjectNode record) {
+        return responseEntity(handler.handle("PutRecord", record, REGION)).get("ShardId").asString();
+    }
+
+    private Response updateStrategy(String stream, String strategy) {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("StreamARN", streamArn(stream));
+        req.put("RecordDistributionStrategy", strategy);
+        return handler.handle("UpdateStreamRecordDistributionStrategy", req, REGION);
+    }
+
+    private Response updateWarmThroughput(String stream, int warmThroughputMiBps) {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("StreamName", stream);
+        req.put("WarmThroughputMiBps", warmThroughputMiBps);
+        return handler.handle("UpdateStreamWarmThroughput", req, REGION);
+    }
+
+    // Catches: an AUTO stream that sends every record of one partition key, or of one explicit hash key, to one shard.
+    @Test
+    void anAutoStreamSpreadsItsRecordsOverTheShardsWhateverTheirKeys() {
+        createOnDemandStream("auto", 3, "AUTO", null);
+
+        List<String> shards = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            shards.add(shardOfPut(record("auto", "same", "0")));
+        }
+
+        assertEquals(3, new HashSet<>(shards.subList(0, 3)).size(), shards.toString());
+        assertEquals(shards.subList(0, 3), shards.subList(3, 6));
+        assertEquals("AUTO", streamSummary("auto").get("RecordDistributionStrategy").asString());
+    }
+
+    // Catches: an AUTO stream that refuses a record without a partition key, or gives it one when it is read.
+    @Test
+    void aRecordOfAnAutoStreamNeedsNoPartitionKeyAndIsReadWithoutOne() {
+        createOnDemandStream("auto", 1, "AUTO", null);
+        shardOfPut(record("auto", null, null));
+        ObjectNode batch = MAPPER.createObjectNode();
+        batch.put("StreamName", "auto");
+        batch.putArray("Records").add(record(null, null, null))
+                .add(record(null, "kept", null));
+        assertEquals(0, responseEntity(handler.handle("PutRecords", batch, REGION)).get("FailedRecordCount").asInt());
+
+        ObjectNode iterator = MAPPER.createObjectNode();
+        iterator.put("StreamName", "auto");
+        iterator.put("ShardId", firstShardId("auto"));
+        iterator.put("ShardIteratorType", "TRIM_HORIZON");
+        ObjectNode read = MAPPER.createObjectNode();
+        read.set("ShardIterator", responseEntity(handler.handle("GetShardIterator", iterator, REGION))
+                .get("ShardIterator"));
+        JsonNode records = responseEntity(handler.handle("GetRecords", read, REGION)).get("Records");
+
+        assertEquals(3, records.size());
+        assertFalse(records.get(0).has("PartitionKey"));
+        assertFalse(records.get(1).has("PartitionKey"));
+        assertEquals("kept", records.get(2).get("PartitionKey").asString());
+    }
+
+    // Catches: a record without a partition key put into a stream that places records by that key.
+    @Test
+    void anyOtherStreamRefusesARecordWithoutAPartitionKey() {
+        createStream("keyed");
+        ObjectNode batch = MAPPER.createObjectNode();
+        batch.put("StreamName", "keyed");
+        batch.putArray("Records").add(record(null, null, null));
+
+        AwsException single = assertThrows(AwsException.class,
+                () -> handler.handle("PutRecord", record("keyed", null, null), REGION));
+        AwsException batched = assertThrows(AwsException.class, () -> handler.handle("PutRecords", batch, REGION));
+
+        assertEquals("InvalidArgumentException", single.getErrorCode());
+        assertEquals("PutRecord.PartitionKey is required.", single.getMessage());
+        assertEquals("InvalidArgumentException", batched.getErrorCode());
+    }
+
+    // Catches: a new strategy that is stored but does not change where the next record goes.
+    @Test
+    void theRecordDistributionStrategyCanBeSwitchedBothWays() {
+        createOnDemandStream("switched", 2, null, null);
+        assertEquals("USER_PARTITION_KEY", streamSummary("switched").get("RecordDistributionStrategy").asString());
+        String placed = shardOfPut(record("switched", "same", null));
+
+        assertThat(updateStrategy("switched", "AUTO").getStatus(), is(200));
+        assertNotEquals(shardOfPut(record("switched", "same", null)), shardOfPut(record("switched", "same", null)));
+
+        assertThat(updateStrategy("switched", "USER_PARTITION_KEY").getStatus(), is(200));
+        assertEquals(placed, shardOfPut(record("switched", "same", null)));
+        assertEquals(placed, shardOfPut(record("switched", "same", null)));
+    }
+
+    // Catches: a provisioned stream that takes, or reports, a setting only the on-demand mode has.
+    @Test
+    void aProvisionedStreamHasNoOnDemandSettings() {
+        createStream("provisioned");
+
+        assertEquals("InvalidArgumentException", assertThrows(AwsException.class,
+                () -> updateStrategy("provisioned", "AUTO")).getErrorCode());
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> updateWarmThroughput("provisioned", 10)).getErrorCode());
+        assertFalse(streamSummary("provisioned").has("RecordDistributionStrategy"));
+        assertFalse(streamSummary("provisioned").has("WarmThroughput"));
+    }
+
+    // Catches: warm throughput that CreateStream, UpdateStreamWarmThroughput or DescribeStreamSummary drops.
+    @Test
+    void warmThroughputIsKeptAndAnswered() {
+        createOnDemandStream("warm", 1, null, 100);
+        assertEquals(100, streamSummary("warm").get("WarmThroughput").get("TargetMiBps").asInt());
+
+        ObjectNode updated = responseEntity(updateWarmThroughput("warm", 250));
+
+        assertEquals("warm", updated.get("StreamName").asString());
+        assertEquals(streamArn("warm"), updated.get("StreamARN").asString());
+        assertEquals(250, updated.get("WarmThroughput").get("TargetMiBps").asInt());
+        assertEquals(250, updated.get("WarmThroughput").get("CurrentMiBps").asInt());
+        assertEquals(250, streamSummary("warm").get("WarmThroughput").get("CurrentMiBps").asInt());
+        assertEquals("LimitExceededException", assertThrows(AwsException.class,
+                () -> updateWarmThroughput("warm", 10241)).getErrorCode());
+    }
+
+    // Catches: a stream that keeps AUTO and its warm throughput after it became provisioned.
+    @Test
+    void theProvisionedModeEndsTheOnDemandSettings() {
+        createOnDemandStream("moved", 1, "AUTO", 100);
+
+        service.updateStreamMode("moved", "PROVISIONED", REGION);
+        assertFalse(streamSummary("moved").has("WarmThroughput"));
+
+        ObjectNode back = MAPPER.createObjectNode();
+        back.put("StreamARN", streamArn("moved"));
+        back.putObject("StreamModeDetails").put("StreamMode", "ON_DEMAND");
+        back.put("WarmThroughputMiBps", 50);
+        assertThat(handler.handle("UpdateStreamMode", back, REGION).getStatus(), is(200));
+        assertEquals("USER_PARTITION_KEY", streamSummary("moved").get("RecordDistributionStrategy").asString());
+        assertEquals(50, streamSummary("moved").get("WarmThroughput").get("TargetMiBps").asInt());
     }
 
     /** Every non-string tag value shape — number, boolean, null, object, array — plus a map mixing a valid and an invalid value. */

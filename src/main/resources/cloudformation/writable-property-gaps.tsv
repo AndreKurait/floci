@@ -81,8 +81,6 @@ AWS::ElasticLoadBalancingV2::LoadBalancer	MinimumLoadBalancerCapacity	accepted a
 AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryption	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryptionEnabled	accepted and ignored
 AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	accepted and ignored
-AWS::Kinesis::Stream	RecordDistributionStrategy	accepted and ignored
-AWS::Kinesis::Stream	WarmThroughputMiBps	accepted and ignored
 AWS::KinesisFirehose::DeliveryStream	AmazonOpenSearchServerlessDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	AmazonopensearchserviceDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	DatabaseSourceConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)

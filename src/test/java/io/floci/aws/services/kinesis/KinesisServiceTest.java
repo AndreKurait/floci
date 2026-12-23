@@ -6,6 +6,7 @@ import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.services.kinesis.model.RecordDistributionStrategy;
 import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
@@ -1865,7 +1866,14 @@ class KinesisServiceTest {
                         s -> s.enableEnhancedMonitoring(META_STREAM, List.of("IncomingBytes"), REGION),
                         s -> s.disableEnhancedMonitoring(META_STREAM, List.of("IncomingBytes"), REGION)),
                 metadataWrite("updateMaxRecordSize", s -> {},
-                        s -> s.updateMaxRecordSize(META_STREAM, 2048, REGION)));
+                        s -> s.updateMaxRecordSize(META_STREAM, 2048, REGION)),
+                metadataWrite("updateStreamRecordDistributionStrategy",
+                        s -> s.updateStreamMode(META_STREAM, "ON_DEMAND", REGION),
+                        s -> s.updateStreamRecordDistributionStrategy(META_STREAM,
+                                RecordDistributionStrategy.AUTO, REGION)),
+                metadataWrite("updateStreamWarmThroughput",
+                        s -> s.updateStreamMode(META_STREAM, "ON_DEMAND", REGION),
+                        s -> s.updateStreamWarmThroughput(META_STREAM, 100, REGION)));
     }
 
     /**

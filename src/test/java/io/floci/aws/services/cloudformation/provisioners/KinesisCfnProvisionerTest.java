@@ -7,6 +7,8 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.services.kinesis.model.OnDemandSettings;
+import io.floci.aws.services.kinesis.model.RecordDistributionStrategy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -91,14 +93,15 @@ class KinesisCfnProvisionerTest {
 
     @Test
     void createUsesTheExplicitNameAndExposesTheArn() {
-        when(kinesis.createStream(eq("s"), anyInt(), any(), any(), anyMap(), any(), any(), any(), eq(REGION)))
+        when(kinesis.createStream(eq("s"), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                eq(REGION)))
                 .thenReturn(stream("arn:aws:kinesis:us-east-1:000000000000:stream/s", 24));
 
         StackResource r = provision("""
                 {"Name": "s", "ShardCount": "3"}
                 """, null);
 
-        verify(kinesis).createStream("s", 3, null, null, Map.of(), null, null, null, REGION);
+        verify(kinesis).createStream("s", 3, null, null, Map.of(), null, null, null, OnDemandSettings.NONE, REGION);
         assertEquals("s", r.getPhysicalId(), "Ref is the stream name");
         // aws-kinesis-stream.json readOnlyProperties
         assertEquals(Map.of("Arn", "arn:aws:kinesis:us-east-1:000000000000:stream/s"), r.getAttributes());
@@ -106,60 +109,67 @@ class KinesisCfnProvisionerTest {
 
     @Test
     void shardCountDefaultsToOneWhenAbsentOrUnparseable() {
-        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
+        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                anyString()))
                 .thenReturn(stream("arn", 24));
 
         provision("""
                 {"Name": "a"}
                 """, null);
-        verify(kinesis).createStream("a", 1, null, null, Map.of(), null, null, null, REGION);
+        verify(kinesis).createStream("a", 1, null, null, Map.of(), null, null, null, OnDemandSettings.NONE, REGION);
 
         provision("""
                 {"Name": "b", "ShardCount": "many"}
                 """, null);
-        verify(kinesis).createStream("b", 1, null, null, Map.of(), null, null, null, REGION);
+        verify(kinesis).createStream("b", 1, null, null, Map.of(), null, null, null, OnDemandSettings.NONE, REGION);
     }
 
     @Test
     void streamModeDetailsAreForwarded() {
-        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
+        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                anyString()))
                 .thenReturn(stream("arn", 24));
 
         provision("""
                 {"Name": "s", "StreamModeDetails": {"StreamMode": "ON_DEMAND"}}
                 """, null);
 
-        verify(kinesis).createStream("s", 1, "ON_DEMAND", null, Map.of(), null, null, null, REGION);
+        verify(kinesis).createStream("s", 1, "ON_DEMAND", null, Map.of(), null, null, null,
+                OnDemandSettings.NONE, REGION);
     }
 
     @Test
     void streamEncryptionIsAppliedOnCreate() {
-        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
+        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                anyString()))
                 .thenReturn(stream("arn", 24));
 
         provision("""
                 {"Name": "s", "StreamEncryption": {"EncryptionType": "KMS", "KeyId": "alias/aws/kinesis"}}
                 """, null);
 
-        verify(kinesis).createStream("s", 1, null, null, Map.of(), null, "KMS", "alias/aws/kinesis", REGION);
+        verify(kinesis).createStream("s", 1, null, null, Map.of(), null, "KMS", "alias/aws/kinesis",
+                OnDemandSettings.NONE, REGION);
     }
 
     @Test
     void theRecordSizeAndTheShardLevelMetricsAreAppliedOnCreate() {
-        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
+        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                anyString()))
                 .thenReturn(stream("arn", 24));
 
         provision("""
                 {"Name": "s", "MaxRecordSizeInKiB": 2048, "DesiredShardLevelMetrics": ["IncomingBytes"]}
                 """, null);
 
-        verify(kinesis).createStream("s", 1, null, 2048, Map.of(), null, null, null, REGION);
+        verify(kinesis).createStream("s", 1, null, 2048, Map.of(), null, null, null, OnDemandSettings.NONE, REGION);
         verify(kinesis).enableEnhancedMonitoring("s", List.of("IncomingBytes"), REGION);
     }
 
     @Test
     void aStreamWhoseMetricsAreRefusedIsDeletedAgain() {
-        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
+        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                anyString()))
                 .thenReturn(stream("arn", 24));
         when(kinesis.enableEnhancedMonitoring("s", List.of("Unknown"), REGION))
                 .thenThrow(new AwsException("InvalidArgumentException", "Invalid ShardLevelMetric: Unknown", 400));
@@ -214,6 +224,99 @@ class KinesisCfnProvisionerTest {
         InOrder order = inOrder(kinesis);
         order.verify(kinesis).updateStreamMode("s", "PROVISIONED", REGION);
         order.verify(kinesis).updateMaxRecordSize("s", 2048, REGION);
+    }
+
+    private static KinesisStream onDemandStream(RecordDistributionStrategy strategy, Integer warmThroughputMiBps) {
+        KinesisStream s = stream("arn", 24);
+        s.setStreamMode("ON_DEMAND");
+        s.setRecordDistributionStrategy(strategy);
+        s.setWarmThroughputMiBps(warmThroughputMiBps);
+        return s;
+    }
+
+    // Catches: a stack's on-demand stream that ignores its record distribution strategy and warm throughput.
+    @Test
+    void theOnDemandSettingsAreAppliedOnCreateAndTheWarmThroughputCanBeRead() {
+        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                anyString())).thenReturn(onDemandStream(RecordDistributionStrategy.AUTO, 200));
+
+        StackResource r = provision("""
+                {"Name": "s", "StreamModeDetails": {"StreamMode": "ON_DEMAND"},
+                 "RecordDistributionStrategy": "AUTO", "WarmThroughputMiBps": 200}
+                """, null);
+
+        verify(kinesis).createStream("s", 1, "ON_DEMAND", null, Map.of(), null, null, null,
+                new OnDemandSettings(RecordDistributionStrategy.AUTO, 200), REGION);
+        assertEquals("200", r.getAttributes().get("WarmThroughputObject.TargetMiBps"));
+        assertEquals("200", r.getAttributes().get("WarmThroughputObject.CurrentMiBps"));
+    }
+
+    // Catches: the settings sent to a stream that is still provisioned, which Kinesis refuses.
+    @Test
+    void theOnDemandSettingsFollowTheChangeOfTheMode() {
+        when(kinesis.describeStream("s", REGION)).thenReturn(stream("arn", 24));
+
+        provision("""
+                {"Name": "s", "StreamModeDetails": {"StreamMode": "ON_DEMAND"},
+                 "RecordDistributionStrategy": "AUTO", "WarmThroughputMiBps": 200}
+                """, "s", "{\"Name\": \"s\"}");
+
+        InOrder order = inOrder(kinesis);
+        order.verify(kinesis).updateStreamMode("s", "ON_DEMAND", REGION);
+        order.verify(kinesis).updateStreamRecordDistributionStrategy("s", RecordDistributionStrategy.AUTO, REGION);
+        order.verify(kinesis).updateStreamWarmThroughput("s", 200, REGION);
+    }
+
+    // Catches: a dropped strategy that stays AUTO, and a dropped warm throughput that is taken away.
+    @Test
+    void aDroppedStrategyGoesBackToTheDefaultAndADroppedWarmThroughputStays() {
+        when(kinesis.describeStream("s", REGION)).thenReturn(onDemandStream(RecordDistributionStrategy.AUTO, 200));
+
+        StackResource r = provision("""
+                {"Name": "s", "StreamModeDetails": {"StreamMode": "ON_DEMAND"}}
+                """, "s", """
+                {"Name": "s", "StreamModeDetails": {"StreamMode": "ON_DEMAND"},
+                 "RecordDistributionStrategy": "AUTO", "WarmThroughputMiBps": 200}
+                """);
+
+        verify(kinesis).updateStreamRecordDistributionStrategy("s", RecordDistributionStrategy.USER_PARTITION_KEY,
+                REGION);
+        verify(kinesis, never()).updateStreamWarmThroughput(any(), anyInt(), any());
+        assertEquals("200", r.getAttributes().get("WarmThroughputObject.TargetMiBps"));
+    }
+
+    // Catches: a strategy or warm throughput set outside the stack that an update of something else resets.
+    @Test
+    void onDemandSettingsNoTemplateDeclaredStay() {
+        when(kinesis.describeStream("s", REGION)).thenReturn(onDemandStream(RecordDistributionStrategy.AUTO, 200));
+        String template = "{\"Name\": \"s\", \"StreamModeDetails\": {\"StreamMode\": \"ON_DEMAND\"}}";
+
+        provision(template, "s", template);
+
+        verify(kinesis, never()).updateStreamRecordDistributionStrategy(any(), any(), any());
+        verify(kinesis, never()).updateStreamWarmThroughput(any(), anyInt(), any());
+    }
+
+    // Catches: an update that changes the retention first and only then finds the strategy cannot be had.
+    @Test
+    void anOnDemandSettingOfAProvisionedStreamIsRefusedBeforeAnythingChanges() {
+        when(kinesis.describeStream("s", REGION)).thenReturn(stream("arn", 24));
+
+        for (String setting : List.of("\"RecordDistributionStrategy\": \"AUTO\"", "\"WarmThroughputMiBps\": 1")) {
+            assertThrows(AwsException.class, () -> provision(
+                    "{\"Name\": \"s\", \"RetentionPeriodHours\": 48, " + setting + "}", "s", "{\"Name\": \"s\"}"));
+        }
+        verify(kinesis, never()).increaseStreamRetentionPeriod(any(), anyInt(), any());
+    }
+
+    @Test
+    void anUnknownStrategyFailsTheModelValidation() {
+        AwsException refused = assertThrows(AwsException.class, () -> provision("""
+                {"Name": "s", "StreamModeDetails": {"StreamMode": "ON_DEMAND"}, "RecordDistributionStrategy": "RANDOM"}
+                """, null));
+
+        assertEquals("Model validation failed (#/RecordDistributionStrategy: failed validation constraint for"
+                + " keyword [enum])", refused.getMessage());
     }
 
     @Test
@@ -275,7 +378,8 @@ class KinesisCfnProvisionerTest {
                 {"Name": "s"}
                 """, "s");
 
-        verify(kinesis, never()).createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString());
+        verify(kinesis, never()).createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                anyString());
         verify(kinesis, never()).updateStreamMode("s", "PROVISIONED", REGION);
     }
 
@@ -361,20 +465,22 @@ class KinesisCfnProvisionerTest {
     void aMissingStreamFallsBackToCreate() {
         when(kinesis.describeStream("s", REGION))
                 .thenThrow(new AwsException("ResourceNotFoundException", "gone", 400));
-        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
+        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                anyString()))
                 .thenReturn(stream("arn", 24));
 
         provision("""
                 {"Name": "s"}
                 """, "s");
 
-        verify(kinesis).createStream("s", 1, null, null, Map.of(), null, null, null, REGION);
+        verify(kinesis).createStream("s", 1, null, null, Map.of(), null, null, null, OnDemandSettings.NONE, REGION);
     }
 
     @Test
     void aRenameCreatesTheNewStreamAndDefersDeletionToCleanupInTheStackRegion() {
         when(kinesis.describeStream("old", REGION)).thenReturn(stream("arn-old", 24));
-        when(kinesis.createStream(eq("new"), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
+        when(kinesis.createStream(eq("new"), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                anyString()))
                 .thenReturn(stream("arn", 24));
 
         StackResource r = provision("""
@@ -391,7 +497,8 @@ class KinesisCfnProvisionerTest {
 
     @Test
     void anUnnamedStreamGetsAGeneratedNameKeptAcrossUpdates() {
-        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
+        when(kinesis.createStream(anyString(), anyInt(), any(), any(), anyMap(), any(), any(), any(), any(),
+                anyString()))
                 .thenReturn(stream("arn", 24));
 
         StackResource created = provision("{}", null);

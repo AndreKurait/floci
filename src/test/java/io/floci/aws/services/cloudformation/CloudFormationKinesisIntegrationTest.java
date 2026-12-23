@@ -5,10 +5,13 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
+import io.restassured.parsing.Parser;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 
 /**
@@ -149,6 +152,74 @@ class CloudFormationKinesisIntegrationTest {
             .statusCode(200)
             .body(containsString(streamName))
             .body(containsString("\"RetentionPeriodHours\":72"));
+    }
+
+    // Catches: a stack that ignores the on-demand settings of its stream, or keeps AUTO after the template dropped it.
+    @Test
+    void theOnDemandSettingsOfAStackReachTheStream() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stream = "cfn-on-demand-" + suffix;
+        String stack = "cfn-on-demand-stack-" + suffix;
+
+        submitStack("CreateStack", stack, onDemandTemplate(stream,
+                "\"RecordDistributionStrategy\": \"AUTO\", \"WarmThroughputMiBps\": 100,"));
+        CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", CFN_AUTH);
+        kinesis("DescribeStreamSummary", "{\"StreamName\":\"" + stream + "\"}")
+            .body("StreamDescriptionSummary.RecordDistributionStrategy", equalTo("AUTO"))
+            .body("StreamDescriptionSummary.WarmThroughput.TargetMiBps", equalTo(100));
+        kinesis("PutRecord", "{\"StreamName\":\"" + stream + "\",\"Data\":\"eA==\"}")
+            .body("ShardId", containsString("shardId-"));
+
+        submitStack("UpdateStack", stack, onDemandTemplate(stream, "\"WarmThroughputMiBps\": 200,"));
+        CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", CFN_AUTH);
+        kinesis("DescribeStreamSummary", "{\"StreamName\":\"" + stream + "\"}")
+            .body("StreamDescriptionSummary.RecordDistributionStrategy", equalTo("USER_PARTITION_KEY"))
+            .body("StreamDescriptionSummary.WarmThroughput.TargetMiBps", equalTo(200));
+    }
+
+    private static void submitStack(String action, String stack, String template) {
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", CFN_AUTH)
+            .formParam("Action", action)
+            .formParam("StackName", stack)
+            .formParam("TemplateBody", template)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+    }
+
+    private static ValidatableResponse kinesis(String action, String body) {
+        return given()
+            .config(RestAssured.config().encoderConfig(EncoderConfig.encoderConfig()
+                    .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.TEXT)))
+            .header("Authorization", KINESIS_AUTH)
+            .header("X-Amz-Target", "Kinesis_20131202." + action)
+            .contentType("application/x-amz-json-1.1")
+            .body(body)
+        .when()
+            .post("/")
+        .then()
+            .parser("application/x-amz-json-1.1", Parser.JSON)
+            .statusCode(200);
+    }
+
+    private static String onDemandTemplate(String streamName, String settings) {
+        return """
+                {
+                  "Resources": {
+                    "Stream": {
+                      "Type": "AWS::Kinesis::Stream",
+                      "Properties": {
+                        "Name": "%s",
+                        %s
+                        "StreamModeDetails": {"StreamMode": "ON_DEMAND"}
+                      }
+                    }
+                  }
+                }
+                """.formatted(streamName, settings);
     }
 
     private static String streamTemplate(String streamName, int retentionPeriodHours) {

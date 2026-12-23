@@ -680,7 +680,7 @@
   "StreamMode": {
     "type": "AWS::Kinesis::Stream",
     "a": {"ShardCount": 4},
-    "b": {"StreamModeDetails": {"StreamMode": "ON_DEMAND"}},
+    "b": {"StreamModeDetails": {"StreamMode": "ON_DEMAND"}, "RecordDistributionStrategy": "AUTO", "WarmThroughputMiBps": 100},
     "oneWay": true
   },
   "Firehose": {

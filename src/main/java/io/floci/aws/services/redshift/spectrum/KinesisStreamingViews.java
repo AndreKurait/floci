@@ -232,7 +232,8 @@ public class KinesisStreamingViews {
             }
             byte[] data = record.getData() == null ? new byte[0] : record.getData();
             rows.append('(').append(timestamp(record.getApproximateArrivalTimestamp())).append(", ")
-                    .append(PostgresWire.quoteLiteral(record.getPartitionKey())).append(", ")
+                    .append(record.getPartitionKey() == null ? "NULL"
+                            : PostgresWire.quoteLiteral(record.getPartitionKey())).append(", ")
                     .append(PostgresWire.quoteLiteral(shardId)).append(", ")
                     .append(PostgresWire.quoteLiteral(record.getSequenceNumber())).append(", ")
                     .append(timestamp(refreshTime)).append(", decode('").append(HexFormat.of().formatHex(data))

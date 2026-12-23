@@ -37,6 +37,10 @@ public class KinesisStream {
     private Set<String> enhancedMonitoringMetrics = new HashSet<>();
     // AWS's default; streams persisted before this field existed read as the default too.
     private int maxRecordSizeInKiB = 1024;
+    private RecordDistributionStrategy recordDistributionStrategy = RecordDistributionStrategy.USER_PARTITION_KEY;
+    private Integer warmThroughputMiBps;
+    // The open shard the next record of an AUTO stream goes to. Read and moved under the stream's lock, never stored.
+    private transient int nextAutoShard;
     /**
      * UpdateShardCount call timestamps, kept to enforce the rolling 24-hour scaling-operation
      * limit. Streams persisted before this field existed read back as an empty history.
@@ -81,6 +85,8 @@ public class KinesisStream {
         copy.streamMode = streamMode;
         copy.enhancedMonitoringMetrics = enhancedMonitoringMetrics;
         copy.maxRecordSizeInKiB = maxRecordSizeInKiB;
+        copy.recordDistributionStrategy = recordDistributionStrategy;
+        copy.warmThroughputMiBps = warmThroughputMiBps;
         copy.shardCountUpdateTimestamps = shardCountUpdateTimestamps;
         return copy;
     }
@@ -140,6 +146,25 @@ public class KinesisStream {
 
     public int getMaxRecordSizeInKiB() { return maxRecordSizeInKiB; }
     public void setMaxRecordSizeInKiB(int maxRecordSizeInKiB) { this.maxRecordSizeInKiB = maxRecordSizeInKiB; }
+
+    public RecordDistributionStrategy getRecordDistributionStrategy() { return recordDistributionStrategy; }
+    public void setRecordDistributionStrategy(RecordDistributionStrategy strategy) {
+        this.recordDistributionStrategy = strategy == null ? RecordDistributionStrategy.USER_PARTITION_KEY : strategy;
+    }
+
+    /** Whether Kinesis chooses the shards, so that a record needs no partition key. */
+    public boolean ignoresPartitionKeys() { return recordDistributionStrategy == RecordDistributionStrategy.AUTO; }
+
+    /** Takes the {@code openShards} open shards in turn. */
+    public int takeAutoShard(int openShards) {
+        int shard = nextAutoShard % openShards;
+        nextAutoShard = shard + 1;
+        return shard;
+    }
+
+    /** The write throughput the stream was asked to be ready for, or null when it was never set. */
+    public Integer getWarmThroughputMiBps() { return warmThroughputMiBps; }
+    public void setWarmThroughputMiBps(Integer warmThroughputMiBps) { this.warmThroughputMiBps = warmThroughputMiBps; }
 
     public Set<String> getEnhancedMonitoringMetrics() { return enhancedMonitoringMetrics; }
     public void setEnhancedMonitoringMetrics(Set<String> enhancedMonitoringMetrics) { this.enhancedMonitoringMetrics = enhancedMonitoringMetrics; }

@@ -15,6 +15,8 @@ import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.services.kinesis.model.OnDemandSettings;
+import io.floci.aws.services.kinesis.model.RecordDistributionStrategy;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -220,17 +222,18 @@ public class KinesisService implements ResourceProvider {
                                       Integer maxRecordSizeInKiB, Map<String, String> tags,
                                       Integer retentionPeriodHours, String region) {
         return createStream(streamName, shardCount, streamMode, maxRecordSizeInKiB, tags, retentionPeriodHours,
-                null, null, region);
+                null, null, OnDemandSettings.NONE, region);
     }
 
     /**
      * @param encryptionType the stream's server-side encryption type; null leaves it unencrypted
      * @param keyId          the KMS key for {@code encryptionType}
+     * @param onDemand       what only an on-demand stream can be given
      */
     public KinesisStream createStream(String streamName, int shardCount, String streamMode,
                                       Integer maxRecordSizeInKiB, Map<String, String> tags,
                                       Integer retentionPeriodHours, String encryptionType, String keyId,
-                                      String region) {
+                                      OnDemandSettings onDemand, String region) {
         if (shardCount < 1) {
             throw new AwsException("ValidationException", "1 validation error detected: Value '" + shardCount
                     + "' at 'shardCount' failed to satisfy constraint: "
@@ -241,6 +244,7 @@ public class KinesisService implements ResourceProvider {
         if (maxRecordSizeInKiB != null) {
             validateMaxRecordSize(maxRecordSizeInKiB, "InvalidArgumentException");
         }
+        onDemand.requireValidFor(resolvedMode);
         if (retentionPeriodHours != null && (retentionPeriodHours < 24 || retentionPeriodHours > 8760)) {
             throw new AwsException("InvalidArgumentException",
                     "Retention period must be between 24 and 8760 hours", 400);
@@ -270,6 +274,8 @@ public class KinesisService implements ResourceProvider {
             if (maxRecordSizeInKiB != null) {
                 stream.setMaxRecordSizeInKiB(maxRecordSizeInKiB);
             }
+            stream.setRecordDistributionStrategy(onDemand.strategy());
+            stream.setWarmThroughputMiBps(onDemand.warmThroughputMiBps());
 
             for (int i = 0; i < shardCount; i++) {
                 String shardId = String.format("shardId-%012d", i);
@@ -287,7 +293,13 @@ public class KinesisService implements ResourceProvider {
     }
 
     public void updateStreamMode(String streamName, String streamMode, String region) {
+        updateStreamMode(streamName, streamMode, null, region);
+    }
+
+    /** @param warmThroughputMiBps the warm throughput an on-demand stream is to have; null leaves it as it is */
+    public void updateStreamMode(String streamName, String streamMode, Integer warmThroughputMiBps, String region) {
         validateStreamMode(streamMode);
+        new OnDemandSettings(null, warmThroughputMiBps).requireValidFor(streamMode);
         String key = regionKey(region, streamName);
         synchronized (lockFor(key)) {
             KinesisStream stream = resolveStream(streamName, region);
@@ -295,11 +307,20 @@ public class KinesisService implements ResourceProvider {
             // Same-mode is a no-op. Mirrors the same-value behaviour in
             // increase/decreaseStreamRetentionPeriod (see #342). Avoids breaking
             // terraform-provider-aws which calls UpdateStreamMode on every refresh.
-            if (streamMode.equals(stream.getStreamMode())) {
+            if (streamMode.equals(stream.getStreamMode())
+                    && (warmThroughputMiBps == null || warmThroughputMiBps.equals(stream.getWarmThroughputMiBps()))) {
                 return;
             }
             beginStatusUpdate(stream);
             stream.setStreamMode(streamMode);
+            if (warmThroughputMiBps != null) {
+                stream.setWarmThroughputMiBps(warmThroughputMiBps);
+            }
+            // A provisioned stream has neither setting, so one that comes back to on-demand starts from the defaults.
+            if (DEFAULT_STREAM_MODE.equals(streamMode)) {
+                stream.setRecordDistributionStrategy(RecordDistributionStrategy.USER_PARTITION_KEY);
+                stream.setWarmThroughputMiBps(null);
+            }
             store.put(key, stream);
             LOG.infov("Updated stream mode for {0} to {1}", streamName, streamMode);
         }
@@ -1020,6 +1041,8 @@ public class KinesisService implements ResourceProvider {
         copy.setEnhancedMonitoringMetrics(source.getEnhancedMonitoringMetrics() == null
                 ? new HashSet<>() : new HashSet<>(source.getEnhancedMonitoringMetrics()));
         copy.setMaxRecordSizeInKiB(source.getMaxRecordSizeInKiB());
+        copy.setRecordDistributionStrategy(source.getRecordDistributionStrategy());
+        copy.setWarmThroughputMiBps(source.getWarmThroughputMiBps());
         copy.setShardCountUpdateTimestamps(source.getShardCountUpdateTimestamps() == null
                 ? new ArrayList<>() : new ArrayList<>(source.getShardCountUpdateTimestamps()));
         // Keep the original shard instances so status-window and normalization callbacks remain
@@ -1260,6 +1283,35 @@ public class KinesisService implements ResourceProvider {
         }
     }
 
+    /** Takes effect at once, with no UPDATING status: records already in the stream stay in their shards. */
+    public void updateStreamRecordDistributionStrategy(String streamName, RecordDistributionStrategy strategy,
+                                                       String region) {
+        String key = regionKey(region, streamName);
+        synchronized (lockFor(key)) {
+            KinesisStream stream = resolveStream(streamName, region);
+            new OnDemandSettings(strategy, null).requireValidFor(stream.getStreamMode());
+            requireActive(stream);
+            stream.setRecordDistributionStrategy(strategy);
+            store.put(key, stream);
+            LOG.infov("Updated record distribution strategy for {0} to {1}", streamName, strategy);
+        }
+    }
+
+    /** Keeps the target as the stream's current warm throughput: Floci has no capacity to scale. */
+    public KinesisStream updateStreamWarmThroughput(String streamName, int warmThroughputMiBps, String region) {
+        String key = regionKey(region, streamName);
+        synchronized (lockFor(key)) {
+            KinesisStream stream = resolveStream(streamName, region);
+            new OnDemandSettings(null, warmThroughputMiBps).requireValidFor(stream.getStreamMode());
+            requireActive(stream);
+            beginStatusUpdate(stream);
+            stream.setWarmThroughputMiBps(warmThroughputMiBps);
+            store.put(key, stream);
+            LOG.infov("Updated warm throughput for {0} to {1} MiBps", streamName, warmThroughputMiBps);
+            return stream;
+        }
+    }
+
     void validateExplicitHashKey(String explicitHashKey) {
         if (explicitHashKey != null) {
             parseExplicitHashKey(explicitHashKey);
@@ -1312,7 +1364,9 @@ public class KinesisService implements ResourceProvider {
             // A missing or not-yet-active stream reports ResourceNotFoundException ahead of an
             // invalid ExplicitHashKey. Size validation runs against the same lock-protected instance
             // that shard selection and the append use.
-            validateExplicitHashKey(explicitHashKey);
+            if (!current.ignoresPartitionKeys()) {
+                validateExplicitHashKey(explicitHashKey);
+            }
             validateRecordSize(current, data, partitionKey);
             KinesisShard shard = selectShard(current, partitionKey, explicitHashKey);
             pruneExpiredRecords(current, shard);
@@ -1333,7 +1387,9 @@ public class KinesisService implements ResourceProvider {
                                String region) {
         KinesisStream stream = resolveStream(streamName, region);
         requireWritableStream(stream);
-        validateExplicitHashKey(explicitHashKey);
+        if (!stream.ignoresPartitionKeys()) {
+            validateExplicitHashKey(explicitHashKey);
+        }
         validateRecordSize(stream, data, partitionKey);
     }
 
@@ -1774,6 +1830,11 @@ public class KinesisService implements ResourceProvider {
                     .sorted(Comparator.comparing(OpenShardRange::start))
                     .toList();
             openShardRangeIndexes.put(stream, ranges);
+        }
+        if (stream.ignoresPartitionKeys()) {
+            List<KinesisShard> open = ranges.stream().map(OpenShardRange::shard)
+                    .filter(shard -> !shard.isClosed()).toList();
+            return open.get(stream.takeAutoShard(open.size()));
         }
         BigInteger hashKey = explicitHashKey != null ? parseExplicitHashKey(explicitHashKey)
                 : new BigInteger(1, Digests.md5(partitionKey.getBytes(StandardCharsets.UTF_8)));
