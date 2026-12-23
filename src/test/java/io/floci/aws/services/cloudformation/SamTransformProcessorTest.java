@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -49,7 +50,7 @@ class SamTransformProcessorTest {
               }}}}
             """);
         JsonNode expanded = processor.expandSamTemplate(template);
-        JsonNode aliasProperties = expanded.at("/Resources/FunctionAliasLive/Properties");
+        JsonNode aliasProperties = expanded.at("/Resources/FunctionAliaslive/Properties");
         assertFalse(aliasProperties.isMissingNode());
         assertEquals(template.at("/Resources/Function/Properties/ProvisionedConcurrencyConfig"),
                 aliasProperties.path("ProvisionedConcurrencyConfig"));
@@ -317,18 +318,91 @@ class SamTransformProcessorTest {
         assertEquals("MyFunc",
                 resources.path(versionId).path("Properties").path("FunctionName").path("Ref").asString());
 
-        // Suffix is sanitize()d, so the logical id stays alphanumeric — see the alias-name case
-        // below, where the raw name would otherwise leak a '-' into it.
-        assertTrue(resources.has("MyFuncAliasProduction"));
-        JsonNode aliasProps = resources.path("MyFuncAliasProduction").path("Properties");
-        assertEquals("AWS::Lambda::Alias", resources.path("MyFuncAliasProduction").path("Type").asString());
-        // The alias NAME itself is untouched — only the logical id is sanitized.
+        JsonNode aliasProps = resources.path("MyFuncAliasproduction").path("Properties");
+        assertEquals("AWS::Lambda::Alias", resources.path("MyFuncAliasproduction").path("Type").asString());
         assertEquals("production", aliasProps.path("Name").asString());
         assertEquals("MyFunc", aliasProps.path("FunctionName").path("Ref").asString());
 
         assertEquals(objectMapper.readTree("[\"" + versionId + "\",\"Version\"]"),
                 aliasProps.path("FunctionVersion").path("Fn::GetAtt"));
     }
+
+    /** The ids that SAM's translator gives the same names. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', textBlock = """
+            "live"             | live       | FnAliaslive
+            "PROD"             | PROD       | FnAliasPROD
+            "blue-green_2"     | blue-green_2 | FnAliasblueDgreenU2
+            {"Ref": "Stage"}   | beta       | FnAliasbeta
+            {"Ref": "Default"} | gamma      | FnAliasgamma
+            """)
+    void theAliasHasTheLogicalIdThatSamGivesIt(String written, String name, String logicalId) throws Exception {
+        JsonNode template = objectMapper.readTree(ALIAS_TEMPLATE.formatted(written));
+
+        JsonNode resources = processor.expandSamTemplate(template, Map.of("Stage", "beta")).path("Resources");
+
+        assertEquals("AWS::Lambda::Alias", resources.path(logicalId).path("Type").asString(), resources.toString());
+        assertEquals(name, resources.path(logicalId).path("Properties").path("Name").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', textBlock = """
+            "123"                         | must contain only alphanumeric characters, hyphens, or underscores
+            "a b"                         | must contain only alphanumeric characters, hyphens, or underscores
+            {"Ref": "Unknown"}            | 'AutoPublishAlias' must be a string or a Ref to a template parameter
+            {"Fn::GetAtt": ["Fn", "Arn"]} | 'AutoPublishAlias' must be a string or a Ref to a template parameter
+            """)
+    void anAliasNameThatSamRefusesIsRefused(String written, String reason) throws Exception {
+        JsonNode template = objectMapper.readTree(ALIAS_TEMPLATE.formatted(written));
+
+        AwsException refused = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+
+        assertTrue(refused.getMessage().contains(reason), refused.getMessage());
+    }
+
+    /** What the template says of the alias under SAM's id leads to the deployed one. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', textBlock = """
+            FnAliasLive             | FnAliasLive
+            FnAliasLive,FnAliaslive | FnAliaslive
+            FnAliaslive             | FnAliaslive
+            OtherAliasLive          | FnAliaslive
+            """)
+    void anAliasThatAStackHasUnderFlocisEarlierIdKeepsIt(String deployed, String logicalId) throws Exception {
+        JsonNode template = objectMapper.readTree(ALIAS_TEMPLATE.formatted("\"live\""));
+        ((ObjectNode) template.path("Resources")).set("Topic", objectMapper.readTree("""
+            {"Type": "AWS::SNS::Topic", "DependsOn": ["FnAliaslive"], "Properties": {"DisplayName":
+             {"Fn::Join": ["", [{"Ref": "FnAliaslive"}, {"Ref": "Fn.Alias"}, {"Fn::Sub": "${FnAliaslive}"}]]}}}
+            """));
+
+        JsonNode resources = processor.expandSamTemplate(template, Map.of(), Set.of(deployed.split(","))).path("Resources");
+
+        assertEquals("AWS::Lambda::Alias", resources.path(logicalId).path("Type").asString(), resources.toString());
+        assertEquals(1, resources.propertyStream().filter(resource ->
+                "AWS::Lambda::Alias".equals(resource.getValue().path("Type").asString())).count());
+        assertEquals(objectMapper.readTree("""
+            {"Type": "AWS::SNS::Topic", "DependsOn": ["%1$s"], "Properties": {"DisplayName":
+             {"Fn::Join": ["", [{"Ref": "%1$s"}, {"Ref": "%1$s"}, {"Fn::Sub": "${%1$s}"}]]}}}
+            """.formatted(logicalId)), resources.path("Topic"));
+    }
+
+    private static final String ALIAS_TEMPLATE = """
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Parameters": {"Stage": {"Type": "String"}, "Default": {"Type": "String", "Default": "gamma"}},
+              "Resources": {
+                "Fn": {
+                  "Type": "AWS::Serverless::Function",
+                  "Properties": {
+                    "Handler": "index.handler",
+                    "Runtime": "nodejs22.x",
+                    "AutoPublishAlias": %s,
+                    "InlineCode": "exports.handler = async () => ({});"
+                  }
+                }
+              }
+            }
+            """;
 
     @Test
     void expandSamTemplate_autoPublishAliasResolvesReferenceableProperty() throws Exception {
@@ -362,9 +436,9 @@ class SamTransformProcessorTest {
             """);
 
         JsonNode expanded = processor.expandSamTemplate(template);
-        assertEquals("FnAliasLive", expanded.path("Resources").path("FnPermission")
+        assertEquals("FnAliaslive", expanded.path("Resources").path("FnPermission")
                 .path("Properties").path("FunctionName").path("Ref").asString());
-        assertEquals("FnAliasLive", expanded.path("Outputs").path("AliasArn")
+        assertEquals("FnAliaslive", expanded.path("Outputs").path("AliasArn")
                 .path("Value").path("Ref").asString());
         assertEquals("Fn", expanded.path("Outputs").path("FunctionName")
                 .path("Value").path("Ref").asString());
@@ -376,7 +450,7 @@ class SamTransformProcessorTest {
             {
               "Transform": "AWS::Serverless-2016-10-31",
               "Resources": {
-                "FnAliasLive": {"Type": "AWS::S3::Bucket"},
+                "FnAliaslive": {"Type": "AWS::S3::Bucket"},
                 "Fn": {
                   "Type": "AWS::Serverless::Function",
                   "Properties": {
@@ -395,9 +469,9 @@ class SamTransformProcessorTest {
             """);
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        assertEquals("AWS::S3::Bucket", resources.path("FnAliasLive").path("Type").asString());
-        assertEquals("AWS::Lambda::Alias", resources.path("FnAliasLive2").path("Type").asString());
-        assertEquals("FnAliasLive2", resources.path("FnPermission").path("Properties")
+        assertEquals("AWS::S3::Bucket", resources.path("FnAliaslive").path("Type").asString());
+        assertEquals("AWS::Lambda::Alias", resources.path("FnAliaslive2").path("Type").asString());
+        assertEquals("FnAliaslive2", resources.path("FnPermission").path("Properties")
                 .path("FunctionName").path("Ref").asString());
     }
 
@@ -797,7 +871,7 @@ class SamTransformProcessorTest {
             """)).path("Resources");
 
         // Without AutoPublishAliasAllProperties the id is MyFuncVersion102360dfc3.
-        assertEquals("[\"MyFuncVersionb6788accf2\",\"Version\"]", resources.path("MyFuncAliasLive")
+        assertEquals("[\"MyFuncVersionb6788accf2\",\"Version\"]", resources.path("MyFuncAliaslive")
                 .path("Properties").path("FunctionVersion").path("Fn::GetAtt").toString());
         assertEquals("Delete", resources.path("MyFuncVersionb6788accf2").path("DeletionPolicy").asString());
     }
@@ -980,7 +1054,7 @@ class SamTransformProcessorTest {
         JsonNode retained = processor.expandSamTemplate(objectMapper.readTree(template.formatted("", "")))
                 .path("Resources");
         assertEquals("Retain", retained.path("MyFuncVersion102360dfc3").path("DeletionPolicy").asString());
-        assertTrue(retained.path("MyFuncAliasLive").path("DeletionPolicy").isMissingNode(),
+        assertTrue(retained.path("MyFuncAliaslive").path("DeletionPolicy").isMissingNode(),
                 "the alias takes only what the function declares");
         assertEquals("Delete", versionDeletionPolicy(template.formatted(
                 " \"DeletionPolicy\": \"Delete\",", ", \"VersionDeletionPolicy\": \"Retain\"")));
@@ -1021,7 +1095,7 @@ class SamTransformProcessorTest {
                 .path("Resources");
 
         assertEquals("[\"MyFuncVersionf3ad9caea0\",\"Version\"]",
-                resources.path("MyFuncAliasLive").path("Properties").path("FunctionVersion")
+                resources.path("MyFuncAliaslive").path("Properties").path("FunctionVersion")
                         .path("Fn::GetAtt").toString());
         // SAM writes the resolved value into the function's Code; floci keeps the Ref, which
         // CloudFormation resolves to the same value. Resolving for the hash must not rewrite it.
@@ -1080,7 +1154,7 @@ class SamTransformProcessorTest {
     private String publishedVersionId(String template, Map<String, String> parameterValues) throws Exception {
         JsonNode resources = processor.expandSamTemplate(objectMapper.readTree(template), parameterValues)
                 .path("Resources");
-        return resources.path("MyFuncAliasLive").path("Properties").path("FunctionVersion")
+        return resources.path("MyFuncAliaslive").path("Properties").path("FunctionVersion")
                 .path("Fn::GetAtt").get(0).asString();
     }
 
@@ -1107,16 +1181,15 @@ class SamTransformProcessorTest {
             }
             """);
 
-        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        JsonNode versionRef = resources.path("MyFuncAlias").path("Properties")
+        JsonNode resources = processor.expandSamTemplate(template, Map.of("StageName", "live")).path("Resources");
+        JsonNode versionRef = resources.path("MyFuncAliaslive").path("Properties")
                 .path("FunctionVersion").path("Fn::GetAtt");
         String generatedVersion = versionRef.get(0).asString();
         assertEquals("MyFuncVersion102360dfc32", generatedVersion);
         assertEquals("AWS::S3::Bucket", resources.path("MyFuncVersion102360dfc3").path("Type").asString());
         assertEquals("AWS::Lambda::Version", resources.path(generatedVersion).path("Type").asString());
         assertEquals("Version", versionRef.get(1).asString());
-        assertEquals("StageName", resources.path("MyFuncAlias").path("Properties")
-                .path("Name").path("Ref").asString());
+        assertEquals("live", resources.path("MyFuncAliaslive").path("Properties").path("Name").asString());
     }
 
     @Test
@@ -1146,76 +1219,6 @@ class SamTransformProcessorTest {
             assertNotEquals("AWS::Lambda::Version", type, name + " should not exist");
             assertNotEquals("AWS::Lambda::Alias", type, name + " should not exist");
         }
-    }
-
-    @Test
-    void expandSamTemplate_autoPublishAliasFromIntrinsicPassesNodeThrough() throws Exception {
-        // SAM allows an intrinsic alias name (e.g. !Ref StageName). The logical id needs a literal,
-        // so it drops the suffix, but the node itself is passed through to Name for the template
-        // engine to resolve at provision time.
-        JsonNode template = objectMapper.readTree("""
-            {
-              "Transform": "AWS::Serverless-2016-10-31",
-              "Parameters": {"StageName": {"Type": "String", "Default": "live"}},
-              "Resources": {
-                "MyFunc": {
-                  "Type": "AWS::Serverless::Function",
-                  "Properties": {
-                    "Handler": "index.handler",
-                    "Runtime": "nodejs20.x",
-                    "AutoPublishAlias": {"Ref": "StageName"},
-                    "InlineCode": "exports.handler = async () => ({});"
-                  }
-                }
-              }
-            }
-            """);
-
-        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-
-        assertTrue(resources.has("MyFuncAlias"));
-        assertEquals("StageName",
-                resources.path("MyFuncAlias").path("Properties").path("Name").path("Ref").asString());
-    }
-
-    @Test
-    void expandSamTemplate_autoPublishAliasWithSeparatorsYieldsAlphanumericLogicalId() throws Exception {
-        // '-' and '_' are legal in a Lambda alias name but not in a CloudFormation logical id, so
-        // the suffix has to be sanitized. Using the raw name emits "MyFuncAliasblue-green".
-        JsonNode template = objectMapper.readTree("""
-            {
-              "Transform": "AWS::Serverless-2016-10-31",
-              "Resources": {
-                "MyFunc": {
-                  "Type": "AWS::Serverless::Function",
-                  "Properties": {
-                    "Handler": "index.handler",
-                    "Runtime": "nodejs20.x",
-                    "AutoPublishAlias": "blue-green_2",
-                    "InlineCode": "exports.handler = async () => ({});"
-                  }
-                }
-              }
-            }
-            """);
-
-        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-
-        String aliasId = null;
-        Iterator<String> names = resources.propertyNames().iterator();
-        while (names.hasNext()) {
-            String name = names.next();
-            if ("AWS::Lambda::Alias".equals(resources.path(name).path("Type").asString())) {
-                aliasId = name;
-            }
-        }
-        assertNotNull(aliasId, "expansion emitted no AWS::Lambda::Alias");
-        assertTrue(aliasId.matches("[A-Za-z0-9]+"),
-                "logical id must be alphanumeric, was: " + aliasId);
-        assertEquals("MyFuncAliasBlueGreen2", aliasId);
-
-        // The alias name reaching Lambda keeps its separators — only the logical id is sanitized.
-        assertEquals("blue-green_2", resources.path(aliasId).path("Properties").path("Name").asString());
     }
 
     @Test

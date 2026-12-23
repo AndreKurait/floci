@@ -94,7 +94,7 @@ class CloudFormationLambdaProvisionedConcurrencySdkTest {
                     && "CREATE_FAILED".equals(event.resourceStatusAsString())
                     && event.resourceStatusReason() != null
                     && event.resourceStatusReason().toLowerCase(Locale.ROOT).contains("initialization")));
-            String logicalAlias = sam ? "FunctionAliasLive" : "Alias";
+            String logicalAlias = sam ? "FunctionAliaslive" : "Alias";
             List<StackEvent> deletedAliases = events.stream().filter(event -> owned.stackId.equals(event.stackId())
                     && logicalAlias.equals(event.logicalResourceId())
                     && "AWS::Lambda::Alias".equals(event.resourceType())
@@ -138,7 +138,7 @@ class CloudFormationLambdaProvisionedConcurrencySdkTest {
             List<StackEvent> events = owned.update(owned.withAliasDescription(sam, "changed"), 1, true);
 
             assertTrue(events.stream().anyMatch(event -> owned.stackId.equals(event.stackId())
-                    && (sam ? "FunctionAliasLive" : "Alias").equals(event.logicalResourceId())
+                    && (sam ? "FunctionAliaslive" : "Alias").equals(event.logicalResourceId())
                     && physical.equals(event.physicalResourceId())
                     && "AWS::Lambda::Alias".equals(event.resourceType())
                     && "UPDATE_COMPLETE".equals(event.resourceStatusAsString())));
@@ -248,7 +248,7 @@ class CloudFormationLambdaProvisionedConcurrencySdkTest {
 
         private String aliasPhysicalId(boolean sam) {
             return cfn.describeStackResource(request -> request.stackName(stackId)
-                    .logicalResourceId(sam ? "FunctionAliasLive" : "Alias"))
+                    .logicalResourceId(sam ? "FunctionAliaslive" : "Alias"))
                     .stackResourceDetail().physicalResourceId();
         }
 
@@ -324,7 +324,7 @@ class CloudFormationLambdaProvisionedConcurrencySdkTest {
                     .templateStage(TemplateStage.PROCESSED)).templateBody();
             try {
                 ObjectNode template = (ObjectNode) MAPPER.readTree(processed);
-                JsonNode alias = template.path("Resources").path(sam ? "FunctionAliasLive" : "Alias");
+                JsonNode alias = template.path("Resources").path(sam ? "FunctionAliaslive" : "Alias");
                 assertEquals("AWS::Lambda::Alias", alias.path("Type").asString());
                 assertFalse(alias.path("Properties").has("ProvisionedConcurrencyConfig"));
                 ((ObjectNode) alias.path("Properties")).put("Description", description);
