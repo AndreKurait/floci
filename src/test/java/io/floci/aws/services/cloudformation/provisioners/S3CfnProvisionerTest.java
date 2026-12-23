@@ -317,8 +317,8 @@ class S3CfnProvisionerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"PublicRead", "LogDeliveryWrite", "AuthenticatedRead", "BucketOwnerRead"})
-    void anAccessControlOtherThanPrivateNeedsOwnershipThatEnablesAcls(String accessControl) {
+    @ValueSource(strings = {"PublicRead", "PublicReadWrite", "LogDeliveryWrite", "AuthenticatedRead", "AwsExecRead"})
+    void anAccessControlForOthersNeedsOwnershipThatEnablesAcls(String accessControl) {
         AwsException error = assertThrows(AwsException.class, () -> provisionBucket(
                 "{\"BucketName\":\"my-bucket\",\"AccessControl\":\"" + accessControl + "\"}"));
 
@@ -327,12 +327,28 @@ class S3CfnProvisionerTest {
         verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
-    @Test
-    void aPrivateAccessControlNeedsNoOwnershipAndWritesNoAcl() {
-        provisionBucket("{\"BucketName\":\"my-bucket\",\"AccessControl\":\"Private\"}");
+    @ParameterizedTest
+    @ValueSource(strings = {"Private", "BucketOwnerRead", "BucketOwnerFullControl"})
+    void anAccessControlForTheOwnerNeedsNoOwnershipAndWritesNoAcl(String accessControl) {
+        provisionBucket("{\"BucketName\":\"my-bucket\",\"AccessControl\":\"" + accessControl + "\"}");
 
         verify(s3).createBucket(anyString(), anyString());
         verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anUpdateToACannedAclForObjectsTakesThePublicAclAway() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(true);
+        updateBucket("""
+                {"BucketName": "b", "AccessControl": "PublicRead",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """, """
+                {"BucketName": "b", "AccessControl": "BucketOwnerFullControl"}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+        order.verify(s3).putBucketOwnershipControls(eq("b"), contains("BucketOwnerEnforced"));
     }
 
     @Test

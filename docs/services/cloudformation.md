@@ -1236,11 +1236,13 @@ the S3 user guide and API reference describe for that removal:
 in place on update, and it is what server access logging needs from a destination that relies on its ACL rather than
 a bucket policy (`LogDeliveryWrite`).
 
-- S3 buckets have ACLs disabled by default and refuse every canned ACL but `Private` while they stay disabled. So a
-  value other than `Private` needs `OwnershipControls` with `ObjectOwnership` `ObjectWriter` or
-  `BucketOwnerPreferred`. Without one, the resource fails with `AccessControlListNotSupported` before the bucket is
-  created or changed. The CloudFormation reference says the same: the resource fails to deploy with any value but
-  `Private` unless `OwnershipControls` enables ACLs.
+- `BucketOwnerRead` and `BucketOwnerFullControl` are canned ACLs for objects. S3
+  [ignores them](https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html#canned-acl) when it creates a
+  bucket, so they act as `Private` and need no `OwnershipControls`.
+- S3 buckets have ACLs disabled by default and refuse every other canned ACL but `Private` while they stay disabled. So
+  such a value needs `OwnershipControls` with `ObjectOwnership` `ObjectWriter` or `BucketOwnerPreferred`. Without one,
+  the resource fails with `AccessControlListNotSupported` before the bucket is created or changed. The CloudFormation
+  reference says that the resource then fails to deploy.
 - An update that declares `Private` writes it whenever ACLs take effect, so it also replaces an ACL set outside the
   stack.
 - An update that removes `AccessControl` puts the bucket's ACL back to `Private`, while ACLs still take effect. The

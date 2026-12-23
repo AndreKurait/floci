@@ -51,10 +51,11 @@ import java.util.regex.Pattern;
  * {@code RoutingRules} are stored as the template gives them, and no request is redirected by them.
  * {@code AccelerateConfiguration} sets the acceleration status, and a removed one suspends it. Both go back to AWS's default when an update removes them.
  *
- * <p>{@code AccessControl} is the canned ACL. S3 refuses every value but {@code Private} while ACLs are disabled, so
- * any other value needs an {@code OwnershipControls} that enables them, and is refused without one. The ACL is written
- * after the ownership controls it depends on. A public value goes through Block Public Access, which refuses the write
- * when it blocks public ACLs.
+ * <p>{@code AccessControl} is the canned ACL. {@code BucketOwnerRead} and {@code BucketOwnerFullControl} are for
+ * objects and act as {@code Private}. S3 refuses every value but these three while ACLs are disabled, so any other value
+ * needs an {@code OwnershipControls} that enables them, and is refused without one. The ACL is written after the
+ * ownership controls it depends on. A public value goes through Block Public Access, which refuses the write when it
+ * blocks public ACLs.
  *
  * <p><b>Silently dropped</b>, each of which has a service method waiting for it:
  * {@code ReplicationConfiguration}, and the four numbered configuration
@@ -640,10 +641,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         return switch (accessControl) {
             case "AuthenticatedRead" -> "authenticated-read";
             case "AwsExecRead" -> "aws-exec-read";
-            case "BucketOwnerFullControl" -> "bucket-owner-full-control";
-            case "BucketOwnerRead" -> "bucket-owner-read";
             case "LogDeliveryWrite" -> "log-delivery-write";
-            case "Private" -> "private";
+            // S3 ignores the two canned ACLs for objects when it creates a bucket, which then has the private ACL.
+            case "Private", "BucketOwnerRead", "BucketOwnerFullControl" -> "private";
             case "PublicRead" -> "public-read";
             case "PublicReadWrite" -> "public-read-write";
             default -> null;
