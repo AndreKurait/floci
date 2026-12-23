@@ -32,6 +32,9 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             "MaximumBatchingWindowInSeconds", "MaximumRetryAttempts", "MaximumRecordAgeInSeconds",
             "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig");
 
+    // Structures an update leaves as they are for a null, and removes for an empty one.
+    private static final List<String> EMPTIED_STRUCTURES = List.of("ProvisionedPollerConfig", "LoggingConfig");
+
     private final LambdaService lambdaService;
 
     @Inject
@@ -85,7 +88,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         }
 
         for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig",
-                "ProvisionedPollerConfig")) {
+                "ProvisionedPollerConfig", "LoggingConfig")) {
             if (props != null && props.has(name)) {
                 JsonNode resolved = ctx.engine().resolveNode(props.get(name));
                 if (resolved == null || resolved.isNull() || (resolved.isString() && resolved.stringValue(null).isEmpty())) {
@@ -159,9 +162,10 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             // Likewise; 0 is no tumbling window.
             req.putIfAbsent("TumblingWindowInSeconds", 0);
         }
-        if (ctx.previouslyDeclared("ProvisionedPollerConfig")) {
-            // An empty one ends provisioned mode.
-            req.putIfAbsent("ProvisionedPollerConfig", Map.of());
+        for (String name : EMPTIED_STRUCTURES) {
+            if (ctx.previouslyDeclared(name)) {
+                req.putIfAbsent(name, Map.of());
+            }
         }
         if (ctx.previouslyDeclared("BatchSize")) {
             // A null batch size keeps the current one, so a dropped one is set back to the default of the

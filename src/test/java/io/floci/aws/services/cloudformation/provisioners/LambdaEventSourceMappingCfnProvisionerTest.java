@@ -307,9 +307,23 @@ class LambdaEventSourceMappingCfnProvisionerTest {
                 provisionAndCaptureCreateRequest(props).get("ProvisionedPollerConfig"));
     }
 
+    @Test
+    void theLoggingConfigIsPassedOn() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.putObject("LoggingConfig").put("SystemLogLevel", "WARN");
+
+        assertEquals(Map.of("SystemLogLevel", "WARN"), provisionAndCaptureCreateRequest(props).get("LoggingConfig"));
+    }
+
     /** An empty structure is how UpdateEventSourceMapping is asked to remove one. */
     @ParameterizedTest
-    @CsvSource({"ProvisionedPollerConfig, true", "ProvisionedPollerConfig, false"})
+    @CsvSource({
+        "ProvisionedPollerConfig, true",
+        "ProvisionedPollerConfig, false",
+        "LoggingConfig, true",
+        "LoggingConfig, false",
+    })
     void aStructureTheUpdateDropsIsEmptied(String property, boolean declaredBefore) {
         StackResource r = new StackResource();
         r.setResourceType("AWS::Lambda::EventSourceMapping");

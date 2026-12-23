@@ -557,6 +557,9 @@ public class LambdaController {
                 pollers.put("PollerGroupName", provisioned.getPollerGroupName());
             }
         }
+        if (esm.getSystemLogLevel() != null) {
+            node.putObject("LoggingConfig").put("SystemLogLevel", esm.getSystemLogLevel());
+        }
         // Only emit FilterCriteria when filters are configured: AWS omits the field
         // entirely (rather than returning null or an empty object) when no filter is set.
         if (esm.getFilterCriteria() != null && !esm.getFilterCriteria().getFilters().isEmpty()) {

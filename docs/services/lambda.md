@@ -2183,6 +2183,15 @@ one has to empty the other. Any other value or source is rejected with
     Floci stores and returns the setting. Its SQS poller works the same with it,
     and the limits of a poller group (100 mappings, 2,000 pollers) are not checked.
 
+### LoggingConfig (Kafka only)
+
+A Kafka mapping's `LoggingConfig.SystemLogLevel` may be `DEBUG`, `INFO` or `WARN`. It is
+stored and returned, and an update with an empty `LoggingConfig` removes it. Another level,
+or another kind of source, is rejected with `InvalidParameterValueException`.
+[On AWS](https://docs.aws.amazon.com/lambda/latest/dg/esm-logging.html) event source mapping
+logs also need provisioned mode; Floci takes the setting without it. Floci does not poll
+Kafka, so it writes no such logs.
+
 ### MetricsConfig
 
 `CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
@@ -2377,8 +2386,8 @@ of `{}` or with an empty `Filters` array clears any existing filters.
 !!! warning "SAM event sources"
     CloudFormation `AWS::Lambda::EventSourceMapping` resources forward
     `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `TumblingWindowInSeconds`,
-    `ScalingConfig`, `ProvisionedPollerConfig`, `MetricsConfig` and `DestinationConfig`, so a stack-created mapping
-    behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
+    `ScalingConfig`, `ProvisionedPollerConfig`, `LoggingConfig`, `MetricsConfig` and `DestinationConfig`, so a
+    stack-created mapping behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
     forward only the queue or stream, `BatchSize` and `Enabled`, so any other
     event property, `FilterCriteria` included, is dropped.
 

@@ -92,6 +92,34 @@ class EventSourceMappingSettingsTest {
         return EventSourceMappingSettings.provisionedPollers(request("ProvisionedPollerConfig", config), source);
     }
 
+    // ─────────── LoggingConfig ───────────
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "none", value = {
+        "{'SystemLogLevel':'DEBUG'} | DEBUG",
+        "{'SystemLogLevel':'INFO'} | INFO",
+        "{'SystemLogLevel':'WARN'} | WARN",
+        "{'SystemLogLevel':null} | none",
+        "{} | none",
+        "null | none",
+    })
+    void aKafkaMappingHasASystemLogLevel(String config, String level) {
+        assertEquals(level, systemLogLevel(SELF_MANAGED_KAFKA, config));
+        assertEquals(level, systemLogLevel(MSK, config));
+    }
+
+    @Test
+    void anotherLogLevelOrSourceIsRefused() {
+        assertRefused("LoggingConfig.SystemLogLevel must be DEBUG, INFO or WARN",
+                () -> systemLogLevel(MSK, "{'SystemLogLevel':'ERROR'}"));
+        assertRefused("LoggingConfig is only supported for Amazon MSK and self-managed Apache Kafka event source "
+                + "mappings", () -> systemLogLevel(QUEUE, "{'SystemLogLevel':'INFO'}"));
+    }
+
+    private static String systemLogLevel(String source, String config) {
+        return EventSourceMappingSettings.systemLogLevel(request("LoggingConfig", config), source);
+    }
+
     // ─────────── Helpers ───────────
 
     /** A request with one member, given as JSON with single quotes. */

@@ -218,7 +218,6 @@ AWS::KinesisFirehose::DeliveryStream	SplunkDestinationConfiguration	documented a
 AWS::Lambda::EventSourceMapping	AmazonManagedKafkaEventSourceConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	DocumentDBEventSourceConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	KmsKeyArn	accepted and ignored
-AWS::Lambda::EventSourceMapping	LoggingConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	Queues	accepted and ignored
 AWS::Lambda::EventSourceMapping	SelfManagedKafkaEventSourceConfig	accepted and ignored
 AWS::Lambda::Function	AcceleratorConfig	accepted and ignored; accelerator memory settings are not passed to the Lambda service

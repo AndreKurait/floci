@@ -7,6 +7,7 @@ import io.floci.aws.services.lambda.model.ScalingConfig;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -20,6 +21,7 @@ final class EventSourceMappingSettings {
     private static final int MAX_MINIMUM_POLLERS = 200;
     private static final int MAX_POLLER_GROUP_NAME_LENGTH = 128;
     private static final Pattern POLLER_GROUP_NAME = Pattern.compile("[a-zA-Z0-9-_]*");
+    private static final Set<String> SYSTEM_LOG_LEVELS = Set.of("DEBUG", "INFO", "WARN");
 
     private EventSourceMappingSettings() {
     }
@@ -79,6 +81,23 @@ final class EventSourceMappingSettings {
         if (scaling != null && scaling.getMaximumConcurrency() != null && provisioned != null) {
             throw invalid("ScalingConfig and ProvisionedPollerConfig cannot be used at the same time");
         }
+    }
+
+    /** The {@code SystemLogLevel} of a Kafka mapping's {@code LoggingConfig}, or {@code null} when it is empty. */
+    static String systemLogLevel(Map<String, Object> request, String eventSourceArn) {
+        Map<String, Object> config = LambdaService.structureMember(request, "LoggingConfig");
+        if (config == null) {
+            return null;
+        }
+        if (!isKafkaSource(eventSourceArn)) {
+            throw invalid("LoggingConfig is only supported for Amazon MSK and self-managed Apache Kafka event source "
+                    + "mappings");
+        }
+        String level = text(config, "SystemLogLevel", "LoggingConfig.SystemLogLevel");
+        if (level != null && !SYSTEM_LOG_LEVELS.contains(level)) {
+            throw invalid("LoggingConfig.SystemLogLevel must be DEBUG, INFO or WARN");
+        }
+        return level;
     }
 
     private static String text(Map<String, Object> structure, String member, String path) {

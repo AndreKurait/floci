@@ -2443,6 +2443,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         ProvisionedPollerConfig provisionedPollers =
                 EventSourceMappingSettings.provisionedPollers(request, eventSourceArn);
         EventSourceMappingSettings.requireOneWayToScale(scalingConfig, provisionedPollers);
+        String systemLogLevel = EventSourceMappingSettings.systemLogLevel(request, eventSourceArn);
 
         Boolean bisectBatchOnFunctionError = request.get("BisectBatchOnFunctionError") instanceof Boolean b
                 ? b
@@ -2481,6 +2482,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         esm.setScalingConfig(scalingConfig);
         esm.setMetricsConfig(metricsConfig);
         esm.setProvisionedPollerConfig(provisionedPollers);
+        esm.setSystemLogLevel(systemLogLevel);
         esm.setFunctionResponseTypes(functionResponseTypes);
         esm.setBisectBatchOnFunctionError(bisectBatchOnFunctionError);
         esm.setMaximumRetryAttempts(maximumRetryAttempts);
@@ -3136,6 +3138,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             changes.add(m -> m.setProvisionedPollerConfig(provisionedPollers));
         }
         EventSourceMappingSettings.requireOneWayToScale(scaling, provisioned);
+        if (request.get("LoggingConfig") != null) {
+            String systemLogLevel = EventSourceMappingSettings.systemLogLevel(request, esm.getEventSourceArn());
+            changes.add(m -> m.setSystemLogLevel(systemLogLevel));
+        }
         if (request.containsKey("MetricsConfig")) {
             MetricsConfig metricsConfig = parseMetricsConfig(request);
             changes.add(m -> m.setMetricsConfig(metricsConfig));
@@ -3911,6 +3917,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         structureMember(request, "ScalingConfig");
         structureMember(request, "MetricsConfig");
         structureMember(request, "ProvisionedPollerConfig");
+        structureMember(request, "LoggingConfig");
         Map<String, Object> destinationConfig = structureMember(request, "DestinationConfig");
         if (destinationConfig != null) {
             structureValue(destinationConfig.get("OnFailure"), "DestinationConfig.OnFailure");

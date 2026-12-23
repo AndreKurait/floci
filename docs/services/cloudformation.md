@@ -1726,7 +1726,7 @@ those five types are kept or create-only when dropped, as the drop policy table 
 An `AWS::Lambda::EventSourceMapping`'s dropped `BatchSize` goes back to the default of its source (10 for an SQS
 queue, 100 for the others), its dropped `Enabled` enables the mapping, its dropped `ParallelizationFactor`
 goes back to 1 and its dropped `TumblingWindowInSeconds` to 0. Its dropped `ProvisionedPollerConfig` ends
-provisioned mode. An `AWS::Lambda::Url`'s dropped `InvokeMode` goes back to `BUFFERED`.
+provisioned mode and its dropped `LoggingConfig` is removed. An `AWS::Lambda::Url`'s dropped `InvokeMode` goes back to `BUFFERED`.
 An update that drops a `PrefixList`'s `AddressFamily` or `PrefixListName`, or a `Route`'s or
 `Authorizer`'s `ApiId`, fails. Create-only members are not cleared either.
 A property the stack never declared keeps the value set outside it, with these exceptions, which every

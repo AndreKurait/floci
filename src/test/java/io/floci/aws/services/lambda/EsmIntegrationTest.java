@@ -1370,7 +1370,8 @@ class EsmIntegrationTest {
                         }
                     },
                     "Topics": ["orders"],
-                    "StartingPosition": "TRIM_HORIZON"
+                    "StartingPosition": "TRIM_HORIZON",
+                    "LoggingConfig": { "SystemLogLevel": "DEBUG" }
                 }
                 """.formatted(FUNCTION_NAME))
         .when()
@@ -1384,8 +1385,16 @@ class EsmIntegrationTest {
                     hasItems("b-1.example.com:9092", "b-2.example.com:9092"))
             .body("Topics", hasItems("orders"))
             .body("StartingPosition", equalTo("TRIM_HORIZON"))
+            .body("LoggingConfig.SystemLogLevel", equalTo("DEBUG"))
         .extract()
             .path("UUID");
+
+        updateMapping(uuid, "{ \"BatchSize\": 5 }")
+            .statusCode(202)
+            .body("LoggingConfig.SystemLogLevel", equalTo("DEBUG"));
+        updateMapping(uuid, "{ \"LoggingConfig\": {} }")
+            .statusCode(202)
+            .body("$", not(hasKey("LoggingConfig")));
 
         // Verify GET by UUID
         given()
