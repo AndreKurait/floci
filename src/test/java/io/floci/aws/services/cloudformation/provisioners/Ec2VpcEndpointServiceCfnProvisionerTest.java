@@ -116,8 +116,7 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
                 ProvisionContexts.standalone(null, null));
 
         assertEquals(SERVICE_ID, resource.getPhysicalId());
-        verify(privateLink).replacePermissions(REGION, SERVICE_ID, List.of("*"));
-        verify(privateLink).replaceTransitGatewayAttachmentPermissions(REGION, SERVICE_ID,
+        verify(privateLink).replaceAllPermissions(REGION, SERVICE_ID, List.of("*"),
                 List.of("arn:aws:iam::111122223333:root"));
     }
 
@@ -128,14 +127,13 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
         provisioner.provision(resource, props("{\"ServiceId\": \"" + SERVICE_ID + "\", "
                 + "\"AllowedPrincipals\": [\"*\"]}"), ProvisionContexts.standalone(null, null));
 
-        verify(privateLink).replaceTransitGatewayAttachmentPermissions(REGION, SERVICE_ID, List.of());
+        verify(privateLink).replaceAllPermissions(REGION, SERVICE_ID, List.of("*"), List.of());
     }
 
     @Test
     void deletingThePermissionsRevokesBothKinds() {
         provisioner.delete("AWS::EC2::VPCEndpointServicePermissions", SERVICE_ID, REGION);
 
-        verify(privateLink).replacePermissions(REGION, SERVICE_ID, List.of());
-        verify(privateLink).replaceTransitGatewayAttachmentPermissions(REGION, SERVICE_ID, List.of());
+        verify(privateLink).replaceAllPermissions(REGION, SERVICE_ID, List.of(), List.of());
     }
 }

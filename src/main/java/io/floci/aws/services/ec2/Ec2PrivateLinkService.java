@@ -554,6 +554,21 @@ public class Ec2PrivateLinkService {
     }
 
     /**
+     * Makes both lists the whole sets, or changes neither: every principal is checked before the first write, so
+     * one that either list refuses leaves the grants of both as they were.
+     */
+    public void replaceAllPermissions(String region, String serviceId, List<String> principals,
+                                      List<String> transitGatewayAttachmentPrincipals) {
+        distinct(principals).forEach(Ec2PrivateLinkService::principalType);
+        distinct(transitGatewayAttachmentPrincipals).forEach(Ec2PrivateLinkService::principalType);
+        synchronized (lock) {
+            requireOwned(region, serviceId);
+            replacePermissions(region, serviceId, principals);
+            replaceTransitGatewayAttachmentPermissions(region, serviceId, transitGatewayAttachmentPrincipals);
+        }
+    }
+
+    /**
      * Makes {@code principals} the whole set of principals allowed to create transit gateway attachments to the
      * service: CloudFormation's {@code TransitGatewayAttachmentAllowedPrincipals}. Nothing that decides who may
      * connect to the service reads them.
