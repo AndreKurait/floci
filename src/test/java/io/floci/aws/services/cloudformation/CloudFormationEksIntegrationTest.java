@@ -555,6 +555,27 @@ class CloudFormationEksIntegrationTest {
         }
     }
 
+    @Test
+    void aClusterTakesTheSecurityGroupThatReplacesItsOwn() {
+        // Catches: a cluster left on the ID of a security group the same update replaced and deleted.
+        String stack = "cfn-eks-newsg-" + Long.toString(System.nanoTime(), 36);
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            String template = netStack("SubA, SubB", "Sg");
+            CfnStackWaits.createStack(client, stack, template, "CREATE_COMPLETE");
+            String id = physicalId(client, stack, "Subject");
+            String group = physicalId(client, stack, "Sg");
+            CfnStackWaits.updateStack(client, stack, template.replace("\"GroupDescription\": \"eks\"",
+                    "\"GroupDescription\": \"eks nodes\""), "UPDATE_COMPLETE");
+            assertNotEquals(group, physicalId(client, stack, "Sg"));
+            assertEquals(id, physicalId(client, stack, "Subject"));
+            assertEquals(List.of(physicalId(client, stack, "Sg")),
+                    given().get("/clusters/" + id).jsonPath().getList("cluster.resourcesVpcConfig.securityGroupIds"));
+        } finally {
+            CfnStackWaits.deleteStack(stack);
+        }
+    }
+
     private static String netStack(String subnets, String groups) {
         Function<String, String> refs = names -> names.isEmpty() ? "" : "{\"Ref\": \""
                 + names.replace(", ", "\"}, {\"Ref\": \"") + "\"}";

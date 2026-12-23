@@ -277,11 +277,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * Tags, the endpoint access members of ResourcesVpcConfig, AccessConfig.AuthenticationMode and the other
      * properties of {@link #CLUSTER_APPLIED} are applied, and only when the template's value differs from the live
      * cluster's.
-     * EksService has no UpdateClusterVersion, so a changed Version is accepted with a warning and not applied. AWS lets
-     * UpdateClusterConfig choose different subnets and security groups, but floci does not apply that, so a
-     * changed or dropped subnet or security group list fails the resource. The snapshot holds, and the
-     * rollback restores, only the config families the update changes, taken from the same read the request is
-     * computed from.
+     * EksService has no UpdateClusterVersion, so a changed Version is accepted with a warning and not applied. The
+     * snapshot holds, and the rollback restores, only the config families the update changes, taken from the same
+     * read the request is computed from.
      */
     private void updateInPlace(StackResource r, JsonNode props, ProvisionContext ctx, Cluster live,
                                PropertyChanges changes) {
@@ -335,7 +333,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      */
     private static UpgradePolicy unstoredPolicy(JsonNode props, ProvisionContext ctx, PropertyChanges changes,
                                                 Cluster live) {
-        if (live.hasStoredUpgradePolicy() || changed(changes, "UpgradePolicy")) {
+        if (live.hasStoredUpgradePolicy() || changed(changes, "UpgradePolicy", ctx)) {
             return null;
         }
         UpgradePolicy declared = createSetting(props, "UpgradePolicy", ctx, new TypeReference<>() { });
@@ -428,7 +426,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         AccessConfig access = null;
         UpgradePolicy upgradePolicy = null;
         ResourcesVpcConfig current = live.getResourcesVpcConfig();
-        if (changed(changes, "ResourcesVpcConfig") && current != null) {
+        if (changed(changes, "ResourcesVpcConfig", ctx) && current != null) {
             ResourcesVpcConfig desired = createSetting(props, "ResourcesVpcConfig", ctx, new TypeReference<>() { });
             boolean publicAccess = desired == null || desired.getEndpointPublicAccess() == null
                     || desired.getEndpointPublicAccess();
@@ -457,7 +455,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 vpc.setSecurityGroupIds(differs(securityGroups, current.getSecurityGroupIds()) ? securityGroups : null);
             }
         }
-        if (changed(changes, "Logging")) {
+        if (changed(changes, "Logging", ctx)) {
             Logging enabled = logging(props, ctx);
             List<String> on = enabled == null ? List.of() : enabled.getClusterLogging().get(0).getTypes();
             if (!new HashSet<>(on).equals(EksService.enabledLogTypes(live.getLogging()))) {
@@ -473,7 +471,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 logging = new Logging(entries);
             }
         }
-        if (changed(changes, "AccessConfig")) {
+        if (changed(changes, "AccessConfig", ctx)) {
             AccessConfig desired = createSetting(props, "AccessConfig", ctx, new TypeReference<>() { });
             AccessConfig liveAccess = live.getAccessConfig();
             if (desired != null && desired.authenticationMode() != null && (liveAccess == null
@@ -481,7 +479,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 access = new AccessConfig(desired.authenticationMode(), null);
             }
         }
-        if (changed(changes, "UpgradePolicy")) {
+        if (changed(changes, "UpgradePolicy", ctx)) {
             UpgradePolicy desired = createSetting(props, "UpgradePolicy", ctx, new TypeReference<>() { });
             String supportType = desired == null || desired.supportType() == null
                     ? UpgradePolicy.EXTENDED : desired.supportType();
@@ -490,18 +488,18 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         Boolean protection = null;
-        if (changed(changes, "DeletionProtection")) {
+        if (changed(changes, "DeletionProtection", ctx)) {
             Boolean desired = createSetting(props, "DeletionProtection", ctx, new TypeReference<>() { });
             protection = desired == null || desired == live.isDeletionProtection() ? null : desired;
         }
         ZonalShiftConfig zonalShift = null;
-        if (changed(changes, "ZonalShiftConfig")) {
+        if (changed(changes, "ZonalShiftConfig", ctx)) {
             ZonalShiftConfig desired = createSetting(props, "ZonalShiftConfig", ctx, new TypeReference<>() { });
             zonalShift = desired == null || desired.enabled() == null
                     || desired.enabled() == ZonalShiftConfig.zonalShiftOn(live.getZonalShiftConfig()) ? null : desired;
         }
         RemoteNetworkConfig remoteNetworks = null;
-        if (changed(changes, "RemoteNetworkConfig")) {
+        if (changed(changes, "RemoteNetworkConfig", ctx)) {
             RemoteNetworkConfig desired = RemoteNetworkConfig.named(
                     createSetting(props, "RemoteNetworkConfig", ctx, new TypeReference<>() { }));
             if (!Objects.equals(desired, live.getRemoteNetworkConfig())) {
@@ -509,7 +507,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         ControlPlaneScalingConfig scaling = null;
-        if (changed(changes, "ControlPlaneScalingConfig")) {
+        if (changed(changes, "ControlPlaneScalingConfig", ctx)) {
             ControlPlaneScalingConfig desired =
                     createSetting(props, "ControlPlaneScalingConfig", ctx, new TypeReference<>() { });
             scaling = desired == null || desired.tier() == null || desired.tier().equals(
@@ -535,7 +533,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      */
     private static AutoModeChange autoModeChange(JsonNode props, ProvisionContext ctx, PropertyChanges changes,
                                                  Cluster live) {
-        if (!changed(changes, "ComputeConfig") && !changed(changes, "StorageConfig")
+        if (!changed(changes, "ComputeConfig", ctx) && !changed(changes, "StorageConfig", ctx)
                 && !loadBalancingChanged(changes)) {
             return null;
         }
