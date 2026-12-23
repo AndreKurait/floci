@@ -3125,6 +3125,12 @@ public class ElbV2DataPlane implements Resettable {
                         if (requestFailed.get()) {
                             return;
                         }
+                        if (req.response().closed()) {
+                            // The client has left, so the call to the target ends with it. A pipe to a client that is gone
+                            // ends the answer inside its own first write and then fails on it.
+                            clientReq.reset();
+                            return;
+                        }
                         responseStarted.set(true);
                         accessLog.targetResponded(resp.statusCode());
                         req.response().setStatusCode(resp.statusCode());

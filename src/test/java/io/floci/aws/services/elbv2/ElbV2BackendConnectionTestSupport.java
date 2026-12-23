@@ -11,8 +11,10 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -97,6 +99,32 @@ abstract class ElbV2BackendConnectionTestSupport {
         assertEquals(502, given().baseUri("http://127.0.0.1").port(listenerPort)
                 .body("charge-once").post("/charge").statusCode());
         assertEquals(List.of("charge-once"), consumed);
+    }
+
+    /** Nobody reads that answer any more: it is not passed on, and the target sees its call end. */
+    @Test
+    void endsTheCallToTheTargetWhenTheClientHasLeftBeforeTheAnswer() throws Exception {
+        CompletableFuture<HttpServerRequest> arrived = new CompletableFuture<>();
+        CompletableFuture<Void> ended = new CompletableFuture<>();
+        startBackend(request -> {
+            request.connection().closeHandler(ignored -> ended.complete(null));
+            arrived.complete(request);
+        });
+        List<Throwable> uncaught = new CopyOnWriteArrayList<>();
+        Handler<Throwable> usual = vertx.exceptionHandler();
+        vertx.exceptionHandler(uncaught::add);
+        try {
+            try (Socket client = new Socket("127.0.0.1", listenerPort)) {
+                client.getOutputStream().write("GET /slow HTTP/1.1\r\nHost: slow\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                arrived.get(5, TimeUnit.SECONDS);
+            }
+            // Long enough for the load balancer to see the client's end of the connection close.
+            vertx.setTimer(300, ignored -> arrived.join().response().end("late"));
+            ended.get(5, TimeUnit.SECONDS);
+        } finally {
+            vertx.exceptionHandler(usual);
+        }
+        assertEquals(List.of(), uncaught);
     }
 
     @AfterEach
