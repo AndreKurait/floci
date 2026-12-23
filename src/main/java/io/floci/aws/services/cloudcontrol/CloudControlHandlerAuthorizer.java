@@ -95,9 +95,14 @@ class CloudControlHandlerAuthorizer {
         }
         serviceRoles.refusal(roleArn, accountId, ServicePrincipals.of(SERVICE), null, List.of()).ifPresent(reason -> {
             LOG.infov("IAM enforcement DENY: Cloud Control request: {0}", reason);
-            throw new AwsException("AccessDeniedException", "Unable to assume role " + roleArn + ": the role is "
-                    + "either invalid or does not grant CloudFormation permission to assume it", 400);
+            throw notAssumable(roleArn);
         });
+    }
+
+    /** How a request is refused whose {@code roleArn} CloudFormation cannot assume. */
+    static AwsException notAssumable(String roleArn) {
+        return new AwsException("AccessDeniedException", "Unable to assume role " + roleArn + ": the role is "
+                + "either invalid or does not grant CloudFormation permission to assume it", 400);
     }
 
     /**
@@ -258,7 +263,8 @@ class CloudControlHandlerAuthorizer {
                 region, accountId, (check, context) -> {
                     Map<String, List<String>> keys = new HashMap<>(context);
                     keys.putAll(tagKeys);
-                    return asRole ? roleAccess.refusal(roleArn, check.action(), check.resource(), region, keys)
+                    return asRole ? roleAccess.refusal(roleArn, check.action(), check.resource(), region, keys,
+                                    sent.body())
                             : enforcement.serviceRequestRefusal(check.action(), check.resource(), keys);
                 });
         refused.ifPresent(message -> LOG.infov("IAM enforcement DENY: Cloud Control {0} handler of {1}: {2}",

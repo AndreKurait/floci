@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudcontrol;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.HandlerRequest;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
@@ -90,7 +91,8 @@ class CloudControlHandlerRequestsTest {
             }
         }
 
-        List<RequestChecks.Check> checks = RequestChecks.of(request.call(), body, "aws", REGION, ACCOUNT, null);
+        List<RequestChecks.Check> checks = RequestChecks.of(request.call(), body, "aws", REGION, ACCOUNT, null,
+                new PassedRoleLookups(null, List.of()));
         for (RequestChecks.Check check : checks) {
             assertEquals(request.call(), check.action());
         }

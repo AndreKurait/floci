@@ -42,6 +42,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -59,6 +60,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
 public class CloudControlService {
@@ -78,6 +80,12 @@ public class CloudControlService {
     private final ObjectMapper mapper;
     private final AccountAwareStorageBackend<PersistedRequest> requestStore;
     private final AccountAwareStorageBackend<PersistedCreatedResource> createdStore;
+    private final Clock clock;
+    /**
+     * The last order stamp handed out. Stamps are the clock's milliseconds, pushed past the previous
+     * one when the clock has not moved, so requests recorded in one millisecond keep their order.
+     */
+    private final AtomicLong lastOrderStamp = new AtomicLong();
     /** How many finished request tokens to keep before evicting the oldest. */
     private static final int MAX_RETAINED_REQUESTS = 1000;
 
@@ -169,6 +177,7 @@ public class CloudControlService {
                 .thenComparing(entry -> entry.value().event().requestToken()));
         for (AccountAwareStorageBackend.AccountEntry<PersistedRequest> entry : persistedRequests) {
             PersistedRequest persisted = entry.value();
+            lastOrderStamp.accumulateAndGet(persisted.createdAt(), Math::max);
             ProgressEvent event = persisted.event();
             String accountId = event.accountId() == null ? DEFAULT_ACCOUNT : event.accountId();
             ProgressEvent normalized = event.accountId() == null
@@ -206,10 +215,17 @@ public class CloudControlService {
                             persisted.deleteAttributes() == null ? Map.of() : persisted.deleteAttributes());
                     continue;
                 }
-                submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true);
+                // The identity it was requested with is not stored: what needs one is refused.
+                submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true,
+                        UnaryOperator.identity());
             }
         }
         trimPersistedRequests();
+    }
+
+    private long nextOrderStamp() {
+        long now = clock.millis();
+        return lastOrderStamp.updateAndGet(previous -> Math.max(previous + 1, now));
     }
 
     private void persistRequest(PersistedRequest persisted) {
@@ -257,14 +273,15 @@ public class CloudControlService {
     @Inject
     public CloudControlService(S3Service s3Service, Ec2Service ec2Service,
                                IamService iamService, CfnResourceDispatcher provisioner,
-                               ObjectMapper mapper, StorageFactory storageFactory, EmulatorConfig config) {
+                               ObjectMapper mapper, StorageFactory storageFactory, EmulatorConfig config,
+                               Clock clock) {
         this(s3Service, ec2Service, iamService, provisioner, mapper,
                 storageFactory.create("cloudcontrol", "cloudcontrol-requests.json",
                         new TypeReference<Map<String, PersistedRequest>>() {}),
                 storageFactory.create("cloudcontrol", "cloudcontrol-created.json",
                         new TypeReference<Map<String, PersistedCreatedResource>>() {}),
                 config.services().cloudcontrol().createWorkerThreads(),
-                config.services().cloudcontrol().createQueueCapacity());
+                config.services().cloudcontrol().createQueueCapacity(), clock);
     }
 
     public CloudControlService(S3Service s3Service, Ec2Service ec2Service,
@@ -290,6 +307,17 @@ public class CloudControlService {
                                 AccountAwareStorageBackend<PersistedRequest> requestStore,
                                 AccountAwareStorageBackend<PersistedCreatedResource> createdStore,
                                 int workerCount, int queueCapacity) {
+        this(s3Service, ec2Service, iamService, provisioner, mapper, requestStore, createdStore,
+                workerCount, queueCapacity, Clock.systemUTC());
+    }
+
+    CloudControlService(S3Service s3Service, Ec2Service ec2Service,
+                                IamService iamService, CfnResourceDispatcher provisioner,
+                                ObjectMapper mapper,
+                                AccountAwareStorageBackend<PersistedRequest> requestStore,
+                                AccountAwareStorageBackend<PersistedCreatedResource> createdStore,
+                                int workerCount, int queueCapacity, Clock clock) {
+        this.clock = clock;
         this.s3Service = s3Service;
         this.ec2Service = ec2Service;
         this.iamService = iamService;
@@ -330,16 +358,18 @@ public class CloudControlService {
     }
 
     public ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson) {
-        return createResource(region, accountId, typeName, desiredStateJson, desiredState -> Optional.empty());
+        return createResource(region, accountId, typeName, desiredStateJson, desiredState -> Optional.empty(),
+                UnaryOperator.identity());
     }
 
     /**
      * {@link #createResource(String, String, String, String)}, with {@code authorization} deciding the call the
-     * type's create handler makes for the desired state. A refused create is accepted as any other, ends FAILED and
-     * makes nothing, since the handler is what the service it calls refuses.
+     * type's create handler makes for the desired state, and {@code asRequested} having the provisioning run as the
+     * identity the request is made for. A refused create is accepted as any other, ends FAILED and makes nothing,
+     * since the handler is what the service it calls refuses.
      */
     ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson,
-                                 CreateAuthorization authorization) {
+                                 CreateAuthorization authorization, UnaryOperator<Runnable> asRequested) {
         // DesiredState is a required member of CreateResourceInput. Defaulting an absent one to an
         // empty object provisioned a resource the caller never described.
         if (desiredStateJson == null || desiredStateJson.isBlank()) {
@@ -359,17 +389,18 @@ public class CloudControlService {
             record(pending.failed(HANDLER_ACCESS_DENIED, deniedCreateMessage(refusal.get())));
             return pending;
         }
-        persistRequest(new PersistedRequest(pending, region, named.toString(), System.currentTimeMillis()));
+        persistRequest(new PersistedRequest(pending, region, named.toString(), nextOrderStamp()));
         remember(pending);
-        submitCreate(region, pending, named, null, false);
+        submitCreate(region, pending, named, null, false, asRequested);
         return pending;
     }
 
     private void submitCreate(String region, ProgressEvent pending, JsonNode props,
-                              Map<String, String> interruptedAttributes, boolean replay) {
+                              Map<String, String> interruptedAttributes, boolean replay,
+                              UnaryOperator<Runnable> asRequested) {
         String accountId = pending.accountId();
         String token = pending.requestToken();
-        Runnable task = () -> RequestScopes.runAs(accountId, region, () -> {
+        Runnable task = asRequested.apply(() -> RequestScopes.runAs(accountId, region, () -> {
             ProgressEvent attempt = pending;
             if (interruptedAttributes != null && !interruptedAttributes.isEmpty()) {
                 try {
@@ -385,7 +416,7 @@ public class CloudControlService {
             if (!executor.isShutdown()) {
                 provisionCreate(region, attempt, props);
             }
-        });
+        }));
         try {
             executor.submit(task);
         } catch (RejectedExecutionException e) {
@@ -760,7 +791,7 @@ public class CloudControlService {
         PersistedRequest previous = requestStore.getForAccount(accountId, token).orElse(null);
         String region = previous == null ? null : previous.region();
         String desiredState = previous == null ? null : previous.desiredStateJson();
-        long createdAt = previous == null ? System.currentTimeMillis() : previous.createdAt();
+        long createdAt = previous == null ? nextOrderStamp() : previous.createdAt();
         if (deleteAttributes.isEmpty() || "IN_PROGRESS".equals(event.operationStatus())) {
             persistRequest(new PersistedRequest(event, region, desiredState, createdAt,
                     deleteAttributes.isEmpty() ? null : deleteAttributes));

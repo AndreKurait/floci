@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -25,13 +26,16 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -49,6 +53,7 @@ class IamPassRoleEnforcementIntegrationTest {
 
     private static final String ADMIN = "test";
     private static final String ACCOUNT = "000000000000";
+    private static final String OTHER_ACCOUNT = "444455556666";
     private static final String IMAGE = "ami-0abcdef1234567890";
     private static final String ECS_TASKS = "ecs-tasks.amazonaws.com";
     private static final String ECS = "ecs.amazonaws.com";
@@ -83,7 +88,7 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void creatingAFunctionNeedsPassRoleOnItsExecutionRoleForLambda() {
-        String role = role("fn-exec");
+        String role = lambdaRole("fn-exec");
         User user = user("passrole-create-fn");
         String name = "passrole-fn-" + suffix();
         String body = """
@@ -109,8 +114,8 @@ class IamPassRoleEnforcementIntegrationTest {
         // ReplicationConfiguration its XML body is.
         String role = role("replication");
         String bucket = "passrole-replication-" + suffix();
-        admin("s3").put("/" + bucket).then().statusCode(200);
-        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ADMIN, "s3"), bucket));
+        EnforcementFixtures.createVersionedBucket(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), bucket);
+        EnforcementFixtures.createVersionedBucket(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), bucket + "-target");
         User user = user("passrole-replication");
         String configuration = """
                 <ReplicationConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Role>%s</Role>\
@@ -135,6 +140,81 @@ class IamPassRoleEnforcementIntegrationTest {
 
         user.policy(allow("s3:PutReplicationConfiguration", "*") + "," + passRole(role, "s3.amazonaws.com"));
         user.s3().body(configuration).put("/" + bucket + "?replication").then().statusCode(200);
+    }
+
+    @Test
+    void updatingTheAnnotationTableOfABucketsMetadataNeedsPassRoleOnItsRoleForTheMetadataService() {
+        // S3 authorizes the update as s3:UpdateBucketMetadataAnnotationTableConfiguration, and its role is the Role of
+        // the AnnotationTableConfiguration its XML body is. The role goes to the metadata service, not to S3.
+        String role = role("annotations");
+        String bucket = "passrole-annotations-" + suffix();
+        EnforcementFixtures.createVersionedBucket(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), bucket);
+        User user = user("passrole-annotations");
+        String configuration = """
+                <AnnotationTableConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">\
+                <ConfigurationState>ENABLED</ConfigurationState><Role>%s</Role>\
+                </AnnotationTableConfiguration>""".formatted(role);
+        String allowed = allow("s3:UpdateBucketMetadataAnnotationTableConfiguration", "*");
+
+        user.policy(allowed);
+        denied(user.s3().body(configuration).put("/" + bucket + "?metadataAnnotationTable").then());
+        // Addressed by its virtual host, with the role set off by whitespace, which S3 accepts.
+        denied(user.s3().header("Host", bucket + ".localhost").body(configuration)
+                .put("/?metadataAnnotationTable").then());
+        denied(user.s3().body(configuration.replace(role, "\n  " + role + "\n"))
+                .put("/" + bucket + "?metadataAnnotationTable").then());
+
+        // A role passed to S3 itself, or to EC2, is not one passed to the metadata service.
+        user.policy(allowed + "," + passRole(role, "s3.amazonaws.com"));
+        denied(user.s3().body(configuration).put("/" + bucket + "?metadataAnnotationTable").then());
+        user.policy(allowed + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.s3().body(configuration).put("/" + bucket + "?metadataAnnotationTable").then());
+
+        // Passing the role is what the filter asks of the caller: past it, S3 does not serve the operation.
+        user.policy(allowed + "," + passRole(role, "metadata.s3.amazonaws.com"));
+        user.s3().body(configuration).put("/" + bucket + "?metadataAnnotationTable").then()
+                .statusCode(501).body(containsString("NotImplemented"));
+    }
+
+    @Test
+    void creatingABucketsMetadataConfigurationNeedsPassRoleOnItsAnnotationTableRoleForTheMetadataService() {
+        // S3 authorizes the creation as s3:CreateBucketMetadataTableConfiguration, and the role is the Role of the
+        // AnnotationTableConfiguration inside the MetadataConfiguration its XML body is.
+        String role = role("annotations-create");
+        String other = role("journal");
+        String bucket = "passrole-metadata-" + suffix();
+        EnforcementFixtures.createVersionedBucket(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), bucket);
+        User user = user("passrole-metadata");
+        String configuration = """
+                <MetadataConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">\
+                <JournalTableConfiguration><RecordExpiration><Expiration>DISABLED</Expiration></RecordExpiration>\
+                </JournalTableConfiguration>\
+                <AnnotationTableConfiguration><ConfigurationState>ENABLED</ConfigurationState><Role>%s</Role>\
+                </AnnotationTableConfiguration></MetadataConfiguration>""".formatted(role);
+        String allowed = allow("s3:CreateBucketMetadataTableConfiguration", "*");
+
+        user.policy(allowed);
+        denied(user.s3().body(configuration).post("/" + bucket + "?metadataConfiguration").then());
+        denied(user.s3().header("Host", bucket + ".localhost").body(configuration)
+                .post("/?metadataConfiguration").then());
+        denied(user.s3().body(configuration.replace(role, "\n  " + role + "\n"))
+                .post("/" + bucket + "?metadataConfiguration").then());
+
+        user.policy(allowed + "," + passRole(role, "s3.amazonaws.com"));
+        denied(user.s3().body(configuration).post("/" + bucket + "?metadataConfiguration").then());
+        user.policy(allowed + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.s3().body(configuration).post("/" + bucket + "?metadataConfiguration").then());
+        // Passing some other role to the metadata service does not cover this one.
+        user.policy(allowed + "," + passRole(other, "metadata.s3.amazonaws.com"));
+        denied(user.s3().body(configuration).post("/" + bucket + "?metadataConfiguration").then());
+
+        user.policy(allowed + "," + passRole(role, "metadata.s3.amazonaws.com"));
+        user.s3().body(configuration).post("/" + bucket + "?metadataConfiguration").then()
+                .statusCode(501).body(containsString("NotImplemented"));
+        // A configuration with no annotation table names no role to pass.
+        user.s3().body(configuration.replaceAll("<AnnotationTableConfiguration>.*</AnnotationTableConfiguration>", ""))
+                .post("/" + bucket + "?metadataConfiguration").then()
+                .statusCode(501).body(containsString("NotImplemented"));
     }
 
     @Test
@@ -225,7 +305,7 @@ class IamPassRoleEnforcementIntegrationTest {
         String prefixed = pathed.substring(pathed.indexOf(":role") + ":role".length());
         String unmanaged = "{\"computeEnvironmentName\":\"passrole-batch-pathed-" + suffix() + "\",\"type\":"
                 + "\"UNMANAGED\",\"serviceRole\":\"" + prefixed + "\"}";
-        user.policy(create + "," + passRole(service, "batch.amazonaws.com"));
+        user.policy(create + "," + passRole(pathed.replace("/team/", "/"), "batch.amazonaws.com"));
         denied(user.rest("batch").body(unmanaged).post("/v1/createcomputeenvironment").then());
         user.policy(create + "," + passRole(pathed, "batch.amazonaws.com"));
         String created = user.rest("batch").body(unmanaged).post("/v1/createcomputeenvironment").then().statusCode(200)
@@ -425,8 +505,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void updatingAFunctionNeedsPassRoleOnlyWhenItSetsTheRole() {
-        String first = role("fn-first");
-        String second = role("fn-second");
+        String first = lambdaRole("fn-first");
+        String second = lambdaRole("fn-second");
         String name = "passrole-update-" + suffix();
         admin("lambda").contentType("application/json")
                 .body("""
@@ -631,6 +711,51 @@ class IamPassRoleEnforcementIntegrationTest {
         deregisterLater(family + ":2");
     }
 
+    /**
+     * A role under a path, given by its name, is the role IAM holds under that name: the task definition keeps its
+     * ARN with the path, which is what a Deny of the role, or the credentials the task is to get, are read against.
+     */
+    @Test
+    void aTaskRoleGivenByItsNameIsKeptAsTheArnIamHoldsItUnder() {
+        String taskRole = role("/team/", "ecs-path");
+        User user = user("passrole-ecs-path");
+        String family = "passrole-path-" + suffix();
+        user.policy(allow("ecs:RegisterTaskDefinition", "*") + "," + passRole(taskRole, ECS_TASKS));
+
+        user.ecs("RegisterTaskDefinition").body(taskDefinition(family, roleName(taskRole), null)).post("/").then()
+                .statusCode(200).body("taskDefinition.taskRoleArn", equalTo(taskRole));
+        deregisterLater(family + ":1");
+
+        admin("ecs").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "AmazonEC2ContainerServiceV20141113.DescribeTaskDefinition")
+                .body("{\"taskDefinition\":\"" + family + ":1\"}").post("/").then().statusCode(200)
+                .body("taskDefinition.taskRoleArn", equalTo(taskRole));
+    }
+
+    /**
+     * "You can only use the PassRole permission to pass an IAM role to a service that shares the same AWS account":
+     * a role of another account is refused whatever the caller's policy grants, and the same grant passes the
+     * caller's own. It is refused because no resource-based policy can allow iam:PassRole on another account's role:
+     * the check is cross-account, the role's own account owning it (IamEnforcementFilter.firstDenial's account
+     * relationship), so IamPolicyEvaluator.explain needs a resource-based policy allowing the call as well, and none
+     * is supplied for iam:PassRole on a role.
+     */
+    @Test
+    void aRoleOfAnotherAccountCannotBePassedWhateverThePolicyGrants() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), "444455556666", "/",
+                "ecs-foreign-" + suffix(), "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Action\":\"s3:*\",\"Resource\":\"*\"}]}");
+        String own = role("ecs-own");
+        User user = user("passrole-foreign");
+        String family = "passrole-foreign-" + suffix();
+        user.policy(allow("ecs:RegisterTaskDefinition", "*") + "," + allow("iam:PassRole", "*"));
+
+        deniedJson(user.ecs("RegisterTaskDefinition").body(taskDefinition(family, foreign, null)).post("/").then());
+
+        user.ecs("RegisterTaskDefinition").body(taskDefinition(family, own, null)).post("/").then().statusCode(200);
+        deregisterLater(family + ":1");
+    }
+
     @Test
     void runningATaskNeedsPassRoleOnItsTaskDefinitionsRolesAndOnAnyOverride() {
         String taskRole = role("ecs-run");
@@ -653,6 +778,29 @@ class IamPassRoleEnforcementIntegrationTest {
                 + passRole(override, ECS_TASKS));
         stopLater(cluster, user.ecs("RunTask").body(runTask(cluster, family, override)).post("/").then()
                 .statusCode(200).extract().path("tasks[0].taskArn"));
+    }
+
+    @Test
+    void aContainerInstanceNeedsPassRoleOnTheRoleOfTheInstanceProfileItsTasksGet() {
+        String role = role("ecs-host");
+        String profile = instanceProfile(roleName(role));
+        String body = """
+                {"cluster":"%s","attributes":[{"name":"floci.iam-instance-profile","value":"%s"}]}""";
+        String cluster = cluster();
+        String register = body.formatted(cluster, role.replace("role/" + roleName(role), "instance-profile/" + profile));
+        User user = user("passrole-ecs-host");
+
+        user.policy(allow("ecs:RegisterContainerInstance", "*"));
+        deniedJson(user.ecs("RegisterContainerInstance").body(register).post("/").then());
+        user.policy(allow("ecs:RegisterContainerInstance", "*") + "," + passRole(role, ECS_TASKS));
+        deniedJson(user.ecs("RegisterContainerInstance").body(register).post("/").then());
+
+        user.policy(allow("ecs:RegisterContainerInstance", "*") + "," + passRole(role, "ec2.amazonaws.com"));
+        user.ecs("RegisterContainerInstance").body(register).post("/").then().statusCode(200);
+
+        // A profile nobody has created yet passes no role, so it is refused rather than checked.
+        user.ecs("RegisterContainerInstance").body(register.replace(profile, profile + "-later")).post("/").then()
+                .statusCode(400).body("__type", containsString("InvalidParameterException"));
     }
 
     @Test
@@ -1146,6 +1294,43 @@ class IamPassRoleEnforcementIntegrationTest {
         cleanup.register(() -> admin("eks").delete("/clusters/" + name));
     }
 
+    @Test
+    void anEksAutoModeNodeRoleIsTheArnOfARoleOfTheClustersAccount() {
+        // Catches: nodes given a role by its name, when iam:PassRole was asked for another ARN or for none.
+        String node = role("auto-node");
+        String nodeName = node.substring(node.lastIndexOf('/') + 1);
+        String otherPath = "arn:aws:iam::" + ACCOUNT + ":role/other/" + nodeName;
+        String otherAccount = "arn:aws:iam::444455556666:role/" + nodeName;
+        String autoMode = """
+                "computeConfig":{"enabled":true,"nodePools":["general-purpose"],"nodeRoleArn":"%s"},
+                "kubernetesNetworkConfig":{"elasticLoadBalancing":{"enabled":true}},
+                "storageConfig":{"blockStorage":{"enabled":true}}}""";
+        String cluster = eksCluster();
+        User user = user("passrole-eks-node");
+        user.policy(allow("eks:CreateCluster", "*") + "," + allow("eks:UpdateClusterConfig", "*") + ","
+                + passRole("arn:aws:iam::" + ACCOUNT + ":role/passrole-cluster", "eks.amazonaws.com") + ","
+                + passRole(otherPath, "ec2.amazonaws.com") + "," + passRole(otherAccount, "ec2.amazonaws.com"));
+
+        for (String text : List.of(nodeName, otherPath)) {
+            String create = "{\"name\":\"passrole-node-" + suffix() + "\",\"roleArn\":\"arn:aws:iam::" + ACCOUNT
+                    + ":role/passrole-cluster\"," + autoMode.formatted(text);
+            user.rest("eks").body(create).post("/clusters").then().statusCode(400)
+                    .body("message", containsString("nodeRoleArn must be the ARN of an IAM role"));
+            user.rest("eks").body(("{" + autoMode).formatted(text)).post("/clusters/" + cluster + "/update-config")
+                    .then().statusCode(400)
+                    .body("message", containsString("nodeRoleArn must be the ARN of an IAM role"));
+        }
+
+        // iam:PassRole never allows another account's role, whatever the policy grants.
+        denied(user.rest("eks").body(("{" + autoMode).formatted(otherAccount))
+                .post("/clusters/" + cluster + "/update-config").then());
+        denied(user.rest("eks").body(("{" + autoMode).formatted(node)).post("/clusters/" + cluster + "/update-config")
+                .then());
+        user.policy(allow("eks:UpdateClusterConfig", "*") + "," + passRole(node, "ec2.amazonaws.com"));
+        user.rest("eks").body(("{" + autoMode).formatted(node)).post("/clusters/" + cluster + "/update-config").then()
+                .statusCode(200);
+    }
+
     private String eksCluster() {
         String name = "passrole-cluster-" + suffix();
         admin("eks").contentType("application/json")
@@ -1220,7 +1405,11 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aStackNeedsPassRoleOnAServiceRoleTheRequestNames() {
-        String role = role("cloudformation");
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
+                "cloudformation-" + suffix(), """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                          "Principal":{"Service":"cloudformation.amazonaws.com"}}]}""", """
+                        {"Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""");
         User user = user("passrole-stack");
         String stack = "passrole-stack-" + suffix();
         String stacks = allow("cloudformation:CreateStack", "*") + "," + allow("cloudformation:DeleteStack", "*");
@@ -1315,6 +1504,47 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void omittedLaunchTemplateVersionChecksTheDefaultProfileBeforeCreatingAGroup() {
+        String role = role("asg-default");
+        String templateId = launchTemplate(instanceProfile(roleName(role)), null);
+        User user = user("passrole-asg-default");
+        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*"));
+        String name = "passrole-default-" + suffix();
+        cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteAutoScalingGroup")
+                .formParam("AutoScalingGroupName", name).formParam("ForceDelete", "true").post("/"));
+
+        denied(group(user, "CreateAutoScalingGroup", name)
+                .formParam("LaunchTemplate.LaunchTemplateId", templateId).post("/").then());
+        String mixed = "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.";
+        denied(group(user, "CreateAutoScalingGroup", name)
+                .formParam(mixed + "LaunchTemplateId", templateId).post("/").then());
+        admin("autoscaling").formParam("Action", "DescribeAutoScalingGroups")
+                .formParam("AutoScalingGroupNames.member.1", name).post("/").then().statusCode(200)
+                .body("DescribeAutoScalingGroupsResponse.DescribeAutoScalingGroupsResult.AutoScalingGroups.member.size()",
+                        equalTo(0));
+
+        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*") + "," + passRole(role, "ec2.amazonaws.com"));
+        group(user, "CreateAutoScalingGroup", name).formParam("LaunchTemplate.LaunchTemplateId", templateId)
+                .post("/").then().statusCode(200);
+    }
+
+    @Test
+    void omittedLaunchTemplateVersionDoesNotCheckAnUnselectedLatestProfile() {
+        String role = role("asg-latest-only");
+        String templateId = launchTemplate(null, instanceProfile(roleName(role)));
+        User user = user("passrole-asg-plain-default");
+        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*"));
+        String name = "passrole-plain-default-" + suffix();
+        cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteAutoScalingGroup")
+                .formParam("AutoScalingGroupName", name).formParam("ForceDelete", "true").post("/"));
+
+        denied(group(user, "CreateAutoScalingGroup", name).formParam("LaunchTemplate.LaunchTemplateId", templateId)
+                .formParam("LaunchTemplate.Version", "$Latest").post("/").then());
+        group(user, "CreateAutoScalingGroup", name).formParam("LaunchTemplate.LaunchTemplateId", templateId)
+                .post("/").then().statusCode(200);
+    }
+
+    @Test
     void aGroupNeedsPassRoleOnTheRoleOfItsLaunchTemplatesInstanceProfileAtTheVersionItLaunches() {
         String role = role("asg-template");
         String templateId = launchTemplate(null, instanceProfile(roleName(role)));
@@ -1382,7 +1612,9 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aServiceLinkedRoleOtherThanTheDefaultAndALifecycleHooksRoleNeedPassRoleForAutoScaling() {
-        String hookRole = role("asg-hook");
+        String queueArn = queue("passrole-hook-queue-" + suffix());
+        String hookRole = autoScalingRole("asg-hook", queueArn);
+        String untrustedRole = role("asg-hook-untrusted");
         String configuration = "passrole-plain-config-" + suffix();
         admin("autoscaling").formParam("Action", "CreateLaunchConfiguration")
                 .formParam("LaunchConfigurationName", configuration).formParam("ImageId", IMAGE)
@@ -1410,15 +1642,81 @@ class IamPassRoleEnforcementIntegrationTest {
         cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteAutoScalingGroup")
                 .formParam("AutoScalingGroupName", group).formParam("ForceDelete", "true").post("/"));
 
-        denied(lifecycleHook(user, group, hookRole).then());
+        denied(lifecycleHook(user, group, hookRole, queueArn).then());
+        user.policy(allow("autoscaling:PutLifecycleHook", "*") + "," + passRole(hookRole, AUTOSCALING) + ","
+                + passRole(untrustedRole, AUTOSCALING));
+        // Auto Scaling publishes a test notification as the role, so a role it cannot assume refuses the hook.
+        lifecycleHook(user, group, untrustedRole, queueArn).then().statusCode(400)
+                .body(containsString("does not trust autoscaling.amazonaws.com"));
+        lifecycleHook(user, group, hookRole, queueArn).then().statusCode(200);
+    }
+
+    /**
+     * The test notification is a call across accounts when the target is another account's queue, so the role's own
+     * policy is not enough: the queue's policy has to allow the role as well, and until it does the hook is refused
+     * and not stored.
+     */
+    @Test
+    void aHookWhoseTargetIsAnotherAccountsQueueWithoutItsPolicyIsRefusedAndNotStored() {
+        String name = "passrole-hook-foreign-" + suffix();
+        String queueUrl = EnforcementFixtures.createQueue(cleanup, baseUri.getPort(), auth(OTHER_ACCOUNT, "sqs"), name);
+        String queueArn = "arn:aws:sqs:us-east-1:" + OTHER_ACCOUNT + ":" + name;
+        String hookRole = autoScalingRole("asg-hook-foreign", queueArn);
+        String group = emptyGroup("passrole-hook-foreign");
+        User user = user("passrole-hook-foreign");
         user.policy(allow("autoscaling:PutLifecycleHook", "*") + "," + passRole(hookRole, AUTOSCALING));
-        lifecycleHook(user, group, hookRole).then().statusCode(200);
+
+        lifecycleHook(user, group, hookRole, queueArn).then().statusCode(400)
+                .body(containsString("Unable to publish test notification"))
+                .body(containsString("is not authorized to perform sqs:SendMessage on " + queueArn));
+        assertNoHooks(group);
+
+        // The queue's own policy allowing the role, with the role's policy, is what lets the call across.
+        EnforcementFixtures.setQueuePolicy(baseUri.getPort(), auth(OTHER_ACCOUNT, "sqs"), queueUrl,
+                queuePolicy("Allow", hookRole, "[\"sqs:SendMessage\",\"sqs:GetQueueUrl\"]", queueArn));
+        lifecycleHook(user, group, hookRole, queueArn).then().statusCode(200);
+    }
+
+    /** A Deny in the target's own policy refuses the call as it does a direct request, whatever the role's policy allows. */
+    @Test
+    void aHookWhoseTargetsOwnPolicyDeniesTheRoleIsRefusedAndNotStored() {
+        String name = "passrole-hook-deny-" + suffix();
+        String queueUrl = EnforcementFixtures.createQueue(cleanup, baseUri.getPort(), auth(ADMIN, "sqs"), name);
+        String queueArn = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":" + name;
+        String hookRole = autoScalingRole("asg-hook-deny", queueArn);
+        String group = emptyGroup("passrole-hook-deny");
+        User user = user("passrole-hook-deny");
+        user.policy(allow("autoscaling:PutLifecycleHook", "*") + "," + passRole(hookRole, AUTOSCALING));
+
+        EnforcementFixtures.setQueuePolicy(baseUri.getPort(), auth(ADMIN, "sqs"), queueUrl,
+                queuePolicy("Deny", hookRole, "\"sqs:SendMessage\"", queueArn));
+        lifecycleHook(user, group, hookRole, queueArn).then().statusCode(400)
+                .body(containsString("Unable to publish test notification"))
+                .body(containsString("is not authorized to perform sqs:SendMessage on " + queueArn));
+        assertNoHooks(group);
+
+        // A policy denying another action leaves the role's own allowance in force, so the Deny was the cause.
+        EnforcementFixtures.setQueuePolicy(baseUri.getPort(), auth(ADMIN, "sqs"), queueUrl,
+                queuePolicy("Deny", hookRole, "\"sqs:PurgeQueue\"", queueArn));
+        lifecycleHook(user, group, hookRole, queueArn).then().statusCode(200);
     }
 
     @Test
     void aScalableTargetNeedsPassRoleOnTheRoleItNamesForApplicationAutoScaling() {
         String role = role("scalable-target");
-        String table = "table/passrole-" + suffix();
+        String tableName = "passrole-" + suffix();
+        String table = "table/" + tableName;
+        cleanup.register(() -> given().header("Authorization", auth(ADMIN, "dynamodb"))
+                .header("X-Amz-Target", "DynamoDB_20120810.DeleteTable")
+                .contentType("application/x-amz-json-1.0")
+                .body("{\"TableName\":\"" + tableName + "\"}").post("/"));
+        given().header("Authorization", auth(ADMIN, "dynamodb"))
+                .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
+                .contentType("application/x-amz-json-1.0").body("""
+                        {"TableName":"%s","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                         "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}],
+                         "ProvisionedThroughput":{"ReadCapacityUnits":3,"WriteCapacityUnits":3}}
+                        """.formatted(tableName)).post("/").then().statusCode(200);
         String target = "AnyScaleFrontendService.RegisterScalableTarget";
         String body = """
                 {"ServiceNamespace":"dynamodb","ResourceId":"%s","ScalableDimension":"dynamodb:table:ReadCapacityUnits",
@@ -1654,11 +1952,11 @@ class IamPassRoleEnforcementIntegrationTest {
                 .formParam("AvailabilityZones.member.1", "us-east-1a");
     }
 
-    private static Response lifecycleHook(User user, String group, String role) {
+    private static Response lifecycleHook(User user, String group, String role, String queueArn) {
         return user.autoscaling("PutLifecycleHook").formParam("AutoScalingGroupName", group)
                 .formParam("LifecycleHookName", "launch")
                 .formParam("LifecycleTransition", "autoscaling:EC2_INSTANCE_LAUNCHING")
-                .formParam("NotificationTargetARN", QUEUE_ARN).formParam("RoleARN", role).post("/");
+                .formParam("NotificationTargetARN", queueArn).formParam("RoleARN", role).post("/");
     }
 
     private String spotProfileArn(User user, String selector, String profile) {
@@ -2297,6 +2595,61 @@ class IamPassRoleEnforcementIntegrationTest {
                         + "\"Resource\":\"*\"}]}");
     }
 
+    /** A queue in the account, deleted with the test, and its ARN. */
+    private String queue(String name) {
+        String url = admin("sqs").formParam("Action", "CreateQueue").formParam("QueueName", name).post("/")
+                .then().statusCode(200).extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> admin("sqs").formParam("Action", "DeleteQueue").formParam("QueueUrl", url)
+                .post("/"));
+        return "arn:aws:sqs:us-east-1:" + ACCOUNT + ":" + name;
+    }
+
+    /** A queue policy with one statement of {@code effect} on {@code actions} (a JSON string or array) for the role. */
+    private static String queuePolicy(String effect, String roleArn, String actions, String queueArn) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect + "\",\"Principal\":"
+                + "{\"AWS\":\"" + roleArn + "\"},\"Action\":" + actions + ",\"Resource\":\"" + queueArn + "\"}]}";
+    }
+
+    /** An empty Auto Scaling group of the account, deleted with the test, and its name. */
+    private String emptyGroup(String prefix) {
+        String configuration = prefix + "-config-" + suffix();
+        admin("autoscaling").formParam("Action", "CreateLaunchConfiguration")
+                .formParam("LaunchConfigurationName", configuration).formParam("ImageId", IMAGE)
+                .formParam("InstanceType", "t3.micro").post("/").then().statusCode(200);
+        cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteLaunchConfiguration")
+                .formParam("LaunchConfigurationName", configuration).post("/"));
+        String group = prefix + "-" + suffix();
+        admin("autoscaling").formParam("Action", "CreateAutoScalingGroup").formParam("AutoScalingGroupName", group)
+                .formParam("LaunchConfigurationName", configuration).formParam("MinSize", "0")
+                .formParam("MaxSize", "0").formParam("DesiredCapacity", "0")
+                .formParam("AvailabilityZones.member.1", "us-east-1a").post("/").then().statusCode(200);
+        cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteAutoScalingGroup")
+                .formParam("AutoScalingGroupName", group).formParam("ForceDelete", "true").post("/"));
+        return group;
+    }
+
+    private void assertNoHooks(String group) {
+        admin("autoscaling").formParam("Action", "DescribeLifecycleHooks").formParam("AutoScalingGroupName", group)
+                .post("/").then().statusCode(200).body(not(containsString("<LifecycleHookName>")));
+    }
+
+    /** A role Auto Scaling can assume to send to the queue {@code queueArn}, as a lifecycle hook's role has to be. */
+    private String autoScalingRole(String name, String queueArn) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":"
+                        + "{\"Service\":\"" + AUTOSCALING + "\"},\"Action\":\"sts:AssumeRole\"}]}",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":"
+                        + "[\"sqs:SendMessage\",\"sqs:GetQueueUrl\"],\"Resource\":\"" + queueArn + "\"}]}");
+    }
+
+    /** A role Lambda can assume, as a function's execution role has to be. */
+    private String lambdaRole(String name) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
+                IamTestPolicies.LAMBDA_TRUST_POLICY,
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
+                        + "\"Resource\":\"*\"}]}");
+    }
+
     private String instanceProfile(String roleName) {
         String name = emptyInstanceProfile();
         admin("iam").formParam("Action", "AddRoleToInstanceProfile").formParam("InstanceProfileName", name)
@@ -2330,10 +2683,6 @@ class IamPassRoleEnforcementIntegrationTest {
 
     private static RequestSpecification admin(String service) {
         return given().header("Authorization", auth(ADMIN, service));
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     /** An IAM user whose one inline policy each test replaces. */

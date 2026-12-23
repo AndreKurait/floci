@@ -1,4 +1,20 @@
 {
+  "AWS::ACMPCA::CertificateAuthority": [
+    "Type",
+    "KeyAlgorithm",
+    "SigningAlgorithm",
+    "Subject",
+    "CsrExtensions",
+    "KeyStorageSecurityStandard",
+    "UsageMode",
+    "ServiceAffiliation"
+  ],
+  "AWS::ACMPCA::Permission": [
+    "Actions",
+    "CertificateAuthorityArn",
+    "Principal",
+    "SourceAccount"
+  ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
     "GenerateDistinctId",
@@ -87,6 +103,17 @@
     "LocationUri",
     "ApplicationId"
   ],
+  "AWS::AppConfig::Deployment": [
+    "ApplicationId",
+    "ConfigurationProfileId",
+    "DeploymentStrategyId",
+    "EnvironmentId",
+    "Description",
+    "ConfigurationVersion",
+    "KmsKeyIdentifier",
+    "DynamicExtensionParameters",
+    "Tags"
+  ],
   "AWS::AppConfig::DeploymentStrategy": [
     "Name",
     "ReplicateTo"
@@ -94,12 +121,28 @@
   "AWS::AppConfig::Environment": [
     "ApplicationId"
   ],
+  "AWS::AppConfig::HostedConfigurationVersion": [
+    "ApplicationId",
+    "ConfigurationProfileId",
+    "Description",
+    "Content",
+    "ContentType",
+    "LatestVersionNumber",
+    "VersionLabel"
+  ],
   "AWS::AppSync::ApiKey": [
     "ApiId"
   ],
   "AWS::AppSync::DataSource": [
     "ApiId",
     "Name"
+  ],
+  "AWS::AppSync::DomainName": [
+    "DomainName",
+    "CertificateArn"
+  ],
+  "AWS::AppSync::DomainNameApiAssociation": [
+    "DomainName"
   ],
   "AWS::AppSync::FunctionConfiguration": [
     "ApiId"
@@ -181,9 +224,20 @@
     "InferenceProfileName",
     "ModelSource"
   ],
+  "AWS::Bedrock::Guardrail": [],
+  "AWS::Bedrock::GuardrailVersion": [
+    "Description",
+    "GuardrailIdentifier"
+  ],
+  "AWS::Bedrock::ResourcePolicy": [
+    "ResourceArn"
+  ],
   "AWS::BedrockAgentCore::Memory": [
     "Name",
     "EncryptionKeyArn"
+  ],
+  "AWS::BedrockAgentCore::ResourcePolicy": [
+    "ResourceArn"
   ],
   "AWS::BedrockAgentCore::Runtime": [
     "AgentRuntimeName",
@@ -240,6 +294,9 @@
   "AWS::CloudWatch::Dashboard": [
     "DashboardName"
   ],
+  "AWS::CloudWatch::InsightRule": [
+    "RuleName"
+  ],
   "AWS::CloudWatch::OTelEnrichment": [],
   "AWS::CloudWatch::ResourceMetricsConfiguration": [
     "ResourceArn"
@@ -276,6 +333,10 @@
   ],
   "AWS::CodePipeline::Webhook": [
     "Name"
+  ],
+  "AWS::Cognito::IdentityPool": [],
+  "AWS::Cognito::IdentityPoolRoleAttachment": [
+    "IdentityPoolId"
   ],
   "AWS::Cognito::UserPool": [],
   "AWS::Cognito::UserPoolClient": [
@@ -326,6 +387,14 @@
   "AWS::DynamoDB::Table": [
     "TableName",
     "ImportSourceSpecification"
+  ],
+  "AWS::EC2::DHCPOptions": [
+    "NetbiosNameServers",
+    "NetbiosNodeType",
+    "NtpServers",
+    "DomainName",
+    "DomainNameServers",
+    "Ipv6AddressPreferredLeaseTime"
   ],
   "AWS::EC2::EIP": [
     "NetworkBorderGroup",
@@ -462,6 +531,22 @@
     "Ipv4NetmaskLength",
     "VpcEncryptionControl"
   ],
+  "AWS::EC2::VPCCidrBlock": [
+    "Ipv6Pool",
+    "VpcId",
+    "AmazonProvidedIpv6CidrBlock",
+    "Ipv6CidrBlock",
+    "CidrBlock",
+    "Ipv4IpamPoolId",
+    "Ipv4NetmaskLength",
+    "Ipv6IpamPoolId",
+    "Ipv6NetmaskLength",
+    "Ipv6CidrBlockNetworkBorderGroup"
+  ],
+  "AWS::EC2::VPCDHCPOptionsAssociation": [
+    "DhcpOptionsId",
+    "VpcId"
+  ],
   "AWS::EC2::VPCEndpoint": [
     "ServiceName",
     "VpcEndpointType",
@@ -472,9 +557,14 @@
     "DnsOptions/PrivateDnsPreference",
     "DnsOptions/PrivateDnsSpecifiedDomains"
   ],
+  "AWS::EC2::VPCEndpointService": [],
+  "AWS::EC2::VPCEndpointServicePermissions": [
+    "ServiceId"
+  ],
   "AWS::EC2::VPCGatewayAttachment": [
     "VpcId"
   ],
+  "AWS::ECR::RegistryPolicy": [],
   "AWS::ECR::Repository": [
     "RepositoryName",
     "EncryptionConfiguration",
@@ -546,6 +636,16 @@
     "SubnetId",
     "FileSystemId"
   ],
+  "AWS::EKS::AccessEntry": [
+    "PrincipalArn",
+    "ClusterName",
+    "Type"
+  ],
+  "AWS::EKS::Addon": [
+    "ClusterName",
+    "AddonName",
+    "NamespaceConfig"
+  ],
   "AWS::EKS::Cluster": [
     "OutpostConfig",
     "EncryptionConfig",
@@ -555,6 +655,19 @@
     "Name",
     "RoleArn",
     "BootstrapSelfManagedAddons"
+  ],
+  "AWS::EKS::FargateProfile": [
+    "ClusterName",
+    "FargateProfileName",
+    "PodExecutionRoleArn",
+    "Subnets",
+    "Selectors"
+  ],
+  "AWS::EKS::IdentityProviderConfig": [
+    "Oidc",
+    "Type",
+    "IdentityProviderConfigName",
+    "ClusterName"
   ],
   "AWS::EKS::Nodegroup": [
     "CapacityType",
@@ -566,6 +679,11 @@
     "DiskSize",
     "AmiType",
     "Subnets"
+  ],
+  "AWS::EKS::PodIdentityAssociation": [
+    "ClusterName",
+    "Namespace",
+    "ServiceAccount"
   ],
   "AWS::EMR::Cluster": [
     "Steps",
@@ -688,6 +806,10 @@
   "AWS::ElastiCache::UserGroup": [
     "UserGroupId"
   ],
+  "AWS::ElasticLoadBalancing::LoadBalancer": [
+    "LoadBalancerName",
+    "Scheme"
+  ],
   "AWS::ElasticLoadBalancingV2::Listener": [
     "LoadBalancerArn"
   ],
@@ -751,6 +873,13 @@
     "UserName",
     "Serial"
   ],
+  "AWS::IAM::Group": [
+    "GroupName"
+  ],
+  "AWS::IAM::GroupPolicy": [
+    "PolicyName",
+    "GroupName"
+  ],
   "AWS::IAM::InstanceProfile": [
     "InstanceProfileName",
     "Path"
@@ -760,9 +889,16 @@
     "Description",
     "Path"
   ],
+  "AWS::IAM::OIDCProvider": [
+    "Url"
+  ],
   "AWS::IAM::Policy": [],
   "AWS::IAM::Role": [
     "Path",
+    "RoleName"
+  ],
+  "AWS::IAM::RolePolicy": [
+    "PolicyName",
     "RoleName"
   ],
   "AWS::IAM::ServiceLinkedRole": [
@@ -772,6 +908,11 @@
   "AWS::IAM::User": [
     "UserName"
   ],
+  "AWS::IAM::UserPolicy": [
+    "PolicyName",
+    "UserName"
+  ],
+  "AWS::IAM::UserToGroupAddition": [],
   "AWS::IoT::Authorizer": [
     "SigningDisabled",
     "AuthorizerName"
@@ -796,8 +937,16 @@
     "AliasName"
   ],
   "AWS::KMS::Key": [],
+  "AWS::Kinesis::ResourcePolicy": [
+    "ResourceArn"
+  ],
   "AWS::Kinesis::Stream": [
     "Name"
+  ],
+  "AWS::Kinesis::StreamConsumer": [
+    "ConsumerName",
+    "StreamARN",
+    "Tags"
   ],
   "AWS::KinesisFirehose::DeliveryStream": [
     "DeliveryStreamName",
@@ -839,6 +988,12 @@
     "LayerName",
     "Description",
     "Content"
+  ],
+  "AWS::Lambda::LayerVersionPermission": [
+    "OrganizationId",
+    "Principal",
+    "Action",
+    "LayerVersionArn"
   ],
   "AWS::Lambda::MicrovmImage": [
     "Name"
@@ -895,6 +1050,13 @@
     "LogStreamName"
   ],
   "AWS::Logs::MetricFilter": [
+    "FilterName",
+    "LogGroupName"
+  ],
+  "AWS::Logs::ResourcePolicy": [
+    "PolicyName"
+  ],
+  "AWS::Logs::SubscriptionFilter": [
     "FilterName",
     "LogGroupName"
   ],
@@ -985,12 +1147,40 @@
     "TargetConnectionNetworkType",
     "VpcSubnetIds"
   ],
+  "AWS::RDS::DBProxyEndpoint": [
+    "DBProxyName",
+    "DBProxyEndpointName",
+    "EndpointNetworkType",
+    "VpcSubnetIds"
+  ],
   "AWS::RDS::DBProxyTargetGroup": [
     "DBProxyName",
     "TargetGroupName"
   ],
   "AWS::RDS::DBSubnetGroup": [
     "DBSubnetGroupName"
+  ],
+  "AWS::RDS::EventSubscription": [
+    "SubscriptionName",
+    "SnsTopicArn"
+  ],
+  "AWS::RDS::GlobalCluster": [
+    "GlobalClusterIdentifier",
+    "SourceDBClusterIdentifier",
+    "StorageEncrypted",
+    "Engine"
+  ],
+  "AWS::RDS::Integration": [
+    "SourceArn",
+    "TargetArn",
+    "KMSKeyId",
+    "AdditionalEncryptionContext"
+  ],
+  "AWS::RDS::OptionGroup": [
+    "EngineName",
+    "MajorEngineVersion",
+    "OptionGroupDescription",
+    "OptionGroupName"
   ],
   "AWS::Redshift::Cluster": [
     "ClusterIdentifier",
@@ -1067,6 +1257,10 @@
     "VectorBucketName",
     "EncryptionConfiguration"
   ],
+  "AWS::S3Vectors::VectorBucketPolicy": [
+    "VectorBucketArn",
+    "VectorBucketName"
+  ],
   "AWS::SES::ConfigurationSet": [
     "Name"
   ],
@@ -1089,14 +1283,40 @@
     "TopicName",
     "FifoTopic"
   ],
+  "AWS::SNS::TopicInlinePolicy": [
+    "TopicArn"
+  ],
   "AWS::SNS::TopicPolicy": [],
   "AWS::SQS::Queue": [
     "FifoQueue",
     "QueueName"
   ],
+  "AWS::SQS::QueueInlinePolicy": [
+    "Queue"
+  ],
   "AWS::SQS::QueuePolicy": [],
+  "AWS::SSM::Association": [
+    "InstanceId"
+  ],
+  "AWS::SSM::Document": [
+    "Name",
+    "DocumentType"
+  ],
   "AWS::SSM::Parameter": [
     "Name"
+  ],
+  "AWS::SSM::PatchBaseline": [
+    "OperatingSystem"
+  ],
+  "AWS::SSM::ResourceDataSync": [
+    "KMSKeyArn",
+    "SyncFormat",
+    "BucketPrefix",
+    "SyncName",
+    "BucketRegion",
+    "BucketName",
+    "S3Destination",
+    "SyncType"
   ],
   "AWS::SSO::Instance": [],
   "AWS::Scheduler::Schedule": [
@@ -1104,6 +1324,12 @@
   ],
   "AWS::Scheduler::ScheduleGroup": [
     "Name"
+  ],
+  "AWS::SecretsManager::ResourcePolicy": [
+    "SecretId"
+  ],
+  "AWS::SecretsManager::RotationSchedule": [
+    "SecretId"
   ],
   "AWS::SecretsManager::Secret": [
     "Name"
@@ -1127,6 +1353,13 @@
     "Type",
     "NamespaceId"
   ],
+  "AWS::Signer::ProfilePermission": [
+    "Action",
+    "Principal",
+    "ProfileName",
+    "ProfileVersion",
+    "StatementId"
+  ],
   "AWS::Signer::SigningProfile": [
     "ProfileName",
     "PlatformId",
@@ -1139,6 +1372,14 @@
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",
     "StateMachineType"
+  ],
+  "AWS::StepFunctions::StateMachineAlias": [
+    "Name"
+  ],
+  "AWS::StepFunctions::StateMachineVersion": [
+    "StateMachineArn",
+    "StateMachineRevisionId",
+    "Description"
   ],
   "AWS::Transfer::Server": [
     "Domain"

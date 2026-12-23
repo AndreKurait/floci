@@ -334,23 +334,27 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         if (queueList != null) {
             for (JsonNode queue : queueList) {
                 String queueUrl = JsonNodes.asText(queue);
-                if (!queueUrl.isBlank()) {
+                if (!queueUrl.isBlank() && !queues.contains(queueUrl)) {
                     queues.add(queueUrl);
                 }
             }
         }
         if (queues.isEmpty()) {
-            throw new AwsException("ValidationError",
-                    "AWS::SQS::QueuePolicy requires at least one queue URL in Queues.", 400);
+            throw new AwsException("ValidationError", "AWS::SQS::QueuePolicy requires at least one queue URL.", 400);
         }
         if (props == null || !props.hasNonNull("PolicyDocument")) {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
         }
         String policy = ctx.engine().resolveJsonAttributeStrict(props.path("PolicyDocument"));
-        if (policy == null || policy.isBlank()) {
-            throw new AwsException("ValidationError",
-                    "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
+        // SQS accepts only a JSON object as a queue policy; refuse anything else before any queue is written.
+        try {
+            JsonNode document = policy == null ? null : MAPPER.readTree(policy);
+            if (document == null || !document.isObject()) {
+                throw new AwsException("ValidationError", "PolicyDocument must be a JSON object.", 400);
+            }
+        } catch (JacksonException e) {
+            throw new AwsException("ValidationError", "PolicyDocument must be a JSON object.", 400);
         }
         List<String> priorQueues = ctx.isUpdate() ? readQueueUrls(r) : List.of();
         boolean create = !ctx.isUpdate();

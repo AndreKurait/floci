@@ -435,6 +435,7 @@
           },
           "conditions": {
             "Description": "Description",
+            "KmsKeyId": "KmsKeyId",
             "Type": "Type"
           },
           "generated": [

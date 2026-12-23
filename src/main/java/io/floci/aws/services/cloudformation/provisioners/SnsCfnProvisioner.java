@@ -1,13 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import jakarta.enterprise.context.ApplicationScoped;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -16,17 +19,21 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Provisions {@code AWS::SNS::Topic}, {@code AWS::SNS::Subscription} and {@code AWS::SNS::TopicPolicy}. */
 @ApplicationScoped
 public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final Logger LOG = Logger.getLogger(SnsCfnProvisioner.class);
+    private static final String DISPLAY_UNDO = "__FlociSnsDisplayUndo:";
     private static final String TOPIC = "AWS::SNS::Topic";
     private static final String SUBSCRIPTION = "AWS::SNS::Subscription";
     private static final String TOPIC_POLICY = "AWS::SNS::TopicPolicy";
@@ -36,8 +43,32 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String INLINE_SUBSCRIPTION_PREFIX = "__FlociInlineSubscription:";
     private static final String PRIOR_INLINE_ATTR = CfnRollback.SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR;
 
+    /** The ARNs of the topics a topic policy was written to, one on each line. */
+    private static final String POLICY_TOPICS_ATTR = "__FlociTopicPolicyTopics";
+
     private static final String TOPIC_SNAPSHOT_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
+    private static final String POLICY_SNAPSHOT_ATTR = CfnRollback.SNS_TOPIC_POLICY_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    /** A topic attribute that goes back to unset, as a fresh topic has it, when the template drops its property. */
+    private static final List<String> CLEARED_WHEN_DROPPED = List.of("KmsMasterKeyId", "TracingConfig",
+            "SignatureVersion");
+
+    /**
+     * The {@code DeliveryStatusLogging} protocols and the prefix SetTopicAttributes gives each one's
+     * feedback attributes ({@code SQSSuccessFeedbackRoleArn} and the like).
+     */
+    static final Map<String, String> FEEDBACK_PREFIXES = Map.of("http/s", "HTTP", "sqs", "SQS",
+            "lambda", "Lambda", "firehose", "Firehose", "application", "Application");
+    private static final List<String> FEEDBACK_SUFFIXES = List.of("SuccessFeedbackRoleArn",
+            "SuccessFeedbackSampleRate", "FailureFeedbackRoleArn");
+    private static final Set<String> FEEDBACK_ATTRIBUTES = FEEDBACK_PREFIXES.values().stream()
+            .flatMap(prefix -> FEEDBACK_SUFFIXES.stream().map(suffix -> prefix + suffix))
+            .collect(Collectors.toUnmodifiableSet());
+
+    /** The attributes an in-place update snapshots, so a rolled-back update puts them back. */
+    private static final Set<String> SNAPSHOT_ATTRIBUTES = Stream.concat(
+            CLEARED_WHEN_DROPPED.stream(), FEEDBACK_ATTRIBUTES.stream()).collect(Collectors.toUnmodifiableSet());
 
     private final SnsService snsService;
 
@@ -73,18 +104,78 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().keySet().removeIf(key -> key.startsWith(DISPLAY_UNDO));
         resource.getAttributes().remove(PRIOR_INLINE_ATTR);
         resource.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
     @Override
+    public CfnDriftProjection readDrift(CloudFormationDriftSnapshot.Resource resource, JsonNode properties,
+                                       String account, String region) {
+        if (!TOPIC.equals(resource.type()) || !literalTopicProperties(properties)) {
+            throw new AwsException("ValidationError",
+                    "Drift currently supports only literal TopicName and DisplayName on AWS::SNS::Topic", 400);
+        }
+        SnsService.DriftTopic topic = snsService.readTopicForDrift(resource.physicalId(), region, account);
+        Map<String, String> expected = new HashMap<>();
+        Map<String, String> actual = new HashMap<>();
+        properties.properties().forEach(entry -> {
+            expected.put(entry.getKey(), entry.getValue().textValue());
+            if (!topic.absent()) {
+                String value = "TopicName".equals(entry.getKey()) ? topic.name()
+                        : topic.attributes().get("DisplayName");
+                if (value == null) {
+                    throw new AwsException("ValidationError", "Stored SNS declared attribute is missing", 400);
+                }
+                actual.put(entry.getKey(), value);
+            }
+        });
+        return new CfnDriftProjection(resource, expected, actual, topic.absent(),
+                new CfnDriftProjection.Permission("sns:GetTopicAttributes", topic.arn(), account,
+                        topic.attributes().get("Policy"), topic.tags()));
+    }
+
+    private static boolean literalTopicProperties(JsonNode properties) {
+        return properties != null && properties.isObject()
+                && properties.properties().stream().allMatch(entry ->
+                        Set.of("TopicName", "DisplayName").contains(entry.getKey()) && entry.getValue().isTextual()
+                                && !entry.getValue().textValue().contains("{{resolve:"));
+    }
+
+    private void rememberDisplayName(StackResource resource, JsonNode properties, ProvisionContext ctx,
+                                     SnsService.TopicCreation creation) {
+        if (creation.created() || !ctx.priorPhysicalId().equals(creation.topic().getTopicArn())
+                || !literalTopicProperties(properties) || !literalTopicProperties(ctx.priorProperties())
+                || !Objects.equals(properties.get("TopicName"), ctx.priorProperties().get("TopicName"))) {
+            return;
+        }
+        SnsService.DriftTopic topic = snsService.readTopicForDrift(
+                creation.topic().getTopicArn(), ctx.region(), ctx.accountId());
+        String displayName = topic.attributes().get("DisplayName");
+        if (topic.absent() || displayName == null) {
+            throw new AwsException("ValidationError", "SNS topic disappeared before DisplayName update", 400);
+        }
+        // Only this literal, same-topic update has an undo. Other SNS updates retain their prior limitations.
+        resource.getAttributes().put(DISPLAY_UNDO + "Arn", topic.arn());
+        resource.getAttributes().put(DISPLAY_UNDO + "Region", ctx.region());
+        resource.getAttributes().put(DISPLAY_UNDO + "Account", ctx.accountId());
+        resource.getAttributes().put(DISPLAY_UNDO + "CreatedAt", topic.createdAt().toString());
+        resource.getAttributes().put(DISPLAY_UNDO + "Value", displayName);
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (TOPIC_POLICY.equals(resource.getResourceType())) {
+            return rollbackTopicPolicy(resource);
+        }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, TOPIC_SNAPSHOT_ATTR);
         boolean restored = false;
         if (snapshot != null) {
@@ -93,15 +184,23 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     prior.put(e.getKey(), CfnRollback.snapshotText(snapshot.path("attributes"), e.getKey())));
             List<String> added = new ArrayList<>();
             snapshot.path("subscriptions").forEach(arn -> added.add(JsonNodes.asText(arn)));
+            // A snapshot taken before tags were recorded has none, and leaves the topic's tags alone.
+            Map<String, String> priorTags = null;
+            if (snapshot.has("tags")) {
+                priorTags = new HashMap<>();
+                for (Map.Entry<String, JsonNode> tag : snapshot.path("tags").properties()) {
+                    priorTags.put(tag.getKey(), CfnRollback.snapshotText(snapshot.path("tags"), tag.getKey()));
+                }
+            }
             restored = restoreTopic(resource, CfnRollback.snapshotText(snapshot, "topicArn"),
-                    CfnRollback.snapshotText(snapshot, "region"), prior, added);
+                    CfnRollback.snapshotText(snapshot, "region"), prior, priorTags, added);
         }
         boolean revertedReplacement = ReplacementCleanup.rollback(resource, this::delete);
         if (restored || revertedReplacement) {
             resource.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
         }
         if (!revertedReplacement) {
-            return restored && !snapshot.path("removedSubscription").asBoolean(false);
+            return restored && !snapshot.path("removedSubscription").asBoolean(false) || restoreDisplayName(resource);
         }
         String prior = resource.getAttributes().remove(PRIOR_INLINE_ATTR);
         if (prior != null) {
@@ -113,6 +212,39 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return true;
+    }
+
+    private boolean restoreDisplayName(StackResource resource) {
+        Map<String, String> saved = resource.getAttributes();
+        String arn = saved.get(DISPLAY_UNDO + "Arn");
+        if (arn == null) {
+            return false;
+        }
+        SnsService.DriftTopic current = snsService.readTopicForDrift(
+                arn, saved.get(DISPLAY_UNDO + "Region"), saved.get(DISPLAY_UNDO + "Account"));
+        if (current.absent() || !Objects.equals(resource.getPhysicalId(), arn)
+                || !Objects.equals(saved.get(DISPLAY_UNDO + "CreatedAt"), current.createdAt().toString())) {
+            return false;
+        }
+        snsService.setTopicAttributes(arn, "DisplayName", saved.get(DISPLAY_UNDO + "Value"),
+                saved.get(DISPLAY_UNDO + "Region"));
+        clearUpdate(resource);
+        return true;
+    }
+
+    @Override
+    public boolean retainsFailedUpdateState(StackResource resource) {
+        return resource.getAttributes().containsKey(DISPLAY_UNDO + "Arn");
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        attempted.getAttributes().forEach((key, value) -> {
+            if (key.startsWith(DISPLAY_UNDO)) {
+                previous.getAttributes().put(key, value);
+            }
+        });
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, POLICY_SNAPSHOT_ATTR);
     }
 
     @Override
@@ -165,6 +297,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         Map<String, String> attributes = new HashMap<>();
+        if (displayName != null) {
+            attributes.put("DisplayName", displayName);
+        }
         if (contentBasedDedupFlag != null && !contentBasedDedupFlag.isBlank()) {
             attributes.put("ContentBasedDeduplication", contentBasedDedupFlag);
         }
@@ -178,6 +313,16 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (kmsMasterKeyId != null) {
             attributes.put("KmsMasterKeyId", kmsMasterKeyId);
         }
+        String tracingConfig = ctx.resolveOptionalWritten(props, "TracingConfig");
+        if (tracingConfig != null) {
+            attributes.put("TracingConfig", tracingConfig);
+        }
+        String signatureVersion = ctx.resolveOptionalWritten(props, "SignatureVersion");
+        if (signatureVersion != null) {
+            attributes.put("SignatureVersion", signatureVersion);
+        }
+        attributes.putAll(deliveryStatusAttributes(props, ctx));
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (displayName != null) {
             if (displayName.length() > DISPLAY_NAME_MAX_LENGTH) {
                 throw new AwsException("ValidationError",
@@ -208,6 +353,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         // attributes itself. A property the template dropped is reset, not left standing.
         Map<String, String> desired = new HashMap<>();
         if (ctx.isUpdate()) {
+            rememberDisplayName(r, props, ctx, creation);
             desired.putAll(attributes);
             if (fifo) {
                 desired.putIfAbsent("ContentBasedDeduplication", "false");
@@ -224,16 +370,29 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             // A DisplayName the template dropped goes back to the empty default GetTopicAttributes
             // reports; one the template never declared may be managed outside the stack.
             Set<String> dropped = ctx.changes(TOPIC, props).dropped();
-            if (dropped.contains("KmsMasterKeyId") && !replaces) {
-                desired.put("KmsMasterKeyId", null);
+            for (String name : CLEARED_WHEN_DROPPED) {
+                if (dropped.contains(name) && !replaces) {
+                    desired.put(name, null);
+                }
+            }
+            // A protocol's entry can leave DeliveryStatusLogging while the property stays, so once the
+            // stack has declared it, every feedback attribute the template no longer writes is unset.
+            if (ctx.previouslyDeclared("DeliveryStatusLogging") && !replaces) {
+                FEEDBACK_ATTRIBUTES.stream().filter(name -> !attributes.containsKey(name))
+                        .forEach(name -> desired.put(name, null));
             }
             if (dropped.contains("DisplayName")) {
                 desired.put("DisplayName", "");
             }
         }
-        // Keep the live values, including an absent key, for both adoption and in-place key updates.
+        Map<String, String> liveTags = ctx.isUpdate() && !created
+                ? snsService.listTagsForResource(topic.getTopicArn(), ctx.region()) : Map.of();
+        // Keep the live values, including an absent key, for both adoption and in-place key, tracing,
+        // signature, delivery status and tag updates.
         boolean snapshotTopic = ctx.isUpdate() && !created
-                && (!ctx.priorPhysicalId().equals(topic.getTopicArn()) || desired.containsKey("KmsMasterKeyId"));
+                && (!ctx.priorPhysicalId().equals(topic.getTopicArn())
+                || desired.keySet().stream().anyMatch(SNAPSHOT_ATTRIBUTES::contains)
+                || !liveTags.equals(tags));
         Map<String, String> priorAttributes = new HashMap<>();
         if (snapshotTopic) {
             desired.keySet().forEach(name -> priorAttributes.put(name, topic.getAttributes().get(name)));
@@ -252,13 +411,18 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 () -> snsService.deleteTopic(topic.getTopicArn(), ctx.region()),
                 () -> {
                     if (snapshotTopic) {
-                        restoreTopic(r, topic.getTopicArn(), ctx.region(), priorAttributes, added);
+                        restoreTopic(r, topic.getTopicArn(), ctx.region(), priorAttributes, liveTags, added);
                     } else {
                         added.forEach(arn -> snsService.unsubscribe(arn, ctx.region()));
                     }
                 },
                 () -> {
                     applyTopicAttributes(topic.getTopicArn(), ctx.region(), desired);
+                    if (ctx.isUpdate()) {
+                        reconcileTags(topic.getTopicArn(), ctx.region(), tags);
+                    } else if (!tags.isEmpty()) {
+                        snsService.tagResource(topic.getTopicArn(), tags, ctx.region());
+                    }
                     reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),
                             desiredSubscriptions, existing, added);
                 });
@@ -288,6 +452,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     attrs.put(name, value);
                 }
             });
+            ObjectNode priorTagNode = snapshot.putObject("tags");
+            liveTags.forEach(priorTagNode::put);
             added.forEach(arn -> snapshot.withArray("subscriptions").add(arn));
             r.getAttributes().put(TOPIC_SNAPSHOT_ATTR, snapshot.toString());
         } else {
@@ -298,7 +464,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private boolean restoreTopic(StackResource resource, String topicArn, String region,
-                                 Map<String, String> prior, Collection<String> addedSubscriptions) {
+                                 Map<String, String> prior, Map<String, String> priorTags,
+                                 Collection<String> addedSubscriptions) {
         for (String arn : addedSubscriptions) {
             CfnDeletes.safeDelete("subscription", arn, () -> snsService.unsubscribe(arn, region), "NotFound");
             resource.getAttributes().remove(INLINE_SUBSCRIPTION_PREFIX + arn);
@@ -307,7 +474,60 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         applyTopicAttributes(topicArn, region, prior);
+        if (priorTags != null) {
+            reconcileTags(topicArn, region, priorTags);
+        }
         return true;
+    }
+
+    /**
+     * Drives the topic's tags to the template's desired set, which is what CloudFormation does on
+     * update: a key the template drops is untagged, and a template with no {@code Tags} leaves the
+     * topic untagged. TagResource alone never removes a tag, so the removal is computed. A create only
+     * tags: a topic it finds already standing keeps the tags it has.
+     */
+    private void reconcileTags(String topicArn, String region, Map<String, String> desired) {
+        List<String> stale = ProvisionContext.staleTagKeys(snsService.listTagsForResource(topicArn, region), desired);
+        if (!stale.isEmpty()) {
+            snsService.untagResource(topicArn, stale, region);
+        }
+        if (!desired.isEmpty()) {
+            snsService.tagResource(topicArn, desired, region);
+        }
+    }
+
+    /**
+     * The topic attributes a template's {@code DeliveryStatusLogging} writes: for each entry, the
+     * protocol's success and failure feedback role ARNs and its success sample rate, under the names
+     * SetTopicAttributes documents ({@code SQSSuccessFeedbackRoleArn} for protocol {@code sqs}). An
+     * entry naming a protocol AWS does not offer is refused, as it would otherwise write nothing.
+     */
+    private Map<String, String> deliveryStatusAttributes(JsonNode props, ProvisionContext ctx) {
+        Map<String, String> attributes = new HashMap<>();
+        JsonNode logging = props == null ? null
+                : ctx.engine().resolveNodeOmittingNoValue(props.path("DeliveryStatusLogging"));
+        if (logging == null || logging.isMissingNode() || logging.isNull()) {
+            return attributes;
+        }
+        if (!logging.isArray()) {
+            throw new AwsException("ValidationError", "DeliveryStatusLogging must be a list.", 400);
+        }
+        for (JsonNode entry : logging) {
+            String protocol = ctx.resolveOptional(entry, "Protocol");
+            String prefix = protocol == null ? null : FEEDBACK_PREFIXES.get(protocol);
+            if (prefix == null) {
+                throw new AwsException("ValidationError",
+                        "DeliveryStatusLogging Protocol must be one of http/s, sqs, lambda, firehose or application.",
+                        400);
+            }
+            for (String suffix : FEEDBACK_SUFFIXES) {
+                String value = ctx.resolveOptionalWritten(entry, suffix);
+                if (value != null) {
+                    attributes.put(prefix + suffix, value);
+                }
+            }
+        }
+        return attributes;
     }
 
     private void applyTopicAttributes(String topicArn, String region, Map<String, String> attributes) {
@@ -360,6 +580,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         String topicArn = ctx.engine().resolve(props.path("TopicArn"));
         String protocol = ctx.engine().resolve(props.path("Protocol"));
         String endpoint = ctx.engine().resolve(props.path("Endpoint"));
+        // The Region the topic resides in, which is where the subscription lives.
+        String declaredRegion = ctx.resolveOptional(props, "Region");
+        String region = declaredRegion == null || declaredRegion.isBlank() ? ctx.region() : declaredRegion;
 
         Map<String, String> attributes = new HashMap<>();
         // FilterPolicy and RedrivePolicy are JSON documents, so they go through
@@ -380,6 +603,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (props.has("RedrivePolicy") && !props.path("RedrivePolicy").isNull()) {
             attributes.put("RedrivePolicy", ctx.engine().resolveJsonAttribute(props.path("RedrivePolicy")));
         }
+        if (props.has("DeliveryPolicy") && !props.path("DeliveryPolicy").isNull()) {
+            attributes.put("DeliveryPolicy", ctx.engine().resolveJsonAttribute(props.path("DeliveryPolicy")));
+        }
 
         String subscriptionArn;
         // TopicArn, Protocol and Endpoint are create-only in the registry, so the engine's change decides
@@ -389,15 +615,15 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             subscriptionArn = ctx.priorPhysicalId();
             // A subscription removed outside the stack is not updated or adopted: NotFound before any write.
-            snsService.getSubscriptionAttributes(subscriptionArn, ctx.region());
+            snsService.getSubscriptionAttributes(subscriptionArn, region);
             // Validate the firehose role before changing other attributes, including a removed role.
             if (attributes.containsKey("SubscriptionRoleArn") || ctx.previouslyDeclared("SubscriptionRoleArn")) {
                 snsService.setSubscriptionAttribute(subscriptionArn, "SubscriptionRoleArn",
-                        attributes.getOrDefault("SubscriptionRoleArn", ""), ctx.region());
+                        attributes.getOrDefault("SubscriptionRoleArn", ""), region);
             }
             Map<String, String> desired = new HashMap<>(attributes);
             desired.remove("SubscriptionRoleArn");
-            for (String policy : List.of("FilterPolicy", "RedrivePolicy")) {
+            for (String policy : List.of("FilterPolicy", "RedrivePolicy", "DeliveryPolicy")) {
                 if (!desired.containsKey(policy) && ctx.previouslyDeclared(policy)) {
                     desired.put(policy, "");
                 }
@@ -409,10 +635,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 desired.put("FilterPolicyScope", "MessageAttributes");
             }
             desired.forEach((name, value) ->
-                    snsService.setSubscriptionAttribute(subscriptionArn, name, value, ctx.region()));
+                    snsService.setSubscriptionAttribute(subscriptionArn, name, value, region));
         } else {
             SnsService.SubscriptionCreation creation =
-                    snsService.subscribeWithStatus(topicArn, protocol, endpoint, ctx.region(), attributes);
+                    snsService.subscribeWithStatus(topicArn, protocol, endpoint, region, attributes);
             subscriptionArn = creation.subscription().getSubscriptionArn();
             created = creation.created();
         }
@@ -427,9 +653,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
      * A topic policy is not an entity of its own. It writes the Policy attribute of every topic the
      * template lists, so re-applying on UpdateStack is what an update means, and the physical id
      * only has to stay put across updates, as with {@code AWS::SQS::QueuePolicy}. {@code Ref} and
-     * {@code Fn::GetAtt Id} both return that id.
+     * {@code Fn::GetAtt Id} both return that id. A topic that leaves the list, or the policy's topics
+     * when it is deleted, get back the policy a new topic has.
      */
     private void provisionTopicPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
         List<String> topics = ctx.resolveStringList(props, "Topics");
         if (topics.isEmpty()) {
             throw new AwsException("ValidationError",
@@ -441,14 +669,170 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         // The document is JSON with intrinsics inside (topic ARNs in Resource, typically), so it
         // goes through resolveJsonAttribute like FilterPolicy above rather than the scalar resolve.
         String policy = ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
-        for (String topicArn : topics) {
-            snsService.setTopicAttributes(topicArn, "Policy", policy, ctx.region());
+        List<String> priorTopics = policyTopics(r, ctx);
+        if (ctx.isUpdate()) {
+            snapshotTopicPolicies(r, priorTopics, topics, ctx.region());
         }
+        Set<String> attempted = new HashSet<>();
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoTopicPolicyWrites(r, attempted),
+                () -> writeTopicPolicies(topics, priorTopics, policy, ctx.region(), attempted));
+        r.getAttributes().put(POLICY_TOPICS_ATTR, String.join("\n", topics));
         String id = ctx.isUpdate()
                 ? ctx.priorPhysicalId()
                 : "topic-policy-" + UUID.randomUUID().toString().substring(0, 8);
         r.setPhysicalId(id);
         r.getAttributes().put("Id", id);
+    }
+
+    /** The topics the last deployment wrote the policy to, for a resource from before that was recorded the previous template's. */
+    private static List<String> policyTopics(StackResource r, ProvisionContext ctx) {
+        String recorded = r.getAttributes().get(POLICY_TOPICS_ATTR);
+        if (recorded != null) {
+            return recorded.lines().toList();
+        }
+        return ctx.isUpdate() && ctx.priorProperties() != null && ctx.priorProperties().hasNonNull("Topics")
+                ? ctx.priorEngine().resolveStringList(ctx.priorProperties().get("Topics")) : List.of();
+    }
+
+    private void resetTopicPolicy(String topicArn, String region) {
+        writeTopicPolicy(topicArn, "", region);
+    }
+
+    /** Sets a topic's policy, an empty one giving back the default; a topic that is gone has nothing to write. */
+    private void writeTopicPolicy(String topicArn, String policy, String region) {
+        CfnDeletes.safeDelete("topic policy", topicArn,
+                () -> snsService.setTopicAttributes(topicArn, "Policy", policy, region), "NotFound");
+    }
+
+    /**
+     * Writes the policy to every listed topic, then gives the topics that left the list the default
+     * back. Each topic joins {@code attempted} before its write, so a failure knows how far it got.
+     */
+    private void writeTopicPolicies(List<String> topics, List<String> priorTopics, String policy, String region,
+                                    Set<String> attempted) {
+        for (String topicArn : topics) {
+            attempted.add(topicArn);
+            snsService.setTopicAttributes(topicArn, "Policy", policy, region);
+        }
+        for (String topicArn : priorTopics) {
+            if (!topics.contains(topicArn)) {
+                attempted.add(topicArn);
+                resetTopicPolicy(topicArn, region);
+            }
+        }
+    }
+
+    /**
+     * Records, before an update writes anything, the policy each topic it may touch holds and the
+     * saved topic list. A topic that no longer exists has nothing to restore and is left out.
+     */
+    private void snapshotTopicPolicies(StackResource r, List<String> priorTopics, List<String> topics,
+                                       String region) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("topics", r.getAttributes().get(POLICY_TOPICS_ATTR));
+        ObjectNode policies = snapshot.putObject("policies");
+        Set<String> touched = new LinkedHashSet<>(priorTopics);
+        touched.addAll(topics);
+        for (String topicArn : touched) {
+            try {
+                policies.put(topicArn, snsService.getTopicAttributes(topicArn, region).get("Policy"));
+            } catch (AwsException e) {
+                if (!"NotFound".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                LOG.debugv("Topic {0} is gone, no policy to snapshot for {1}", topicArn, r.getLogicalId());
+            }
+        }
+        r.getAttributes().put(POLICY_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    /**
+     * The in-place undo for {@link CfnRollback#guarded}: puts back the policies of the topics an update
+     * reached before it failed partway, and throws the first restore that failed. The topics still owed a
+     * restore stay in the snapshot, which {@link #mergeFailedUpdateResourceTracking} carries for a
+     * ContinueUpdateRollback. A create has no snapshot and nothing to undo.
+     */
+    private void undoTopicPolicyWrites(StackResource r, Set<String> attempted) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(r, POLICY_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return;
+        }
+        RuntimeException restoreFailure = restoreTopicPolicies(r, snapshot, attempted);
+        if (restoreFailure != null) {
+            throw restoreFailure;
+        }
+    }
+
+    /**
+     * Puts back what a topic policy's update changed once the stack update failed after it: the policy of
+     * every topic the update could have written, and the list of topics the policy is recorded against. A
+     * resource that holds no snapshot cannot say what the update changed, so it is not rolled back.
+     */
+    private boolean rollbackTopicPolicy(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, POLICY_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return false;
+        }
+        RuntimeException restoreFailure = restoreTopicPolicies(resource, snapshot, null);
+        if (restoreFailure != null) {
+            throw restoreFailure;
+        }
+        return true;
+    }
+
+    /**
+     * Restores the snapshot's policies, every one of them even when one fails, and the saved topic list.
+     * {@code onlyTopics} limits it to the topics an interrupted update reached; null restores all. The
+     * snapshot is spent when every restore succeeded. Otherwise it is narrowed to the topics still owed
+     * a restore, for a retry, and the first failure is returned.
+     */
+    private RuntimeException restoreTopicPolicies(StackResource resource, JsonNode snapshot,
+                                                  Set<String> onlyTopics) {
+        String region = JsonNodes.asText(snapshot.get("region"));
+        ObjectNode pending = MAPPER.createObjectNode();
+        RuntimeException firstFailure = null;
+        for (Map.Entry<String, JsonNode> entry : snapshot.path("policies").properties()) {
+            String topicArn = entry.getKey();
+            if (onlyTopics != null && !onlyTopics.contains(topicArn)) {
+                continue;
+            }
+            try {
+                writeTopicPolicy(topicArn, JsonNodes.asText(entry.getValue()), region);
+            } catch (RuntimeException restoreFailure) {
+                LOG.errorv("Could not restore the policy of topic {0} for {1}: {2}",
+                        topicArn, resource.getLogicalId(), restoreFailure.getMessage());
+                pending.set(topicArn, entry.getValue());
+                if (firstFailure == null) {
+                    firstFailure = restoreFailure;
+                }
+            }
+        }
+        if (snapshot.hasNonNull("topics")) {
+            resource.getAttributes().put(POLICY_TOPICS_ATTR, JsonNodes.asText(snapshot.get("topics")));
+        } else {
+            resource.getAttributes().remove(POLICY_TOPICS_ATTR);
+        }
+        if (firstFailure == null) {
+            resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
+            return null;
+        }
+        ObjectNode owed = MAPPER.createObjectNode();
+        owed.put("region", region);
+        owed.set("topics", snapshot.path("topics"));
+        owed.set("policies", pending);
+        resource.getAttributes().put(POLICY_SNAPSHOT_ATTR, owed.toString());
+        return firstFailure;
+    }
+
+    @Override
+    public void delete(StackResource resource, String region) {
+        String topics = resource.getAttributes().get(POLICY_TOPICS_ATTR);
+        if (TOPIC_POLICY.equals(resource.getResourceType()) && topics != null) {
+            topics.lines().forEach(topicArn -> resetTopicPolicy(topicArn, region));
+            return;
+        }
+        delete(resource.getResourceType(), resource.getPhysicalId(), region);
     }
 
     @Override
@@ -457,8 +841,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             case TOPIC -> CfnDeletes.safeDelete("topic", physicalId,
                     () -> snsService.deleteTopic(physicalId, region), "NotFound");
             case SUBSCRIPTION -> CfnDeletes.safeDelete("subscription", physicalId,
-                    () -> snsService.unsubscribe(physicalId, region), "NotFound");
-            // No entity to remove; the topics keep the last policy written.
+                    () -> snsService.unsubscribe(physicalId, AwsArnUtils.regionOrDefault(physicalId, region)),
+                    "NotFound");
+            // No entity to remove, and the id does not name the topics.
             case TOPIC_POLICY -> { }
             default -> throw new IllegalStateException(
                     "SnsCfnProvisioner cannot delete " + resourceType);
