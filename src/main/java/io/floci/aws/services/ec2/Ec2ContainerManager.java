@@ -49,6 +49,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.AttachedDeviceUnconfirmedException;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -2970,6 +2971,9 @@ public class Ec2ContainerManager {
                 firewallManager.attachDevice(primary, attachedIdentity(instance, eni, groups), device.get(), prefixLists);
                 return null;
             }
+        } catch (AttachedDeviceUnconfirmedException unconfirmed) {
+            // Not settled: the namespace stays closed to a device Docker can still add, until the interface is detached.
+            throw unconfirmed;
         } catch (RuntimeException failure) {
             try {
                 if (device.isPresent()) {
