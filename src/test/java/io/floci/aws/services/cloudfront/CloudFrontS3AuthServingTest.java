@@ -218,6 +218,24 @@ class CloudFrontS3AuthServingTest {
         assertNoSuchKey(distribution, "/missing.html");
     }
 
+    @Test
+    void oacMissingObjectIsNoSuchKeyOnlyUnderThePrefixItMayList() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oac-prefix-" + suffix;
+        Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
+        s3Service.putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"Service":"cloudfront.amazonaws.com"},"Action":"s3:GetObject",
+                   "Resource":"arn:aws:s3:::%1$s/*","Condition":{"StringEquals":{"AWS:SourceArn":"%2$s"}}},
+                  {"Effect":"Allow","Principal":{"Service":"cloudfront.amazonaws.com"},"Action":"s3:ListBucket",
+                   "Resource":"arn:aws:s3:::%1$s","Condition":{"StringEquals":{"AWS:SourceArn":"%2$s"},
+                                                              "StringLike":{"s3:prefix":"listed/*"}}}]}"""
+                .formatted(bucket, distribution.getArn()));
+
+        assertNoSuchKey(distribution, "/listed/missing.html");
+        assertAccessDenied(distribution, "/missing.html");
+    }
+
     // Passes on main too, which answers 404 for every missing key.
     @Test
     void oacMissingObjectIsNoSuchKeyWhenTheBucketAclLetsEveryoneList() {
