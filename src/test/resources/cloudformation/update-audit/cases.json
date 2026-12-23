@@ -234,6 +234,19 @@
     "a": {"RegionalCertificateArn": "@{CertificateA}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"RegionalCertificateArn": "@{CertificateB}", "SecurityPolicy": "TLS_1_2", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "AppSyncDomainName": {
+    "type": "AWS::AppSync::DomainName",
+    "fixed": {"DomainName": "{S}.audit.example", "CertificateArn": "@{CertificateA}"},
+    "a": {"Description": "old", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AppSyncDomainNameApiAssociation": {
+    "type": "AWS::AppSync::DomainNameApiAssociation",
+    "extra": {"D": {"Type": "AWS::AppSync::DomainName", "Properties": {"DomainName": "{S}.audit.example", "CertificateArn": "@{CertificateA}"}}, "One": {"Type": "AWS::AppSync::GraphQLApi", "Properties": {"Name": "one{S}", "AuthenticationType": "API_KEY"}}, "Two": {"Type": "AWS::AppSync::GraphQLApi", "Properties": {"Name": "two{S}", "AuthenticationType": "API_KEY"}}},
+    "fixed": {"DomainName": {"Ref": "D"}},
+    "a": {"ApiId": {"Fn::GetAtt": ["One", "ApiId"]}},
+    "b": {"ApiId": {"Fn::GetAtt": ["Two", "ApiId"]}}
+  },
   "RecordSet": {
     "type": "AWS::Route53::RecordSet",
     "fixed": {"HostedZoneId": "@{Zone}", "Name": "{S}.audit.example.", "Type": "A"},
