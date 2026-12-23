@@ -236,6 +236,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             req.put("UserPoolId", ctx.priorPhysicalId());
             snapshot(r, cognitoService.userPoolSettings(ctx.priorPhysicalId()));
+            putDefaultsOfDroppedSettings(req, ctx);
             if (enabledMfasManaged) {
                 // The MFA mode goes out together with its factors in applyEnabledMfas, so the pool
                 // never pairs the new mode with the old factors.
@@ -263,6 +264,26 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     () -> rollbackUpdate(r),
                     () -> applyEnabledMfas(poolId, props, ctx));
         }
+    }
+
+    /**
+     * AWS, on UpdateUserPool: "If you don't provide a value for an attribute, Amazon Cognito sets it to its
+     * default value." The service here keeps a setting the request leaves out, so one the template no longer has is
+     * sent with the value of a new pool. One the stack never declared is left out, and stays.
+     */
+    private static void putDefaultsOfDroppedSettings(Map<String, Object> req, ProvisionContext ctx) {
+        UserPool fresh = new UserPool();
+        Map<String, Object> defaults = Map.of(
+                "AdminCreateUserConfig", fresh.getAdminCreateUserConfig(),
+                "AutoVerifiedAttributes", fresh.getAutoVerifiedAttributes(),
+                "LambdaConfig", fresh.getLambdaConfig(),
+                "Policies", fresh.getPolicies(),
+                "UserPoolTags", fresh.getUserPoolTags());
+        defaults.forEach((name, value) -> {
+            if (ctx.previouslyDeclared(name)) {
+                req.putIfAbsent(name, value);
+            }
+        });
     }
 
     private static boolean declaresEnabledMfas(JsonNode props, ProvisionContext ctx) {
@@ -348,12 +369,18 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         if (prior != null && Objects.equals(userPoolId, prior.getUserPoolId())
                 && generateSecret == prior.isGenerateSecret()) {
             snapshot(r, cognitoService.userPoolClientSettings(userPoolId, prior.getClientId()));
+            List<String> identityProviders = supportedIdentityProviders;
+            if (identityProviders.isEmpty()) {
+                // Null is the default, COGNITO, for a list the template dropped. One it never had stays as it is.
+                identityProviders = ctx.previouslyDeclared("SupportedIdentityProviders")
+                        ? null : prior.getSupportedIdentityProviders();
+            }
             client = cognitoService.updateUserPoolClient(
                     userPoolId, prior.getClientId(), clientName, allowedOAuthFlowsUserPoolClient,
                     allowedOAuthFlows, allowedOAuthScopes, analyticsConfiguration, callbackURLs,
                     defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
                     logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
-                    supportedIdentityProviders, tokenValidityUnits, writeAttributes,
+                    identityProviders, tokenValidityUnits, writeAttributes,
                     refreshTokenRotation, enableTokenRevocation);
         } else {
             Supplier<UserPoolClient> create = () -> cognitoService.createUserPoolClient(

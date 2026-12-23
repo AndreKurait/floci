@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
+import java.util.List;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -397,7 +398,8 @@ class CognitoCfnIntegrationTest {
             .then()
             .statusCode(200)
             .body("UserPoolClient.UserPoolId", equalTo(poolId))
-            .body("UserPoolClient.ClientName", equalTo(name));
+            .body("UserPoolClient.ClientName", equalTo(name))
+            .body("UserPoolClient.SupportedIdentityProviders", equalTo(List.of("COGNITO")));
     }
 
     private static void assertClientIsGone(String poolId, String clientId) {
