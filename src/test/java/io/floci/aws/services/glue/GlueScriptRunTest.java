@@ -21,9 +21,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Consumer;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -35,6 +38,7 @@ class GlueScriptRunTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "000000000000";
+    private static final String OTHER_ACCOUNT_ID = "111111111111";
     private static final String ROLE = "arn:aws:iam::000000000000:role/glue";
     private static final String SCRIPT = "s3://glue-demo/scripts/job.py";
 
@@ -46,10 +50,16 @@ class GlueScriptRunTest {
     private FakeRunner runner;
     private final List<Runnable> queued = new ArrayList<>();
     private GlueJobRunService service;
+    private String callingAccount = ACCOUNT_ID;
 
     @BeforeEach
     void setUp() {
-        regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
+        regionResolver = new RegionResolver(REGION, ACCOUNT_ID) {
+            @Override
+            public String getAccountId() {
+                return callingAccount;
+            }
+        };
         StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
         glueService = new GlueService(storageFactory, new GlueSchemaRegistryService(storageFactory, regionResolver),
                 regionResolver, new ResourceGroupsTaggingService(storageFactory),
@@ -58,6 +68,8 @@ class GlueScriptRunTest {
         runStore = new InMemoryStorage<>();
         bookkeeping = new InMemoryStorage<>();
         runner = new FakeRunner();
+        // A script's thread runs in its run's account, as execute() sets it.
+        runner.onRequest = request -> callingAccount = request.accountId();
         service = newService();
     }
 
@@ -86,7 +98,11 @@ class GlueScriptRunTest {
     private void runQueued() {
         List<Runnable> tasks = new ArrayList<>(queued);
         queued.clear();
-        tasks.forEach(Runnable::run);
+        try {
+            tasks.forEach(Runnable::run);
+        } finally {
+            callingAccount = ACCOUNT_ID;
+        }
     }
 
     private String state(String job, String runId) {
@@ -477,6 +493,120 @@ class GlueScriptRunTest {
         assertTrue(runner.requests.isEmpty());
     }
 
+    private JobRun startAs(String account, String job, JobRun overrides) {
+        callingAccount = account;
+        try {
+            return service.startJobRun(job, null, overrides);
+        } finally {
+            callingAccount = ACCOUNT_ID;
+        }
+    }
+
+    private static JobRun queuingRun() {
+        JobRun queuing = new JobRun();
+        queuing.setJobRunQueuingEnabled(true);
+        return queuing;
+    }
+
+    private String stored(String runId) {
+        return runStore.get(runId).orElseThrow().getJobRunState();
+    }
+
+    @Test
+    void purgingAnAccountAsksOnlyItsRunningScriptsToStop() {
+        createJob("etl", "glueetl", SCRIPT, null, null);
+        createJob("other-etl", "glueetl", SCRIPT, null, null);
+        JobRun mine = service.startJobRun("etl", null, new JobRun());
+        JobRun theirs = startAs(OTHER_ACCOUNT_ID, "other-etl", new JobRun());
+
+        service.purgeAccount(ACCOUNT_ID);
+
+        assertEquals(List.of(mine.getId()), runner.stopped);
+        runQueued();
+        assertEquals("SUCCEEDED", stored(theirs.getId()));
+    }
+
+    @Test
+    void purgingAnAccountKeepsItsQueuedRunsFromStartingAndAnotherAccountsQueueGoesOn() {
+        createJob("etl", "glueetl", SCRIPT, null, null);
+        createJob("other-etl", "glueetl", SCRIPT, null, null);
+        JobRun mine = service.startJobRun("etl", null, queuingRun());
+        JobRun myQueued = service.startJobRun("etl", null, queuingRun());
+        JobRun theirs = startAs(OTHER_ACCOUNT_ID, "other-etl", queuingRun());
+        JobRun theirQueued = startAs(OTHER_ACCOUNT_ID, "other-etl", queuingRun());
+        assertEquals("WAITING", myQueued.getJobRunState());
+        assertEquals("WAITING", theirQueued.getJobRunState());
+
+        service.purgeAccount(ACCOUNT_ID);
+        runQueued();
+        runQueued();
+
+        List<String> started = runner.requests.stream().map(GlueScriptRunner.Run::runId).toList();
+        assertEquals(List.of(mine.getId(), theirs.getId(), theirQueued.getId()), started);
+        assertEquals("SUCCEEDED", stored(theirQueued.getId()));
+        assertEquals("FAILED", state("etl", myQueued.getId()));
+    }
+
+    @Test
+    void aScriptOfAPurgedAccountThatEndsAfterThePurgeWritesNothingBack() {
+        createJob("etl", "glueetl", SCRIPT, null, null);
+        JobRun run = service.startJobRun("etl", null, new JobRun());
+
+        service.purgeAccount(ACCOUNT_ID);
+        runQueued();
+
+        assertEquals("RUNNING", stored(run.getId()));
+        assertNull(runStore.get(run.getId()).orElseThrow().getCompletedOn());
+    }
+
+    @Test
+    void purgingAnAccountTwiceIsHarmless() {
+        createJob("etl", "glueetl", SCRIPT, null, null);
+        JobRun run = service.startJobRun("etl", null, new JobRun());
+
+        service.purgeAccount(ACCOUNT_ID);
+        service.purgeAccount(ACCOUNT_ID);
+
+        assertEquals(List.of(run.getId(), run.getId()), runner.stopped);
+    }
+
+    @Test
+    void aStopThatFailsIsThrownAfterTheAccountsOtherRunsAreAskedToStop() {
+        createJob("etl", "glueetl", SCRIPT, null, null);
+        createJob("etl-2", "glueetl", SCRIPT, null, null);
+        JobRun first = service.startJobRun("etl", null, new JobRun());
+        JobRun second = service.startJobRun("etl-2", null, new JobRun());
+        runner.stopFailure = new IllegalStateException("docker is down");
+
+        IllegalStateException failed =
+                assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT_ID));
+
+        assertEquals("docker is down", failed.getMessage());
+        assertEquals(Set.of(first.getId(), second.getId()), Set.copyOf(runner.stopped));
+    }
+
+    @Test
+    void aResetForgetsWhichAccountsWerePurged() {
+        createJob("etl", "glueetl", SCRIPT, null, null);
+        createJob("fresh", "glueetl", SCRIPT, null, null);
+        service.startJobRun("etl", null, new JobRun());
+        service.purgeAccount(ACCOUNT_ID);
+        runQueued();
+
+        service.beforeReset();
+        JobRun after = service.startJobRun("fresh", null, new JobRun());
+        runQueued();
+
+        assertEquals("SUCCEEDED", stored(after.getId()));
+    }
+
+    @Test
+    void purgingAnAccountWithoutAScriptRunnerHasNothingToStop() {
+        GlueJobRunService simulated = new GlueJobRunService(runStore, bookkeeping, glueService, 0, clock);
+
+        assertDoesNotThrow(() -> simulated.purgeAccount(ACCOUNT_ID));
+    }
+
     private static Map<String, String> pairs(List<String> arguments) {
         Map<String, String> map = new LinkedHashMap<>();
         for (int i = 0; i + 1 < arguments.size(); i += 2) {
@@ -492,8 +622,10 @@ class GlueScriptRunTest {
         boolean available = true;
         Boolean cancelledSeen;
         RuntimeException failure;
+        RuntimeException stopFailure;
         Error error;
         Runnable onRun;
+        Consumer<Run> onRequest;
 
         @Override
         public boolean isAvailable() {
@@ -503,6 +635,9 @@ class GlueScriptRunTest {
         @Override
         public Outcome run(Run run, Progress progress) {
             requests.add(run);
+            if (onRequest != null) {
+                onRequest.accept(run);
+            }
             if (onRun != null) {
                 onRun.run();
             }
@@ -519,6 +654,9 @@ class GlueScriptRunTest {
         @Override
         public void stop(String runId) {
             stopped.add(runId);
+            if (stopFailure != null) {
+                throw stopFailure;
+            }
         }
 
         @Override

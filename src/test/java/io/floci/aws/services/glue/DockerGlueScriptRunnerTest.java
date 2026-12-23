@@ -26,6 +26,7 @@ import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -763,6 +765,16 @@ class DockerGlueScriptRunnerTest {
         runner.purgeAccount("000000000000");
 
         verify(docker, never()).listContainersCmd();
+    }
+
+    // Catches: the runner removes the containers before the job run service has dropped its queue, so a queued run
+    // starts a container that nothing then removes.
+    @Test
+    void purgesAfterTheJobRunServiceWhoseRunsItStops() {
+        GlueJobRunService service =
+                new GlueJobRunService(new InMemoryStorage<>(), new InMemoryStorage<>(), null, 0, Clock.systemUTC());
+
+        assertTrue(runner("script").purgeOrder() > service.purgeOrder());
     }
 
     private Container accountContainer(String id, String accountId, String owner) {

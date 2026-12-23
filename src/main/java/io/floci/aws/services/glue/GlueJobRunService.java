@@ -1,6 +1,7 @@
 package io.floci.aws.services.glue;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -23,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,7 +52,7 @@ import java.util.concurrent.RejectedExecutionException;
  * removing a deleted job's runs must not interleave.
  */
 @ApplicationScoped
-public class GlueJobRunService implements Resettable {
+public class GlueJobRunService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(GlueJobRunService.class);
 
@@ -88,11 +90,13 @@ public class GlueJobRunService implements Resettable {
     private final Executor runExecutor;
     private final String image;
     private final String dockerNetwork;
-    // Script runs a thread is running, read and written only inside this service's synchronized methods; one not
-    // here that has not ended was left by a restart.
-    private final Set<String> executing = new HashSet<>();
-    // Script runs queued in WAITING in this process; one not here was left by a restart.
-    private final Set<String> waiting = new HashSet<>();
+    // Script runs a thread is running, each with the account it belongs to, read and written only inside this
+    // service's synchronized methods; one not here that has not ended was left by a restart.
+    private final Map<String, String> executing = new HashMap<>();
+    // Script runs queued in WAITING in this process, each with its account; one not here was left by a restart.
+    private final Map<String, String> waiting = new HashMap<>();
+    // Accounts whose purge began: a script thread of theirs that ends later writes nothing back into the store.
+    private final Set<String> purgedAccounts = new HashSet<>();
     // Raised by each reset so an in-flight script thread from before it writes nothing back after the wipe.
     private long generation;
 
@@ -223,7 +227,7 @@ public class GlueJobRunService implements Resettable {
         bookkeeping.setScriptRun(script);
         bookkeepingStore.put(run.getId(), bookkeeping);
         if (queuedWaiting) {
-            waiting.add(run.getId());
+            waiting.put(run.getId(), regionResolver.getAccountId());
             LOG.infov("Queued Glue job run {0} for job {1} in WAITING", run.getId(), jobName);
             return run;
         }
@@ -372,12 +376,33 @@ public class GlueJobRunService implements Resettable {
         generation++;
         executing.clear();
         waiting.clear();
+        purgedAccounts.clear();
         nextCompletionOrder = 0;
     }
 
     @Override
     public void clear() {
         // Runs and bookkeeping live in storage, which the reset has already wiped.
+    }
+
+    /**
+     * The closed account's queued runs never start, its script runs are asked to stop, and a script thread of its
+     * that ends after this writes nothing back. The runner removes the containers, after this service.
+     */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        waiting.values().removeIf(accountId::equals);
+        if (scriptRunner == null) {
+            return;
+        }
+        List<String> running = new ArrayList<>();
+        executing.forEach((runId, owner) -> {
+            if (accountId.equals(owner)) {
+                running.add(runId);
+            }
+        });
+        AccountPurgeable.purgeEach(running, scriptRunner::stop);
     }
 
     /** Whether the job is a Spark batch job whose script is in S3, which is what a container can run. */
@@ -414,7 +439,7 @@ public class GlueJobRunService implements Resettable {
                 regionResolver.getAccountId(), regionResolver.getRegion(), job.getRole(),
                 job.getCommand().getScriptLocation(), GlueScriptRunner.argumentList(arguments), image,
                 dockerNetwork, run.getStartedOn(), timeout, connections);
-        executing.add(run.getId());
+        executing.put(run.getId(), request.accountId());
         long launchedIn = generation;
         try {
             runExecutor.execute(() -> execute(request, launchedIn));
@@ -459,7 +484,10 @@ public class GlueJobRunService implements Resettable {
         if (launchedIn != generation) {
             return;
         }
-        executing.remove(runId);
+        String owner = executing.remove(runId);
+        if (owner != null && purgedAccounts.contains(owner)) {
+            return;
+        }
         JobRun run = runStore.get(runId).orElse(null);
         if (run == null || isTerminal(run)) {
             return;
@@ -546,13 +574,13 @@ public class GlueJobRunService implements Resettable {
         }
         if (bookkeepingOf(run.getId()).isScriptRun()) {
             if (STATE_WAITING.equals(run.getJobRunState())) {
-                if (!waiting.contains(run.getId())) {
+                if (!waiting.containsKey(run.getId())) {
                     complete(run, STATE_FAILED, clock.instant(), "Floci restarted while the job run was waiting");
                 }
                 return run;
             }
             // The script's end settles the run, not a clock; one no thread runs was left by a restart.
-            if (!executing.contains(run.getId())) {
+            if (!executing.containsKey(run.getId())) {
                 complete(run, STATE_FAILED, clock.instant(), "Floci restarted while the job run was running");
             }
             return run;

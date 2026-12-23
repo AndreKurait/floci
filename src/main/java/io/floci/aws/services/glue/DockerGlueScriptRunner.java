@@ -299,6 +299,12 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
         accountsWithRuns.remove(accountId);
     }
 
+    /** After {@link GlueJobRunService}, which stops the account's runs and starts no queued one before they go. */
+    @Override
+    public int purgeOrder() {
+        return 1;
+    }
+
     @Override
     public void removeLeftoverContainers() {
         String owner = ContainerStorageHelper.ownerIdentity(config);
