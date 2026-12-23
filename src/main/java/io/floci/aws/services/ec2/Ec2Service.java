@@ -2067,6 +2067,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 public void booted(Instance instance) {
                     notifyInstanceBooted(instance);
                 }
+
+                @Override
+                public void launchFailed(Instance instance) {
+                    releaseFailedLaunch(instance);
+                }
             });
             addRouteTableListener(instanceRoutes);
         }
@@ -29745,11 +29750,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Gives back what a launch made for an instance that never ran, as terminating the instance does: its interfaces,
+     * and its volumes, which would otherwise keep their storage until something reads them.
+     */
+    private void releaseFailedLaunch(Instance instance) {
+        String region = instance.getRegion();
+        RequestScopes.runAs(accountOrDefault(instance.getOwnerId()), region, () -> {
+            releaseStandaloneInterfacesOnTermination(region, instance);
+            putInstanceForOwner(key(region, instance.getInstanceId()), instance);
+            detachAttachedVolumesOnTermination(region, instance);
+        });
+    }
+
+    /**
      * Undoes a launch refused after its instances were stored: terminates them and deletes every
      * volume the launch created, those it would keep on termination included, so nothing of the
      * refused launch is left. The volumes are the ones the launch recorded as it created them, so
-     * one whose attachment already ended, as a failed container's are settled by whichever call
-     * reads them first, is still found. Only a volume termination left unattached is deleted: an
+     * one whose attachment already ended, as a failed container's are when its launch is given
+     * up, is still found. Only a volume termination left unattached is deleted: an
      * instance whose termination fails keeps its volumes as they were, and a volume attached to
      * another instance since stays.
      */
@@ -29872,10 +29890,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * A volume as it stands once the attachments it still holds to a terminated instance are
-     * ended. TerminateInstances ends them itself, but a container-backed launch that fails or is
-     * cancelled ends "terminated" inside the container manager, which has no access to this
-     * store, and would leave the volumes its launch created in-use on an instance that is gone.
-     * Settling on read covers every such path at once, as {@link #releaseIfHostIsGone} does for
+     * ended. TerminateInstances ends them itself, and so does {@link #releaseFailedLaunch} once a
+     * failed launch is cleaned up. A read may come before that, or after a Floci that stopped
+     * before it: settling on read covers both, as {@link #releaseIfHostIsGone} does for
      * interfaces, and applies what termination would have: DeleteOnTermination deletes.
      *
      * @return the volume, or empty when it was deleted

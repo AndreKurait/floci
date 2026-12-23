@@ -2477,9 +2477,9 @@ launch creates one EBS volume for each device left, attached at that device:
   terminates, the volumes whose
   attachment says `true` are deleted, the root included, unless another instance still has them
   attached; the rest are detached. That holds as well for an instance that ends `terminated`
-  because its container never started: its volumes are settled the next time an EBS volume call
-  reads them, `DescribeVolumes` or a call naming one of them. A root kept this way holds no data
-  when the instance had a container, whose own file system was the root.
+  because its container never started: its volumes and network interfaces go as soon as the failed
+  launch is cleaned up. A root kept this way holds no data when the instance had a container,
+  whose own file system was the root.
 - An entry without a `DeviceName` fails with `InvalidBlockDeviceMapping` ("Missing device name"),
   as do a device name `AttachVolume` would refuse ("Invalid device name ...") and a device the
   request or the template names twice ("/dev/sdh is being assigned to multiple times."), whether or

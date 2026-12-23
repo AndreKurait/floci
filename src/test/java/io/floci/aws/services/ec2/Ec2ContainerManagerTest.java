@@ -8035,8 +8035,10 @@ class Ec2ContainerManagerTest {
             Instance instance = instance("i-containerless-cancel");
             AtomicReference<String> stored = new AtomicReference<>();
             harness.manager.setPersister(value -> stored.set(value.getState().getName()));
+            List<String> failedIn = failedLaunchStates(harness.manager);
             assertTrue(harness.manager.cancelLaunch(instance));
             assertEquals("terminated", stored.get());
+            assertEquals(List.of("terminated"), failedIn);
             verifyNoInteractions(harness.lifecycleManager, harness.portAllocator, harness.vpcNetworkManager);
         }
     }
@@ -8046,6 +8048,7 @@ class Ec2ContainerManagerTest {
     void failedLaunchRetainsLeasesUntilStrictWorkloadRemovalSucceeds(boolean refuseRemoval) {
         try (LaunchHarness harness = launchHarness()) {
             Instance instance = failedLaunchInstance("i-workload-removal");
+            List<String> failedIn = failedLaunchStates(harness.manager);
             AtomicBoolean unavailable = new AtomicBoolean(refuseRemoval);
             doAnswer(invocation -> {
                 if (unavailable.get()) {
@@ -8060,6 +8063,7 @@ class Ec2ContainerManagerTest {
                 verify(harness.portAllocator, never()).release(anyInt());
                 verifyNoInteractions(harness.vpcNetworkManager);
                 verify(harness.metadataServer, never()).unregisterInstance(instance);
+                assertEquals(List.of(), failedIn, "the container still uses what the launch made");
                 instance.setOwnerId("444455556666");
                 instance.setRegion("eu-west-1");
                 instance.setSubnetId(null);
@@ -8068,6 +8072,7 @@ class Ec2ContainerManagerTest {
                 unavailable.set(false);
             }
             assertTrue(harness.manager.cancelLaunch(instance));
+            assertEquals(List.of("terminated"), failedIn);
             assertTrue(harness.manager.cancelLaunch(instance));
             verify(harness.lifecycleManager, times(refuseRemoval ? 2 : 1)).removeIfExistsStrict(TEST_CONTAINER_ID);
             assertEquals("terminated", instance.getState().getName());
@@ -8083,6 +8088,7 @@ class Ec2ContainerManagerTest {
     void failedLaunchAutomaticallyRetriesCapturedCleanupAfterDockerRecovers() throws Exception {
         try (LaunchHarness harness = launchHarness()) {
             Instance instance = failedLaunchInstance("i-automatic-cleanup");
+            List<String> failedIn = failedLaunchStates(harness.manager);
             AtomicBoolean recovered = new AtomicBoolean();
             CountDownLatch reclaimed = new CountDownLatch(1);
             doAnswer(invocation -> {
@@ -8098,6 +8104,7 @@ class Ec2ContainerManagerTest {
             assertThrows(IllegalStateException.class, () -> harness.manager.cancelLaunch(instance));
             verify(harness.portAllocator, never()).release(anyInt());
             verifyNoInteractions(harness.vpcNetworkManager);
+            assertEquals(List.of(), failedIn);
             instance.setOwnerId("444455556666");
             instance.setRegion("eu-west-1");
             instance.setSubnetId(null);
@@ -8109,7 +8116,28 @@ class Ec2ContainerManagerTest {
             verify(harness.portAllocator).release(2201);
             verify(harness.vpcNetworkManager).detach("111122223333", "us-west-2", "vpc-lease", TEST_CONTAINER_ID);
             verify(harness.vpcNetworkManager).releasePrivateIp("111122223333", "us-west-2", "subnet-lease", "10.0.1.10");
+            await().atMost(Duration.ofSeconds(5)).until(() -> failedIn.equals(List.of("terminated")));
         }
+    }
+
+    /** The state of each instance {@code manager} tells a failed launch of, when it tells. */
+    private static List<String> failedLaunchStates(Ec2ContainerManager manager) {
+        List<String> states = new CopyOnWriteArrayList<>();
+        manager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
+            @Override
+            public void namespaceReady(Instance instance, boolean mayHoldRoutes) {
+            }
+
+            @Override
+            public void namespaceGone(Instance instance) {
+            }
+
+            @Override
+            public void launchFailed(Instance instance) {
+                states.add(instance.getState().getName());
+            }
+        });
+        return states;
     }
 
     private static Instance failedLaunchInstance(String id) {
