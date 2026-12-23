@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudformation;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -263,6 +265,22 @@ class ResourceCreationTest {
 
         assertTrue(Thread.interrupted());
         assertEquals(List.of("a"), events);
+        assertFalse(creation.startedEvery());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 8})
+    void nothingStartsOnceTheThreadIsInterrupted(int limit) {
+        ResourceCreation<String> creation = creation(List.of("a", "b"), Map.of(), limit);
+
+        Thread.currentThread().interrupt();
+        creation.run(id -> {
+            events.add(id);
+            return null;
+        });
+
+        assertTrue(Thread.interrupted());
+        assertEquals(List.of(), List.copyOf(events));
         assertFalse(creation.startedEvery());
     }
 

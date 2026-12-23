@@ -295,6 +295,14 @@ public class CloudFormationService implements ResourceProvider {
             LOG.infov("Loaded {0} CloudFormation stack(s) and {1} export(s) from storage",
                     stacks.size(), exports.size());
         }
+        settleInterruptedOperations();
+    }
+
+    /**
+     * Has the container create this service, which loads the stacks and takes up what a stopped process left
+     * unfinished, instead of the first CloudFormation request.
+     */
+    void start() {
     }
 
     @PreDestroy
@@ -306,6 +314,18 @@ public class CloudFormationService implements ResourceProvider {
         String accountId = ownerAccount(stack);
         stack.setAccountId(accountId);
         stackBackend.putForAccount(accountId, stackStorageKey(stack.getStackName(), stack.getRegion()), stack);
+    }
+
+    /**
+     * Stores how far the running operation is, so that a Floci that is killed finds what the operation had made once it
+     * starts again. A failure to store it does not fail the resource: the operation's next write stores it too.
+     */
+    private void persistProgress(Stack stack) {
+        try {
+            persistStack(stack);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not store the progress of stack {0}: {1}", stack.getStackName(), e.getMessage());
+        }
     }
 
     private void unpersistStack(String accountId, String stackName, String region) {
@@ -585,9 +605,9 @@ public class CloudFormationService implements ResourceProvider {
      *
      * <p>A status ending in {@code _IN_PROGRESS} says an operation owns the stack: a create, an
      * update, a rollback or the cleanup phase of a committed update. AWS refuses to start a second
-     * one over it, and offers nothing that finishes a phase whose process is gone - DeleteStack is
-     * the only way out of one. Refusing keeps every abandoned phase out of the next update's
-     * transaction.
+     * one over it. A phase whose process is gone is settled as the stacks are loaded
+     * ({@link #settleInterruptedOperations}); one that failed to end leaves only DeleteStack. Refusing
+     * keeps every abandoned phase out of the next update's transaction.
      *
      * <p>{@code ROLLBACK_COMPLETE} is terminal for a different reason: a create that failed rolled
      * its resources back, so the stack holds the name and nothing else, and only DeleteStack frees
@@ -3190,6 +3210,192 @@ public class CloudFormationService implements ResourceProvider {
         }
     }
 
+    // ── Operations a stopped process left unfinished ──────────────────────────
+
+    /**
+     * Takes up each stack stored in the middle of an operation, whose process is gone: AWS has no request that ends an
+     * {@code _IN_PROGRESS} status, so the stack would keep it. A delete goes on and a create is rolled back, both on
+     * the operation executor. An update is left for the caller to roll back or delete, and one that was only cleaning
+     * up is complete, by what the User Guide says of each status
+     * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/view-stack-events.html#cfn-console-view-stack-data-resources-status-codes).
+     */
+    private void settleInterruptedOperations() {
+        // The stored statuses, as what becomes of a nested stack depends on what its parent was doing.
+        Map<String, String> interrupted = new LinkedHashMap<>();
+        for (Stack stack : stacks.values()) {
+            if (stack.getStackId() != null && interruptedOperation(stack.getStatus()) != null) {
+                interrupted.put(stack.getStackId(), stack.getStatus());
+            }
+        }
+        if (interrupted.isEmpty()) {
+            return;
+        }
+        List<Stack> unfinished = stacks.values().stream()
+                .filter(stack -> interrupted.containsKey(stack.getStackId())).toList();
+        trackNestedStacks(unfinished);
+        // Taken up once every stack is settled, as a root's rollback or delete works on its nested stacks too.
+        List<Runnable> resumed = new ArrayList<>();
+        for (Stack stack : unfinished) {
+            String status = stack.getStatus();
+            String reason = "Floci stopped before the " + interruptedOperation(status) + " of the stack finished.";
+            LOG.warnv("Stack {0} was {1} when Floci stopped", stack.getStackName(), status);
+            try {
+                settleInterruptedOperation(stack, status, interrupted.get(stack.getParentId()), reason, resumed);
+            } catch (RuntimeException e) {
+                LOG.errorv(e, "Could not settle stack {0}, which was {1} when Floci stopped", stack.getStackName(), status);
+            }
+        }
+        resumed.forEach(Runnable::run);
+    }
+
+    /** What a stack in the status is doing, or null for a status that no operation holds. */
+    private static String interruptedOperation(String status) {
+        return switch (status == null ? "" : status) {
+            case "CREATE_IN_PROGRESS" -> "create";
+            case "ROLLBACK_IN_PROGRESS" -> "create rollback";
+            case "DELETE_IN_PROGRESS" -> "delete";
+            case "UPDATE_IN_PROGRESS" -> "update";
+            case "UPDATE_ROLLBACK_IN_PROGRESS" -> "update rollback";
+            case "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS" -> "update cleanup";
+            case "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS" -> "update rollback cleanup";
+            case "IMPORT_IN_PROGRESS", "IMPORT_ROLLBACK_IN_PROGRESS" -> "import";
+            default -> null;
+        };
+    }
+
+    private void settleInterruptedOperation(Stack stack, String status, String parentStatus, String reason,
+                                            List<Runnable> resumed) {
+        settleInterruptedResources(stack, status, reason);
+        for (ChangeSet changeSet : stack.changeSetsSnapshot().values()) {
+            if ("EXECUTE_IN_PROGRESS".equals(changeSet.getExecutionStatus())) {
+                changeSet.setExecutionStatus("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS".equals(status)
+                        ? "EXECUTE_COMPLETE" : "EXECUTE_FAILED");
+            }
+        }
+        switch (status) {
+            case "CREATE_IN_PROGRESS", "ROLLBACK_IN_PROGRESS" -> {
+                if (stack.isDisableRollback() || stack.getParentId() != null) {
+                    // Neither deletes anything: a parent's rollback or delete does it for a nested stack.
+                    rollbackFailedExecution(stack, stack.getRegion(), true, reason, null, Set.of(), null);
+                } else {
+                    resumed.add(() -> resumeInterrupted(stack, "ROLLBACK_FAILED", () ->
+                            rollbackFailedExecution(stack, stack.getRegion(), true, reason, null, Set.of(), null)));
+                    persistStack(stack);
+                }
+            }
+            case "DELETE_IN_PROGRESS" -> {
+                if (parentStatus == null) {
+                    resumed.add(() -> resumeInterrupted(stack, "DELETE_FAILED", () -> deleteStackResources(
+                            stack, stack.getRetainResources(), stack.getRegion(), ownerAccount(stack))));
+                    recordEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, status, reason);
+                    persistStack(stack);
+                } else {
+                    // The parent's operation deletes it again, where the parent's create is what is undone as such.
+                    settle(stack, "CREATE_IN_PROGRESS".equals(parentStatus) || "ROLLBACK_IN_PROGRESS".equals(parentStatus)
+                            ? "CREATE_FAILED" : "DELETE_FAILED", reason);
+                }
+            }
+            case "UPDATE_IN_PROGRESS", "UPDATE_ROLLBACK_IN_PROGRESS" -> settle(stack, "UPDATE_ROLLBACK_FAILED", reason);
+            // The update is committed. What it still had to delete stays on the stack for its next update or its delete.
+            case "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS" -> settle(stack, "UPDATE_COMPLETE", reason);
+            case "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS" -> settle(stack, "UPDATE_ROLLBACK_COMPLETE", reason);
+            // An import changes no resource, and stores nothing of itself on the stack before it is complete.
+            default -> settle(stack, "IMPORT_ROLLBACK_COMPLETE", reason);
+        }
+    }
+
+    /**
+     * Gives the resources of the interrupted operation a status that its rollback, a delete and {@code ResourcesToSkip}
+     * act on. A resource being created has a physical id only where it was made and waited for its signals, or is a
+     * nested stack; without one nothing says whether it exists.
+     */
+    private void settleInterruptedResources(Stack stack, String status, String reason) {
+        List<String> owed = "UPDATE_IN_PROGRESS".equals(status) || "UPDATE_ROLLBACK_IN_PROGRESS".equals(status)
+                ? Objects.requireNonNullElse(stack.getUpdateRollbackResourceIds(), List.of()) : List.of();
+        StackUpdateSnapshot previous = stack.getUpdateRollbackSnapshot();
+        for (StackResource resource : stack.resourcesSnapshot().values()) {
+            String settled = null;
+            if ("CREATE_IN_PROGRESS".equals(resource.getStatus())) {
+                settled = "CREATE_FAILED";
+                if (resource.getPhysicalId() != null) {
+                    resource.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+                }
+            } else if ("UPDATE_IN_PROGRESS".equals(resource.getStatus()) || owed.contains(resource.getLogicalId())
+                    && previous != null && previous.resources().containsKey(resource.getLogicalId())) {
+                settled = "UPDATE_FAILED";
+            }
+            if (settled != null) {
+                resource.setStatus(settled);
+                resource.setStatusReason(reason);
+                addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(), resource.getResourceType(),
+                        settled, reason);
+            }
+        }
+    }
+
+    /** Gives the resource of each nested stack that one of {@code parents} was creating its id, as its end would. */
+    private void trackNestedStacks(List<Stack> parents) {
+        for (Stack parent : parents) {
+            for (Stack nested : stacks.values()) {
+                if (!Objects.equals(parent.getStackId(), nested.getParentId())) {
+                    continue;
+                }
+                for (StackResource resource : parent.resourcesSnapshot().values()) {
+                    if (STACK_TYPE.equals(resource.getResourceType()) && resource.getPhysicalId() == null
+                            && nested.getStackName().equals(parent.getStackName() + "-" + resource.getLogicalId())) {
+                        resource.setPhysicalId(nested.getStackId());
+                    }
+                }
+            }
+        }
+    }
+
+    private void settle(Stack stack, String status, String reason) {
+        stack.setStatusReason(reason);
+        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, status, reason);
+        stack.setLastUpdatedTime(now());
+        stack.setStatus(status);
+        persistStack(stack);
+    }
+
+    /**
+     * Runs the rest of an interrupted operation, which no request asks for: it acts as the stack's service role, and
+     * without one as nobody, so that IAM enforcement refuses it what it checks and the stack ends {@code failed}.
+     */
+    private void resumeInterrupted(Stack stack, String failed, Runnable operation) {
+        String region = stack.getRegion();
+        String accountId = ownerAccount(stack);
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        boolean deletes = "DELETE_IN_PROGRESS".equals(stack.getStatus());
+        if (!deletes) {
+            // A DeleteStack waits for the rollback, as for that of a running create.
+            runningExecutions.put(stack.getStackId(), done);
+        }
+        try {
+            executor.execute(() -> RequestScopes.runAs(accountId, region, () -> {
+                try {
+                    ExecutionIdentity identity = stackOutputRoles.executionIdentity(stack.getRoleArn(), accountId,
+                            stack.getStackId(), AwsRegions.partitionFor(region), operationCaller(accountId, region));
+                    CloudFormationExecutionScope.run(identity, operation);
+                } catch (RuntimeException | Error e) {
+                    LOG.errorv("Stack {0} could not be taken up again: {1}", stack.getStackName(), e.getMessage());
+                    if (interruptedOperation(stack.getStatus()) != null) {
+                        settle(stack, failed, e.getMessage());
+                    }
+                } finally {
+                    if (!deletes) {
+                        endExecution(stack, done, region, accountId);
+                    }
+                }
+            }));
+        } catch (RejectedExecutionException e) {
+            settle(stack, failed, operationLimitExceeded().getMessage());
+            if (!deletes) {
+                endExecution(stack, done, region, accountId);
+            }
+        }
+    }
+
     // ── ContinueUpdateRollback ────────────────────────────────────────────────
 
     /**
@@ -4198,6 +4404,9 @@ public class CloudFormationService implements ResourceProvider {
             if (!isCreate) {
                 recoverResourceOwnership(stack, region, accountId, false, Set.of());
                 previousState = snapshotForUpdate(stack);
+                // Kept while the update runs, so ContinueUpdateRollback can undo one that a restart cut off.
+                stack.setUpdateRollbackSnapshot(previousState.storedByTheFailedUpdate());
+                stack.setUpdateRollbackResourceIds(List.of());
             }
             Map<String, JsonNode[]> comparedProperties = new HashMap<>();
             Set<String> replacedResourceIds = new HashSet<>();
@@ -4376,6 +4585,10 @@ public class CloudFormationService implements ResourceProvider {
                     synchronized (physicalIds) {
                         attemptedResourceIds.add(logicalId);
                     }
+                    if (!isCreate) {
+                        stack.setUpdateRollbackResourceIds(List.copyOf(attemptedResourceIds));
+                    }
+                    persistProgress(stack);
                     CfnResourceSignals.Pending signals;
                     try {
                         JsonNode creationPolicy = resDef.has("CreationPolicy")
@@ -4525,6 +4738,7 @@ public class CloudFormationService implements ResourceProvider {
 
                     addEvent(stack, logicalId, resource.getPhysicalId(), type,
                             resource.getStatus(), resource.getStatusReason());
+                    persistProgress(stack);
 
                     if ("CREATE_FAILED".equals(resource.getStatus())
                             || "UPDATE_FAILED".equals(resource.getStatus())) {
@@ -4679,6 +4893,8 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 });
                 updateCommitted = true;
+                stack.setUpdateRollbackSnapshot(null);
+                stack.setUpdateRollbackResourceIds(null);
                 if (stackPolicy != null) {
                     stack.setStackPolicyBody(stackPolicy);
                 }
@@ -4886,8 +5102,28 @@ public class CloudFormationService implements ResourceProvider {
                 attemptedResourceIds, null);
     }
 
-    /** As above, for a failure that is not one resource's: the reason is the stack's. */
+    /**
+     * As above, for a failure that is not one resource's: the reason is the stack's. A shutdown interrupts the
+     * operation's thread, which would end each wait and file write of the rollback, so it runs without the interrupt.
+     */
     private void rollbackFailedExecution(
+            Stack stack,
+            String region,
+            boolean isCreate,
+            String reason,
+            StackUpdateSnapshot previousState,
+            Set<String> attemptedResourceIds, RollbackDeployment deployment) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            rollbackExecution(stack, region, isCreate, reason, previousState, attemptedResourceIds, deployment);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void rollbackExecution(
             Stack stack,
             String region,
             boolean isCreate,
@@ -5516,7 +5752,6 @@ public class CloudFormationService implements ResourceProvider {
         List<String> walkOrder = new ArrayList<>(attemptedResourceIds);
         Collections.reverse(walkOrder);
         List<String> failures = new ArrayList<>();
-        List<String> removedResources = new ArrayList<>();
         for (String attemptedId : walkOrder) {
             StackResource resource = stack.getResources().get(attemptedId);
             if (resource == null) {
@@ -5537,7 +5772,8 @@ public class CloudFormationService implements ResourceProvider {
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), "DELETE_COMPLETE",
                             "Resource creation cancelled during update rollback");
-                    removedResources.add(resource.getLogicalId());
+                    stack.getResources().remove(attemptedId);
+                    rolledBack(stack, attemptedId);
                 } else if (resource.getAttributes().containsKey(
                         CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
                     String reason = resource.getAttributes().remove(
@@ -5563,6 +5799,7 @@ public class CloudFormationService implements ResourceProvider {
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), "UPDATE_COMPLETE",
                             "Resource update rolled back");
+                    rolledBack(stack, attemptedId);
                 } else if (resource.getStatus() != null
                         && resource.getStatus().startsWith("UPDATE_")) {
                     String reason = failureReason.apply(resource);
@@ -5582,10 +5819,18 @@ public class CloudFormationService implements ResourceProvider {
                         resource.getLogicalId(), e.getMessage());
             }
         }
-        removedResources.forEach(stack.getResources()::remove);
         // Back to update order, as the ids are stored on the stack.
         Collections.reverse(failures);
         return failures;
+    }
+
+    /** Stores that the resource is owed no rollback any more, so one that a restart cuts off does not repeat it. */
+    private void rolledBack(Stack stack, String logicalId) {
+        List<String> owed = stack.getUpdateRollbackResourceIds();
+        if (owed != null) {
+            stack.setUpdateRollbackResourceIds(owed.stream().filter(id -> !id.equals(logicalId)).toList());
+        }
+        persistProgress(stack);
     }
 
     /**
@@ -6011,7 +6256,9 @@ public class CloudFormationService implements ResourceProvider {
         Collections.reverse(resources);
         List<String> failedResources = new ArrayList<>();
         for (StackResource resource : resources) {
-            boolean completed = "CREATE_COMPLETE".equals(resource.getStatus());
+            // DELETE_FAILED is what a rollback that a restart cut off had left of the resource.
+            boolean completed = "CREATE_COMPLETE".equals(resource.getStatus())
+                    || "DELETE_FAILED".equals(resource.getStatus());
             boolean ownedFailedResource = "CREATE_FAILED".equals(resource.getStatus())
                     && "true".equals(resource.getAttributes().get(
                             CfnRollback.ROLLBACK_OWNED_ATTR));
@@ -6643,7 +6890,8 @@ public class CloudFormationService implements ResourceProvider {
             unpersistStack(ownerAccount(stack), stack.getStackName(), region);
             LOG.infov("Stack {0} deleted", stack.getStackName());
 
-        } catch (Exception e) {
+        } catch (Exception | Error e) {
+            // An Error too: a stack left DELETE_IN_PROGRESS with nothing deleting it would take no further delete.
             LOG.errorv("Stack {0} delete failed: {1}", stack.getStackName(), e.getMessage());
             stacks.compute(stackKey(ownerAccount(stack), stack.getStackName(), region), (key, existing) -> {
                 stack.setStatusReason(e.getMessage());
@@ -6705,6 +6953,7 @@ public class CloudFormationService implements ResourceProvider {
         resource.setStatusReason(null);
         addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                 resource.getResourceType(), "DELETE_COMPLETE", null);
+        persistProgress(stack);
     }
 
     /** Returns whether a resource deletion failed solely because the resource is already gone. */
