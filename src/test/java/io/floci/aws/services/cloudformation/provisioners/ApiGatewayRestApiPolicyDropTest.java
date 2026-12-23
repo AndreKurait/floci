@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.ApiGatewayResourcePolicyProvider;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CfnS3Documents;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -59,7 +60,8 @@ class ApiGatewayRestApiPolicyDropTest {
         gateway = new ApiGatewayService(new InMemoryStorageFactory(ACCOUNT),
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(TlsCertificateManager.class),
                 new RegionResolver(REGION, ACCOUNT), mock(ApiGatewayV2Service.class));
-        provisioner = new ApiGatewayRestApiCfnProvisioner(gateway, mock(CfnS3Documents.class), mapper);
+        provisioner = new ApiGatewayRestApiCfnProvisioner(gateway, mock(CfnS3Documents.class), mapper,
+                CfnResourceAccesses.unchecked());
         policies = new ApiGatewayResourcePolicyProvider(gateway, mapper);
     }
 

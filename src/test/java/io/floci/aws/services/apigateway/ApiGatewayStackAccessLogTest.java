@@ -5,6 +5,7 @@ import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.Stage;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnProvisioner;
@@ -42,7 +43,8 @@ class ApiGatewayStackAccessLogTest {
     @BeforeEach
     void setUp() {
         api = service(store);
-        provisioner = new ApiGatewayRestApiCfnProvisioner(api, null, mapper);
+        provisioner = new ApiGatewayRestApiCfnProvisioner(api, null, mapper,
+                CfnResourceAccesses.unchecked());
         apiId = api.createRestApi(REGION, Map.of("name", "stage-test")).getId();
         createStage("external");
         record.setResourceType("AWS::ApiGateway::Stage");
@@ -155,7 +157,8 @@ class ApiGatewayStackAccessLogTest {
         String id = local.createRestApi(REGION, Map.of("name", "overlap")).getId();
         local.createStage(REGION, id, Map.of("stageName", "prod", "deploymentId", "dep"));
         parking.parkNextWrite();
-        ApiGatewayRestApiCfnProvisioner stack = new ApiGatewayRestApiCfnProvisioner(local, null, mapper);
+        ApiGatewayRestApiCfnProvisioner stack = new ApiGatewayRestApiCfnProvisioner(local, null, mapper,
+                CfnResourceAccesses.unchecked());
         ObjectNode desired = props("{\"AccessLogSetting\":{\"Format\":\"$context.requestId\"}}");
         desired.put("RestApiId", id);
         ProvisionContext ctx = new ProvisionContext(engine(UnaryOperator.identity()), REGION, ACCOUNT, "overlap", "prod");

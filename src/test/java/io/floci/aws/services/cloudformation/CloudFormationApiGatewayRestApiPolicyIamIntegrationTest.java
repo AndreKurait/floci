@@ -1,0 +1,142 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+
+import java.net.URI;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * With IAM enforcement on, a stack gives a REST API a resource policy only for whoever may
+ * {@code apigateway:UpdateRestApiPolicy} on it, as {@code CreateRestApi} and {@code UpdateRestApi} ask of their
+ * caller: when the stack adds, changes or drops the Policy, and not when an update leaves it as it was.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
+
+    private static final String ACCOUNT = "741681410047";
+    private static final Region REGION = Region.US_EAST_1;
+    private static final String ACTION = "apigateway:UpdateRestApiPolicy";
+    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    private static final String POLICY = """
+            {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "execute-api:Invoke",
+             "Principal": "*", "Resource": "execute-api:/*"}]}""";
+
+    @TestHTTPResource("/")
+    URI endpoint;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private final String name = "cfn-api-policy-" + suffix();
+    private CloudFormationClient root;
+    private CloudFormationClient caller;
+    private ApiGatewayClient gateway;
+    private String user;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        root = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, REGION, endpoint);
+        gateway = AwsTestClients.create(ApiGatewayClient.builder(), ACCOUNT, REGION, endpoint);
+        user = "cfn-" + suffix();
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(),
+                auth(ACCOUNT, REGION.id(), "iam"), user);
+        caller = AwsTestClients.create(CloudFormationClient.builder(), credentials.accessKeyId(),
+                credentials.secretAccessKey(), REGION, endpoint);
+    }
+
+    @AfterEach
+    void tearDown() {
+        CfnStackWaits.deleteStack(root, name);
+        root.close();
+        caller.close();
+        gateway.close();
+    }
+
+    @Test
+    void aRestApiPolicyNeedsThePermissionOfTheCallerOfTheStackOperation() {
+        allow(STACKS);
+        caller.createStack(request -> request.stackName(name).templateBody(template("v1", true)));
+        CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+        assertRefused();
+        assertTrue(gateway.getRestApis().items().stream().noneMatch(api -> name.equals(api.name())));
+        CfnStackWaits.deleteStack(root, name);
+
+        caller.createStack(request -> request.stackName(name).templateBody(template("v1", false)));
+        String apiId = CfnStackWaits.output(CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE"), "ApiId");
+        assertNull(policy(apiId));
+
+        CfnStackWaits.updateStack(caller, name, template("v2", true), "UPDATE_ROLLBACK_COMPLETE");
+        assertRefused();
+        assertNull(policy(apiId));
+        assertEquals("v1", description(apiId));
+
+        allow(STACKS + "," + statement("Allow", ACTION, "*"));
+        CfnStackWaits.updateStack(caller, name, template("v2", true), "UPDATE_COMPLETE");
+        assertNotNull(policy(apiId));
+
+        // Dropping the policy needs it too.
+        allow(STACKS);
+        CfnStackWaits.updateStack(caller, name, template("v3", false), "UPDATE_ROLLBACK_COMPLETE");
+        assertRefused();
+        assertNotNull(policy(apiId));
+        assertEquals("v2", description(apiId));
+
+        // An update that leaves the policy as it is needs no permission for it.
+        CfnStackWaits.updateStack(caller, name, template("v3", true), "UPDATE_COMPLETE");
+        assertEquals("v3", description(apiId));
+        assertNotNull(policy(apiId));
+    }
+
+    private void allow(String statements) {
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, REGION.id(), "iam"), user, "stacks",
+                policyOf(statements));
+    }
+
+    private void assertRefused() {
+        assertThat(CfnStackWaits.failedResourceReason(name, auth(ACCOUNT, REGION.id(), "cloudformation")),
+                containsString(ACTION));
+    }
+
+    private String policy(String apiId) {
+        String policy = gateway.getRestApi(request -> request.restApiId(apiId)).policy();
+        return policy == null || policy.isBlank() ? null : policy;
+    }
+
+    private String description(String apiId) {
+        return gateway.getRestApi(request -> request.restApiId(apiId)).description();
+    }
+
+    private String template(String description, boolean withPolicy) {
+        return """
+                {"Resources": {"Api": {"Type": "AWS::ApiGateway::RestApi", "Properties": {
+                  "Name": "%s", "Description": "%s"%s}}},
+                 "Outputs": {"ApiId": {"Value": {"Ref": "Api"}}}}
+                """.formatted(name, description, withPolicy ? ", \"Policy\": " + POLICY : "");
+    }
+}

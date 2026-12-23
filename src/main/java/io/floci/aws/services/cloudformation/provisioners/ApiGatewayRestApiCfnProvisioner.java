@@ -14,6 +14,7 @@ import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnS3Documents;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -89,18 +90,24 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /** The stage a RestApiId change left on the old API, owed a delete once the update commits. */
     private static final String STAGE_CLEANUP_ATTR = "__FlociApiGatewayStageCleanup";
     private static final String STAGE_VARIABLE_PATH = "/variables/";
+    /** What a request that gives an API a resource policy needs besides its own action. */
+    private static final String UPDATE_POLICY_ACTION = "apigateway:UpdateRestApiPolicy";
+    /** The key of an OpenAPI document that gives the API a resource policy. */
+    private static final String POLICY_EXTENSION = "x-amazon-apigateway-policy";
     private static final String VPC_ENDPOINT_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
 
     private final ApiGatewayService apiGatewayService;
     private final CfnS3Documents documents;
     private final ObjectMapper objectMapper;
+    private final CfnResourceAccess access;
 
     @Inject
     public ApiGatewayRestApiCfnProvisioner(ApiGatewayService apiGatewayService, CfnS3Documents documents,
-                                           ObjectMapper objectMapper) {
+                                           ObjectMapper objectMapper, CfnResourceAccess access) {
         this.apiGatewayService = apiGatewayService;
         this.documents = documents;
         this.objectMapper = objectMapper;
+        this.access = access;
     }
 
     @Override
@@ -495,6 +502,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // policy decides who may call it, so the old one must not keep letting its callers in. A policy
         // nobody declared, set on the API outside the stack, stays.
         boolean dropsPolicy = existing != null && policy == null && ctx.previouslyDeclared("Policy");
+        requirePolicyAccess(existing, ctx, props, name, policy, dropsPolicy, openApiDocument);
         // The declared Name and Description; null clears an undeclared Description.
         List<Map<String, String>> nameAndDescription = List.of(
                 replacePatchOp("/name", name), replacePatchOp("/description", description));
@@ -645,6 +653,55 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * Requires {@code apigateway:UpdateRestApiPolicy} where the stack gives the API a resource policy, as the same
+     * request made directly needs it: a CreateRestApi with a {@code policy}, an UpdateRestApi patching
+     * {@code /policy}, and an ImportRestApi or PutRestApi whose OpenAPI document holds
+     * {@code x-amazon-apigateway-policy}. It is decided for the stack's service role or the caller of the operation
+     * ({@link CfnResourceAccess}), before anything changes. A property an update leaves as it was is not asked for,
+     * as CloudFormation makes no call for it. The writes that undo a failed update put back the policy the API had,
+     * which the update changed only after this check.
+     *
+     * @throws AwsException {@code AccessDenied} when the policy may not be given
+     */
+    private void requirePolicyAccess(RestApi existing, ProvisionContext ctx, JsonNode props, String name,
+                                     String policy, boolean dropsPolicy, JsonNode openApiDocument) {
+        if (!access.enforces()) {
+            return;
+        }
+        PropertyChanges changes = ctx.changes(REST_API, props);
+        boolean created = existing == null;
+        String region = ctx.region();
+        if ((policy != null || dropsPolicy) && (created || dropsPolicy || changed(changes, "Policy"))) {
+            if (created) {
+                access.requireAction(UPDATE_POLICY_ACTION, "apigateway:CreateRestApi",
+                        objectMapper.createObjectNode().put("name", name).put("policy", policy), region);
+            } else {
+                ObjectNode request = objectMapper.createObjectNode().put("restApiId", existing.getId());
+                request.putArray("patchOperations").addObject().put("op", "replace").put("path", "/policy")
+                        .put("value", policy == null ? "" : policy);
+                access.requireAction(UPDATE_POLICY_ACTION, "apigateway:UpdateRestApi", request, region);
+            }
+        }
+        if (openApiDocument == null || !openApiDocument.hasNonNull(POLICY_EXTENSION)
+                || !(created || changed(changes, "Body") || changed(changes, "BodyS3Location"))) {
+            return;
+        }
+        ObjectNode imported = objectMapper.createObjectNode();
+        if (!created) {
+            imported.put("restApiId", existing.getId());
+        }
+        imported.set(POLICY_EXTENSION, openApiDocument.get(POLICY_EXTENSION));
+        access.requireAction(UPDATE_POLICY_ACTION, created ? "apigateway:ImportRestApi" : "apigateway:PutRestApi",
+                imported, region);
+    }
+
+    /** Whether the update added, changed or dropped the property {@code name}. */
+    private static boolean changed(PropertyChanges changes, String name) {
+        PropertyChanges.Kind kind = changes.kindOf(name);
+        return kind != null && kind != PropertyChanges.Kind.UNCHANGED;
+    }
+
+    /**
      * The patch operations that take the endpoint configuration {@code current} to {@code type} and
      * {@code vpcEndpointIds}: the type through the path that names the one the API has now, as
      * UpdateRestApi requires, then each VPC endpoint to associate or disassociate. A null
@@ -751,7 +808,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Patches the API back to the name, description and endpoint configuration {@code snapshot}
-     * holds, and to its resource policy when the update wrote or cleared one (an empty value clears it).
+     * holds, and to its resource policy when the update wrote or cleared one, or applied an OpenAPI document that
+     * changed it (an empty value clears it).
      */
     private void restore(String apiId, JsonNode snapshot) {
         String region = JsonNodes.asText(snapshot.path("region"));
@@ -763,9 +821,13 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         RestApi current = apiGatewayService.getRestApi(region, apiId);
         operations.addAll(endpointPatchOps(current.getEndpointConfiguration(),
                 JsonNodes.asText(snapshot.path("endpointType")), vpcEndpointIds));
-        if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)) {
-            JsonNode before = snapshot.path("policy");
-            operations.add(replacePatchOp("/policy", before.isString() ? JsonNodes.asText(before) : ""));
+        // The policy the API had comes back when the update wrote or cleared one, and when its OpenAPI document
+        // was applied and changed the policy, as the document sets the one it holds whatever the stack declared.
+        String before = snapshot.path("policy").isString() ? JsonNodes.asText(snapshot.path("policy")) : "";
+        boolean documentApplied = snapshot.has("policy") && JsonNodes.asBoolean(snapshot.path("body"), false);
+        if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)
+                || documentApplied && !before.equals(Objects.toString(current.getPolicy(), ""))) {
+            operations.add(replacePatchOp("/policy", before));
         }
         if (snapshot.has("apiKeySource")) {
             operations.addAll(settingRestoreOps(snapshot, current));

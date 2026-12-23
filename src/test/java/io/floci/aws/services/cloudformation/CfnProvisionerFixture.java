@@ -666,7 +666,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new ApiGatewayV2DomainCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayGatewayResponseCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayRestApiCfnProvisioner(apiGatewayService,
-                        CfnResourceAccesses.uncheckedDocuments(s3Service), objectMapper));
+                        CfnResourceAccesses.uncheckedDocuments(s3Service), objectMapper,
+                        CfnResourceAccesses.unchecked()));
             }
             if (applicationAutoScalingService != null) {
                 discovered.add(new ApplicationAutoScalingCfnProvisioner(applicationAutoScalingService, objectMapper));

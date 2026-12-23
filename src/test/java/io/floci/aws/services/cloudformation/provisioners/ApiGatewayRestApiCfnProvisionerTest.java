@@ -67,7 +67,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     private final S3Service s3 = mock(S3Service.class);
     private final ApiGatewayRestApiCfnProvisioner provisioner =
             new ApiGatewayRestApiCfnProvisioner(api, CfnResourceAccesses.uncheckedDocuments(s3),
-                    JacksonConfig.jsonMapper());
+                    JacksonConfig.jsonMapper(), CfnResourceAccesses.unchecked());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
@@ -391,6 +391,27 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertTrue(previous.getAttributes().containsKey(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR));
         assertFalse(provisioner.rollbackUpdate(previous));
         assertFalse(provisioner.rollbackUpdate(previous));
+    }
+
+    @Test
+    void restApiUpdateRollbackPutsBackThePolicyItsDocumentReplaced() throws Exception {
+        StackResource r = updateWhoseDocumentSetsAPolicyBeforeItsReapplyFails("{\"Statement\":[]}");
+
+        // The document set the policy it holds whatever the stack declared, so the one the API had comes back.
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", "v1"),
+                op("replace", "/policy", "{\"Statement\":[]}")));
+        assertTrue(r.getAttributes().getOrDefault(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "")
+                .contains("OpenAPI document was already applied"));
+    }
+
+    @Test
+    void restApiUpdateRollbackClearsAPolicyItsDocumentGaveAnApiWithNone() throws Exception {
+        updateWhoseDocumentSetsAPolicyBeforeItsReapplyFails(null);
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", "v1"),
+                op("replace", "/policy", "")));
     }
 
     @Test
@@ -1878,6 +1899,32 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         assertSame(reapplyFailure, failure);
         verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
+        return r;
+    }
+
+    /**
+     * An in-place update of api-1, which has the policy {@code before} (none when null), whose document sets another
+     * policy as the service does and whose re-apply then fails.
+     */
+    private StackResource updateWhoseDocumentSetsAPolicyBeforeItsReapplyFails(String before) throws Exception {
+        RestApi existing = restApi("api-1", "shop", "v1", "REGIONAL");
+        existing.setPolicy(before);
+        existingApi(existing);
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
+                .thenAnswer(call -> {
+                    existing.setPolicy("{\"Statement\":[{\"Effect\":\"Allow\"}]}");
+                    return existing;
+                });
+        AwsException reapplyFailure = new AwsException("NotFoundException", "Invalid API id specified", 404);
+        // The update's patch, the re-apply that fails, then the restore of the patch.
+        when(api.updateRestApi(eq("us-east-1"), eq("api-1"), any()))
+                .thenReturn(existing).thenThrow(reapplyFailure).thenReturn(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"Name": "shop", "Description": "v2", "Body": {"openapi": "3.0.1", "paths": {}}}
+                """), ctx("api-1")));
+
         return r;
     }
 

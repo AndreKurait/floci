@@ -470,6 +470,11 @@ A document the template keeps in Amazon S3, `BodyS3Location` of an `AWS::ApiGate
 `AWS::AppSync::FunctionConfiguration`, needs `s3:GetObject` on the object, `s3:GetObjectVersion` instead when it gives a
 `Version`, and `kms:Decrypt` on the AWS KMS key of an object encrypted with one.
 
+The `Policy` of an `AWS::ApiGateway::RestApi`, and the `x-amazon-apigateway-policy` of its OpenAPI document, need
+`apigateway:UpdateRestApiPolicy` on the API, as the same `CreateRestApi`, `UpdateRestApi`, `ImportRestApi` or
+`PutRestApi` request made directly does. An update needs it when it adds, changes or drops the `Policy`, or changes a
+`Body` that carries a policy, and not when it leaves them as they were.
+
 A role the template gives to a resource of another service needs
 [`iam:PassRole`](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) on that role, with
 `iam:PassedToService`, as the service's own create request does:

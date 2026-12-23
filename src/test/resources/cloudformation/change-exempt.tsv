@@ -9,7 +9,6 @@ AWS::ApiGateway::DomainName	prior entity found by reusesPriorEntity; moves to th
 AWS::ApiGateway::GatewayResponse	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::Method	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::Resource	update not yet on the engine's changes (#6606)
-AWS::ApiGateway::RestApi	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::UsagePlan	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::UsagePlanKey	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::Api	update not yet on the engine's changes (#6606)
