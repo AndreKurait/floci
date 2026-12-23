@@ -45,7 +45,7 @@ class DerivedSigningKeyControllerTest {
         when(endpoint.settings()).thenReturn(Optional.of(settings));
         IssuedSessionVerifier noSessions = new IssuedSessionVerifier(null, null) {
             @Override
-            List<Snapshot> eligible(String accessKeyId) {
+            List<Snapshot> current(String accessKeyId) {
                 return List.of();
             }
         };

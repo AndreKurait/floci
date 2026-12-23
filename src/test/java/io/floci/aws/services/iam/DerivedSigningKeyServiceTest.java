@@ -266,7 +266,7 @@ class DerivedSigningKeyServiceTest {
                 Set.of("signing"));
         IssuedSessionVerifier unreachable = new IssuedSessionVerifier(null, null) {
             @Override
-            List<Snapshot> eligible(String accessKeyId) {
+            List<Snapshot> current(String accessKeyId) {
                 throw new AssertionError("a scope refusal must not look up credentials");
             }
         };
@@ -296,7 +296,7 @@ class DerivedSigningKeyServiceTest {
     private static DerivedSigningKeyService serviceReturning(List<IssuedSessionVerifier.Snapshot> sessions) {
         return new DerivedSigningKeyService(new IssuedSessionVerifier(null, null) {
             @Override
-            List<Snapshot> eligible(String accessKeyId) {
+            List<Snapshot> current(String accessKeyId) {
                 return sessions;
             }
         });

@@ -118,7 +118,7 @@ class IssuedSessionVerifierTest {
 
         assertEquals("ASSUMED_ROLE", identity.kind());
         assertTrue(identity.principalArn().endsWith(":assumed-role/worker/worker-1"));
-        assertEquals(1, verifier.eligible(KEY).size());
+        assertEquals(1, verifier.current(KEY).size());
     }
 
     private SessionCredential issueInstanceProfile() {
@@ -323,40 +323,28 @@ class IssuedSessionVerifierTest {
     }
 
     @Test
-    void aTaskRoleSessionIsNotEligibleForDerivedSigningKeys() throws Exception {
-        assertEquals(1, verifier.eligible(KEY).size(), "an assumed-role session is");
-        runningTasks.put(TASK, SERVICE);
-        issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
-        assertEquals("ECS_TASK_ROLE", verifier.verify(proof()).kind());
-        assertEquals(List.of(), verifier.eligible(KEY));
-    }
-
-    @Test
-    void aTaskRoleSessionIsCurrentButNotEligible() {
+    void aTaskRoleSessionIsCurrentWhileItsTaskRuns() {
         runningTasks.put(TASK, SERVICE);
         issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
         assertEquals("ECS_TASK_ROLE", verifier.current(KEY).getFirst().kind());
-        assertEquals(List.of(), verifier.eligible(KEY));
+        runningTasks.remove(TASK);
+        assertEquals(List.of(), verifier.current(KEY));
     }
 
     @Test
-    void anInstanceProfileSessionWithoutTheIssuanceMarkIsNeitherCurrentNorEligible() {
+    void anInstanceProfileSessionWithoutTheIssuanceMarkIsNotCurrent() {
         SessionCredential session = issueInstanceProfile();
         assertEquals(List.of(), verifier.current(KEY), "a stored record is no live IMDS issuance");
-        assertEquals(List.of(), verifier.eligible(KEY));
         session.setEc2InstanceArn("arn:aws-us-gov:ec2:us-gov-west-1:" + ACCOUNT + ":instance/"
                 + session.getEc2InstanceId());
         assertEquals(1, verifier.current(KEY).size());
-        assertEquals(verifier.current(KEY), verifier.eligible(KEY));
     }
 
     @Test
-    void currentAndEligibleAgreeOnAnAssumedRoleSessionAndRefuseAnUnknownKey() {
-        assertEquals(verifier.current(KEY), verifier.eligible(KEY));
+    void anAssumedRoleSessionIsCurrentAndAnUnknownKeyIsNot() {
+        assertEquals(1, verifier.current(KEY).size());
         assertEquals(List.of(), verifier.current(SECOND_KEY));
-        assertEquals(List.of(), verifier.eligible(SECOND_KEY));
         assertEquals(List.of(), verifier.current(null));
-        assertEquals(List.of(), verifier.eligible(null));
     }
 
     @SuppressWarnings("unchecked")
@@ -390,7 +378,6 @@ class IssuedSessionVerifierTest {
 
         close(ACCOUNT);
         assertEquals(List.of(), verifier.current(KEY));
-        assertEquals(List.of(), verifier.eligible(KEY));
         assertThrows(IllegalArgumentException.class, () -> verifier.verify(request));
         assertThrows(IllegalArgumentException.class, () -> verifier.lookup(lookup));
     }
@@ -651,7 +638,7 @@ class IssuedSessionVerifierTest {
     @Test
     void theLambdaIdentityProofStaysSigV4Only() {
         Map<String, String> request = sigV4aProof("20261008/es/aws4_request", "dummy-secret");
-        IssuedSessionVerifier.Snapshot session = verifier.eligible(KEY).getFirst();
+        IssuedSessionVerifier.Snapshot session = verifier.current(KEY).getFirst();
         assertThrows(IllegalArgumentException.class, () -> IssuedSessionVerifier.verifyProof(
                 session, request, Clock.fixed(NOW, ZoneOffset.UTC), 900, 300));
     }
