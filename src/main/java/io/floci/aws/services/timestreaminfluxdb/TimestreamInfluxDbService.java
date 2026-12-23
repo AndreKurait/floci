@@ -4,12 +4,15 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -50,6 +53,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 
 import static io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbValidation.conflict;
@@ -100,9 +104,9 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
     private final TimestreamInfluxDbContainerManager containerManager;
     private final boolean mock;
     private final Executor executor;
-    // The background work handed over and not ended yet. A purge of its account cannot finish while there is some, as
-    // it could start a container or write a backup after the purge looked for them.
-    private final Set<AccountWork> working = ConcurrentHashMap.newKeySet();
+    // The changes and their background work are inside, from the hand-over on. A reset, and the purge of an account,
+    // cannot finish while there are some, as they could start a container or write a backup after it looked for them.
+    ResetGate gate = new ResetGate("Timestream for InfluxDB");
     // The accounts that were purged: no background work of theirs begins until the next reset.
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
@@ -153,7 +157,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         }
     }
 
-    public synchronized Reported<DbInstance> createDbInstance(JsonNode request, String region) {
+    public Reported<DbInstance> createDbInstance(JsonNode request, String region) {
+        return whileNoReset(() -> createDbInstanceLocked(request, region));
+    }
+
+    private synchronized Reported<DbInstance> createDbInstanceLocked(JsonNode request, String region) {
         String name = TimestreamInfluxDbValidation.requiredString(request, "name", 3, 40,
                 TimestreamInfluxDbValidation.RESOURCE_NAME);
         String username = TimestreamInfluxDbValidation.optionalString(request, "username", 1, 64, null);
@@ -241,7 +249,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return page(instances.scan(regionPrefix(region)), DbInstance::getId, request);
     }
 
-    public synchronized Reported<DbInstance> updateDbInstance(JsonNode request, String region) {
+    public Reported<DbInstance> updateDbInstance(JsonNode request, String region) {
+        return whileNoReset(() -> updateDbInstanceLocked(request, region));
+    }
+
+    private synchronized Reported<DbInstance> updateDbInstanceLocked(JsonNode request, String region) {
         DbInstance instance = requireInstance(region, instanceIdentifier(request));
         JsonNode logDelivery = TimestreamInfluxDbValidation.logDeliveryConfiguration(request);
         String parameterGroupId = TimestreamInfluxDbValidation.optionalString(request, "dbParameterGroupIdentifier",
@@ -297,7 +309,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return new Reported<>(instance, status);
     }
 
-    public synchronized Reported<DbInstance> rebootDbInstance(JsonNode request, String region) {
+    public Reported<DbInstance> rebootDbInstance(JsonNode request, String region) {
+        return whileNoReset(() -> rebootDbInstanceLocked(request, region));
+    }
+
+    private synchronized Reported<DbInstance> rebootDbInstanceLocked(JsonNode request, String region) {
         DbInstance instance = requireInstance(region, instanceIdentifier(request));
         String containerId = instance.getDbClusterId() == null
                 ? instance.getContainerId()
@@ -313,7 +329,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return new Reported<>(instance, "REBOOTING");
     }
 
-    public synchronized Reported<DbInstance> deleteDbInstance(JsonNode request, String region) {
+    public Reported<DbInstance> deleteDbInstance(JsonNode request, String region) {
+        return whileNoReset(() -> deleteDbInstanceLocked(request, region));
+    }
+
+    private synchronized Reported<DbInstance> deleteDbInstanceLocked(JsonNode request, String region) {
         DbInstance instance = requireInstance(region, instanceIdentifier(request));
         TimestreamInfluxDbValidation.optionalBoolean(request, "retainAutomatedBackups");
         if (instance.getDbClusterId() != null) {
@@ -326,7 +346,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return new Reported<>(instance, "DELETING");
     }
 
-    public synchronized Reported<DbCluster> createDbCluster(JsonNode request, String region) {
+    public Reported<DbCluster> createDbCluster(JsonNode request, String region) {
+        return whileNoReset(() -> createDbClusterLocked(request, region));
+    }
+
+    private synchronized Reported<DbCluster> createDbClusterLocked(JsonNode request, String region) {
         String name = TimestreamInfluxDbValidation.requiredString(request, "name", 3, 40,
                 TimestreamInfluxDbValidation.CLUSTER_NAME);
         String username = TimestreamInfluxDbValidation.optionalString(request, "username", 1, 64, null);
@@ -434,7 +458,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return page(clusterMembers(region, cluster.getId()), DbInstance::getId, request);
     }
 
-    public synchronized Reported<DbCluster> updateDbCluster(JsonNode request, String region) {
+    public Reported<DbCluster> updateDbCluster(JsonNode request, String region) {
+        return whileNoReset(() -> updateDbClusterLocked(request, region));
+    }
+
+    private synchronized Reported<DbCluster> updateDbClusterLocked(JsonNode request, String region) {
         DbCluster cluster = requireCluster(region, clusterIdentifier(request));
         JsonNode logDelivery = TimestreamInfluxDbValidation.logDeliveryConfiguration(request);
         String parameterGroupId = TimestreamInfluxDbValidation.optionalString(request, "dbParameterGroupIdentifier",
@@ -485,7 +513,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return new Reported<>(cluster, status);
     }
 
-    public synchronized Reported<DbCluster> rebootDbCluster(JsonNode request, String region) {
+    public Reported<DbCluster> rebootDbCluster(JsonNode request, String region) {
+        return whileNoReset(() -> rebootDbClusterLocked(request, region));
+    }
+
+    private synchronized Reported<DbCluster> rebootDbClusterLocked(JsonNode request, String region) {
         DbCluster cluster = requireCluster(region, clusterIdentifier(request));
         List<String> instanceIds = TimestreamInfluxDbValidation.stringList(request, "instanceIds", false, 0, 3,
                 TimestreamInfluxDbValidation.IDENTIFIER);
@@ -506,7 +538,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return new Reported<>(cluster, "REBOOTING");
     }
 
-    public synchronized Reported<DbCluster> deleteDbCluster(JsonNode request, String region) {
+    public Reported<DbCluster> deleteDbCluster(JsonNode request, String region) {
+        return whileNoReset(() -> deleteDbClusterLocked(request, region));
+    }
+
+    private synchronized Reported<DbCluster> deleteDbClusterLocked(JsonNode request, String region) {
         DbCluster cluster = requireCluster(region, clusterIdentifier(request));
         TimestreamInfluxDbValidation.optionalBoolean(request, "retainAutomatedBackups");
         removeDataPlane(cluster.getId(), cluster.getContainerId(), resolveVolumeName(cluster));
@@ -555,7 +591,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return page(parameterGroups.scan(regionPrefix(region)), DbParameterGroup::getId, request);
     }
 
-    public synchronized Reported<DbBackup> createDbBackup(JsonNode request, String region) {
+    public Reported<DbBackup> createDbBackup(JsonNode request, String region) {
+        return whileNoReset(() -> createDbBackupLocked(request, region));
+    }
+
+    private synchronized Reported<DbBackup> createDbBackupLocked(JsonNode request, String region) {
         String name = TimestreamInfluxDbValidation.requiredString(request, "name", 3, 40,
                 TimestreamInfluxDbValidation.RESOURCE_NAME);
         String resourceId = TimestreamInfluxDbValidation.requiredString(request, "dbResourceId", 3, 64,
@@ -630,7 +670,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return page(new ArrayList<>(items), DbBackup::getId, request);
     }
 
-    public synchronized Reported<DbBackup> deleteDbBackup(JsonNode request, String region) {
+    public Reported<DbBackup> deleteDbBackup(JsonNode request, String region) {
+        return whileNoReset(() -> deleteDbBackupLocked(request, region));
+    }
+
+    private synchronized Reported<DbBackup> deleteDbBackupLocked(JsonNode request, String region) {
         DbBackup backup = requireBackup(region, backupIdentifier(request, "identifier"));
         backups.delete(key(region, backup.getId()));
         if (backup.isDataCaptured()) {
@@ -639,7 +683,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return new Reported<>(backup, "DELETING");
     }
 
-    public synchronized RestoreResult restoreFromDbBackup(JsonNode request, String region) {
+    public RestoreResult restoreFromDbBackup(JsonNode request, String region) {
+        return whileNoReset(() -> restoreFromDbBackupLocked(request, region));
+    }
+
+    private synchronized RestoreResult restoreFromDbBackupLocked(JsonNode request, String region) {
         String name = TimestreamInfluxDbValidation.requiredString(request, "name", 3, 40,
                 TimestreamInfluxDbValidation.RESOURCE_NAME);
         DbBackup backup = requireBackup(region, backupIdentifier(request, "dbBackupId"));
@@ -862,19 +910,70 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
     }
 
     @Override
-    public void clear() {
-        if (!mock) {
-            try {
-                containerManager.stopManagedContainers();
-            } catch (RuntimeException e) {
-                LOG.warnv("Failed to stop Timestream for InfluxDB containers during reset: {0}", e.getMessage());
-            }
+    public void checkReset() {
+        gate.close();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes every account's containers, volumes and backup files while the records still name them. What could not be
+     * removed stays on record and fails the reset, which can then run again.
+     */
+    @Override
+    public void beforeReset() {
+        if (mock) {
+            return;
         }
+        // First and on its own: with a container of this process left, the records are kept for the next reset.
+        containerManager.removeAllContainers();
+        List<Runnable> stored = new ArrayList<>();
+        for (AccountEntry<DbInstance> entry : instances.scanAllAccountEntries(key -> true)) {
+            stored.add(() -> {
+                // The nodes of a cluster share the cluster's container and volumes.
+                if (entry.value().getDbClusterId() == null) {
+                    removeForReset(entry.value().getContainerId(), resolveVolumeName(entry.value()));
+                }
+                AccountAwareStorageBackend.deleteInRecordAccount(instances, entry.accountId(), entry.key());
+            });
+        }
+        for (AccountEntry<DbCluster> entry : clusters.scanAllAccountEntries(key -> true)) {
+            stored.add(() -> {
+                removeForReset(entry.value().getContainerId(), resolveVolumeName(entry.value()));
+                AccountAwareStorageBackend.deleteInRecordAccount(clusters, entry.accountId(), entry.key());
+            });
+        }
+        for (AccountEntry<DbBackup> entry : backups.scanAllAccountEntries(key -> true)) {
+            stored.add(() -> {
+                containerManager.deleteBackupArtifactsStrict(entry.value().getId());
+                AccountAwareStorageBackend.deleteInRecordAccount(backups, entry.accountId(), entry.key());
+            });
+        }
+        ContainerTeardowns.stopForReset(stored, Runnable::run);
+    }
+
+    /** As {@link #purgeDataPlane}, unless the container is one of an earlier run that nothing can look for. */
+    private void removeForReset(String containerId, String dataVolumeName) {
+        if (containerId == null || !containerManager.givesUpForReset(containerId)) {
+            purgeDataPlane(containerId, dataVolumeName);
+        }
+    }
+
+    @Override
+    public void clear() {
         instances.clear();
         clusters.clear();
         parameterGroups.clear();
         backups.clear();
         purgedAccounts.clear();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
     }
 
     /**
@@ -888,7 +987,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
             return;
         }
         purgedAccounts.add(accountId);
-        boolean workingBefore = isWorking(accountId);
+        boolean workingBefore = gate.isWorking(accountId);
         List<Runnable> owned = new ArrayList<>();
         owned.add(() -> containerManager.removeContainers(accountId));
         for (DbInstance instance : AccountAwareStorageBackend.readAllInAccount(instances, accountId, key -> true)) {
@@ -904,7 +1003,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
             owned.add(() -> containerManager.deleteBackupArtifactsStrict(backup.getId()));
         }
         AccountPurgeable.purgeEach(owned, Runnable::run);
-        if (workingBefore || isWorking(accountId)) {
+        if (workingBefore || gate.isWorking(accountId)) {
             throw new IllegalStateException("InfluxDB containers or backups of the account are still being worked on");
         }
     }
@@ -922,27 +1021,28 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         containerManager.removeStorageStrict(dataVolumeName);
     }
 
-    private boolean isWorking(String accountId) {
-        return working.stream().anyMatch(work -> accountId.equals(work.accountId));
+    /** Does what a request changes on a container, a volume or a backup file, which no request does during a reset. */
+    private <T> T whileNoReset(Supplier<T> change) {
+        return gate.call(regionResolver.getAccountId(), change);
     }
 
     /** Runs {@code work} on a resource of the account in the background, unless the account is purged first. */
     private void inBackground(String accountId, Runnable work) {
-        // Recorded before the purged flag is read: a purge sees this work or this work sees the purge.
-        AccountWork recorded = new AccountWork(accountId);
-        working.add(recorded);
+        // Counted before the purged flag is read: a purge sees this work or this work sees the purge.
+        ResetGate.Pass pass = gate.enter(accountId);
         try {
             executor.execute(() -> {
-                try {
+                try (pass) {
                     if (accountId == null || !purgedAccounts.contains(accountId)) {
-                        work.run();
+                        pass.call(() -> {
+                            work.run();
+                            return null;
+                        });
                     }
-                } finally {
-                    working.remove(recorded);
                 }
             });
         } catch (RejectedExecutionException e) {
-            working.remove(recorded);
+            pass.close();
             throw e;
         }
     }
@@ -1479,15 +1579,6 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
     private static <T> void setIfPresent(T value, Consumer<T> setter) {
         if (value != null) {
             setter.accept(value);
-        }
-    }
-
-    /** One piece of background work on an account's resource, which counts on its own however alike two are. */
-    private static final class AccountWork {
-        private final String accountId;
-
-        private AccountWork(String accountId) {
-            this.accountId = accountId;
         }
     }
 }

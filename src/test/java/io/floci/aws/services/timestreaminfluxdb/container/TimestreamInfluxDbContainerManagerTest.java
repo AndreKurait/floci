@@ -302,6 +302,30 @@ class TimestreamInfluxDbContainerManagerTest {
         verify(portAllocator).release(8090);
     }
 
+    // Catches: a container the teardown could not remove, which a reset then takes for gone.
+    @Test
+    void aResetRemovesWhatTheTeardownLeftOfEveryAccountAndFailsWhileOneStays() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("first", Map.of(8086, new EndpointInfo("localhost", 8090))),
+                new ContainerInfo("second", Map.of(8086, new EndpointInfo("localhost", 8091))));
+        manager.start("abc1234567", "volume-1", "000000000000", "us-east-1", null, Map.of());
+        manager.start("abc7654321", "volume-2", "111111111111", "us-east-1", null, Map.of());
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
+        verify(builder, Mockito.times(2)).withLabels(labels.capture());
+        listing(List.of(container("first", labels.getAllValues().get(0)),
+                container("second", labels.getAllValues().get(1))));
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(lifecycleManager).removeIfExistsStrict("first", true);
+        manager.stopManagedContainers();
+
+        assertThrows(IllegalStateException.class, () -> manager.removeAllContainers());
+        manager.removeAllContainers();
+        manager.removeAllContainers();
+
+        verify(lifecycleManager, Mockito.times(2)).removeIfExistsStrict("first", true);
+        verify(lifecycleManager, Mockito.times(1)).removeIfExistsStrict("second", true);
+    }
+
     // Catches: a purge in a deployment that runs no InfluxDB asks for Docker, and never finishes without it.
     @Test
     void removingTheContainersOfAnAccountThatStartedNoneAsksNothingOfDocker() {

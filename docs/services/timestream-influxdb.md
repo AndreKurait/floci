@@ -61,6 +61,12 @@ write and query data against it.
   clusters get their containers back without running setup again.
 - When no Docker daemon is reachable, resources still reach `AVAILABLE` without a container so the
   management API keeps working.
+- `POST /_floci/state/reset` removes the containers of every account, their volumes as a delete does, and the
+  backup files. While it runs, requests that change an instance, a cluster or a backup answer
+  `ServiceUnavailable` (503). It waits up to 15 seconds for containers still starting and backups being taken and
+  answers 503 when they take longer. What cannot be removed fails the reset and stays on record with the rest of
+  the state, and the reset can be sent again. The container and volumes of an earlier run of Floci are left
+  behind, with a warning in the log, when no Docker daemon answers.
 
 ## Clusters
 

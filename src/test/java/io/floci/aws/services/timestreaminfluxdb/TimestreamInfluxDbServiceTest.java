@@ -3,7 +3,9 @@ package io.floci.aws.services.timestreaminfluxdb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbService.RestoreResult;
@@ -14,6 +16,7 @@ import io.floci.aws.services.timestreaminfluxdb.model.DbBackup;
 import io.floci.aws.services.timestreaminfluxdb.model.DbCluster;
 import io.floci.aws.services.timestreaminfluxdb.model.DbInstance;
 import io.floci.aws.services.timestreaminfluxdb.model.DbParameterGroup;
+import io.floci.aws.testing.StateResets;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,6 +27,7 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -529,6 +534,110 @@ class TimestreamInfluxDbServiceTest {
 
         verify(containerManager, never()).removeContainerStrict(anyString());
         verify(containerManager, never()).removeStorageStrict(anyString());
+    }
+
+    // Catches: a reset that forgets the databases and leaves their volumes and backup files on disk.
+    @Test
+    void aResetRemovesTheContainersVolumesAndBackupFilesOfEveryAccountBeforeTheWipe() throws Exception {
+        String id = createInstance("own-db", null).getId();
+        String backup = service.createDbBackup(json("{\"name\":\"snap\",\"dbResourceId\":\"" + id + "\"}"), REGION)
+                .resource().getId();
+        storeForAnotherAccount();
+
+        reset(() -> {
+            verify(containerManager).removeAllContainers();
+            verify(containerManager).removeContainerStrict("container-1");
+            verify(containerManager).removeStorageStrict(CURRENT_PREFIX + id);
+            verify(containerManager).deleteBackupArtifactsStrict(backup);
+            verify(containerManager).removeContainerStrict("container-of-another-account");
+            verify(containerManager).removeStorageStrict("volume-of-another-account");
+            AwsException refused = assertThrows(AwsException.class, () -> createInstance("late-db", null));
+            assertEquals("ServiceUnavailable", refused.getErrorCode());
+        });
+
+        assertEquals(List.of(), instances.scanAllAccounts());
+        assertEquals("CREATING", service.createDbInstance(json("""
+                {"name":"next-db","password":"password123","dbInstanceType":"db.influx.medium","allocatedStorage":20,
+                 "vpcSubnetIds":["subnet-abc"],"vpcSecurityGroupIds":["sg-abc"]}
+                """), REGION).status());
+    }
+
+    // Catches: a database forgotten although its volume is still there.
+    @Test
+    void aVolumeThatCannotBeRemovedFailsTheResetAndKeepsItsDatabaseForTheNextOne() throws Exception {
+        String stuck = createInstance("stuck-db", null).getId();
+        storeForAnotherAccount();
+        doThrow(new IllegalStateException("volume in use")).doNothing()
+                .when(containerManager).removeStorageStrict(CURRENT_PREFIX + stuck);
+
+        assertThrows(IllegalStateException.class, () -> reset(() -> fail("the storage is kept")));
+
+        assertEquals(List.of(stuck), instances.scanAllAccounts().stream().map(DbInstance::getId).toList());
+        reset(() -> { });
+        verify(containerManager, times(2)).removeStorageStrict(CURRENT_PREFIX + stuck);
+        verify(containerManager, times(1)).removeStorageStrict("volume-of-another-account");
+    }
+
+    // Catches: records given up for want of Docker although a container this process started is still there.
+    @Test
+    void aContainerOfThisProcessThatStaysKeepsEveryRecord() throws Exception {
+        createInstance("held-db", null);
+        doThrow(new IllegalStateException("no Docker")).when(containerManager).removeAllContainers();
+        when(containerManager.givesUpForReset(anyString())).thenReturn(true);
+
+        assertThrows(IllegalStateException.class, () -> reset(() -> fail("the storage is kept")));
+
+        assertEquals(1, instances.scanAllAccounts().size());
+    }
+
+    // Catches: a reset of every service that fails for good over one stored database where Docker is gone.
+    @Test
+    void aContainerOfAnEarlierRunIsGivenUpWithoutDocker() {
+        storeForAnotherAccount();
+        when(containerManager.givesUpForReset("container-of-another-account")).thenReturn(true);
+
+        reset(() -> { });
+
+        verify(containerManager, never()).removeContainerStrict(anyString());
+        verify(containerManager, never()).removeStorageStrict(anyString());
+        assertEquals(List.of(), instances.scanAllAccounts());
+    }
+
+    // Catches: a start handed over before the reset that brings up a container after it.
+    @Test
+    void aResetIsRefusedWhileAStartWaitsAndRunsOnceItIsOver() throws Exception {
+        service.gate = new ResetGate("Timestream for InfluxDB", Duration.ofMillis(50));
+        List<Runnable> waiting = new ArrayList<>();
+        executor = waiting::add;
+        createInstance("waiting-db", null);
+
+        AwsException refused = assertThrows(AwsException.class, () -> reset(() -> fail("the storage is kept")));
+        assertEquals("ServiceUnavailable", refused.getErrorCode());
+        verify(containerManager, never()).removeAllContainers();
+        waiting.forEach(Runnable::run);
+        reset(() -> { });
+
+        verify(containerManager).removeContainerStrict("container-1");
+        assertEquals(List.of(), instances.scanAllAccounts());
+    }
+
+    private void storeForAnotherAccount() {
+        DbInstance other = new DbInstance();
+        other.setId("other");
+        other.setContainerId("container-of-another-account");
+        other.setDockerVolumeName("volume-of-another-account");
+        instances.putForAccount("111111111111", REGION + ":other", other);
+    }
+
+    /** Resets the state, with {@code atTheWipe} run before the storage goes. */
+    private void reset(Runnable atTheWipe) {
+        StorageFactory factory = mock(StorageFactory.class);
+        doAnswer(wipe -> {
+            atTheWipe.run();
+            instances.clear();
+            return null;
+        }).when(factory).clearAll();
+        StateResets.reset(factory, service);
     }
 
     private DbInstance createInstance(String name, String parameterGroupId) throws Exception {

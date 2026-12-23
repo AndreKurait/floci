@@ -88,6 +88,22 @@ class ResetGateTest {
     }
 
     @Test
+    void workHandedToAnotherThreadIsInsideUntilItsPassIsClosed() throws Exception {
+        ResetGate gate = new ResetGate("Example", Duration.ofMillis(50));
+        ResetGate.Pass pass = gate.enter(ACCOUNT);
+
+        assertTrue(gate.isWorking(ACCOUNT));
+        assertUnavailable(gate::close);
+        assertUnavailable(() -> gate.enter(ACCOUNT));
+        assertEquals(1, executor.submit(() -> pass.call(() -> gate.call(OTHER, () -> 1))).get(5, TimeUnit.SECONDS));
+        pass.close();
+        pass.close();
+
+        assertFalse(gate.isWorking(ACCOUNT));
+        gate.close();
+    }
+
+    @Test
     void workThatFailsIsOver() {
         ResetGate gate = new ResetGate("Example", Duration.ofMillis(50));
 

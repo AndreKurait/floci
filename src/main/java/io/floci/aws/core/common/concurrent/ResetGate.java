@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -42,26 +43,65 @@ public final class ResetGate {
      * gate is closed. What the work calls in turn is part of it and goes on after the gate has closed.
      */
     public <T> T call(String accountId, Supplier<T> work) {
-        int outer = depth.get();
+        try (Pass pass = enter(accountId)) {
+            return pass.call(work);
+        }
+    }
+
+    /**
+     * Lets in work that another thread goes on with, or refuses it as {@link #call} does. It is inside from here on,
+     * so a reset waits for it although that thread has not begun yet, until the pass is closed.
+     */
+    public Pass enter(String accountId) {
         synchronized (working) {
-            if (closed && outer == 0) {
+            if (closed && depth.get() == 0) {
                 throw new AwsException("ServiceUnavailable", "Floci's state is being reset. Try again.", 503);
             }
             working.merge(accountId, 1, Integer::sum);
         }
-        depth.set(outer + 1);
-        try {
-            return work.get();
-        } finally {
-            if (outer == 0) {
-                depth.remove();
-            } else {
-                depth.set(outer);
+        return new Pass(accountId);
+    }
+
+    /** One piece of work inside the gate, which ends when it is closed. */
+    public final class Pass implements AutoCloseable {
+
+        private final String accountId;
+        private final AtomicBoolean ended = new AtomicBoolean();
+
+        private Pass(String accountId) {
+            this.accountId = accountId;
+        }
+
+        /** Does the work, or a part of it, on the calling thread. */
+        public <T> T call(Supplier<T> work) {
+            int outer = depth.get();
+            depth.set(outer + 1);
+            try {
+                return work.get();
+            } finally {
+                if (outer == 0) {
+                    depth.remove();
+                } else {
+                    depth.set(outer);
+                }
             }
-            synchronized (working) {
-                working.computeIfPresent(accountId, (account, count) -> count == 1 ? null : count - 1);
-                working.notifyAll();
+        }
+
+        @Override
+        public void close() {
+            if (ended.compareAndSet(false, true)) {
+                synchronized (working) {
+                    working.computeIfPresent(accountId, (account, count) -> count == 1 ? null : count - 1);
+                    working.notifyAll();
+                }
             }
+        }
+    }
+
+    /** Whether the account has work inside at this moment. */
+    public boolean isWorking(String accountId) {
+        synchronized (working) {
+            return working.containsKey(accountId);
         }
     }
 

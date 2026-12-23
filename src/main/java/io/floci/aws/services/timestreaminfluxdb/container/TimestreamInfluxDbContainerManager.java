@@ -1,6 +1,7 @@
 package io.floci.aws.services.timestreaminfluxdb.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.AccountContainers;
@@ -234,6 +235,22 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
         });
     }
 
+    /** As {@link #removeContainers}, for every account, for a reset, during which no container is started. */
+    public void removeAllContainers() {
+        AccountPurgeable.purgeEach(List.copyOf(accountsWithContainers), accountId -> {
+            removeContainers(accountId);
+            accountsWithContainers.remove(accountId);
+        });
+    }
+
+    /**
+     * Whether a reset gives up the container of a record, as {@link ContainerLifecycleManager#givesUpForReset} says:
+     * the ones of this process are already gone, or have failed the reset.
+     */
+    public boolean givesUpForReset(String containerId) {
+        return lifecycleManager.givesUpForReset(containerId, false);
+    }
+
     /** Removes the persisted data volume and its {@code -config} sibling according to storage policy. */
     public void removeStorage(String dataVolumeName) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
@@ -314,7 +331,6 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
         }
         ContainerTeardowns.stopContainers(resourceIds, resourceId -> stop(resourceId, null),
                 "Could not stop every Timestream for InfluxDB container");
-        accountsWithContainers.clear();
     }
 
     /**
