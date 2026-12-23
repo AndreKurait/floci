@@ -464,14 +464,13 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                     ctx.resolveOptional(redirect, "HostName"), ctx.resolveOptional(redirect, "Protocol"))));
             return;
         }
-        JsonNode index = website.get("IndexDocument");
-        String suffix = index == null || index.isNull() ? null : ctx.resolveOptional(index, "Suffix");
+        // CloudFormation gives both documents by name alone, unlike the S3 API's Suffix and Key.
+        String suffix = ctx.resolveOptional(website, "IndexDocument");
         if (suffix == null || suffix.isBlank()) {
             throw new AwsException("ValidationError",
                     "WebsiteConfiguration needs an IndexDocument unless it redirects every request.", 400);
         }
-        JsonNode error = website.get("ErrorDocument");
-        String errorKey = error == null || error.isNull() ? null : ctx.resolveOptional(error, "Key");
+        String errorKey = ctx.resolveOptional(website, "ErrorDocument");
         WebsiteConfiguration config = new WebsiteConfiguration(suffix, errorKey);
         // Stored and returned by GetBucketWebsite, as the template gave them; no request is routed by them.
         config.setRoutingRulesXml(routed ? routingRulesXml(rules, ctx) : null);
