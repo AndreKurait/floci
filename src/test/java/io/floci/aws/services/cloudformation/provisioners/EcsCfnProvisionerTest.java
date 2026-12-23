@@ -798,6 +798,69 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
+    void aDaemonServiceIsCreatedAsOneAndUpdatedWithoutACount() {
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+        ObjectNode props = serviceProps().put("SchedulingStrategy", "DAEMON").put("DesiredCount", "3");
+        StackResource r = resource("AWS::ECS::Service", "Service");
+
+        provisioner.provision(r, props, ctx());
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        assertEquals("DAEMON", create.getValue().getSchedulingStrategy());
+        assertNull(updateFrom(props, props).getDesiredCount(), "the service's own count follows its container instances");
+    }
+
+    /** AWS decides a create-only change on the template, so adding or removing the property is one too. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {"-, DAEMON", "DAEMON, -", "REPLICA, DAEMON", "DAEMON, REPLICA"})
+    void aChangedSchedulingStrategyReplacesTheServiceUnderANewName(String prior, String declared) {
+        String generated = "my-stack-Service-abc";
+        ObjectNode before = serviceProps().without("ServiceName");
+        ObjectNode after = before.deepCopy();
+        if (prior != null) {
+            before.put("SchedulingStrategy", prior);
+        }
+        if (declared != null) {
+            after.put("SchedulingStrategy", declared);
+        }
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenAnswer(
+                call -> service(call.<CreateServiceRequest>getArgument(0).getServiceName()));
+        StackResource r = resource("AWS::ECS::Service", "Service");
+        r.getAttributes().put("Name", generated);
+        String priorArn = SERVICE_ARN.replace("front", generated);
+
+        provisioner.provision(r, after, ctx(priorArn, before));
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        assertEquals(declared, create.getValue().getSchedulingStrategy());
+        assertNotEquals(generated, create.getValue().getServiceName());
+        assertNotEquals(priorArn, r.getPhysicalId());
+        verify(ecs, never()).updateService(any(UpdateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void aNamedServiceCannotChangeItsSchedulingStrategyUnderTheSameName() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(existingService(),
+                serviceProps().put("SchedulingStrategy", "DAEMON"), ctx(SERVICE_ARN, serviceProps())));
+
+        assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing. "
+                + "Rename front and update the stack again.", refused.getMessage());
+        verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+        verify(ecs, never()).updateService(any(UpdateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void anUnknownSchedulingStrategyIsRefused() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ECS::Service", "Service"), serviceProps().put("SchedulingStrategy", "SPREAD"), ctx()));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verifyNoInteractions(ecs);
+    }
+
+    @Test
     void aServiceMovedToAnotherClusterIsCreatedAsAReplacementAndTheOldOneCleanedUpAfterCommit() {
         EcsServiceModel moved = service("front");
         moved.setServiceArn("arn:aws:ecs:us-east-1:000000000000:service/batch/front");
