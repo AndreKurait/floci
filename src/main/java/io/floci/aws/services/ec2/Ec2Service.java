@@ -3494,7 +3494,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         mainRt.setVpcId(vpc.getVpcId());
         mainRt.setOwnerId(callerAccountId());
         mainRt.setRegion(region);
-        mainRt.getRoutes().add(new Route(vpc.getCidrBlock(), "local", "CreateRouteTable"));
+        mainRt.getRoutes().addAll(localRoutes(vpc));
         mainRt.getRoutes().addAll(routes);
 
         RouteTableAssociation mainAssoc = new RouteTableAssociation();
@@ -12556,29 +12556,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         rejectOutOfRangePrefix(cidrBlock, "InvalidVpc.Range");
         rejectReservedVpcRange(cidrBlock);
         ensureDefaultResources(region);
-        VpcCidrBlockAssociation assoc = new VpcCidrBlockAssociation("vpc-cidr-assoc-" + randomHex(8), cidrBlock);
+        VpcCidrBlockAssociation assoc;
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, vpcId))) {
                 Vpc vpc = getRequiredVpc(region, vpcId);
                 rejectRestrictedVpcCidrAssociation(vpc, cidrBlock);
+                rejectBlockCoveringARoute(region, vpcId, cidrBlock);
+                assoc = new VpcCidrBlockAssociation("vpc-cidr-assoc-" + randomHex(8), cidrBlock);
                 List<VpcCidrBlockAssociation> next = new ArrayList<>(vpc.getCidrBlockAssociationSet());
                 next.add(assoc);
                 vpc.setCidrBlockAssociationSet(next);
                 vpcs.put(key(region, vpcId), vpc);
+                if (Ipv4Cidrs.isIpv4(cidrBlock)) {
+                    addLocalRoutes(region, vpcId,
+                            List.of(new Route(cidrBlock, LOCAL_GATEWAY, ORIGIN_CREATE_ROUTE_TABLE)));
+                }
             }
         }
-        reprogramRoutesInside(region, vpcId, cidrBlock);
+        reprogramRoutesInside(region, vpcId, cidrBlock, true);
         return assoc;
     }
 
     /**
-     * Tells the route table listeners (EC2 instances, EKS clusters) of {@code vpcId} that one of its tables with a route
-     * inside {@code cidrBlock} changed, as that block became the VPC's or is no longer: what such a route to a target
-     * Floci carries no traffic to becomes depends on it ({@link VpcRoutes#resolve}). Once, as they program a whole VPC.
+     * Tells the route table listeners (EC2 instances, EKS clusters) of {@code vpcId} that one of its tables changed,
+     * once, as they program a whole VPC and the packet routes follow: the block's local route was added or removed
+     * ({@code tableChanged}), or the table has a route inside {@code cidrBlock}, which became the VPC's or is no longer
+     * (what such a route to a target Floci carries no traffic to becomes depends on it, {@link VpcRoutes#resolve}).
      */
-    private void reprogramRoutesInside(String region, String vpcId, String cidrBlock) {
+    private void reprogramRoutesInside(String region, String vpcId, String cidrBlock, boolean tableChanged) {
         describeRouteTables(region, List.of(), Map.of("vpc-id", List.of(vpcId))).stream()
-                .filter(table -> table.getRoutes().stream().anyMatch(route ->
+                .filter(table -> tableChanged || table.getRoutes().stream().anyMatch(route ->
                         CidrCanonicalizer.containsBlock(cidrBlock, route.getDestinationCidrBlock())))
                 .findFirst()
                 .ifPresent(table -> notifyRouteTableUpdated(region, table));
@@ -12625,6 +12632,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /**
+     * The VPC User Guide's rule for a block added to a VPC: "The CIDR block must not be the same or larger than a
+     * destination CIDR range in a route in any of the VPC route tables." A route to 10.0.0.0/24 keeps 10.0.0.0/24
+     * and anything larger from being added, and 10.0.0.0/25 and anything smaller may be. The routes looked at
+     * include the local routes of the blocks the VPC holds. The guide gives no error for it, so it is answered as
+     * the method's other refusals of a block are, InvalidVpc.Range. A destination that is a prefix list or an
+     * IPv6 block is not a range of this block's family and is not looked at.
+     */
+    private void rejectBlockCoveringARoute(String region, String vpcId, String cidrBlock) {
+        if (!Ipv4Cidrs.isIpv4(cidrBlock)) {
+            return;
+        }
+        for (RouteTable table : routeTables.scan(k -> k.startsWith(region + "::"))) {
+            if (!vpcId.equals(table.getVpcId())) {
+                continue;
+            }
+            for (Route route : table.getRoutes()) {
+                String destination = route.getDestinationCidrBlock();
+                if (isSet(destination) && CidrCanonicalizer.containsBlock(cidrBlock, destination)) {
+                    throw new AwsException("InvalidVpc.Range", "The CIDR '" + cidrBlock + "' is the same as or "
+                            + "larger than the destination CIDR range " + destination + " of a route in route table "
+                            + table.getRouteTableId() + ". See "
+                            + "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-cidr-blocks.html", 400);
+                }
+            }
+        }
+    }
+
     private static boolean vpcHasIpv4BlockIn(Vpc vpc, String range) {
         return Ipv4Cidrs.overlaps(vpc.getCidrBlock(), range)
                 || vpc.getCidrBlockAssociationSet().stream()
@@ -12652,11 +12687,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     vpc.getIpv6CidrBlockAssociationSet().add(association);
                     vpcs.put(key(region, vpcId), vpc);
                 }
+                addLocalRoutes(region, vpcId, List.of(localIpv6Route(association.getIpv6CidrBlock())));
             }
             if (first) {
                 addDefaultIpv6Egress(region, vpcId);
             }
         }
+        notifyPacketTopologyChanged(vpcId);
         // Store every group's rule before refreshing firewalls. A retry must refresh them even
         // when a previous refresh failed after the association and its rules were saved.
         reconcileFirewallPolicies(region, securityGroups.scan(k -> k.startsWith(region + "::")).stream()
@@ -12736,26 +12773,118 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public void disassociateVpcCidrBlock(String region, String associationId) {
         ensureDefaultResources(region);
         Map<String, String> released = new HashMap<>();
+        Set<String> changed = new HashSet<>();
         synchronized (attachmentTopologyLock(region)) {
             for (Vpc vpc : vpcs.scan(k -> true)) {
                 if (vpc.getRegion().equals(region)) {
+                    List<Route> gone = new ArrayList<>();
                     synchronized (lockFor(key(region, vpc.getVpcId()))) {
                         vpc.getCidrBlockAssociationSet().stream()
                                 .filter(a -> a.getAssociationId().equals(associationId))
-                                .forEach(a -> released.put(vpc.getVpcId(), a.getCidrBlock()));
+                                .forEach(a -> {
+                                    released.put(vpc.getVpcId(), a.getCidrBlock());
+                                    gone.add(new Route(a.getCidrBlock(), LOCAL_GATEWAY, ORIGIN_CREATE_ROUTE_TABLE));
+                                });
                         vpc.setCidrBlockAssociationSet(new ArrayList<>(vpc.getCidrBlockAssociationSet().stream()
                                 .filter(a -> !a.getAssociationId().equals(associationId)).toList()));
                         // The same operation disassociates either family; AWS takes one association id and
                         // does not ask which set it belongs to.
                         synchronized (amazonProvidedIpv6AllocationLock) {
+                            vpc.getIpv6CidrBlockAssociationSet().stream()
+                                    .filter(a -> a.getAssociationId().equals(associationId))
+                                    .forEach(a -> gone.add(localIpv6Route(a.getIpv6CidrBlock())));
                             vpc.getIpv6CidrBlockAssociationSet().removeIf(a -> a.getAssociationId().equals(associationId));
                             vpcs.put(key(region, vpc.getVpcId()), vpc);
                         }
+                        // The VPC's primary block stays its own whatever happens to the association that lists it.
+                        List<String> held = vpcCidrBlocks(vpc);
+                        gone.removeIf(route -> isSet(route.getDestinationCidrBlock()) && held.stream().anyMatch(
+                                block -> CidrCanonicalizer.sameBlock(block, route.getDestinationCidrBlock())));
+                    }
+                    if (!gone.isEmpty()) {
+                        removeLocalRoutes(region, vpc.getVpcId(), gone);
+                        changed.add(vpc.getVpcId());
                     }
                 }
             }
         }
-        released.forEach((vpcId, cidrBlock) -> reprogramRoutesInside(region, vpcId, cidrBlock));
+        released.forEach((vpcId, cidrBlock) ->
+                reprogramRoutesInside(region, vpcId, cidrBlock, changed.contains(vpcId)));
+        Set<String> packetsOnly = new HashSet<>(changed);
+        packetsOnly.removeAll(released.keySet());
+        notifyPacketTopologyChanged(packetsOnly);
+    }
+
+    /**
+     * Gives each route table of the VPC the local routes of {@code local} it does not hold yet. A block associated
+     * with a VPC adds a route to each of its route tables, with the block as destination and local as target (VPC
+     * user guide, "Manage IPv4 CIDR blocks for a VPC"). The caller holds the attachment topology lock.
+     */
+    private void addLocalRoutes(String region, String vpcId, List<Route> local) {
+        for (RouteTable table : routeTables.scan(k -> k.startsWith(region + "::"))) {
+            if (!vpcId.equals(table.getVpcId())) {
+                continue;
+            }
+            synchronized (lockFor(key(region, table.getRouteTableId()))) {
+                RouteTable current = routeTables.get(key(region, table.getRouteTableId())).orElse(null);
+                if (current == null) {
+                    continue;
+                }
+                List<Route> next = new ArrayList<>(current.getRoutes());
+                for (Route route : local) {
+                    if (next.stream().noneMatch(held -> matchesDestination(held, route.getDestinationCidrBlock(),
+                            route.getDestinationIpv6CidrBlock(), null))) {
+                        next.add(route);
+                    }
+                }
+                current.setRoutes(next);
+                routeTables.put(key(region, current.getRouteTableId()), current);
+            }
+        }
+    }
+
+    /** Takes the local routes of {@code gone} out of each route table of the VPC; the caller holds the lock. */
+    private void removeLocalRoutes(String region, String vpcId, List<Route> gone) {
+        for (RouteTable table : routeTables.scan(k -> k.startsWith(region + "::"))) {
+            if (!vpcId.equals(table.getVpcId())) {
+                continue;
+            }
+            synchronized (lockFor(key(region, table.getRouteTableId()))) {
+                RouteTable current = routeTables.get(key(region, table.getRouteTableId())).orElse(null);
+                if (current == null) {
+                    continue;
+                }
+                List<Route> next = new ArrayList<>(current.getRoutes());
+                next.removeIf(route -> isLocalRoute(route) && gone.stream().anyMatch(block -> matchesDestination(route,
+                        block.getDestinationCidrBlock(), block.getDestinationIpv6CidrBlock(), null)));
+                current.setRoutes(next);
+                routeTables.put(key(region, current.getRouteTableId()), current);
+            }
+        }
+    }
+
+    /**
+     * The local routes of a route table of {@code vpc}: one for each IPv4 block the VPC holds and one for each IPv6
+     * block associated with it (VPC user guide, "Route table options").
+     */
+    private List<Route> localRoutes(Vpc vpc) {
+        List<Route> routes = new ArrayList<>();
+        vpcCidrBlocks(vpc).forEach(block -> routes.add(new Route(block, LOCAL_GATEWAY, ORIGIN_CREATE_ROUTE_TABLE)));
+        associatedIpv6Blocks(vpc).forEach(block -> routes.add(localIpv6Route(block)));
+        return routes;
+    }
+
+    private static Route localIpv6Route(String ipv6Block) {
+        Route route = new Route(null, LOCAL_GATEWAY, ORIGIN_CREATE_ROUTE_TABLE);
+        route.setDestinationIpv6CidrBlock(ipv6Block);
+        return route;
+    }
+
+    private static List<String> associatedIpv6Blocks(Vpc vpc) {
+        return vpc.getIpv6CidrBlockAssociationSet().stream()
+                .filter(assoc -> "associated".equalsIgnoreCase(assoc.getIpv6CidrBlockState()))
+                .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
+                .toList();
     }
 
     // ─── VPC Endpoints ────────────────────────────────────────────────────────
@@ -21609,7 +21738,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public RouteTable createRouteTable(String region, String vpcId, boolean dryRun) {
         ensureDefaultResources(region);
-        Vpc vpc = getRequiredVpc(region, vpcId);
+        getRequiredVpc(region, vpcId);
         if (dryRun) {
             throw dryRunOperation();
         }
@@ -21620,9 +21749,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         rt.setVpcId(vpcId);
         rt.setOwnerId(callerAccountId());
         rt.setRegion(region);
-        rt.getRoutes().add(new Route(vpc.getCidrBlock(), "local", "CreateRouteTable"));
         synchronized (attachmentTopologyLock(region)) {
-            getRequiredVpc(region, vpcId);
+            // Read under the lock a block is associated under, so the table holds a local route for each of them.
+            rt.getRoutes().addAll(localRoutes(getRequiredVpc(region, vpcId)));
             routeTables.put(key(region, rtId), rt);
         }
         return rt;
@@ -22000,30 +22129,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * the VPC user guide names for it (subnet route tables, rules and considerations): a NAT gateway, a network
      * interface, a Gateway Load Balancer endpoint and, in a VPC with an Outposts subnet, a local gateway. An instance
      * stands for its network interface. Any other target, a transit gateway, an internet or egress-only gateway, a
-     * peering connection, the local target, is refused. A destination equal to a block of the VPC is not more specific,
-     * and a route the table holds already is not looked at, only the request that writes one is. The route is checked
-     * after its target is found, so a target that doesn't exist is answered as before.
+     * peering connection, the local target, is refused. A destination equal to a block of the VPC, an IPv4 block it was
+     * given later and its IPv6 block included, is the local route's own, which the guide lets a Gateway Load Balancer
+     * endpoint, a NAT gateway or a network interface replace: it takes those targets, and the local target puts it
+     * back. A route the table holds already is not looked at, only the request that writes one is. The route is
+     * checked after its target is found, so a target that doesn't exist is answered as before.
      */
     private void requireTargetForRouteInsideVpc(String region, RouteTable table, String destinationCidrBlock,
                                                 String destinationIpv6CidrBlock, String gatewayId,
                                                 String natGatewayId, String instanceId, String networkInterfaceId,
-                                                Map<String, String> otherTargets) {
+                                                Map<String, String> otherTargets, boolean localTarget) {
         Vpc vpc = vpcs.get(key(region, table.getVpcId())).orElse(null);
         String destination = isSet(destinationCidrBlock) ? destinationCidrBlock : destinationIpv6CidrBlock;
         if (vpc == null || !isSet(destination)) {
             return;
         }
-        List<String> vpcBlocks = isSet(destinationCidrBlock) ? vpcCidrBlocks(vpc)
-                : vpc.getIpv6CidrBlockAssociationSet().stream()
-                        .filter(assoc -> "associated".equalsIgnoreCase(assoc.getIpv6CidrBlockState()))
-                        .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
-                        .toList();
-        boolean inside = vpcBlocks.stream().anyMatch(block -> CidrCanonicalizer.containsBlock(block, destination)
-                && !CidrCanonicalizer.sameBlock(block, destination));
-        if (!inside) {
+        List<String> vpcBlocks = isSet(destinationCidrBlock) ? vpcCidrBlocks(vpc) : associatedIpv6Blocks(vpc);
+        if (vpcBlocks.stream().noneMatch(block -> CidrCanonicalizer.containsBlock(block, destination))) {
             return;
         }
+        boolean equalToBlock = vpcBlocks.stream().anyMatch(block -> CidrCanonicalizer.sameBlock(block, destination));
         boolean allowed = isSet(natGatewayId) || isSet(instanceId) || isSet(networkInterfaceId)
+                || (localTarget && equalToBlock)
                 || isGatewayLoadBalancerEndpoint(region, otherTargets.getOrDefault("VpcEndpointId", gatewayId))
                 || (otherTargets.containsKey("LocalGatewayId") && vpcHasOutpostSubnet(region, table.getVpcId()));
         if (!allowed) {
@@ -22098,6 +22225,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** The origin of a route that a request made, not CreateRouteTable. */
     private static final String ORIGIN_CREATE_ROUTE = "CreateRoute";
+
+    /** The origin of the local route a route table holds for each block of its VPC. */
+    private static final String ORIGIN_CREATE_ROUTE_TABLE = "CreateRouteTable";
+
+    /** The gateway of a local route. */
+    private static final String LOCAL_GATEWAY = "local";
 
     /** The type a VPC endpoint has when it is a Gateway Load Balancer endpoint. */
     private static final String GATEWAY_LOAD_BALANCER_ENDPOINT = "GatewayLoadBalancer";
@@ -22235,7 +22368,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             requireAttachedTransitGateway(region, current, transitGatewayId);
             requireNamedRouteTargets(region, otherTargets);
             requireTargetForRouteInsideVpc(region, current, canonicalDestinationCidrBlock, destinationIpv6CidrBlock,
-                    gatewayId, natGatewayId, instanceId, networkInterfaceId, otherTargets);
+                    gatewayId, natGatewayId, instanceId, networkInterfaceId, otherTargets, false);
             next.add(route);
             current.setRoutes(next);
             routeTables.put(key(region, routeTableId), current);
@@ -22347,7 +22480,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             requireAttachedTransitGateway(region, current, transitGatewayId);
             requireNamedRouteTargets(region, otherTargets);
             requireTargetForRouteInsideVpc(region, current, canonicalDestinationCidrBlock, destinationIpv6CidrBlock,
-                    gatewayId, natGatewayId, instanceId, networkInterfaceId, otherTargets);
+                    gatewayId, natGatewayId, instanceId, networkInterfaceId, otherTargets, localTarget);
 
             // The target the request does not name is cleared rather than carried over from the
             // route being replaced.
@@ -22401,8 +22534,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             for (Route route : matched) {
                 if (isLocalRoute(route)) {
                     throw new AwsException("InvalidParameterValue",
-                            "cannot remove local route " + route.getDestinationCidrBlock()
-                                    + " in route table " + routeTableId, 400);
+                            "cannot remove local route " + destinationLabel(route.getDestinationCidrBlock(),
+                                    route.getDestinationIpv6CidrBlock(), null) + " in route table " + routeTableId,
+                            400);
                 }
             }
             if (dryRun) {
@@ -22421,7 +22555,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * peering connection) and keeps its origin, and AWS still refuses to delete it while repointed.
      */
     private static boolean isLocalRoute(Route route) {
-        return "CreateRouteTable".equals(route.getOrigin());
+        return ORIGIN_CREATE_ROUTE_TABLE.equals(route.getOrigin());
     }
 
     private RouteTable getRequiredRouteTable(String region, String routeTableId) {
