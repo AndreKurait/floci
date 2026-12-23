@@ -93,6 +93,7 @@ final class SamConnectors {
 
     /** Adds what the connectors generate, when the resources that they connect are expanded. */
     void expand() {
+        Map<String, Set<String>> generatedBy = new LinkedHashMap<>();
         connectors.forEach((id, connector) -> {
             JsonNode properties = connector.path("Properties");
             for (String property : List.of("Source", "Destination", "Permissions")) {
@@ -129,8 +130,10 @@ final class SamConnectors {
                 });
                 generated.addAll(added.keySet());
             }
-            replaceDependency(id, generated);
+            generatedBy.put(id, generated);
         });
+        // At the end, as what a connector generates has its DependsOn, which can name any other connector.
+        generatedBy.forEach(this::replaceDependency);
     }
 
     private String writtenType(End end) {
