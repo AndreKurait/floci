@@ -119,6 +119,8 @@ public class CloudFormationService implements ResourceProvider {
     private static final int MAX_QUEUED_OPERATIONS = 128;
     private static final int MAX_CHANGE_SET_CREATION_ATTEMPTS = 3;
     private static final String STACK_TYPE = "AWS::CloudFormation::Stack";
+    /** The reason of a resource that was still being created when another failed, or its stack was deleted. */
+    private static final String CREATION_CANCELLED = "Resource creation cancelled";
 
     // Texts a client may match on, kept here so each has one place to change. All but
     // SKIP_NESTED_UNSUPPORTED are the texts real CloudFormation emits, measured against a real
@@ -188,15 +190,21 @@ public class CloudFormationService implements ResourceProvider {
         // The maximum grows before the core and shrinks after it, so the core never exceeds it. A larger core starts
         // a thread for a queued operation at once.
         @Override
-        public synchronized void waitStarted() {
-            setMaximumPoolSize(getMaximumPoolSize() + 1);
-            setCorePoolSize(getCorePoolSize() + 1);
+        public void waitStarted() {
+            synchronized (this) {
+                setMaximumPoolSize(getMaximumPoolSize() + 1);
+                setCorePoolSize(getCorePoolSize() + 1);
+            }
+            ResourceCreation.waitStarted();
         }
 
         @Override
-        public synchronized void waitEnded() {
-            setCorePoolSize(getCorePoolSize() - 1);
-            setMaximumPoolSize(getMaximumPoolSize() - 1);
+        public void waitEnded() {
+            ResourceCreation.waitEnded();
+            synchronized (this) {
+                setCorePoolSize(getCorePoolSize() - 1);
+                setMaximumPoolSize(getMaximumPoolSize() - 1);
+            }
         }
     }
 
@@ -4262,7 +4270,7 @@ public class CloudFormationService implements ResourceProvider {
             rollbackDeployment = previousEngine == null ? null : new RollbackDeployment(previous, resources,
                     comparedProperties, engineFor.apply(physicalIds, resourceAttrs), false);
 
-            StackResource failedResource = null;
+            List<StackResource> failedResources = List.of();
             if (resources.isObject()) {
                 List<String> sortedLogicalIds = topologicalSort(resources, conditions);
                 Set<String> templateIds = new LinkedHashSet<>();
@@ -4277,20 +4285,27 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 }
 
-                for (String logicalId : sortedLogicalIds) {
-                    if (isCreate && deferredDeletes.containsKey(stack.getStackId())) {
-                        LOG.infov("Stack {0} is being deleted, so its create stops before {1}",
-                                stack.getStackName(), logicalId);
-                        return;
-                    }
-                    if (!isCreate && !changedResourceIds.contains(logicalId)) {
-                        continue;
-                    }
+                ResourceCreation<StackResource> creation = !isCreate ? null : new ResourceCreation<>(sortedLogicalIds,
+                        creationDependencies(resources, sortedLogicalIds, conditions), maxConcurrentResources(),
+                        () -> deferredDeletes.containsKey(stack.getStackId())
+                                || waitConditionSignals.isCancelled(stack.getStackId()),
+                        () -> waitConditionSignals.cancel(stack.getStackId()),
+                        resource -> Thread.ofVirtual().name("cloudformation-resource").start(() ->
+                                CloudFormationExecutionScope.run(identity,
+                                        () -> RequestScopes.runAs(accountId, region, resource))));
+                // Provisions one resource, and answers it when that failed. An update does so for one after another;
+                // a create for several at once, which share what is guarded by physicalIds.
+                Function<String, StackResource> provision = logicalId -> {
                     JsonNode resDef = resources.get(logicalId);
                     String type = JsonNodes.asText(resDef.path("Type"));
                     String deletionPolicy = JsonNodes.asText(resDef.path("DeletionPolicy"), null);
 
-                    CloudFormationTemplateEngine engine = engineFor.apply(physicalIds, resourceAttrs);
+                    CloudFormationTemplateEngine engine;
+                    synchronized (physicalIds) {
+                        // Everything this resource depends on is created, and is all its template values can name.
+                        engine = !isCreate ? engineFor.apply(physicalIds, resourceAttrs)
+                                : engineFor.apply(new LinkedHashMap<>(physicalIds), new LinkedHashMap<>(resourceAttrs));
+                    }
                     // AWS::NoValue removes the property, wherever the template puts it, so no
                     // provisioner sees it: not a member, a list item or a whole property.
                     JsonNode props = engine.omitNoValue(resDef.path("Properties"));
@@ -4326,7 +4341,9 @@ public class CloudFormationService implements ResourceProvider {
                             type,
                             inProgressStatus,
                             null);
-                    attemptedResourceIds.add(logicalId);
+                    synchronized (physicalIds) {
+                        attemptedResourceIds.add(logicalId);
+                    }
                     CfnResourceSignals.Pending signals;
                     try {
                         JsonNode creationPolicy = resDef.has("CreationPolicy")
@@ -4338,8 +4355,7 @@ public class CloudFormationService implements ResourceProvider {
                         resource.setStatusReason(invalidPolicy.getMessage());
                         addEvent(stack, logicalId, resource.getPhysicalId(), type,
                                 resource.getStatus(), resource.getStatusReason());
-                        failedResource = resource;
-                        break;
+                        return resource;
                     }
                     if (STACK_TYPE.equals(type)) {
                         resource = executeNestedStack(stack, logicalId,
@@ -4394,8 +4410,10 @@ public class CloudFormationService implements ResourceProvider {
                     // service clock like every other time of the stack.
                     resource.setTimestamp(now());
                     if (STACK_TYPE.equals(type) || dispatcher.isCustomResourceType(type)) {
-                        recordTemplateUses(resource, collectResourceDependencies(resDef, templateIds, conditions),
-                                physicalIds);
+                        synchronized (physicalIds) {
+                            recordTemplateUses(resource, collectResourceDependencies(resDef, templateIds, conditions),
+                                    physicalIds);
+                        }
                     }
                     stack.getResources().put(logicalId, resource);
 
@@ -4417,9 +4435,18 @@ public class CloudFormationService implements ResourceProvider {
                         }
                     }
                     resourceSignals.finish(stack.getStackId(), logicalId, signals);
+                    if (creation != null && creation.anyFailed() && !stack.isDisableRollback()
+                            && "CREATE_COMPLETE".equals(resource.getStatus())) {
+                        // AWS cancels what it is still creating when another resource fails, and rolls it back too.
+                        resource.setStatus("CREATE_FAILED");
+                        resource.setStatusReason(CREATION_CANCELLED);
+                        resource.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+                    }
 
-                    physicalIds.put(logicalId, resource.getPhysicalId());
-                    resourceAttrs.put(logicalId, resource.getAttributes());
+                    synchronized (physicalIds) {
+                        physicalIds.put(logicalId, resource.getPhysicalId());
+                        resourceAttrs.put(logicalId, resource.getAttributes());
+                    }
 
                     if (!isCreate) {
                         boolean replaced = dispatcher.hasReplacementUpdate(resource)
@@ -4469,7 +4496,6 @@ public class CloudFormationService implements ResourceProvider {
 
                     if ("CREATE_FAILED".equals(resource.getStatus())
                             || "UPDATE_FAILED".equals(resource.getStatus())) {
-                        failedResource = resource;
                         // A provisioner that keeps the failed attempt's identity and tracking for
                         // its own rollback is not restored here; the rollback walker owns it.
                         if (!isCreate && previousResource != null
@@ -4501,16 +4527,43 @@ public class CloudFormationService implements ResourceProvider {
                             }
                             stack.getResources().put(logicalId, previousResource);
                         }
-                        break;
+                        return resource;
+                    }
+                    return null;
+                };
+                if (creation != null) {
+                    try {
+                        failedResources = creation.run(provision);
+                    } finally {
+                        // The failure's own; a delete's lasts until this execution ends.
+                        if (creation.anyFailed() && !deferredDeletes.containsKey(stack.getStackId())) {
+                            waitConditionSignals.clearCancellation(stack.getStackId());
+                        }
+                    }
+                    if (failedResources.isEmpty() && !creation.startedEvery()) {
+                        LOG.infov("Stack {0} is being deleted or cancelled, so its create stops", stack.getStackName());
+                        if (stack.getParentId() != null) {
+                            rollbackFailedExecution(stack, region, true, CREATION_CANCELLED, previousState,
+                                    attemptedResourceIds, null);
+                        }
+                        return;
+                    }
+                } else {
+                    for (String logicalId : sortedLogicalIds) {
+                        StackResource failure = changedResourceIds.contains(logicalId) ? provision.apply(logicalId) : null;
+                        if (failure != null) {
+                            failedResources = List.of(failure);
+                            break;
+                        }
                     }
                 }
             }
 
             // A resource failed to provision: stop, and (on create) roll back what we built so a
             // corrected re-deploy starts from a clean slate (acceptance criterion #9).
-            if (failedResource != null) {
+            if (!failedResources.isEmpty()) {
                 rollbackFailedExecution(
-                        stack, region, isCreate, failedResource, previousState,
+                        stack, region, isCreate, failedResources, previousState,
                         attemptedResourceIds, rollbackDeployment);
                 return;
             }
@@ -4758,10 +4811,24 @@ public class CloudFormationService implements ResourceProvider {
             StackResource failedResource,
             StackUpdateSnapshot previousState,
             Set<String> attemptedResourceIds, RollbackDeployment deployment) {
-        LOG.warnv("Stack {0} resource {1} failed: {2}", stack.getStackName(),
-                failedResource.getLogicalId(), failedResource.getStatusReason());
+        rollbackFailedExecution(stack, region, isCreate, List.of(failedResource), previousState,
+                attemptedResourceIds, deployment);
+    }
+
+    /** As above, for every resource that failed, those a create cancelled included, the first the cause of the others. */
+    private void rollbackFailedExecution(
+            Stack stack,
+            String region,
+            boolean isCreate,
+            List<StackResource> failedResources,
+            StackUpdateSnapshot previousState,
+            Set<String> attemptedResourceIds, RollbackDeployment deployment) {
+        for (StackResource failed : failedResources) {
+            LOG.warnv("Stack {0} resource {1} failed: {2}", stack.getStackName(),
+                    failed.getLogicalId(), failed.getStatusReason());
+        }
         rollbackFailedExecution(stack, region, isCreate,
-                rollbackReason(isCreate && stack.getParentId() == null && !stack.isDisableRollback(), failedResource),
+                rollbackReason(isCreate && stack.getParentId() == null && !stack.isDisableRollback(), failedResources),
                 previousState,
                 attemptedResourceIds, deployment);
     }
@@ -4844,20 +4911,20 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * The stack's reason for rolling back: a summary naming the failed resource, whose own message
-     * stays on its own event. A resource an update adds failed to create, and only a create
+     * The stack's reason for rolling back: a summary naming the failed resources, whose own messages
+     * stay on their own events. A resource an update adds failed to create, and only a create
      * rollback says the rollback was requested, the default OnFailure counting as the request.
      */
-    private static String rollbackReason(boolean rollbackRequested, StackResource failedResource) {
-        String operation = "UPDATE_FAILED".equals(failedResource.getStatus()) ? "update" : "create";
+    private static String rollbackReason(boolean rollbackRequested, List<StackResource> failedResources) {
+        String operation = "UPDATE_FAILED".equals(failedResources.getFirst().getStatus()) ? "update" : "create";
         String summary = "The following resource(s) failed to " + operation + ": ["
-                + failedResource.getLogicalId() + "].";
+                + failedResources.stream().map(StackResource::getLogicalId).collect(Collectors.joining(", ")) + "].";
         return rollbackRequested ? summary + " Rollback requested by user." : summary;
     }
 
     /**
-     * The stack's reason, or, while that is still the rollback summary, the failed resource's own
-     * message, which is what a stack set instance reports as the cause.
+     * The stack's reason, or, while that is still the rollback summary, the own message of the resource that failed
+     * first, which is what a stack set instance reports as the cause, rather than one its failure cancelled.
      */
     static String failureCause(Stack stack) {
         String reason = stack.getStatusReason();
@@ -4872,16 +4939,15 @@ public class CloudFormationService implements ResourceProvider {
         if (rollbackStart < 0 || !Objects.equals(reason, events.get(rollbackStart).getResourceStatusReason())) {
             return reason;
         }
-        for (int i = rollbackStart - 1; i >= 0; i--) {
+        StackEvent cause = null;
+        for (int i = rollbackStart - 1; i >= 0 && !isOwnEvent(stack, events.get(i)); i--) {
             StackEvent event = events.get(i);
-            if (isOwnEvent(stack, event)) {
-                return reason;
-            }
-            if ("CREATE_FAILED".equals(event.getResourceStatus()) || "UPDATE_FAILED".equals(event.getResourceStatus())) {
-                return event.getResourceStatusReason();
+            if (("CREATE_FAILED".equals(event.getResourceStatus()) || "UPDATE_FAILED".equals(event.getResourceStatus()))
+                    && (cause == null || !CREATION_CANCELLED.equals(event.getResourceStatusReason()))) {
+                cause = event;
             }
         }
-        return reason;
+        return cause == null ? reason : cause.getResourceStatusReason();
     }
 
     private static boolean isStackEvent(Stack stack, StackEvent event, Set<String> statuses) {
@@ -7836,6 +7902,29 @@ public class CloudFormationService implements ResourceProvider {
         return order.sorted();
     }
 
+    /** What each resource of {@code order}, a creation order, waits for before it starts. */
+    private Map<String, Set<String>> creationDependencies(JsonNode resources, List<String> order,
+                                                          Map<String, Boolean> conditions) {
+        Set<String> ids = new LinkedHashSet<>(order);
+        Map<String, Set<String>> dependencies = new HashMap<>();
+        Set<String> earlier = new LinkedHashSet<>();
+        for (String id : order) {
+            Set<String> needs = collectResourceDependencies(resources.get(id), ids, conditions);
+            if (isBasePathMapping(resources.get(id))) {
+                // The stage it names by a literal, which the order puts first without a dependency.
+                earlier.stream().filter(stage -> isMappingsStage(resources.get(id), resources.get(stage)))
+                        .forEach(needs::add);
+            }
+            dependencies.put(id, needs);
+            earlier.add(id);
+        }
+        return dependencies;
+    }
+
+    private int maxConcurrentResources() {
+        return config == null || config.services() == null ? 1 : config.services().cloudformation().maxConcurrentResources();
+    }
+
     private void requireDefinedDependencies(JsonNode resources) {
         Set<String> undefined = new LinkedHashSet<>();
         for (JsonNode resource : resources) {
@@ -7895,9 +7984,9 @@ public class CloudFormationService implements ResourceProvider {
 
         // A wait condition is placed only once nothing else is ready. AWS starts it alongside the
         // resources that do not depend on it, so a resource that signals it, an instance whose
-        // UserData names the handle, is created while it waits; the stack here creates one resource
-        // at a time, and would otherwise wait out the Timeout before creating that resource. Of
-        // several ready wait conditions, one whose signaller is still to be placed goes last; see
+        // UserData names the handle, is created while it waits. An update, and a create limited to
+        // one resource at a time, would otherwise wait out the Timeout before creating that resource.
+        // Of several ready wait conditions, one whose signaller is still to be placed goes last; see
         // nextWaitCondition.
         Deque<String> queue = new ArrayDeque<>();
         Deque<String> waitConditions = new ArrayDeque<>();
@@ -7943,28 +8032,33 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private static String nextReadyResource(Deque<String> ready, JsonNode resources) {
+        // Real CloudFormation can create independent resources concurrently. If both are
+        // ready here, create the mapping's named stage first without adding a dependency.
         JsonNode mapping = resources.path(ready.element());
-        if ("AWS::ApiGateway::BasePathMapping".equals(mapping.path("Type").asString())) {
-            JsonNode properties = mapping.path("Properties");
-            JsonNode api = properties.path("RestApiId");
-            JsonNode stage = properties.path("Stage");
-            // Real CloudFormation can create independent resources concurrently. If both are
-            // ready here, create the mapping's named stage first without adding a dependency.
-            if (stage.isString() && !api.isMissingNode()) {
-                var candidates = ready.iterator();
-                while (candidates.hasNext()) {
-                    String id = candidates.next();
-                    JsonNode resource = resources.path(id);
-                    JsonNode target = resource.path("Properties");
-                    if ("AWS::ApiGateway::Stage".equals(resource.path("Type").asString())
-                            && api.equals(target.path("RestApiId")) && stage.equals(target.path("StageName"))) {
-                        candidates.remove();
-                        return id;
-                    }
-                }
+        Iterator<String> candidates = isBasePathMapping(mapping) ? ready.iterator() : Collections.emptyIterator();
+        while (candidates.hasNext()) {
+            String id = candidates.next();
+            if (isMappingsStage(mapping, resources.path(id))) {
+                candidates.remove();
+                return id;
             }
         }
         return ready.remove();
+    }
+
+    private static boolean isBasePathMapping(JsonNode resource) {
+        return "AWS::ApiGateway::BasePathMapping".equals(resource.path("Type").asString());
+    }
+
+    /** Whether {@code stage} is the stage the base path mapping {@code mapping} names by a literal. */
+    private static boolean isMappingsStage(JsonNode mapping, JsonNode stage) {
+        if (!"AWS::ApiGateway::Stage".equals(stage.path("Type").asString())) {
+            return false;
+        }
+        JsonNode api = mapping.path("Properties").path("RestApiId");
+        JsonNode name = mapping.path("Properties").path("Stage");
+        return name.isString() && !api.isMissingNode() && api.equals(stage.path("Properties").path("RestApiId"))
+                && name.equals(stage.path("Properties").path("StageName"));
     }
 
     private static boolean isWaitCondition(JsonNode resources, String logicalId) {

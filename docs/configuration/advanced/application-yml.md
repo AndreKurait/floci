@@ -300,6 +300,7 @@ floci:
 
     cloudformation:
       enabled: true
+      max-concurrent-resources: 1             # Resources of one stack created at once, each after those it depends on; 1 = one by one
 
     cloudcontrol:
       enabled: true
