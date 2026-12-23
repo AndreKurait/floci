@@ -89,6 +89,9 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
                         DeliveryStreamDescription.DynamicPartitioningConfiguration.class, ctx));
                 s3.setDataFormatConversionConfiguration(structured(s3Node, "DataFormatConversionConfiguration",
                         DeliveryStreamDescription.DataFormatConversionConfiguration.class, ctx));
+                s3.setS3BackupMode(blankToNull(ctx.engine().resolve(s3Node.path("S3BackupMode"))));
+                s3.setS3Backup(structured(s3Node, "S3BackupConfiguration",
+                        DeliveryStreamDescription.S3Destination.class, ctx));
             }
             if (s3Node.has("BufferingHints")) {
                 JsonNode hints = s3Node.get("BufferingHints");
@@ -98,8 +101,11 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
                         parseIntProp(hints, "IntervalInSeconds", ctx, DEFAULT_BUFFER_INTERVAL_SECONDS));
                 s3.setBufferingHints(bufferingHints);
             }
-            S3DestinationValidator.validateWireShape(s3,
-                    extended ? "extendedS3DestinationConfiguration" : "s3DestinationConfiguration");
+            if (extended) {
+                FirehoseDestinations.checkExtendedS3Configuration(s3);
+            } else {
+                S3DestinationValidator.validateWireShape(s3, "s3DestinationConfiguration");
+            }
         }
         RedshiftDestination redshift = redshift(props, ctx, update);
         HttpEndpointDestination http = httpEndpoint(props, ctx, update);

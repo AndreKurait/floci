@@ -888,6 +888,93 @@ class FirehoseServiceTest {
         assertEquals("b\nd\n", new String(body.getAllValues().get(1), StandardCharsets.UTF_8));
     }
 
+    /** "Amazon Data Firehose can back up all untransformed records to your S3 bucket". */
+    @Test
+    void theUntransformedSourceRecordsAreBackedUpOnce() {
+        backedUpStream("Enabled");
+        putRecordsAndFlush("backed-up");
+        firehoseService.flush("backed-up");
+
+        assertEquals("changed\n", written("custom-bucket", 1).text());
+        Delivered backup = written("backup", 1);
+        assertEquals(FIVE_RECORDS, backup.text());
+        assertTrue(backup.key().startsWith("source/"), backup.key());
+    }
+
+    @Test
+    void theSourceRecordsAreBackedUpWhenTheFunctionDropsThemAll() {
+        backedUpStream("Enabled");
+        when(lambdaTransformer.transform(any(), anyString(), anyList(), any(), any())).thenReturn(
+                new FirehoseLambdaTransformer.Outcome(List.of(), List.of(), 5, 0, null));
+
+        putRecordsAndFlush("backed-up");
+
+        assertEquals(FIVE_RECORDS, delivered("backup").text());
+    }
+
+    @Test
+    void aFailingBackupWriteDoesNotDeliverTheBatchAgain() {
+        backedUpStream("Enabled");
+        when(s3Service.putObject(eq("backup"), anyString(), any(byte[].class), anyString(), anyMap(),
+                any(PutObjectOptions.class))).thenThrow(new IllegalStateException("refused"));
+
+        putRecordsAndFlush("backed-up");
+        firehoseService.flush("backed-up");
+
+        written("custom-bucket", 1);
+        written("backup", 1);
+    }
+
+    @Test
+    void aBackupRoleThatMayNotPutTheObjectWritesNoBackup() {
+        FirehoseDeliveryAccess access = mock(FirehoseDeliveryAccess.class);
+        when(access.enforces()).thenReturn(true);
+        firehoseService = newService(0, access);
+        backedUpStream("Enabled");
+        doThrow(new IllegalStateException("refused")).when(access).requirePut(any(),
+                eq("arn:aws:iam::000000000000:role/backup"), eq("backup"), anyString());
+
+        putRecordsAndFlush("backed-up");
+
+        written("custom-bucket", 1);
+        written("backup", 0);
+    }
+
+    @Test
+    void aDisabledBackupWritesNothing() {
+        backedUpStream("Disabled");
+
+        putRecordsAndFlush("backed-up");
+
+        delivered("custom-bucket");
+    }
+
+    /** A stream to {@code custom-bucket} whose function answers "changed", with its source records going to {@code backup}. */
+    private void backedUpStream(String mode) {
+        S3Destination s3 = destination("arn:aws:s3:::custom-bucket", null);
+        DeliveryStreamDescription.ProcessingConfiguration processing =
+                new DeliveryStreamDescription.ProcessingConfiguration();
+        processing.setEnabled(true);
+        s3.setProcessingConfiguration(processing);
+        s3.setS3BackupMode(mode);
+        S3Destination backup = destination("arn:aws:s3:::backup", null);
+        backup.setRoleArn("arn:aws:iam::000000000000:role/backup");
+        backup.setPrefix("source/");
+        s3.setS3Backup(backup);
+        firehoseService.createDeliveryStream("backed-up", s3);
+        when(lambdaTransformer.transform(any(), anyString(), anyList(), any(), any())).thenReturn(
+                new FirehoseLambdaTransformer.Outcome(List.of(bytes("changed")), List.of(Map.of()), 0, 0, null));
+    }
+
+    /** The last of exactly {@code times} writes to {@code bucket}, null when that is none. */
+    private Delivered written(String bucket, int times) {
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
+        verify(s3Service, times(times)).putObject(eq(bucket), key.capture(), body.capture(), anyString(), anyMap(),
+                any(PutObjectOptions.class));
+        return times == 0 ? null : new Delivered(key.getValue(), body.getValue(), OCTET_STREAM, null);
+    }
+
     private static byte[] bytes(String text) {
         return text.getBytes(StandardCharsets.UTF_8);
     }

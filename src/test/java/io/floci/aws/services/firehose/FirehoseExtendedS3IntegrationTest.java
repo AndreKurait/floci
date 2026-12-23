@@ -2,6 +2,7 @@ package io.floci.aws.services.firehose;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -14,6 +15,7 @@ import java.util.Base64;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
@@ -31,6 +33,7 @@ class FirehoseExtendedS3IntegrationTest {
     private static final String MINIMAL_STREAM_NAME = "test-minimal-extended-s3-stream";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/firehose-delivery-role";
     private static final String BUCKET_ARN = "arn:aws:s3:::extended-s3-archive";
+    private static final String S3 = "DeliveryStreamDescription.Destinations[0].ExtendedS3DestinationDescription";
     private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String TARGET_PREFIX = "Firehose_20150804.";
 
@@ -488,6 +491,62 @@ class FirehoseExtendedS3IntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
+    }
+
+    @Test
+    @Order(100)
+    void theBackupLocationIsDescribedMergedAndKeptOn() {
+        String backup = "{\"BucketARN\": \"arn:aws:s3:::source-records\", \"RoleARN\": \"" + ROLE_ARN + "\"%s}";
+        call("CreateDeliveryStream", "backup-stream", "\"ExtendedS3DestinationConfiguration\": " + backup.formatted(""))
+                .statusCode(200);
+        updateS3("1", "ExtendedS3DestinationUpdate", "\"S3BackupUpdate\": {\"Prefix\": \"source/\"}").statusCode(400)
+                .body("message", containsString("extendedS3DestinationUpdate.s3BackupUpdate.bucketARN"));
+        updateS3("1", "ExtendedS3DestinationUpdate", "\"S3BackupMode\": \"On\"").statusCode(400)
+                .body("message", containsString("[Disabled, Enabled]"));
+        updateS3("1", "S3DestinationUpdate", "\"S3BackupMode\": \"Enabled\", \"S3BackupUpdate\": "
+                + backup.formatted("")).statusCode(200);
+        call("DescribeDeliveryStream", "backup-stream", null).statusCode(200)
+                .body(S3 + ".S3BackupMode", equalTo("Disabled"))
+                .body(S3 + ".S3BackupDescription", nullValue());
+
+        updateS3("2", "ExtendedS3DestinationUpdate", "\"S3BackupMode\": \"Enabled\", \"S3BackupUpdate\": "
+                + backup.formatted(", \"CompressionFormat\": \"GZIP\", \"FileExtension\": \".log\"")).statusCode(200);
+        updateS3("3", "ExtendedS3DestinationUpdate", "\"S3BackupUpdate\": {\"Prefix\": \"source/\"}").statusCode(200);
+        updateS3("4", "ExtendedS3DestinationUpdate", "\"S3BackupMode\": \"Disabled\"").statusCode(400)
+                .body("__type", equalTo("InvalidArgumentException"));
+
+        call("DescribeDeliveryStream", "backup-stream", null).statusCode(200)
+                .body("DeliveryStreamDescription.VersionId", equalTo("4"))
+                .body(S3 + ".S3BackupMode", equalTo("Enabled"))
+                .body(S3 + ".S3BackupDescription.BucketARN", equalTo("arn:aws:s3:::source-records"))
+                .body(S3 + ".S3BackupDescription.CompressionFormat", equalTo("GZIP"))
+                .body(S3 + ".S3BackupDescription.Prefix", equalTo("source/"))
+                .body(S3 + ".S3BackupDescription.EncryptionConfiguration.NoEncryptionConfig", equalTo("NoEncryption"))
+                .body(S3 + ".S3BackupDescription.FileExtension", nullValue())
+                .body(S3 + ".S3BackupDescription.S3BackupMode", nullValue())
+                .body("DeliveryStreamDescription.Destinations[0].S3DestinationDescription.S3BackupDescription", nullValue());
+    }
+
+    @Test
+    @Order(101)
+    void aBackupLocationNeedsItsBucketAndRole() {
+        call("CreateDeliveryStream", "backup-refused", """
+                "ExtendedS3DestinationConfiguration": {"BucketARN": "%s", "RoleARN": "%s", "S3BackupConfiguration": {}}
+                """.formatted(BUCKET_ARN, ROLE_ARN)).statusCode(400)
+                .body("message", containsString("extendedS3DestinationConfiguration.s3BackupConfiguration.bucketARN"))
+                .body("message", containsString("extendedS3DestinationConfiguration.s3BackupConfiguration.roleARN"));
+    }
+
+    private static ValidatableResponse updateS3(String version, String member, String update) {
+        return call("UpdateDestination", "backup-stream", """
+                "CurrentDeliveryStreamVersionId": "%s", "DestinationId": "destinationId-000000000001", "%s": {%s}"""
+                .formatted(version, member, update));
+    }
+
+    private static ValidatableResponse call(String action, String stream, String more) {
+        return given().contentType(CONTENT_TYPE).header("X-Amz-Target", TARGET_PREFIX + action)
+                .body("{\"DeliveryStreamName\": \"" + stream + "\"" + (more == null ? "" : ", " + more) + "}")
+                .when().post("/").then();
     }
 
     /**

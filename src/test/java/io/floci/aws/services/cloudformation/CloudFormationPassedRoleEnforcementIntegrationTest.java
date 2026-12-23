@@ -67,6 +67,9 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
                 "Provider":"Manual","Version":"1"}}]}]"""),
         STREAM("AWS::KinesisFirehose::DeliveryStream", "firehose", """
                 "ExtendedS3DestinationConfiguration":{"BucketARN":"arn:aws:s3:::delivered","RoleARN":"%3$s"}"""),
+        STREAM_WITH_A_BACKUP("AWS::KinesisFirehose::DeliveryStream", "firehose", """
+                "ExtendedS3DestinationConfiguration":{"BucketARN":"arn:aws:s3:::delivered","S3BackupMode":"Enabled",
+                "S3BackupConfiguration":{"BucketARN":"arn:aws:s3:::backup","RoleARN":"%3$s"}}"""),
         STREAM_OF_A_KINESIS_STREAM("AWS::KinesisFirehose::DeliveryStream", "firehose", """
                 "DeliveryStreamType":"KinesisStreamAsSource","KinesisStreamSourceConfiguration":{"RoleARN":"%3$s",
                 "KinesisStreamARN":"arn:aws:kinesis:us-east-1:%2$s:stream/source"},
