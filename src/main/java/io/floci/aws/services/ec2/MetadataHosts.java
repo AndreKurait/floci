@@ -53,12 +53,16 @@ public class MetadataHosts {
     private static final Logger LOG = Logger.getLogger(MetadataHosts.class);
     /** As for an instance's credentials: new ones are there "at least five minutes before the expiration". */
     private static final long RENEW_SECONDS = 300;
+    /** Docker lists a new container a moment after its first process runs, on a busy machine a second later. */
+    private static final int LOOKS = 30;
+    private static final long BETWEEN_LOOKS_MILLIS = 100;
 
     private final DockerClient docker;
     private final IamService iam;
     private final AssumeRolePolicyEvaluator trust;
     private final Ec2InstanceCredentials credentials;
     private final Clock clock;
+    private final int looks;
     /** The labelled containers by ID, each read once, as labels never change; empty for one whose label does not count. */
     private final Map<String, Optional<MetadataHost>> hosts = new ConcurrentHashMap<>();
     private final Map<Taken, SessionCredential> sessions = new HashMap<>();
@@ -68,28 +72,41 @@ public class MetadataHosts {
 
     @Inject
     public MetadataHosts(DockerClient docker, IamService iam, AssumeRolePolicyEvaluator trust) {
-        this(docker, iam, trust, Clock.systemUTC());
+        this(docker, iam, trust, Clock.systemUTC(), LOOKS);
     }
 
-    MetadataHosts(DockerClient docker, IamService iam, AssumeRolePolicyEvaluator trust, Clock clock) {
+    MetadataHosts(DockerClient docker, IamService iam, AssumeRolePolicyEvaluator trust, Clock clock, int looks) {
         this.docker = docker;
         this.iam = iam;
         this.trust = trust;
         this.credentials = new Ec2InstanceCredentials(iam);
         this.clock = clock;
+        this.looks = looks;
     }
 
-    /** The host whose container has {@code address} now; empty when no container has it, or none that stands for a host. */
+    /**
+     * The host whose container has {@code address} now; empty when no container has it, or none that stands for a host.
+     * A container that has just started can ask before Docker lists it, so an address nobody has yet is looked for again
+     * for three seconds: on AWS an instance finds the service from its first moment.
+     */
     Optional<MetadataHost> at(String address) {
         try {
-            List<Container> labelled = docker.listContainersCmd().withLabelFilter(List.of(LABEL)).exec();
-            hosts.keySet().retainAll(labelled.stream().map(Container::getId).collect(Collectors.toSet()));
-            List<Container> holders = labelled.stream().filter(container -> hasAddress(container, address)).toList();
-            if (holders.size() != 1) {
-                return Optional.empty();
+            for (int look = 1; ; look++) {
+                List<Container> labelled = docker.listContainersCmd().withLabelFilter(List.of(LABEL)).exec();
+                hosts.keySet().retainAll(labelled.stream().map(Container::getId).collect(Collectors.toSet()));
+                List<Container> holders = labelled.stream().filter(container -> hasAddress(container, address)).toList();
+                if (holders.size() == 1) {
+                    Container container = holders.getFirst();
+                    return hosts.computeIfAbsent(container.getId(), id -> read(container, address));
+                }
+                if (!holders.isEmpty() || look >= looks) {
+                    return Optional.empty();
+                }
+                Thread.sleep(BETWEEN_LOOKS_MILLIS);
             }
-            Container container = holders.getFirst();
-            return hosts.computeIfAbsent(container.getId(), id -> read(container, address));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
         } catch (RuntimeException e) {
             LOG.warnv("IMDS: {0} gets no answer, as Docker does not say which container has this address: {1}",
                     address, e.getMessage());

@@ -51,6 +51,7 @@ final class MetadataHostsFixture {
     private final Map<String, Map<String, String>> imageLabels = new HashMap<>();
     private final List<IamRole> roles = new ArrayList<>();
     private int failures;
+    private int unlisted;
     private int imageFailures;
 
     MetadataHostsFixture() {
@@ -59,6 +60,10 @@ final class MetadataHostsFixture {
             if (failures > 0) {
                 failures--;
                 throw new InternalServerErrorException("the daemon does not answer");
+            }
+            if (unlisted > 0) {
+                unlisted--;
+                return List.of();
             }
             return List.copyOf(running.values());
         });
@@ -83,7 +88,7 @@ final class MetadataHostsFixture {
 
     MetadataHosts hosts() {
         return new MetadataHosts(docker, iam, new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(),
-                new IamPolicyEvaluator(JacksonConfig.jsonMapper())), clock);
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper())), clock, 2);
     }
 
     IamService iam() {
@@ -101,6 +106,11 @@ final class MetadataHostsFixture {
     /** The next listing of containers fails. */
     void failOnce() {
         failures = 1;
+    }
+
+    /** The next listing does not have the containers yet, although they run. */
+    void listNothingOnce() {
+        unlisted = 1;
     }
 
     /** The next look at an image fails. */
