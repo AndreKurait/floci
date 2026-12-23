@@ -44,7 +44,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * CodeBuild service role associated with the build project requires access to a KMS key in order to encrypt its build
  * output artifacts" (AWS CodeBuild User Guide, "Data protection in AWS CodeBuild"), and the role's permissions on it
  * are {@code kms:Encrypt}, {@code kms:Decrypt}, {@code kms:ReEncrypt*}, {@code kms:GenerateDataKey*} and
- * {@code kms:DescribeKey} ("Create a customer managed key to encrypt build output artifacts").
+ * {@code kms:DescribeKey} ("Create a customer managed key to encrypt build output artifacts"). A bucket that encrypts by
+ * default under a key asks the role for that key too, when the build names none.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -131,6 +132,36 @@ class CodeBuildArtifactUploadIntegrationTest {
         assertTrue(refused.getMessage().contains("kms:GenerateDataKey") && refused.getMessage().contains(kmsKey),
                 refused.getMessage());
         assertEquals(404, object("out.txt").statusCode());
+    }
+
+    // Catches: a build with no key of its own writing to a bucket that encrypts by default with a key the role may not
+    // use, the key asked of no one because the write had no caller.
+    @Test
+    void aBucketsDefaultKeyTheServiceRoleMayNotUseWritesNothing() {
+        encryptByDefaultUnder(kmsKey);
+        Project project = project(ACCOUNT);
+
+        AwsException refused = assertThrows(AwsException.class, () -> upload(project));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("kms:GenerateDataKey") && refused.getMessage().contains(kmsKey),
+                refused.getMessage());
+        assertEquals(404, object("out.txt").statusCode());
+    }
+
+    @Test
+    void aBucketsDefaultKeyTheServiceRoleMayUseEncryptsTheArtifact() throws IOException {
+        encryptByDefaultUnder(kmsKey);
+        Project project = project(ACCOUNT);
+        project.setServiceRole(roleWithTheKey());
+
+        upload(project);
+
+        Response stored = object("out.txt");
+        assertEquals(200, stored.statusCode(), stored.asString());
+        assertEquals("out", stored.asString());
+        assertEquals("aws:kms", stored.header("x-amz-server-side-encryption"));
+        assertEquals(kmsKey, stored.header("x-amz-server-side-encryption-aws-kms-key-id"));
     }
 
     @Test
@@ -291,6 +322,15 @@ class CodeBuildArtifactUploadIntegrationTest {
         return client().role(ACCOUNT, "cb-", CODEBUILD_TRUST, policy(List.of(
                 Map.of("Effect", "Allow", "Action", "s3:PutObject", "Resource", "arn:aws:s3:::" + bucket + "/*"),
                 Map.of("Effect", "Allow", "Action", "kms:GenerateDataKey", "Resource", key))));
+    }
+
+    /** Has the bucket encrypt the objects that name no key under {@code key}, as PutBucketEncryption sets it. */
+    private void encryptByDefaultUnder(String key) {
+        given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3")).queryParam("encryption", "")
+                .body("<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault>"
+                        + "<SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>" + key + "</KMSMasterKeyID>"
+                        + "</ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>")
+                .put("/" + bucket).then().statusCode(200);
     }
 
     private void upload(Project project) throws IOException {

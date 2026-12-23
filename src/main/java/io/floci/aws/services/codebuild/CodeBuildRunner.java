@@ -1089,21 +1089,20 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
      * write is made in the project's account: an artifact bucket is the project's own account's, whichever account
      * the emulator falls back to. The service role needs {@code s3:PutObject} on it, and an artifact is encrypted
      * under the build's key as the build's service role, so a key that is missing, disabled or pending deletion, or
-     * one the role may not use, fails the upload, as it does when the role itself writes the object.
+     * one the role may not use, fails the upload, as it does when the role itself writes the object. The role is the
+     * caller of every write, a build with no key of its own included: the key the bucket encrypts by default is
+     * asked whether the role may use it, as it is for a request the role signs.
      */
     private void putArtifact(String region, Build build, Project project, String bucket, String key, byte[] data,
                              String contentType) {
         String encryptionKey = artifactEncryptionKey(build, project);
         RequestScopes.runAs(projectAccount(project), region, () -> {
             s3Access.requireMayWrite(project, serviceRoleOf(build, project), region, bucket, key, encryptionKey);
-            if (encryptionKey == null) {
-                s3Service.putObject(bucket, key, data, contentType, Map.of());
-                return;
+            PutObjectOptions options = new PutObjectOptions().withCallerRole(serviceRoleOf(build, project));
+            if (encryptionKey != null) {
+                options.withServerSideEncryption("aws:kms").withSseKmsKeyId(encryptionKey);
             }
-            s3Service.putObject(bucket, key, data, contentType, Map.of(), new PutObjectOptions()
-                    .withServerSideEncryption("aws:kms")
-                    .withSseKmsKeyId(encryptionKey)
-                    .withCallerRole(serviceRoleOf(build, project)));
+            s3Service.putObject(bucket, key, data, contentType, Map.of(), options);
         });
     }
 
