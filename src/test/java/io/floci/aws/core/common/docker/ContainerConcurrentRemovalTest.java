@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallbackTemplate;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
@@ -13,17 +14,21 @@ import com.github.dockerjava.api.model.WaitContainerCondition;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.Closeable;
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -87,6 +92,24 @@ class ContainerConcurrentRemovalTest {
                 verify(waitStream, atLeastOnce()).close();
             }
         }
+    }
+
+    /** A Lambda container removes itself once it stops, so it can be gone before the wait for that reaches Docker. */
+    @Test
+    void aContainerThatIsGoneBeforeTheWaitIsNoError() throws Exception {
+        removalConflict(false);
+        when(wait.exec(any(WaitContainerResultCallback.class))).thenAnswer(call -> {
+            when(inspect.exec()).thenThrow(new NotFoundException("removed"));
+            WaitContainerResultCallback callback = call.getArgument(0);
+            callback.onError(new NotFoundException("No such container: runtime"));
+            return callback;
+        });
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(ResultCallbackTemplate.class,
+                () -> manager.stopAndRemoveStrict("runtime", logs));
+
+        assertEquals(List.of(), logged);
+        verify(logs).close();
     }
 
     @ParameterizedTest
