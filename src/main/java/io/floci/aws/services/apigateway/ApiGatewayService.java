@@ -6427,6 +6427,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     private ParsedOpenApi parseOpenApiSpec(String region, String specBody, boolean failOnWarnings) {
         String resolved = resolveOpenApiAwsVariables(region, specBody);
+        OpenApiLocalReferences.require(resolved);
         SwaggerParseResult result = new OpenAPIParser().readContents(resolved, null, null);
         if (result.getOpenAPI() == null) {
             // ponytail: AWS names the parser that refused the document; a leading "swagger" key tells

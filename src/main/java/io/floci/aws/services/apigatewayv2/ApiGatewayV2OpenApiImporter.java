@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.apigateway.OpenApiLocalReferences;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -261,6 +262,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
                     "Invalid basepath '" + basePathMode + "'; valid values are ignore, prepend and split", 400);
         }
 
+        OpenApiLocalReferences.require(specBody);
         SwaggerParseResult result = new OpenAPIParser().readContents(specBody, null, null);
         if (result.getOpenAPI() == null) {
             String errors = result.getMessages() != null ? String.join(", ", result.getMessages()) : "unknown error";

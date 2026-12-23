@@ -188,6 +188,13 @@ throughout the definition before parsing it. Values come from the request region
 account, so the same definition can be imported across regions and partitions. This
 includes mapping templates and applies to both `ImportRestApi` and `PutRestApi`.
 
+An imported OpenAPI or Swagger definition can refer only to itself. A `$ref` that does not start
+with `#` is refused with `400 BadRequestException` and the message
+`$ref cannot be used to reference other files.`, before anything is read or changed. This covers
+`ImportRestApi`, `PutRestApi`, `ImportApi`, `ReimportApi`, and the `Body`, `BodyS3Location` and
+`DefinitionBody` of an API in a stack. [API Gateway important notes](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-known-issues.html)
+lists the rule for REST APIs. AWS documents no answer for an HTTP API, and Floci refuses it the same way.
+
 OpenAPI integration types `aws`, `aws_proxy`, `http`, `http_proxy`, and `mock`, including
 uppercase and mixed-case spellings, are
 stored as the public Integration values `AWS`, `AWS_PROXY`, `HTTP`, `HTTP_PROXY`,
