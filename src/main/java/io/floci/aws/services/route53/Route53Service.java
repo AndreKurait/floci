@@ -1,6 +1,7 @@
 package io.floci.aws.services.route53;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RegionResolver;
@@ -49,7 +50,7 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class Route53Service implements Resettable, RequestConditionSpelling {
+public class Route53Service implements Resettable, AccountPurgeable, RequestConditionSpelling {
 
     private static final String CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -371,11 +372,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         findQueryLoggingConfig(id).ifPresent(config -> queryLoggingStore.delete(config.getId()));
         zoneNameCounts(zone.isPrivateZone()).computeIfPresent(lowerName(zone.getName()),
                 (k, v) -> v > 1 ? v - 1 : null);
-        publicAliasZones.computeIfPresent(normalizeRecordName(zone.getName()), (name, zones) -> {
-            List<PublicAliasZone> remaining = zones.stream()
-                    .filter(candidate -> !candidate.ownedBy(ownerAccountId(zone), zone.getId())).toList();
-            return remaining.isEmpty() ? null : remaining;
-        });
+        unindexPublicAliases(zone, ownerAccountId(zone));
         return newChange(null);
     }
 
@@ -1178,6 +1175,14 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         });
     }
 
+    private void unindexPublicAliases(HostedZone zone, String accountId) {
+        publicAliasZones.computeIfPresent(normalizeRecordName(zone.getName()), (name, zones) -> {
+            List<PublicAliasZone> remaining = zones.stream()
+                    .filter(candidate -> !candidate.ownedBy(accountId, zone.getId())).toList();
+            return remaining.isEmpty() ? null : remaining;
+        });
+    }
+
     private static PublicAlias publicAliasTarget(ResourceRecordSet record) {
         if (record.getRegion() != null || record.getFailover() != null || record.getHealthCheckId() != null
                 || record.getGeoLocation() != null || record.getCidrRoutingConfig() != null) {
@@ -1700,6 +1705,31 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         privateZoneNameCounts.clear();
         publicZoneNameCounts.clear();
         publicAliasZones.clear();
+    }
+
+    /**
+     * Forgets the account's zones: they leave the aliases Floci follows and the counts of zone names. A name's count is
+     * taken again from the other accounts' zones rather than lowered, so a repeated purge leaves it right.
+     */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        List<OwnedZone> zones = allHostedZonesAcrossAccounts();
+        for (OwnedZone purged : zones) {
+            if (!accountId.equals(purged.accountId())) {
+                continue;
+            }
+            HostedZone zone = purged.zone();
+            String name = lowerName(zone.getName());
+            int others = (int) zones.stream()
+                    .filter(other -> !accountId.equals(other.accountId())
+                            && other.zone().isPrivateZone() == zone.isPrivateZone()
+                            && name.equals(lowerName(other.zone().getName())))
+                    .count();
+            zoneNameCounts(zone.isPrivateZone()).compute(name, (key, count) -> others == 0 ? null : others);
+            unindexPublicAliases(zone, accountId);
+            hostedZoneMutationBusyUntilNanos.remove(zone.getId());
+            authorizationMutationBusyUntilNanos.remove(zone.getId());
+        }
     }
 
     /** The namespace whose request members this spells, as the generated condition key table names it. */
