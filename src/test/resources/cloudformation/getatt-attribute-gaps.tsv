@@ -47,6 +47,7 @@ AWS::RDS::DBInstance	StatusInfos	read-replica status detail is not emulated
 AWS::RDS::DBInstance	StorageOperationPercentProgress	storage operations (scaling, type changes) are not emulated; storage changes apply synchronously
 AWS::RDS::DBInstance	StorageOperationStatus	storage operations (scaling, type changes) are not emulated; storage changes apply synchronously
 AWS::RDS::GlobalCluster	GlobalEndpoint	the global writer endpoint, which follows the primary cluster, is not emulated
+AWS::RDS::Integration	Statistics	the replication lag and table counts AWS gives for an Amazon S3 Tables target, which Floci's integrations do not have
 AWS::Redshift::Cluster	DeferMaintenanceIdentifier	Floci does not emulate deferred maintenance windows
 AWS::RedshiftServerless::Namespace	Namespace	the whole Namespace object has no scalar GetAtt form; its members are set under the dotted Namespace.* attributes instead, the form AWS's GetAtt exposes
 AWS::Transfer::Server	As2ServiceManagedEgressIpAddresses	AS2 managed egress IP allocation is not emulated by the Transfer management-plane service

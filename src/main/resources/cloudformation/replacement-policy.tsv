@@ -213,6 +213,7 @@ AWS::RDS::DBProxyTargetGroup	engine
 AWS::RDS::DBSubnetGroup	inline:Provision deletes the previous subnet group on rename.
 AWS::RDS::EventSubscription	engine
 AWS::RDS::GlobalCluster	engine
+AWS::RDS::Integration	engine
 AWS::RDS::OptionGroup	engine
 AWS::Redshift::Cluster	provisioner
 AWS::Redshift::ClusterParameterGroup	provisioner

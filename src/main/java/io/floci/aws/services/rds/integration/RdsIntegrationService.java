@@ -246,6 +246,27 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
         }
     }
 
+    /**
+     * Puts back the name, data filter and description an integration had, whatever its status. ModifyIntegration
+     * keeps a value it is not given; here a null one is unset.
+     */
+    public Integration replaceIntegrationSettings(String integrationArn, String integrationName, String dataFilter,
+                                                  String description, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        synchronized (lock) {
+            Integration restored = new Integration(requireIntegration(effectiveRegion, integrationArn));
+            if (!integrationName.equals(restored.getIntegrationName())
+                    && findByName(effectiveRegion, integrationName).isPresent()) {
+                throw alreadyExists(integrationName);
+            }
+            restored.setIntegrationName(integrationName);
+            restored.setDataFilter(dataFilter);
+            restored.setDescription(description);
+            integrations.put(key(effectiveRegion, restored.integrationId()), restored);
+            return new Integration(restored);
+        }
+    }
+
     public Integration deleteIntegration(String integrationIdentifier, String region) {
         String effectiveRegion = effectiveRegion(region);
         synchronized (lock) {

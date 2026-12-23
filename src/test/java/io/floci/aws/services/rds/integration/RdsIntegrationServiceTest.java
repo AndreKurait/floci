@@ -29,6 +29,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -293,6 +294,23 @@ class RdsIntegrationServiceTest {
         assertThat(service.describeIntegrations(null, Map.of("status", List.of("failed")), REGION), empty());
         assertError("InvalidParameterValue", 400,
                 () -> service.describeIntegrations(null, Map.of("engine", List.of("postgres")), REGION));
+    }
+
+    @Test
+    void replaceIntegrationSettings_unsetsWhatItIsNotGivenWhateverTheStatus() {
+        Integration created = create("orders-zero-etl");
+        service.modifyIntegration("orders-zero-etl", "renamed", null, null, REGION);
+        service.addDestination(created, "orders_dw", "orders", false);
+
+        service.replaceIntegrationSettings(created.getIntegrationArn(), "orders-zero-etl", FILTER, null, REGION);
+
+        Integration restored = service.describeIntegrations("orders-zero-etl", Map.of(), REGION).getFirst();
+        assertThat(restored.getStatus(), equalTo("syncing"));
+        assertThat(restored.getDataFilter(), equalTo(FILTER));
+        assertThat(restored.getDescription(), nullValue());
+        service.createIntegration(request("other", CLUSTER_ARN, REDSHIFT_CLUSTER_ARN), REGION);
+        assertError("IntegrationAlreadyExistsFault", 400, () -> service.replaceIntegrationSettings(
+                created.getIntegrationArn(), "other", FILTER, null, REGION));
     }
 
     @Test

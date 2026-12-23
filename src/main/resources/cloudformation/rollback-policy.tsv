@@ -213,6 +213,7 @@ AWS::RDS::DBProxyTargetGroup	own
 AWS::RDS::DBSubnetGroup	unchecked:replaying the previous properties is not checked yet
 AWS::RDS::EventSubscription	own
 AWS::RDS::GlobalCluster	own
+AWS::RDS::Integration	own
 AWS::RDS::OptionGroup	own
 AWS::Redshift::Cluster	none:the update cannot clear every property
 AWS::Redshift::ClusterParameterGroup	none:the update cannot clear every property

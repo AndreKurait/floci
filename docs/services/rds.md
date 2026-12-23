@@ -1448,6 +1448,14 @@ or by its name.
 `DeleteIntegration` reports `deleting`, as on AWS. `ModifyIntegration` only accepts an `active`
 integration, otherwise it fails with `InvalidIntegrationStateFault`.
 
+A CloudFormation stack makes the integration with `AWS::RDS::Integration`; `Ref` is its ARN, and one
+without an `IntegrationName` gets a name from the stack. The name, `DataFilter`, `Description` and tags
+update in place, and each of the first three keeps its value when the template drops it, as
+`ModifyIntegration` cannot unset one. Another `SourceArn`, `TargetArn`, `KMSKeyId` or
+`AdditionalEncryptionContext` makes a new integration before the old one is deleted, so it needs another
+name, and another source or target as well: Floci refuses a second integration between the same two. A
+failed update puts the integration back.
+
 ### Initial load into a destination database
 
 An integration reads back as `active` once created. Its data lands in Redshift once a database is

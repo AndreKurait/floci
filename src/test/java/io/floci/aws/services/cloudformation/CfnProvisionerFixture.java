@@ -135,6 +135,7 @@ import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyEndpointCfnPr
 import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyTargetGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsEventSubscriptionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsGlobalClusterCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsIntegrationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsOptionGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
@@ -229,6 +230,7 @@ import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -345,6 +347,7 @@ final class CfnProvisionerFixture {
         private BatchService batchService;
         private Ec2Service ec2Service;
         private RdsService rdsService;
+        private RdsIntegrationService rdsIntegrationService;
         private CfnOperationCaller rdsOperationCaller;
         private EksService eksService;
         private CloudWatchLogsService logsService;
@@ -702,6 +705,9 @@ final class CfnProvisionerFixture {
                 discovered.add(new RdsEventSubscriptionCfnProvisioner(rdsService));
                 discovered.add(new RdsGlobalClusterCfnProvisioner(rdsService));
             }
+            if (rdsIntegrationService != null) {
+                discovered.add(new RdsIntegrationCfnProvisioner(rdsService, rdsIntegrationService));
+            }
             if (secretsManagerService != null) {
                 discovered.add(new SecretsManagerCfnProvisioner(secretsManagerService,
                         mock(SecretKeyAuthorizer.class), mock(CfnOperationCaller.class)));
@@ -1001,6 +1007,11 @@ final class CfnProvisionerFixture {
         public Builder rds(RdsService v, CfnOperationCaller operationCaller) {
             this.rdsService = v;
             this.rdsOperationCaller = operationCaller;
+            return this;
+        }
+
+        public Builder rdsIntegrations(RdsIntegrationService v) {
+            this.rdsIntegrationService = v;
             return this;
         }
 
