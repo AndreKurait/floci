@@ -1721,7 +1721,8 @@ public class S3Service implements Resettable, ResourceProvider {
         if (metadata != null) {
             object.getMetadata().putAll(metadata);
         }
-        object.setStorageClass(ObjectAttributeName.normalizeStorageClass(effectiveOptions.getStorageClass()));
+        object.setStorageClass(ObjectAttributeName.normalizeStorageClass(
+                storageClassOrDefault(effectiveOptions.getStorageClass(), bucket)));
         ChecksumAlgorithm validatedChecksumAlgorithm = ChecksumAlgorithm.fromWireValue(effectiveOptions.getChecksumAlgorithm());
         S3Checksum resolvedChecksum = checksum != null ? copyChecksum(checksum)
                 : effectiveOptions.getClientChecksum() != null ? copyChecksum(effectiveOptions.getClientChecksum())
@@ -4556,6 +4557,7 @@ public class S3Service implements Resettable, ResourceProvider {
         snapshot.set("inventoryConfigurations", objectMapper.valueToTree(bucket.getInventoryConfigurations()));
         snapshot.put("replicationConfiguration", bucket.getReplicationConfiguration());
         snapshot.put("abacStatus", bucket.getAbacStatus());
+        snapshot.put("defaultStorageClass", bucket.getDefaultStorageClass());
         snapshot.set("tags", objectMapper.valueToTree(bucket.getTags()));
         snapshot.set("notificationConfiguration", objectMapper.valueToTree(bucket.getNotificationConfiguration()));
         snapshot.put("objectLockEnabled", bucket.isObjectLockEnabled());
@@ -4634,6 +4636,9 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         if (snapshot.has("abacStatus")) {
             bucket.setAbacStatus(snapshotText(snapshot, "abacStatus"));
+        }
+        if (snapshot.has("defaultStorageClass")) {
+            bucket.setDefaultStorageClass(snapshotText(snapshot, "defaultStorageClass"));
         }
         bucket.setTags(tags);
         bucket.setNotificationConfiguration(notifications);
@@ -5836,6 +5841,45 @@ public class S3Service implements Resettable, ResourceProvider {
         return status != null ? status : ABAC_DISABLED;
     }
 
+    // --- Default storage class ---
+
+    /**
+     * Sets the storage class the bucket gives an object written without one (PutBucketDefaultStorageClass):
+     * {@code STANDARD} or {@code INTELLIGENT_TIERING}, spelled so; a body naming another is {@code MalformedXML},
+     * the bucket's class left as it was. Objects already stored keep theirs, and there is no delete: setting
+     * {@code STANDARD} puts the bucket back to its original default, which the bucket then keeps as none set.
+     */
+    public void putBucketDefaultStorageClass(String bucketName, String configurationXml) {
+        String storageClass = XmlParser.extractFirst(configurationXml, "DefaultStorageClass", null);
+        String trimmed = storageClass == null ? null : storageClass.trim();
+        if (!STORAGE_CLASS_STANDARD.equals(trimmed) && !STORAGE_CLASS_INTELLIGENT_TIERING.equals(trimmed)) {
+            throw new AwsException("MalformedXML",
+                    "The XML you provided was not well-formed or did not validate against our published schema", 400);
+        }
+        mutateBucket(bucketName, bucket -> {
+            synchronized (bucket) {
+                bucket.setDefaultStorageClass(STORAGE_CLASS_STANDARD.equals(trimmed) ? null : trimmed);
+            }
+        });
+        LOG.infov("Set default storage class for bucket {0}: {1}", bucketName, trimmed);
+    }
+
+    /** The bucket's default storage class (GetBucketDefaultStorageClass): {@code STANDARD} until another is set. */
+    public String getBucketDefaultStorageClass(String bucketName) {
+        String storageClass = resolveBucket(bucketName).orElseThrow(S3Service::noSuchBucket).getDefaultStorageClass();
+        return storageClass != null ? storageClass : STORAGE_CLASS_STANDARD;
+    }
+
+    /** The class {@code requested} names, or the bucket's default when the request named none. */
+    private static String storageClassOrDefault(String requested, Bucket bucket) {
+        if (requested != null && !requested.isBlank()) {
+            return requested;
+        }
+        synchronized (bucket) {
+            return bucket.getDefaultStorageClass();
+        }
+    }
+
     /**
      * The tags of the general purpose bucket the ARN names, as {@code aws:ResourceTag} reads them: only once ABAC is
      * enabled on it, S3 evaluating the key "only after you enable ABAC on your bucket", and none before; none for an
@@ -5923,6 +5967,8 @@ public class S3Service implements Resettable, ResourceProvider {
 
     private static final String ABAC_ENABLED = "Enabled";
     private static final String ABAC_DISABLED = "Disabled";
+    private static final String STORAGE_CLASS_STANDARD = "STANDARD";
+    private static final String STORAGE_CLASS_INTELLIGENT_TIERING = "INTELLIGENT_TIERING";
     private static final String S3_XML_DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 
     /**
@@ -6608,7 +6654,8 @@ public class S3Service implements Resettable, ResourceProvider {
             if (metadata != null) {
                 upload.getMetadata().putAll(metadata);
             }
-            upload.setStorageClass(ObjectAttributeName.normalizeStorageClass(storageClass));
+            upload.setStorageClass(ObjectAttributeName.normalizeStorageClass(
+                    storageClassOrDefault(storageClass, destination)));
             upload.setContentDisposition(contentDisposition);
             upload.setContentEncoding(objectOptions.getContentEncoding());
             upload.setCacheControl(objectOptions.getCacheControl());
@@ -12140,8 +12187,9 @@ public class S3Service implements Resettable, ResourceProvider {
         String effectiveContentType = replaceMetadata
                 ? (effectiveOptions.getContentType() != null ? effectiveOptions.getContentType() : "binary/octet-stream")
                 : source.getContentType();
-        // A copy does not inherit the source's storage class: absent the header it is STANDARD, which
-        // is what makes a copy of a restored archive object readable.
+        // A copy does not inherit the source's storage class: absent the header it is the destination bucket's
+        // default, STANDARD unless that bucket sets another, which is what makes a copy of a restored archive
+        // object readable.
         String effectiveStorageClass = effectiveOptions.getStorageClass();
         String effectiveContentEncoding = replaceMetadata
                 ? effectiveOptions.getContentEncoding()

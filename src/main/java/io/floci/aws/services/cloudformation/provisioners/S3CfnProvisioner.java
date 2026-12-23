@@ -69,6 +69,11 @@ import java.util.regex.Pattern;
  * it does the metrics, and removes a dropped {@code ReplicationConfiguration}, by which S3 replicates objects.
  * {@code AbacStatus} goes back to {@code Disabled} when an update drops it.
  *
+ * <p>{@code DefaultStorageClass} is the class S3 gives an object written without one: {@code STANDARD} or
+ * {@code INTELLIGENT_TIERING}, as PutBucketDefaultStorageClass takes it. S3 has no call that removes it, so an update
+ * that drops the property sets {@code STANDARD}, the class a bucket has without one. Objects already stored keep their
+ * class.
+ *
  * <p>{@code WebsiteURL} is reported whether or not website hosting is configured. That is not a
  * gap: the registry schema lists it under {@code readOnlyProperties} and AWS returns the URL for
  * every bucket, hosting or no hosting.
@@ -244,6 +249,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             }
             applyBucketWebsiteConfiguration(bucketName, props, ctx);
             applyBucketAccelerateConfiguration(bucketName, props, ctx);
+            applyBucketDefaultStorageClass(bucketName, props, ctx);
             applyBucketLoggingConfiguration(bucketName, loggingXml, ctx);
             applyBucketMetricsConfigurations(bucketName, metricsConfigurations, ctx);
             applyConfigurations(bucketName, "AnalyticsConfigurations", analytics,
@@ -598,6 +604,20 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         s3Service.putBucketAccelerateConfiguration(bucketName, new XmlBuilder()
                 .start("AccelerateConfiguration", AwsNamespaces.S3).elem("Status", status)
                 .end("AccelerateConfiguration").build());
+    }
+
+    private void applyBucketDefaultStorageClass(String bucketName, JsonNode props, ProvisionContext ctx) {
+        String storageClass = ctx.resolveOptional(props, "DefaultStorageClass");
+        if (!isSet(storageClass)) {
+            if (!ctx.reusesPriorEntity(bucketName) || !ctx.previouslyDeclared("DefaultStorageClass")) {
+                return;
+            }
+            storageClass = "STANDARD";
+        }
+        s3Service.putBucketDefaultStorageClass(bucketName, new XmlBuilder()
+                .start("DefaultStorageClassConfiguration", AwsNamespaces.S3)
+                .elem("DefaultStorageClass", storageClass)
+                .end("DefaultStorageClassConfiguration").build());
     }
 
     /**

@@ -225,6 +225,64 @@ class S3CfnProvisionerTest {
     }
 
     @Test
+    void aDefaultStorageClassIsPutAsADefaultStorageClassConfiguration() {
+        provisionBucket("""
+                {"BucketName":"cold","DefaultStorageClass":"INTELLIGENT_TIERING"}
+                """);
+
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketDefaultStorageClass(eq("cold"), xml.capture());
+        assertTrue(xml.getValue().startsWith("<DefaultStorageClassConfiguration"), xml.getValue());
+        assertEquals("INTELLIGENT_TIERING", XmlParser.extractFirst(xml.getValue(), "DefaultStorageClass", null));
+    }
+
+    @Test
+    void aBucketWithoutADefaultStorageClassLeavesItAlone() {
+        provisionBucket("""
+                {"BucketName":"plain"}
+                """);
+
+        verify(s3, never()).putBucketDefaultStorageClass(anyString(), any());
+    }
+
+    @Test
+    void anUpdateChangesTheDefaultStorageClass() {
+        updateBucket("""
+                {"BucketName":"b","DefaultStorageClass":"STANDARD"}
+                """, """
+                {"BucketName":"b","DefaultStorageClass":"INTELLIGENT_TIERING"}
+                """);
+
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketDefaultStorageClass(eq("b"), xml.capture());
+        assertEquals("INTELLIGENT_TIERING", XmlParser.extractFirst(xml.getValue(), "DefaultStorageClass", null));
+    }
+
+    @Test
+    void anUpdateThatDropsTheDefaultStorageClassSetsStandard() {
+        updateBucket("""
+                {"BucketName":"b","DefaultStorageClass":"INTELLIGENT_TIERING"}
+                """, """
+                {"BucketName":"b"}
+                """);
+
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketDefaultStorageClass(eq("b"), xml.capture());
+        assertEquals("STANDARD", XmlParser.extractFirst(xml.getValue(), "DefaultStorageClass", null));
+    }
+
+    @Test
+    void anUpdateOfABucketThatNeverDeclaredADefaultStorageClassLeavesItAlone() {
+        updateBucket("""
+                {"BucketName":"b"}
+                """, """
+                {"BucketName":"b"}
+                """);
+
+        verify(s3, never()).putBucketDefaultStorageClass(anyString(), any());
+    }
+
+    @Test
     void removingWebsiteAndAccelerationReturnsThemToTheirDefaults() {
         updateBucket("""
                 {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":"index.html"},

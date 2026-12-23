@@ -977,6 +977,8 @@ class IamActionRegistryTest {
         assertEquals("s3:PutBucketTagging", s3Action("DELETE", "/bucket", "tagging"));
         assertEquals("s3:PutBucketAbac", s3Action("PUT", "/bucket", "abac"));
         assertEquals("s3:GetBucketAbac", s3Action("GET", "/bucket", "abac"));
+        assertEquals("s3:PutBucketDefaultStorageClass", s3Action("PUT", "/bucket", "default-storage-class"));
+        assertEquals("s3:GetBucketDefaultStorageClass", s3Action("GET", "/bucket", "default-storage-class"));
     }
 
     @Test

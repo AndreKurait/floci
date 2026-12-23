@@ -508,6 +508,12 @@ public class S3Controller {
                         authorization);
                 return handlePutBucketAbac(bucket, body);
             }
+            if (hasQueryParam(uriInfo, "default-storage-class")) {
+                s3Service.authorizeBucketWrite(bucket,
+                        IamAuthorizedActions.actionFor("s3", "PutBucketDefaultStorageClass"), authorization);
+                s3Service.putBucketDefaultStorageClass(bucket, new String(body, StandardCharsets.UTF_8));
+                return Response.ok().build();
+            }
             if (hasQueryParam(uriInfo, "tagging")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketTagging"), authorization);
                 return handlePutBucketTagging(bucket, body);
@@ -829,6 +835,11 @@ public class S3Controller {
                 s3Service.authorizeBucketRead(bucket, IamAuthorizedActions.actionFor("s3", "GetBucketAbac"),
                         authorization);
                 return handleGetBucketAbac(bucket);
+            }
+            if (params.has("default-storage-class")) {
+                s3Service.authorizeBucketRead(bucket,
+                        IamAuthorizedActions.actionFor("s3", "GetBucketDefaultStorageClass"), authorization);
+                return handleGetBucketDefaultStorageClass(bucket);
             }
             if (params.has("versions")) {
                 s3Service.authorizeBucketRead(bucket, S3ObjectActions.forOperation("ListObjectVersions"),
@@ -2607,6 +2618,16 @@ public class S3Controller {
                 .start("AbacStatus", AwsNamespaces.S3)
                 .elem("Status", s3Service.getBucketAbac(bucket))
                 .end("AbacStatus")
+                .build();
+        return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+    }
+
+    private Response handleGetBucketDefaultStorageClass(String bucket) {
+        String xml = new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                .start("DefaultStorageClassConfiguration", AwsNamespaces.S3)
+                .elem("DefaultStorageClass", s3Service.getBucketDefaultStorageClass(bucket))
+                .end("DefaultStorageClassConfiguration")
                 .build();
         return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
     }

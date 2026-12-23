@@ -34,7 +34,7 @@ class CfnIgnoredPropertiesTest {
 
     @Test
     void theListHoldsThePropertiesFlociIgnoresAndLeavesOutTheOnesItRejects() {
-        assertTrue(CfnIgnoredProperties.of("AWS::S3::Bucket").contains("DefaultStorageClass"));
+        assertTrue(CfnIgnoredProperties.of(EIP).contains("Domain"));
         assertEquals(Set.of("AggregationConfigurations", "InsightSelectors", "RecursiveLogging"), CfnIgnoredProperties.of(TRAIL));
         assertTrue(CfnIgnoredProperties.of("AWS::Events::EventBus").isEmpty());
         assertTrue(CfnIgnoredProperties.of("AWS::Fake::Thing").isEmpty());
