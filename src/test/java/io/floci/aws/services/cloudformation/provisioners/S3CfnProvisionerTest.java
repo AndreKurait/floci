@@ -1578,6 +1578,61 @@ class S3CfnProvisionerTest {
         verify(s3, never()).deleteBucketPolicy("b");
     }
 
+    /** A bucket another account owns is refused before the policy is written, and the stack reports it. */
+    @Test
+    void aBucketPolicyIsNotWrittenOnABucketAnotherAccountOwns() {
+        doThrow(methodNotAllowed()).when(s3).requireBucketOwnedByRequestAccount("b", "PutBucketPolicy");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisionBucketPolicy("Policy", "2012-10-17"));
+
+        assertEquals("MethodNotAllowed", refused.getErrorCode());
+        verify(s3, never()).putBucketPolicy(anyString(), anyString());
+    }
+
+    @Test
+    void aBucketPolicyIsNotClearedOnABucketAnotherAccountOwns() {
+        bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource peer = provisionBucketPolicy("NewPolicy", "2012-10-17");
+        doThrow(methodNotAllowed()).when(s3).requireBucketOwnedByRequestAccount("b", "DeleteBucketPolicy");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.delete(old, REGION, List.of(peer)));
+
+        assertEquals("MethodNotAllowed", refused.getErrorCode());
+        verify(s3, never()).getBucketPolicy("b");
+        verify(s3, never()).deleteBucketPolicy("b");
+    }
+
+    /** The delete of a replaced policy, by its bucket's name alone, asks the same before it clears the bucket. */
+    @Test
+    void aReplacedBucketPolicyIsNotClearedOnABucketAnotherAccountOwns() {
+        doThrow(methodNotAllowed()).when(s3).requireBucketOwnedByRequestAccount("b", "DeleteBucketPolicy");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::S3::BucketPolicy", "b", REGION));
+
+        assertEquals("MethodNotAllowed", refused.getErrorCode());
+        verify(s3, never()).deleteBucketPolicy("b");
+    }
+
+    @Test
+    void aBucketPolicyOfTheStacksOwnAccountIsAskedAboutBeforeItIsWrittenAndCleared() {
+        StackResource r = provisionBucketPolicy("Policy", "2012-10-17");
+
+        provisioner.delete(r, REGION);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).requireBucketOwnedByRequestAccount("b", "PutBucketPolicy");
+        order.verify(s3).putBucketPolicy(eq("b"), anyString());
+        order.verify(s3).requireBucketOwnedByRequestAccount("b", "DeleteBucketPolicy");
+        order.verify(s3).deleteBucketPolicy("b");
+    }
+
+    private static AwsException methodNotAllowed() {
+        return new AwsException("MethodNotAllowed", "The specified method is not allowed against this resource.",
+                405);
+    }
+
     @Test
     void aBucketPolicyIntrinsicReturningJsonTextIsNotEncodedTwice() {
         JsonNode document = props("""

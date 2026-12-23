@@ -1240,6 +1240,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         String policy = ctx.engine().resolveJsonAttribute(document);
+        s3Service.requireBucketOwnedByRequestAccount(bucketName, "PutBucketPolicy");
         s3Service.putBucketPolicy(bucketName, policy);
         CfnWrittenPolicy.claim(r.getAttributes(), List.of(bucketKey(bucketName)), policy);
     }
@@ -1264,6 +1265,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     public void delete(StackResource resource, String region, Collection<StackResource> peers) {
         String bucketName = resource.getPhysicalId();
         if (BUCKET_POLICY.equals(resource.getResourceType()) && isSet(bucketName) && !peers.isEmpty()) {
+            s3Service.requireBucketOwnedByRequestAccount(bucketName, "DeleteBucketPolicy");
             CfnWrittenPolicy.clearUnlessClaimed("S3 bucket policy", bucketName, bucketKey(bucketName),
                     CfnWrittenPolicy.attributesOf(peers), () -> currentBucketPolicy(bucketName),
                     () -> s3Service.deleteBucketPolicy(bucketName), "NoSuchBucket");
@@ -1322,6 +1324,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         try {
+            s3Service.requireBucketOwnedByRequestAccount(bucketName, "DeleteBucketPolicy");
             s3Service.deleteBucketPolicy(bucketName);
         } catch (AwsException e) {
             if (!"NoSuchBucket".equals(e.getErrorCode())) {

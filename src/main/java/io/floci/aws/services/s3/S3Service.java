@@ -640,6 +640,17 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, globalBucketNamespace, null);
     }
 
+    /** Package-private constructor for testing what the global bucket namespace asks under enforcement. */
+    S3Service(StorageBackend<String, Bucket> bucketStore,
+              StorageBackend<String, S3Object> objectStore,
+              Path dataRoot, boolean inMemory,
+              boolean enforceAuth, boolean enforceIam, boolean globalBucketNamespace) {
+        this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
+                dataRoot, inMemory, null, null, null, null, null, null, null,
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), enforceAuth, enforceIam, null,
+                globalBucketNamespace, null);
+    }
+
     S3Service(StorageBackend<String, Bucket> bucketStore,
               StorageBackend<String, S3Object> objectStore,
               Path dataRoot, boolean inMemory,
@@ -2835,6 +2846,25 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (!isSameAccountAsBucketOwner(authorization.accessKeyId(), caller == null ? null : caller.callerArn(),
                 owner)) {
             refuseOutsideOwnerAccount(action);
+        }
+    }
+
+    /**
+     * Refuses a call of {@code operation} on a bucket another account owns, as the direct call is refused for a
+     * caller outside the owner's account ({@link #refuseOutsideOwnerAccount}), for work Floci does for an account
+     * itself, such as a stack's bucket policy. With {@code floci.services.s3.global-bucket-namespace} a name reaches
+     * the bucket of any account, so the account the call runs as must be the bucket's owner. Nothing for a bucket
+     * that does not exist, which the call itself answers, and nothing without {@code enforce-auth} or IAM
+     * enforcement, where the direct call does not refuse either.
+     */
+    public void requireBucketOwnedByRequestAccount(String bucketName, String operation) {
+        if (!checksAccess()) {
+            return;
+        }
+        Optional<AccountAwareStorageBackend.OwnedEntry<Bucket>> entry = resolveBucketEntry(bucketName);
+        if (entry.isPresent() && !entry.get().account().equals(ownerId())) {
+            LOG.debugv("{0} refused on bucket {1}: another account owns it", operation, bucketName);
+            refuseOutsideOwnerAccount(S3ObjectActions.forOperation(operation));
         }
     }
 
