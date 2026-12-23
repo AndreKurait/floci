@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils.Arn;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -53,7 +54,7 @@ import java.util.zip.GZIPOutputStream;
  * {@value #TEST_FILE} object the guide's "Step 4: Verify bucket permissions" describes.
  */
 @ApplicationScoped
-public class ElbV2AccessLogs implements Resettable, ShutdownHook {
+public class ElbV2AccessLogs implements Resettable, ShutdownHook, AccountPurgeable {
 
     static final String ENABLED_ATTRIBUTE = "access_logs.s3.enabled";
     static final String BUCKET_ATTRIBUTE = "access_logs.s3.bucket";
@@ -198,6 +199,12 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook {
     @Override
     public void afterReset() {
         buffer.resume();
+    }
+
+    /** Drops the entries that wait for a delivery to a bucket of the account's load balancers. */
+    @Override
+    public void purgeAccount(String accountId) {
+        buffer.discard(log -> accountId.equals(log.accountId()));
     }
 
     private boolean writeTestFile(Log log, String key) {

@@ -1,6 +1,8 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.concurrent.KeyedWorkQueue;
 import io.floci.aws.core.common.concurrent.SocketDeadline;
@@ -41,10 +43,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.stream.Stream;
 
 @Startup
 @ApplicationScoped
-public class ElbV2HealthChecker implements Resettable {
+public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(ElbV2HealthChecker.class);
     private static final int MAX_CONCURRENT_PROBES = 32;
@@ -194,6 +197,14 @@ public class ElbV2HealthChecker implements Resettable {
         timers.values().forEach(monitoring -> vertx.cancelTimer(monitoring.timerId()));
         timers.clear();
         states.clear();
+    }
+
+    /** Ends the health checks of the account's target groups and forgets what they found. */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        Stream.concat(timers.keySet().stream(), states.keySet().stream())
+                .filter(group -> accountId.equals(AwsArnUtils.accountOrDefault(group, null))).distinct().toList()
+                .forEach(this::stopMonitoring);
     }
 
     @PreDestroy

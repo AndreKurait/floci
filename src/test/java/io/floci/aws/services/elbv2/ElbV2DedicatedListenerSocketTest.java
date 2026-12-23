@@ -415,6 +415,21 @@ class ElbV2DedicatedListenerSocketTest {
     }
 
     @Test
+    void purgingAnAccountClosesItsListenersAlone() throws Exception {
+        Listener a = listener("a", "HTTP");
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "from a")));
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+
+        plane.purgeAccount("222222222222");
+        assertTrue(httpGet(port, "any").endsWith("from a"));
+        plane.purgeAccount(ACCOUNT);
+
+        assertRefused(port);
+        assertRefused(sharedPort);
+        assertEquals(-1, plane.dedicatedPort(a.getListenerArn(), candidate -> false));
+    }
+
+    @Test
     void aListenerWithNoBindingHasNoSocket() {
         assertEquals(-1, plane.dedicatedPort("arn:aws:elasticloadbalancing:us-east-1:000000000000:listener/app/"
                 + "none/1/2", port -> false));

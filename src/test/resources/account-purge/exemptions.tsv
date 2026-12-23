@@ -62,12 +62,6 @@ services.ecs.container.EcsCredentialsProxy	no account state: one forwarding cont
 services.efs.EfsService	storage only
 services.elasticache.ElastiCacheServerlessService	storage only
 services.elasticbeanstalk.ElasticBeanstalkService	storage only
-services.elbv2.ElbV2AccessLogs	to do: access log records waiting for delivery
-services.elbv2.ElbV2DataPlane	to do: open listeners
-services.elbv2.ElbV2HealthChecker	to do: health check timers and target states
-services.elbv2.ElbV2LoadBalancerAddresses	to do: load balancer node relays
-services.elbv2.ElbV2VpcNetworkManager	to do: load balancer attachments to VPC networks
-services.elbv2.PrivateLinkFrontends	to do: endpoint interfaces and their names
 services.eventbridgev2.EventBridgeV2DeduplicationSweepScheduler	no account state: a sweep over stored records
 services.floci.duck.FlociDuckManager	no account state: one stateless container that every account shares
 services.glue.DockerGlueScriptRunner	to do: job run containers

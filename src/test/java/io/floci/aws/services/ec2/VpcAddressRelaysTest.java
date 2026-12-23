@@ -581,6 +581,25 @@ class VpcAddressRelaysTest {
     }
 
     @Test
+    void stoppingAnAccountsRelaysLeavesAnotherAccountsAndFailsWhileOneIsNotConfirmedRemoved() {
+        relays.serve(relay("ep1", 5432, 7001), null);
+        relays.serve(relay("ep2", 5432, 7002), null);
+        doThrow(new IllegalStateException("daemon down")).when(lifecycleManager).removeIfExistsStrict("relay-1");
+
+        relays.stopAll("222222222222");
+        assertEquals(2, fixture.placements.all().size());
+
+        assertThrows(IllegalStateException.class, () -> relays.stopAll(ACCOUNT));
+        assertEquals(Optional.of("10.0.1.20"), relays.address("ep1"));
+        assertEquals(Optional.empty(), relays.address("ep2"));
+
+        doAnswer(invocation -> fixture.present.remove(invocation.<String>getArgument(0)))
+                .when(lifecycleManager).removeIfExistsStrict("relay-1");
+        relays.stopAll(ACCOUNT);
+        assertEquals(List.of(), fixture.placements.all());
+    }
+
+    @Test
     void stoppingAnEndpointNoRelayServesRemovesNothing() {
         relays.stop("unknown");
         relays.stop(null);

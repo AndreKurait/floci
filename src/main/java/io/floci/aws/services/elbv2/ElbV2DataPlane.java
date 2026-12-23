@@ -7,6 +7,7 @@ import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.config.TlsProxyServer.PinnedRoute;
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -128,13 +129,14 @@ import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.IntPredicate;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class ElbV2DataPlane implements Resettable {
+public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
     private static final String EVERY_IPV4_ADDRESS = "0.0.0.0/0";
     private static final Logger LOG = Logger.getLogger(ElbV2DataPlane.class);
@@ -537,6 +539,21 @@ public class ElbV2DataPlane implements Resettable {
     @Override
     public void clear() {
         List.copyOf(dedicatedSockets.keySet()).forEach(this::closeDedicatedSocket);
+    }
+
+    /** Stops serving the listeners of the account's load balancers, as deleting each one does. */
+    @Override
+    public void purgeAccount(String accountId) {
+        Predicate<String> owned = arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null));
+        for (String arn : Stream.concat(listenerBindings.keySet().stream(), tlsListeners.keySet().stream())
+                .filter(owned).distinct().toList()) {
+            boolean removed;
+            do {
+                // Refused while another change of the listener gets in between.
+                removed = removeListener(arn, null, () -> true);
+            } while (!removed);
+        }
+        rrCounters.keySet().removeIf(owned);
     }
 
     private boolean guardedNetworkFrontend(Listener listener, String region) {

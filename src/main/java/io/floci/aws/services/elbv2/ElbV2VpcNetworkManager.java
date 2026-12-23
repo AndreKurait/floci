@@ -3,6 +3,7 @@ package io.floci.aws.services.elbv2;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LoadBalancerProxySources.Backend;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
@@ -43,6 +44,7 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,13 +58,14 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** Owns the ALB's backend connections in its VPC, including its health-check traffic. */
 @ApplicationScoped
-public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
+public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(ElbV2VpcNetworkManager.class);
     static final int PROXY_PORT = 1080;
     /** As many zones as a Region offers at most, so a load balancer's or an endpoint's zones all start at once. */
@@ -668,19 +671,39 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         draining = true;
         changes.writeLock().lock();
         try {
-            retireHelpers();
+            retireHelpers(Map.of());
         } finally {
             changes.writeLock().unlock();
         }
     }
 
-    private void retireHelpers() {
+    /**
+     * Retires the network processes of the account's load balancers and interface endpoints. No request can change
+     * those any more, so this runs beside the changes of other accounts.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        privateLinks.purgeAccount(accountId);
+        changes.readLock().lock();
+        try {
+            retireHelpers(Map.of(ContainerStorageHelper.ACCOUNT_LABEL, accountId));
+        } finally {
+            changes.readLock().unlock();
+        }
+        Predicate<String> owned = arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null));
+        probeVpcs.keySet().removeIf(owned);
+        attachments.keySet().removeIf(owned);
+    }
+
+    /** Retires the helpers that carry {@code labels}, besides those that say they are this Floci's. */
+    private void retireHelpers(Map<String, String> labels) {
         if (!enabled()) {
             return;
         }
-        Map<String, String> selection = Map.of(ContainerStorageHelper.OWNER_LABEL,
+        Map<String, String> selection = new HashMap<>(labels);
+        selection.putAll(Map.of(ContainerStorageHelper.OWNER_LABEL,
                 ContainerStorageHelper.ownerIdentity(config), ContainerStorageHelper.SERVICE_LABEL, "elbv2",
-                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true");
+                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"));
         List<Container> helpers = lifecycle.getDockerClient().listContainersCmd().withShowAll(true)
                 .withLabelFilter(selection).exec().stream()
                 .filter(helper -> helper.getLabels() != null

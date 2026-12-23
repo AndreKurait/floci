@@ -260,6 +260,20 @@ class ElbV2AddressesInVpcTest {
     }
 
     @Test
+    void purgingAnAccountRemovesTheNodesOfItsLoadBalancersAlone() {
+        LoadBalancer lb = createLoadBalancer("web", "application");
+        createListener(lb, "HTTP", 80);
+        List<String> before = addresses.addresses(lb, null);
+
+        addresses.purgeAccount("222222222222");
+        assertEquals(before, addresses.addresses(lb, null));
+        addresses.purgeAccount(ACCOUNT);
+
+        assertEquals(List.of(), fixture.placements.all());
+        assertEquals(List.of(), addresses.addresses(lb, null));
+    }
+
+    @Test
     void aSubnetTheLoadBalancerLeavesLosesItsNodeAndAKeptOneStaysAtItsAddress() {
         LoadBalancer lb = createLoadBalancer("web", "application");
 

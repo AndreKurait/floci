@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -27,6 +28,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Endpoints served at their own address in a subnet, as an AWS service puts a network interface in a subnet for an
@@ -513,6 +516,14 @@ public final class VpcAddressRelays {
                 LOG.warnv(e, "Could not remove the relay of endpoint {0}", id);
             }
         }, "Could not remove every relay");
+    }
+
+    /** Removes every relay of one account, and fails when Docker does not confirm one of them removed. */
+    public void stopAll(String accountId) {
+        Set<String> owned = Stream.concat(served.values().stream().map(Served::relay),
+                        placements.all().stream().map(Placement::relay))
+                .filter(relay -> accountId.equals(relay.accountId())).map(Relay::id).collect(Collectors.toSet());
+        AccountPurgeable.purgeEach(owned, this::stop);
     }
 
     /**

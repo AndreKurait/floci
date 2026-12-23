@@ -103,6 +103,25 @@ class PrivateLinkFrontendsTest {
         verify(networks, times(2)).detachPrivateLinks(List.of("vpce-first0", "vpce-first1"));
     }
 
+    @Test void purgingAnAccountRetiresItsEndpointsAloneAndTriesAgain() {
+        when(networks.frontendsEnabled()).thenReturn(true);
+        ClientVpc closed = new ClientVpc("111", REGION, "vpc-a");
+        ClientVpc kept = new ClientVpc("222", REGION, "vpc-b");
+        create("vpce-first", closed);
+        create("vpce-second", kept);
+        doThrow(new IllegalStateException("helper still in use")).doNothing()
+                .when(networks).detachPrivateLinks(anyList());
+
+        assertThrows(IllegalStateException.class, () -> links.purgeAccount("111"));
+        links.purgeAccount("111");
+        links.purgeAccount("111");
+
+        verify(networks, times(2)).detachPrivateLinks(List.of("vpce-first0", "vpce-first1"));
+        verify(networks, never()).detachPrivateLinks(List.of("vpce-second0", "vpce-second1"));
+        assertTrue(links.resolve("vpce-first.example", 1, closed).isEmpty());
+        assertFalse(links.resolve("vpce-second.example", 1, kept).orElseThrow().addresses().isEmpty());
+    }
+
     @Test void aDeletionDuringTheAttachmentRetiresWhatItAttached() throws Exception {
         when(networks.frontendsEnabled()).thenReturn(true);
         CountDownLatch attaching = new CountDownLatch(1);

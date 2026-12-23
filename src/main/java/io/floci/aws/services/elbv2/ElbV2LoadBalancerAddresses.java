@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
@@ -54,7 +55,7 @@ import java.util.stream.Collectors;
  */
 @ApplicationScoped
 public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, ContainerTeardown, Resettable,
-        VpcRouteTableListener {
+        VpcRouteTableListener, AccountPurgeable {
 
     static final String SERVICE = "elbv2-node";
     /** "The DNS entry also specifies the time-to-live (TTL) of 60 seconds" (Elastic Load Balancing User Guide). */
@@ -340,6 +341,12 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
     @Override
     public void stopManagedContainers() {
         relays.stopAll();
+    }
+
+    /** Removes the nodes of the account's load balancers. */
+    @Override
+    public void purgeAccount(String accountId) {
+        relays.stopAll(accountId);
     }
 
     /** No state of its own beyond the relays, which the teardown before the wipe removes. */
