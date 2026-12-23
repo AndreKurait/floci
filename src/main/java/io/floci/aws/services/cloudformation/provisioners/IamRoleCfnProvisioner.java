@@ -118,6 +118,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         // The adopted role's boundary before this attempt, restored on failure like the trust policy.
         String priorPermissionsBoundary = null;
         int priorMaxSessionDuration = 3600;
+        // The description this update gives an adopted role, null where it keeps its own, and the one it had.
+        String changedDescription = null;
+        String priorDescription = null;
         try {
             role = iamService.createRole(resolvedRoleName, path, assumeDoc, description, maxSessionDuration, tags,
                     permissionsBoundary);
@@ -158,6 +161,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             priorAssumeRoleId = existingRoleId;
             priorPermissionsBoundary = role.getPermissionsBoundaryArn();
             priorMaxSessionDuration = role.getMaxSessionDuration();
+            priorDescription = Objects.requireNonNullElse(role.getDescription(), "");
+            // UpdateRole leaves a description it is not given, so one the template dropped is emptied.
+            changedDescription = changedFrom(priorDescription, description == null
+                    && ctx.changes(r.getResourceType(), props).dropped().contains("Description") ? "" : description);
             iamService.updateAssumeRolePolicy(resolvedRoleName, assumeDoc, existingRoleId);
         }
 
@@ -185,15 +192,17 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         final String roleIdToRestore = priorAssumeRoleId;
         final String boundaryToRestore = priorPermissionsBoundary;
         final int durationToRestore = priorMaxSessionDuration;
+        final String newDescription = changedDescription;
+        final String descriptionToRestore = newDescription == null ? null : priorDescription;
         Set<String> ownedTags = ownedTagKeys;
         Map<String, String> tagsToRestore = ownedTags == null
                 ? null : CfnRollback.valuesOf(priorRoleTags, Ec2Tags.touched(ownedTags, tags));
         boolean boundaryChangedByThisAttempt = false;
-        boolean durationChangedByThisAttempt = false;
+        boolean roleUpdatedByThisAttempt = false;
         try {
-            if (!createdRole && maxSessionDuration != durationToRestore) {
-                iamService.updateRole(resolvedRoleName, null, maxSessionDuration, roleIdToRestore);
-                durationChangedByThisAttempt = true;
+            if (!createdRole && (maxSessionDuration != durationToRestore || newDescription != null)) {
+                iamService.updateRole(resolvedRoleName, newDescription, maxSessionDuration, roleIdToRestore);
+                roleUpdatedByThisAttempt = true;
             }
             // createRole() only applies PermissionsBoundary on first create. On adoption, set a
             // changed boundary, and remove one only if the role has one and the template dropped it.
@@ -329,10 +338,11 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                     cleanupSucceeded = false;
                 }
             }
-            if (durationChangedByThisAttempt) {
+            if (roleUpdatedByThisAttempt) {
                 if (!CfnRollback.attemptIamCleanup(failure,
-                        "restore prior session duration on role " + resolvedRoleName,
-                        () -> iamService.updateRole(resolvedRoleName, null, durationToRestore, roleIdToRestore))) {
+                        "restore prior session duration and description on role " + resolvedRoleName,
+                        () -> iamService.updateRole(
+                                resolvedRoleName, descriptionToRestore, durationToRestore, roleIdToRestore))) {
                     cleanupSucceeded = false;
                 }
             }
@@ -371,6 +381,11 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
     }
 
+    /** {@code description}, or null, which leaves the role's own, where that is {@code current} already. */
+    private static String changedFrom(String current, String description) {
+        return current.equals(description) ? null : description;
+    }
+
     private void snapshotDuration(StackResource resource, IamRole role, Set<String> managedTagKeys,
                                   Map<String, String> currentTags) {
         if (requiresUpdateRecovery(resource)) {
@@ -380,6 +395,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("name", role.getRoleName());
         snapshot.put("id", role.getRoleId());
         snapshot.put("duration", role.getMaxSessionDuration());
+        snapshot.put("description", Objects.requireNonNullElse(role.getDescription(), ""));
         snapshot.set("otherConfiguration", otherConfiguration(role));
         CfnRollback.putTagSnapshot(snapshot, managedTagKeys, currentTags);
         snapshot.set("attributes", MAPPER.valueToTree(resource.getAttributes()));
@@ -441,7 +457,11 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         } catch (JacksonException e) {
             throw new IllegalStateException("Invalid IAM role duration rollback snapshot", e);
         }
-        IamRole role = iamService.updateRole(JsonNodes.asText(snapshot.path("name")), null,
+        String roleName = JsonNodes.asText(snapshot.path("name"));
+        String description = Objects.requireNonNullElse(iamService.getRole(roleName).getDescription(), "");
+        // A snapshot from before snapshots held the description leaves the role's own.
+        IamRole role = iamService.updateRole(roleName,
+                changedFrom(description, JsonNodes.asText(snapshot.path("description"), null)),
                 JsonNodes.asInt(snapshot.path("duration"), 0), JsonNodes.asText(snapshot.path("id")));
         // Tags are put back from the snapshot the update took, like the duration: the touched keys
         // that the role had get their prior value again, and one the update added is removed.

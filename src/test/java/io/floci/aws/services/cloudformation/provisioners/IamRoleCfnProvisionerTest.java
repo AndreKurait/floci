@@ -17,6 +17,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -227,6 +228,87 @@ class IamRoleCfnProvisionerTest {
         assertEquals(originalAttributes, restored.getAttributes());
         assertFalse(owner.requiresUpdateRecovery(restored));
         assertFalse(owner.rollbackUpdate(restored));
+    }
+
+    /** A context of an update whose previous template declared {@code prior}. */
+    private ProvisionContext update(String prior) {
+        return new ProvisionContext(ctx().engine(), "us-east-1", ACCOUNT_ID, "test-stack", "app-role", event -> {},
+                props(prior));
+    }
+
+    @Test
+    void updateChangesTheDescriptionAndEmptiesOneTheTemplateDropped() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
+        String second = "{\"RoleName\":\"app-role\",\"Description\":\"second\"}";
+        owner.provision(r, props(first), ctx());
+        String roleId = realIam.getRole("app-role").getRoleId();
+
+        owner.provision(r, props(second), update(first));
+        assertEquals("second", realIam.getRole("app-role").getDescription());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\"}"), update(second));
+        assertEquals("", realIam.getRole("app-role").getDescription());
+        assertEquals(roleId, realIam.getRole("app-role").getRoleId());
+        assertEquals(3600, realIam.getRole("app-role").getMaxSessionDuration());
+    }
+
+    @Test
+    void updateLeavesADescriptionTheStackNeverDeclared() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        String undescribed = "{\"RoleName\":\"app-role\"}";
+        owner.provision(r, props(undescribed), ctx());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), update(undescribed));
+        assertNull(realIam.getRole("app-role").getDescription());
+        assertTrue(owner.rollbackUpdate(r));
+        assertNull(realIam.getRole("app-role").getDescription(), "a role without one is not given an empty one");
+
+        realIam.updateRoleDescription("app-role", "set by hand");
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), update(undescribed));
+        assertEquals("set by hand", realIam.getRole("app-role").getDescription());
+        assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
+    }
+
+    @Test
+    void failedUpdateRestoresThePriorDescription() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
+        owner.provision(r, props(first), ctx());
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                props("{\"RoleName\":\"app-role\",\"Description\":\"second\","
+                        + "\"ManagedPolicyArns\":[\"arn:aws:iam::" + ACCOUNT_ID + ":policy/missing\"]}"), update(first)));
+
+        assertEquals("NoSuchEntity", failure.getErrorCode());
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals("first", realIam.getRole("app-role").getDescription());
+    }
+
+    @Test
+    void stackRollbackRestoresTheDescriptionUnlessTheSnapshotHasNone() throws Exception {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
+        owner.provision(r, props(first), ctx());
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"Description\":\"second\"}"), update(first));
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("first", realIam.getRole("app-role").getDescription());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"Description\":\"third\"}"), update(first));
+        String attribute = "__FlociRoleDurationSnapshot";
+        ObjectNode older = (ObjectNode) mapper.readTree(r.getAttributes().get(attribute));
+        older.remove("description");
+        r.getAttributes().put(attribute, older.toString());
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("third", realIam.getRole("app-role").getDescription());
     }
 
     @Test
