@@ -3170,7 +3170,8 @@ attachment is taken for an accepted one; a restored device keeps its own. On a k
 Floci's control connections stay on the primary interface. `DetachNetworkInterface` removes the device,
 its route table and its rules. When an attachment fails and Docker doesn't confirm that the namespace is off
 the interface's network, for example because a request timed out, the namespace lets nothing pass by any
-device it gains until the interface is detached; Floci logs why the interface is record-only.
+device it gains until the interface is detached and Docker has answered that request; Floci logs why the
+interface is record-only.
 
 Set `FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL=true` to create internal Docker VPC
 bridges. This deployment setting does not change EC2 request or response fields.

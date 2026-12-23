@@ -765,6 +765,27 @@ class VpcNetworkManagerTest {
                 failedAttach(null, new RuntimeException(new SocketTimeoutException("Read timed out"))));
     }
 
+    /** Docker lists no endpoint for a connect still under way, and handles the disconnect after it. */
+    @Test
+    void aDetachAsksForTheDisconnectAlsoWhereDockerListsNoEndpoint() {
+        nativeHelper("vpc-net", "02:11:22:33:44:55");
+        DisconnectFromNetworkCmd disconnect = docker.disconnectFromNetworkCmd();
+
+        detachAdditional();
+        verify(disconnect).exec();
+
+        doThrow(new DockerException("is not connected to the network", 500)).when(disconnect).exec();
+        detachAdditional();
+
+        RuntimeException timeout = new RuntimeException(new SocketTimeoutException("Read timed out"));
+        doThrow(timeout).when(disconnect).exec();
+        assertSame(timeout, assertThrows(AttachedDeviceUnconfirmedException.class, this::detachAdditional).getCause());
+    }
+
+    private void detachAdditional() {
+        NativeVpcAddressSpace.detachAdditional(docker, "helper", "vpc-net", "02:11:22:33:44:55", "10.0.1.10");
+    }
+
     /** The protected namespace "helper", which gains a {@code mac} endpoint on {@code network} when connected. */
     private ConnectToNetworkCmd nativeHelper(String network, String mac) {
         Map<String, ContainerNetwork> endpoints = new LinkedHashMap<>();

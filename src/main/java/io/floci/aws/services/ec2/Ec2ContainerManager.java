@@ -3043,13 +3043,20 @@ public class Ec2ContainerManager {
         return "its address is not on a native VPC network Floci created";
     }
 
-    /** Removes the device of an attached interface, if the namespace holds it. One that cannot be removed stays closed. */
+    /**
+     * Removes the device of an attached interface, if the namespace holds it. One that cannot be removed stays closed,
+     * and so does the namespace to one that Docker can still add.
+     */
     private void removeProtectedDevice(Instance instance, InstanceNetworkInterface eni, String helper, String primary) {
+        boolean settled = true;
         try {
             vpcNetworkManager.detachInterfaceAcrossAddressSpaces(instance.getRegion(), eni.getVpcId(), helper,
                     eni.getPrivateIpAddress(), eni.getMacAddress(), interfaceAccount(instance, eni));
+        } catch (AttachedDeviceUnconfirmedException unconfirmed) {
+            settled = false;
+            throw unconfirmed;
         } finally {
-            if (firewallManager != null && primary != null) {
+            if (settled && firewallManager != null && primary != null) {
                 firewallManager.settleDevices(primary, eni.getNetworkInterfaceId());
             }
         }
