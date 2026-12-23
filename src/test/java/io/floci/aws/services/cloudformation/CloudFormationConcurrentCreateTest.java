@@ -15,6 +15,8 @@ import io.floci.aws.services.cloudformation.provisioners.WaitConditionHandleCfnP
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -53,7 +55,8 @@ class CloudFormationConcurrentCreateTest {
     private final class TestProvisioner implements CfnResourceProvisioner {
         @Override
         public Set<String> resourceTypes() {
-            return Set.of(TYPE);
+            return Set.of(TYPE, "AWS::EC2::VPC", "AWS::EC2::Subnet", "AWS::EC2::InternetGateway",
+                    "AWS::EC2::VPCGatewayAttachment", "AWS::EC2::NatGateway");
         }
 
         @Override
@@ -123,6 +126,54 @@ class CloudFormationConcurrentCreateTest {
         List<String> events = events(stack);
         assertTrue(events.indexOf("Both CREATE_IN_PROGRESS") > events.indexOf("First CREATE_COMPLETE"));
         assertTrue(events.indexOf("Both CREATE_IN_PROGRESS") > events.indexOf("Second CREATE_COMPLETE"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 8})
+    void aPublicNatGatewayWaitsForTheInternetGatewayOfItsVpc(int maxConcurrentResources) throws Exception {
+        start(maxConcurrentResources);
+
+        List<String> events = events(create(vpc("", "Third") + "," + chain()));
+
+        assertTrue(events.contains("Attachment CREATE_COMPLETE"), events::toString);
+        assertTrue(events.indexOf("Nat CREATE_IN_PROGRESS") > events.indexOf("Attachment CREATE_COMPLETE"), events::toString);
+    }
+
+    @Test
+    void aPrivateNatGatewayNeedsNoInternetGateway() throws Exception {
+        start(1);
+
+        List<String> events = events(create(vpc("\"ConnectivityType\":\"private\",", "Third") + "," + chain()));
+
+        assertTrue(events.contains("Nat CREATE_COMPLETE"), events::toString);
+        assertTrue(events.indexOf("Attachment CREATE_IN_PROGRESS") > events.indexOf("Nat CREATE_COMPLETE"), events::toString);
+    }
+
+    @Test
+    void anAttachmentThatDependsOnTheNatGatewayComesAfterIt() throws Exception {
+        start(8);
+
+        List<String> events = events(create(vpc("", "Nat")));
+
+        assertTrue(events.contains("Nat CREATE_COMPLETE"), events::toString);
+        assertTrue(events.indexOf("Attachment CREATE_IN_PROGRESS") > events.indexOf("Nat CREATE_COMPLETE"), events::toString);
+    }
+
+    private static String chain() {
+        return String.join(",", resource("First", "\"x\""), resource("Second", "\"x\"", "First"),
+                resource("Third", "\"x\"", "Second"));
+    }
+
+    /** A NAT gateway in a VPC with an internet gateway, which the template does not connect with each other. */
+    private static String vpc(String natGatewayProperties, String attachmentDependsOn) {
+        return """
+                "Nat": {"Type": "AWS::EC2::NatGateway", "Properties": {%s "SubnetId": {"Ref": "Subnet"}}},
+                "Subnet": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.0.0.0/24"}},
+                "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.0.0.0/16"}},
+                "Gateway": {"Type": "AWS::EC2::InternetGateway"},
+                "Attachment": {"Type": "AWS::EC2::VPCGatewayAttachment", "DependsOn": "%s", "Properties": {
+                  "VpcId": {"Fn::GetAtt": ["Vpc", "VpcId"]}, "InternetGatewayId": {"Ref": "Gateway"}}}
+                """.formatted(natGatewayProperties, attachmentDependsOn);
     }
 
     @Test
