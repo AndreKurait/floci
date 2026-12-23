@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
+import io.floci.aws.services.iam.model.LoginProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -44,6 +45,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
     private record InlinePolicyUndo(String name, InlinePolicyChange change) {}
 
+    /** The template's {@code LoginProfile}: the console password and whether the user must change it. */
+    private record LoginProfileSetting(String password, boolean passwordResetRequired) {}
+
     @Override
     public Set<String> resourceTypes() {
         return Set.of("AWS::IAM::User");
@@ -70,6 +74,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         // Blank means absent: Fn::If with Ref AWS::NoValue resolves to "" (CDK bootstrap does this).
         String permissionsBoundary = ctx.resolveOrDefault(props, "PermissionsBoundary", null);
+        LoginProfileSetting loginProfile = resolveLoginProfile(props, ctx);
+        boolean loginProfileDropped = loginProfile == null && ctx.previouslyDeclared("LoginProfile");
 
         IamUser user;
         boolean createdUser = false;
@@ -224,6 +230,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     iam.untagUser(resolvedUserName, tagRemovals);
                 }
             }
+            // Last, so the one write that can be refused for the password alone (the account's password
+            // policy) leaves every earlier change to be rolled back by the handler below.
+            applyLoginProfile(resolvedUserName, loginProfile, loginProfileDropped);
         } catch (RuntimeException failure) {
             boolean cleanupSucceeded = true;
 
@@ -329,6 +338,52 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         CfnTrackedSets.write(r, INLINE_NAMES_ATTR, inlineWrittenByThisAttempt);
         CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, canonicalPolicyArns);
         CfnTrackedSets.write(r, GROUPS_ATTR, groups);
+    }
+
+    /** Null when the template has no {@code LoginProfile}; a profile without a {@code Password} is refused. */
+    private static LoginProfileSetting resolveLoginProfile(JsonNode props, ProvisionContext ctx) {
+        JsonNode declared = props == null ? null : props.get("LoginProfile");
+        if (declared == null || declared.isNull()) {
+            return null;
+        }
+        String password = ctx.resolveOptional(declared, "Password");
+        if (password == null || password.isEmpty()) {
+            throw new AwsException("ValidationError", "Property Password cannot be empty in LoginProfile.", 400);
+        }
+        Boolean resetRequired = ctx.resolveOptionalBoolean(declared, "PasswordResetRequired");
+        return new LoginProfileSetting(password, Boolean.TRUE.equals(resetRequired));
+    }
+
+    /**
+     * Creates the user's console password, or changes only what the template changed on the one it has: a
+     * password that is already the stored one is not written again, as the account's reuse rule would refuse
+     * it. A template that drops {@code LoginProfile} deletes the profile it declared before; one the stack
+     * never declared stays.
+     */
+    private void applyLoginProfile(String userName, LoginProfileSetting setting, boolean dropped) {
+        if (setting == null) {
+            if (dropped) {
+                CfnDeletes.safeDelete("login profile on user", userName,
+                        () -> iam.deleteLoginProfile(userName), "NoSuchEntity");
+            }
+            return;
+        }
+        LoginProfile current;
+        try {
+            current = iam.getLoginProfile(userName);
+        } catch (AwsException e) {
+            if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                throw e;
+            }
+            iam.createLoginProfile(userName, setting.password(), setting.passwordResetRequired());
+            return;
+        }
+        String password = setting.password().equals(current.getPassword()) ? null : setting.password();
+        Boolean resetRequired = setting.passwordResetRequired() == current.isPasswordResetRequired()
+                ? null : setting.passwordResetRequired();
+        if (password != null || resetRequired != null) {
+            iam.updateLoginProfile(userName, password, resetRequired);
+        }
     }
 
     @Override

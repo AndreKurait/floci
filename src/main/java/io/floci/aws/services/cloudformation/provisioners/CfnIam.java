@@ -11,6 +11,7 @@ import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.InstanceProfile;
+import io.floci.aws.services.iam.model.LoginProfile;
 import io.floci.aws.services.iam.model.PolicyVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -354,6 +355,18 @@ public class CfnIam {
         return holds(() -> iam.getUser(userName), user -> document.equals(user.getInlinePolicies().get(policyName)));
     }
 
+    /** The password is no part of what the permission is decided on, so the check is not given it. */
+    LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired) {
+        access.requireIam("iam:CreateLoginProfile", form("UserName", userName));
+        return iam.createLoginProfile(userName, password, passwordResetRequired);
+    }
+
+    /** A {@code null} password or reset flag is left as it is, as {@code UpdateLoginProfile} leaves it. */
+    void updateLoginProfile(String userName, String password, Boolean passwordResetRequired) {
+        access.requireIam("iam:UpdateLoginProfile", form("UserName", userName));
+        iam.updateLoginProfile(userName, password, passwordResetRequired);
+    }
+
     /** A user without a login profile has none to delete, which needs no permission. */
     void deleteLoginProfile(String userName) {
         requireHeld(() -> iam.getLoginProfile(userName));
@@ -569,6 +582,10 @@ public class CfnIam {
 
     Optional<String> findUserNameByAccessKeyId(String accessKeyId) {
         return iam.findUserNameByAccessKeyId(accessKeyId);
+    }
+
+    LoginProfile getLoginProfile(String userName) {
+        return iam.getLoginProfile(userName);
     }
 
     IamGroup getGroup(String groupName) {

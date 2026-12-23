@@ -613,7 +613,7 @@
   "User": {
     "type": "AWS::IAM::User",
     "a": {"ManagedPolicyArns": ["@{PolicyA}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "Policies": [{"PolicyName": "one", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}]},
-    "b": {"ManagedPolicyArns": ["@{PolicyB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Path": "/changed/", "PermissionsBoundary": "@{PolicyA}", "Policies": [{"PolicyName": "two", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}]}
+    "b": {"ManagedPolicyArns": ["@{PolicyB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Path": "/changed/", "PermissionsBoundary": "@{PolicyA}", "LoginProfile": {"Password": "Sup3r$ecret!", "PasswordResetRequired": true}, "Policies": [{"PolicyName": "two", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}}]}
   },
   "Schedule": {
     "type": "AWS::Scheduler::Schedule",

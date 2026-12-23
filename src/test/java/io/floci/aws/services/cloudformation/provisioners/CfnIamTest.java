@@ -111,8 +111,9 @@ class CfnIamTest {
         Object[] arguments = new Object[write.getParameterCount()];
         Class<?>[] types = write.getParameterTypes();
         for (int i = 0; i < types.length; i++) {
-            arguments[i] = types[i] == boolean.class ? false : types[i] == int.class ? 7200
-                    : types[i] == Map.class ? Map.of("team", "b") : types[i] == List.class ? List.of("team") : ROLE_ID;
+            arguments[i] = types[i] == boolean.class ? false : types[i] == Boolean.class ? Boolean.TRUE
+                    : types[i] == int.class ? 7200 : types[i] == Map.class ? Map.of("team", "b")
+                    : types[i] == List.class ? List.of("team") : ROLE_ID;
         }
         if ("createPolicy".equals(write.getName())) {
             // The ARN of a policy the stack has under the name already, which is then not created.
@@ -237,6 +238,22 @@ class CfnIamTest {
         verify(iam).tagRole("app", Map.of());
         verify(iam).createRole("app", "/", DOCUMENT, null, 3600, Map.of(), null);
         verify(iam, never()).getRole(any());
+    }
+
+    /** The check is made for the user, with the password kept out of what is decided on. */
+    @Test
+    void aLoginProfileWriteAsksForItsActionOnTheUserWithoutThePassword() {
+        checked.createLoginProfile("ann", "Sup3r$ecret!", true);
+        checked.updateLoginProfile("ann", "N3w$ecret!", null);
+        when(iam.getLoginProfile("ann")).thenReturn(null);
+        checked.deleteLoginProfile("ann");
+
+        verify(access).requireIam("iam:CreateLoginProfile", Map.of("UserName", "ann"));
+        verify(access).requireIam("iam:UpdateLoginProfile", Map.of("UserName", "ann"));
+        verify(access).requireIam("iam:DeleteLoginProfile", Map.of("UserName", "ann"));
+        verify(iam).createLoginProfile("ann", "Sup3r$ecret!", true);
+        verify(iam).updateLoginProfile("ann", "N3w$ecret!", null);
+        verify(iam).deleteLoginProfile("ann");
     }
 
     /** A provisioner that holds IAM itself writes unasked. */
