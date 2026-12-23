@@ -300,7 +300,7 @@ notes:
   AWS::BedrockAgentCore::Runtime: 'Ref returns the AgentRuntimeId; CapacityProviderConfiguration, FilesystemConfigurations, LifecycleConfiguration, PlatformVersion and RequestHeaderConfiguration are accepted and not stored'
   AWS::BedrockAgentCore::RuntimeEndpoint: 'Ref returns the endpoint ARN'
   AWS::BedrockAgentCore::Memory: 'Ref returns the memory ARN; MemoryStrategies, IndexedKeys, NamespaceKeys and StreamDeliveryResources are accepted and not stored'
-  AWS::Kinesis::Stream: 'an update that drops `RetentionPeriodHours` sets it back to the [default](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-stream.html) of 24'
+  AWS::Kinesis::Stream: 'an update that drops `RetentionPeriodHours` sets it back to the [default](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-stream.html) of 24, and one that drops `MaxRecordSizeInKiB` to the [default](https://docs.aws.amazon.com/streams/latest/dev/large-records.html) of 1 MiB; it turns off the `DesiredShardLevelMetrics` it drops; `RecordDistributionStrategy` and `WarmThroughputMiBps` are ignored'
   AWS::KinesisFirehose::DeliveryStream: '`DeliveryStreamName`, `Tags` and, from an S3 destination, `BucketARN`, `RoleARN`, `Prefix`, `ErrorOutputPrefix`, `CompressionFormat`, `BufferingHints`, `CloudWatchLoggingOptions` and, from an extended S3 destination, `ProcessingConfiguration`, `DynamicPartitioningConfiguration`, `FileExtension` and `CustomTimeZone` are applied; other properties are ignored, and a destination member the template drops on update keeps its stored value, as on AWS'
 
 # Trailing prose appended to a row after its type list, for behaviour that belongs to the service
