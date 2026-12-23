@@ -167,6 +167,55 @@ class CloudFormationEcsCapacityIntegrationTest {
     }
 
     @Test
+    void clusterNameAndManagedInstancesProviderAreStoredAndUpdatedInPlace() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-ecsmi-" + suffix;
+        String clusterName = "mi-cluster-" + suffix;
+        String providerName = "mi-provider-" + suffix;
+
+        createStack(stackName, managedInstancesTemplate(clusterName, providerName, "CAPACITY_PROVIDER"));
+
+        String created = describeCapacityProviders(providerName);
+        assertThat(created, containsString("\"type\":\"MANAGED_INSTANCES\""));
+        assertThat(created, containsString("\"cluster\":\"" + clusterName + "\""));
+        assertThat(created, containsString("\"infrastructureRoleArn\":\"arn:aws:iam::000000000000:role/infra\""));
+        assertThat(created, containsString("\"propagateTags\":\"CAPACITY_PROVIDER\""));
+        assertThat(created, containsString("\"subnets\":[\"subnet-1\"]"));
+
+        CfnRequests.cfn("UpdateStack", stackName).header("Authorization", CFN_AUTH)
+                .formParam("TemplateBody", managedInstancesTemplate(clusterName, providerName, "NONE"))
+                .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+
+        String updated = describeCapacityProviders(providerName);
+        assertThat(updated, containsString("\"propagateTags\":\"NONE\""));
+        assertThat(updated, not(containsString("CAPACITY_PROVIDER\"")));
+        assertThat(updated, containsString("\"cluster\":\"" + clusterName + "\""));
+    }
+
+    @Test
+    void changingTheClusterNameOfAProviderIsRefusedAndRolledBack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-ecsmi-repl-" + suffix;
+        String clusterName = "mi-cluster-repl-" + suffix;
+        String otherCluster = "mi-other-repl-" + suffix;
+        String providerName = "mi-provider-repl-" + suffix;
+        String template = managedInstancesTemplate(clusterName, providerName, "NONE");
+
+        createStack(stackName, template);
+        CfnRequests.cfn("UpdateStack", stackName).header("Authorization", CFN_AUTH)
+                .formParam("TemplateBody", template.replace(
+                        "\"ClusterName\": \"" + clusterName + "\"", "\"ClusterName\": \"" + otherCluster + "\"")
+                        .replace("\"Resources\": {", "\"Resources\": {\"Other\": {\"Type\": \"AWS::ECS::Cluster\","
+                                + " \"Properties\": {\"ClusterName\": \"" + otherCluster + "\"}},"))
+                .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
+
+        assertThat(describeCapacityProviders(providerName),
+                containsString("\"cluster\":\"" + clusterName + "\""));
+    }
+
+    @Test
     void stackDeletionLeavesTheCapacityProviderInactive() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-ecscap-del-" + suffix;
@@ -232,6 +281,36 @@ class CloudFormationEcsCapacityIntegrationTest {
                   }
                 }
                 """.formatted(clusterName, providerName);
+    }
+
+    /** A cluster, and a Managed Instances provider that belongs to it by name (a literal, so a test can change it). */
+    private static String managedInstancesTemplate(String clusterName, String providerName, String propagateTags) {
+        return """
+                {
+                  "Resources": {
+                    "Cluster": {
+                      "Type": "AWS::ECS::Cluster",
+                      "Properties": {"ClusterName": "%s"}
+                    },
+                    "Provider": {
+                      "Type": "AWS::ECS::CapacityProvider",
+                      "DependsOn": "Cluster",
+                      "Properties": {
+                        "Name": "%s",
+                        "ClusterName": "%s",
+                        "ManagedInstancesProvider": {
+                          "InfrastructureRoleArn": "arn:aws:iam::000000000000:role/infra",
+                          "PropagateTags": "%s",
+                          "InstanceLaunchTemplate": {
+                            "Ec2InstanceProfileArn": "arn:aws:iam::000000000000:instance-profile/ecs",
+                            "NetworkConfiguration": {"Subnets": ["subnet-1"]}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(clusterName, providerName, clusterName, propagateTags);
     }
 
     private String createStack(String stackName, String template) {

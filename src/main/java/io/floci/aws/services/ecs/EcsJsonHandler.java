@@ -1010,9 +1010,12 @@ public class EcsJsonHandler {
 
     private Response handleCreateCapacityProvider(JsonNode req, String region) {
         String name = JsonNodes.asText(req.path("name"));
+        String cluster = req.has("cluster") ? JsonNodes.asText(req.path("cluster")) : null;
         Map<String, Object> asgProvider = parseRawObject(req.path("autoScalingGroupProvider"));
+        Map<String, Object> managedInstancesProvider = parseRawObject(req.path("managedInstancesProvider"));
         Map<String, String> tags = parseTagMap(req.path("tags"));
-        CapacityProvider cp = service.createCapacityProvider(name, asgProvider, tags, region);
+        CapacityProvider cp = service.createCapacityProvider(name, cluster, asgProvider, managedInstancesProvider,
+                tags, region);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("capacityProvider", writer.capacityProviderNode(cp));
         return Response.ok(resp).build();
@@ -1021,7 +1024,8 @@ public class EcsJsonHandler {
     private Response handleUpdateCapacityProvider(JsonNode req, String region) {
         String name = JsonNodes.asText(req.path("name"));
         Map<String, Object> asgProvider = parseRawObject(req.path("autoScalingGroupProvider"));
-        CapacityProvider cp = service.updateCapacityProvider(name, asgProvider, region);
+        Map<String, Object> managedInstancesProvider = parseRawObject(req.path("managedInstancesProvider"));
+        CapacityProvider cp = service.updateCapacityProvider(name, asgProvider, managedInstancesProvider, region);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("capacityProvider", writer.capacityProviderNode(cp));
         return Response.ok(resp).build();

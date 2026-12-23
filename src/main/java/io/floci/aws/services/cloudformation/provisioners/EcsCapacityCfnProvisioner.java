@@ -13,7 +13,6 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -97,7 +96,9 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
                     "Updating Name requires resource replacement, which is not supported.", 400);
         }
 
-        Map<String, Object> asgProvider = asgProvider(props, ctx);
+        Map<String, Object> asgProvider = apiShape(props, "AutoScalingGroupProvider", ctx);
+        Map<String, Object> managedInstancesProvider = apiShape(props, "ManagedInstancesProvider", ctx);
+        String clusterName = ctx.resolveOptional(props, "ClusterName");
         Map<String, String> tags = tags(props, ctx);
 
         // Reuse the live provider on update, or recreate it if it was deleted out of band.
@@ -106,14 +107,19 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
                 : ecsService.findActiveCapacityProvider(existingName, ctx.region());
 
         if (existing == null) {
-            ecsService.createCapacityProvider(name, asgProvider, tags, ctx.region());
+            ecsService.createCapacityProvider(name, clusterName, asgProvider, managedInstancesProvider, tags,
+                    ctx.region());
         } else {
+            if (!Objects.equals(blankToNull(existing.getCluster()), blankToNull(clusterName))) {
+                throw new AwsException("ValidationError",
+                        "Updating ClusterName requires resource replacement, which is not supported.", 400);
+            }
             if (!Objects.equals(asgArn(existing.getAutoScalingGroupProvider()), asgArn(asgProvider))) {
                 throw new AwsException("ValidationError",
                         "Updating AutoScalingGroupArn requires resource replacement, which is not "
                         + "supported.", 400);
             }
-            ecsService.updateCapacityProvider(name, asgProvider, ctx.region());
+            ecsService.updateCapacityProvider(name, asgProvider, managedInstancesProvider, ctx.region());
             applyTags(existing, tags);
         }
         // Ref returns the capacity provider name; AWS exposes no Fn::GetAtt attributes here.
@@ -176,21 +182,26 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Carries {@code AutoScalingGroupProvider} across verbatim, resolving intrinsics and
-     * decapitalizing keys so the stored shape matches {@code CreateCapacityProvider}'s.
+     * Carries a property's whole object across verbatim ({@code AutoScalingGroupProvider},
+     * {@code ManagedInstancesProvider}), resolving intrinsics and decapitalizing keys so the stored
+     * shape matches {@code CreateCapacityProvider}'s. Null when the template leaves the property out.
      */
-    private Map<String, Object> asgProvider(JsonNode props, ProvisionContext ctx) {
-        JsonNode asg = props != null ? props.path("AutoScalingGroupProvider") : null;
-        if (asg == null || !asg.isObject()) {
-            return new LinkedHashMap<>();
+    private Map<String, Object> apiShape(JsonNode props, String property, ProvisionContext ctx) {
+        JsonNode node = props != null ? props.path(property) : null;
+        if (node == null || !node.isObject()) {
+            return null;
         }
-        Object converted = ApiShapeConverter.convertToJava(ctx.engine().resolveNode(asg));
+        Object converted = ApiShapeConverter.convertToJava(ctx.engine().resolveNode(node));
         if (converted instanceof Map<?, ?> map) {
             @SuppressWarnings("unchecked")
             Map<String, Object> typed = (Map<String, Object>) map;
             return typed;
         }
-        return new LinkedHashMap<>();
+        return null;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     private Map<String, String> tags(JsonNode props, ProvisionContext ctx) {

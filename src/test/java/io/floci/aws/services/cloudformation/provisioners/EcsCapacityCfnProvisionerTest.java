@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -72,7 +73,8 @@ class EcsCapacityCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals("the-provider", r.getPhysicalId());
-        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), eq("us-east-1"));
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), any(), any(),
+                eq("us-east-1"));
     }
 
     @Test
@@ -112,9 +114,9 @@ class EcsCapacityCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals("the-provider", r.getPhysicalId());
-        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), anyString());
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
         ArgumentCaptor<Map<String, Object>> asgCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(ecs).updateCapacityProvider(eq("the-provider"), asgCaptor.capture(), eq("us-east-1"));
+        verify(ecs).updateCapacityProvider(eq("the-provider"), asgCaptor.capture(), any(), eq("us-east-1"));
         assertEquals("ENABLED", asgCaptor.getValue().get("managedDraining"));
     }
 
@@ -132,8 +134,8 @@ class EcsCapacityCfnProvisionerTest {
         provisioner.provision(r, props, ctx("eu-west-1"));
         provisioner.delete(PROVIDER_TYPE, "the-provider", "eu-west-1");
 
-        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), anyString());
-        verify(ecs).updateCapacityProvider(eq("the-provider"), any(), eq("eu-west-1"));
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+        verify(ecs).updateCapacityProvider(eq("the-provider"), any(), any(), eq("eu-west-1"));
         verify(ecs).deleteCapacityProvider("the-provider", "eu-west-1");
         verify(ecs, never()).findActiveCapacityProvider(anyString(), eq("us-east-1"));
     }
@@ -149,8 +151,9 @@ class EcsCapacityCfnProvisionerTest {
         provisioner.provision(r, mapper.createObjectNode(), ctx());
 
         assertEquals("my-stack-Provider-abcdef123456", r.getPhysicalId());
-        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), anyString());
-        verify(ecs).updateCapacityProvider(eq("my-stack-Provider-abcdef123456"), any(), eq("us-east-1"));
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+        verify(ecs).updateCapacityProvider(eq("my-stack-Provider-abcdef123456"), any(), any(),
+                eq("us-east-1"));
     }
 
     @Test
@@ -164,8 +167,9 @@ class EcsCapacityCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx());
 
-        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), eq("us-east-1"));
-        verify(ecs, never()).updateCapacityProvider(anyString(), any(), anyString());
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), any(), any(),
+                eq("us-east-1"));
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
     }
 
     @Test
@@ -178,8 +182,8 @@ class EcsCapacityCfnProvisionerTest {
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), anyString());
-        verify(ecs, never()).updateCapacityProvider(anyString(), any(), anyString());
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
     }
 
     @Test
@@ -196,7 +200,7 @@ class EcsCapacityCfnProvisionerTest {
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        verify(ecs, never()).updateCapacityProvider(anyString(), any(), anyString());
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
     }
 
     @Test
@@ -241,7 +245,8 @@ class EcsCapacityCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(ecs).createCapacityProvider(eq("the-provider"), captor.capture(), any(), eq("us-east-1"));
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), captor.capture(), any(), any(),
+                eq("us-east-1"));
         Map<String, Object> asgProvider = captor.getValue();
 
         // Stored in the ECS JSON API's camelCase shape, the same one CreateCapacityProvider writes.
@@ -271,8 +276,111 @@ class EcsCapacityCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(ecs).createCapacityProvider(eq("the-provider"), any(), captor.capture(), eq("us-east-1"));
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), any(), captor.capture(),
+                eq("us-east-1"));
         assertEquals(Map.of("env", "prod", "team", "platform"), captor.getValue());
+    }
+
+    private static ObjectNode managedInstancesProvider(ObjectNode props, String propagateTags) {
+        ObjectNode managed = props.putObject("ManagedInstancesProvider");
+        managed.put("InfrastructureRoleArn", "arn:aws:iam::000000000000:role/infra");
+        managed.put("PropagateTags", propagateTags);
+        ObjectNode template = managed.putObject("InstanceLaunchTemplate");
+        template.put("Ec2InstanceProfileArn", "arn:aws:iam::000000000000:instance-profile/ecs");
+        template.putObject("NetworkConfiguration").putArray("Subnets").add("subnet-1");
+        return managed;
+    }
+
+    @Test
+    void createCarriesTheClusterNameAndTheManagedInstancesProviderInApiShape() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+        props.put("ClusterName", "the-cluster");
+        managedInstancesProvider(props, "CAPACITY_PROVIDER");
+
+        provisioner.provision(r, props, ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> managedCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(ecs).createCapacityProvider(eq("the-provider"), eq("the-cluster"), any(),
+                managedCaptor.capture(), any(), eq("us-east-1"));
+        Map<String, Object> managed = managedCaptor.getValue();
+        assertEquals("arn:aws:iam::000000000000:role/infra", managed.get("infrastructureRoleArn"));
+        assertEquals("CAPACITY_PROVIDER", managed.get("propagateTags"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> template = (Map<String, Object>) managed.get("instanceLaunchTemplate");
+        assertEquals("arn:aws:iam::000000000000:instance-profile/ecs", template.get("ec2InstanceProfileArn"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> network = (Map<String, Object>) template.get("networkConfiguration");
+        assertEquals(List.of("subnet-1"), network.get("subnets"));
+    }
+
+    @Test
+    void aTemplateWithoutAutoScalingGroupProviderOrManagedInstancesProviderPassesNeither() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+
+        provisioner.provision(r, props, ctx());
+
+        verify(ecs).createCapacityProvider(eq("the-provider"), isNull(), isNull(), isNull(), any(),
+                eq("us-east-1"));
+    }
+
+    @Test
+    void updateCarriesTheManagedInstancesProviderToTheService() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("the-provider");
+        CapacityProvider existing = stored("the-provider", null, Map.of());
+        existing.setCluster("the-cluster");
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1")).thenReturn(existing);
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+        props.put("ClusterName", "the-cluster");
+        managedInstancesProvider(props, "NONE");
+
+        provisioner.provision(r, props, ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> managedCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(ecs).updateCapacityProvider(eq("the-provider"), any(), managedCaptor.capture(),
+                eq("us-east-1"));
+        assertEquals("NONE", managedCaptor.getValue().get("propagateTags"));
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+    }
+
+    @Test
+    void changingClusterNameIsRejectedAsAReplacement() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("the-provider");
+        CapacityProvider existing = stored("the-provider", null, Map.of());
+        existing.setCluster("the-cluster");
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1")).thenReturn(existing);
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+        props.put("ClusterName", "another-cluster");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    void droppingClusterNameIsRejectedAsAReplacement() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("the-provider");
+        CapacityProvider existing = stored("the-provider", null, Map.of());
+        existing.setCluster("the-cluster");
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1")).thenReturn(existing);
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
     }
 
     @Test
