@@ -6,12 +6,15 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.ContextProvider;
+import io.floci.aws.services.iam.model.ContextProviderKeyDefinition;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.LoginProfile;
+import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.PolicyVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -577,6 +580,107 @@ public class CfnIam {
         iam.deletePolicy(policyArn);
     }
 
+    // OpenID Connect providers
+
+    OpenIDConnectProvider createOidcProvider(String url, List<String> clientIds, List<String> thumbprints,
+                                             Map<String, String> tags, ContextProvider context, String instanceArn) {
+        access.requireIam("iam:CreateOpenIDConnectProvider",
+                oidcProviderForm(url, clientIds, thumbprints, tags, context, instanceArn));
+        return iam.createOpenIDConnectProvider(url, clientIds, thumbprints, tags, context, instanceArn);
+    }
+
+    void addOidcClientId(String arn, String clientId) {
+        access.requireIam("iam:AddClientIDToOpenIDConnectProvider",
+                form("OpenIDConnectProviderArn", arn, "ClientID", clientId));
+        iam.addClientIdToOpenIDConnectProvider(arn, clientId);
+    }
+
+    void removeOidcClientId(String arn, String clientId) {
+        access.requireIam("iam:RemoveClientIDFromOpenIDConnectProvider",
+                form("OpenIDConnectProviderArn", arn, "ClientID", clientId));
+        iam.removeClientIdFromOpenIDConnectProvider(arn, clientId);
+    }
+
+    void updateOidcThumbprints(String arn, List<String> thumbprints) {
+        Map<String, String> form = form("OpenIDConnectProviderArn", arn);
+        putMembers(form, "ThumbprintList", thumbprints);
+        access.requireIam("iam:UpdateOpenIDConnectProviderThumbprint", form);
+        iam.updateOpenIDConnectProviderThumbprint(arn, thumbprints);
+    }
+
+    /** Sets the context provider, or with {@code null} takes it off the provider. */
+    void updateOidcContextProvider(String arn, ContextProvider context) {
+        Map<String, String> form = form("OpenIDConnectProviderArn", arn,
+                "RemoveContextProvider", context == null ? "true" : null);
+        putContextProvider(form, context);
+        access.requireIam("iam:UpdateOpenIDConnectProvider", form);
+        iam.updateOpenIDConnectProvider(arn, context, null, context == null, false);
+    }
+
+    /** Associates the IAM Identity Center instance, or with {@code null} ends the association there is. */
+    void updateOidcIdentityCenterInstance(String arn, String instanceArn) {
+        access.requireIam("iam:UpdateOpenIDConnectProvider", form("OpenIDConnectProviderArn", arn,
+                "IdentityCenterInstanceArn", instanceArn,
+                "RemoveIdentityCenterInstance", instanceArn == null ? "true" : null));
+        iam.updateOpenIDConnectProvider(arn, null, instanceArn, false, instanceArn == null);
+    }
+
+    void tagOidcProvider(String arn, Map<String, String> tags) {
+        Map<String, String> changed = changedTags(tags, () -> iam.getOpenIDConnectProvider(arn).getTags());
+        if (access.enforces() && changed.isEmpty()) {
+            return;
+        }
+        Map<String, String> form = form("OpenIDConnectProviderArn", arn);
+        putTags(form, changed);
+        access.requireIam("iam:TagOpenIDConnectProvider", form);
+        iam.tagOpenIDConnectProvider(arn, changed);
+    }
+
+    void untagOidcProvider(String arn, List<String> keys) {
+        List<String> held = heldKeys(keys, () -> iam.getOpenIDConnectProvider(arn).getTags());
+        if (access.enforces() && held.isEmpty()) {
+            return;
+        }
+        Map<String, String> form = form("OpenIDConnectProviderArn", arn);
+        putTagKeys(form, held);
+        access.requireIam("iam:UntagOpenIDConnectProvider", form);
+        iam.untagOpenIDConnectProvider(arn, held);
+    }
+
+    void deleteOidcProvider(String arn) {
+        requireHeld(() -> iam.getOpenIDConnectProvider(arn));
+        access.requireIam("iam:DeleteOpenIDConnectProvider", form("OpenIDConnectProviderArn", arn));
+        iam.deleteOpenIDConnectProvider(arn);
+    }
+
+    /** The form of a {@code CreateOpenIDConnectProvider} request. */
+    static Map<String, String> oidcProviderForm(String url, List<String> clientIds, List<String> thumbprints,
+                                                Map<String, String> tags, ContextProvider context,
+                                                String instanceArn) {
+        Map<String, String> form = form("Url", url, "IdentityCenterInstanceArn", instanceArn);
+        putMembers(form, "ClientIDList", clientIds);
+        putMembers(form, "ThumbprintList", thumbprints);
+        putTags(form, tags);
+        putContextProvider(form, context);
+        return form;
+    }
+
+    private static void putContextProvider(Map<String, String> form, ContextProvider context) {
+        if (context == null) {
+            return;
+        }
+        form.putAll(form("ContextProvider.SubjectSourceKey", context.getSubjectSourceKey(),
+                "ContextProvider.SubjectTypeValue", context.getSubjectTypeValue(),
+                "ContextProvider.SubjectTypeSourceKey", context.getSubjectTypeSourceKey()));
+        int index = 1;
+        for (ContextProviderKeyDefinition definition : context.getKeyDefinitionList()) {
+            String member = "ContextProvider.KeyDefinitionList.member." + index + ".";
+            form.putAll(form(member + "SourceKey", definition.getSourceKey(),
+                    member + "TargetKey", definition.getTargetKey()));
+            index++;
+        }
+    }
+
     // Instance profiles
 
     /** Creates an instance profile; {@code owned} as in {@link #createRole}. */
@@ -667,6 +771,10 @@ public class CfnIam {
 
     IamService.PolicyEntities listEntitiesForPolicy(String policyArn) {
         return iam.listEntitiesForPolicy(policyArn);
+    }
+
+    OpenIDConnectProvider getOidcProvider(String arn) {
+        return iam.getOpenIDConnectProvider(arn);
     }
 
     InstanceProfile getInstanceProfile(String profileName) {
@@ -784,8 +892,12 @@ public class CfnIam {
     }
 
     private static void putTagKeys(Map<String, String> form, List<String> keys) {
-        for (int i = 0; i < keys.size(); i++) {
-            form.put("TagKeys.member." + (i + 1), keys.get(i));
+        putMembers(form, "TagKeys", keys);
+    }
+
+    private static void putMembers(Map<String, String> form, String list, List<String> values) {
+        for (int i = 0; values != null && i < values.size(); i++) {
+            form.put(list + ".member." + (i + 1), values.get(i));
         }
     }
 }

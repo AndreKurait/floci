@@ -172,6 +172,7 @@ AWS::IAM::Group	Arn	GroupName,ManagedPolicyArns,Path,Policies
 AWS::IAM::GroupPolicy		GroupName,PolicyDocument,PolicyName
 AWS::IAM::InstanceProfile	Arn	InstanceProfileName,Path,Roles	iam:PassRole
 AWS::IAM::ManagedPolicy	AttachmentCount,CreateDate,DefaultVersionId,IsAttachable,PermissionsBoundaryUsageCount,PolicyArn,PolicyId,UpdateDate	Description,Groups,ManagedPolicyName,Path,PolicyDocument,Roles,Users
+AWS::IAM::OIDCProvider	Arn,IdentityStoreArn	ClientIdList,ContextProvider,IdentityCenterInstanceArn,Tags,ThumbprintList,Url
 AWS::IAM::Policy	Id	Groups,PolicyDocument,PolicyName,Roles,Users
 AWS::IAM::Role	Arn,RoleId	AssumeRolePolicyDocument,Description,ManagedPolicyArns,MaxSessionDuration,MaxSigninSessionDuration,Path,PermissionsBoundary,Policies,RoleName,Tags
 AWS::IAM::RolePolicy		PolicyDocument,PolicyName,RoleName

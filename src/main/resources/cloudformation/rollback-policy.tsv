@@ -173,6 +173,7 @@ AWS::IAM::Group	own
 AWS::IAM::GroupPolicy	own
 AWS::IAM::InstanceProfile	replay
 AWS::IAM::ManagedPolicy	own
+AWS::IAM::OIDCProvider	own
 AWS::IAM::Policy	own
 AWS::IAM::Role	own
 AWS::IAM::RolePolicy	own
