@@ -113,7 +113,7 @@ class LambdaFunctionStoreAccountScopeTest {
         for (String account : List.of(DEFAULT_ACCOUNT, OTHER_ACCOUNT)) {
             LambdaFunction fn = function("fn", account);
             LambdaUrlConfig url = new LambdaUrlConfig();
-            url.setFunctionUrl("http://url" + account + ".lambda-url." + REGION + ".localhost:4566/");
+            url.setFunctionUrl("http://url" + account + ".lambda-url." + REGION + ".localhost/");
             fn.setUrlConfig(url);
             store.saveForAccount(account, REGION, fn);
         }
