@@ -1044,6 +1044,16 @@ Invoke for that exact alias or version uses an available initialized environment
 on-demand spillover when all its environments are busy. Other aliases, versions, accounts
 and regions do not borrow that allocation.
 
+`floci.services.lambda.max-provisioned-environments` (`FLOCI_SERVICES_LAMBDA_MAX_PROVISIONED_ENVIRONMENTS`)
+starts fewer environments than the configurations ask for, where a machine has no room for all of
+them: at most that many per function, its versions and aliases together. A configuration keeps its
+number for everything else. It becomes `READY` once the environments within the limit are
+initialized, reports the number it asked for as allocated and available, and takes that number from
+the account's concurrency. Only the environments that start have to fit the local warm-pool
+capacity. Calls that find none of them free start an environment, as calls beyond the provisioned
+number do. With `0` none starts: stacks don't wait for initialization, and an initialization error
+shows with the function's first call.
+
 Layer initialization uses the stored function's account and partition, including background
 workers without a request context. An unresolved configured layer or missing layer directory
 fails provisioned initialization; it is never silently omitted from a `READY` environment.
@@ -1176,6 +1186,7 @@ tags the update started from.
 | `FLOCI_SERVICES_LAMBDA_INIT_TIMEOUT_SECONDS` | `10` | Time a newly started runtime has to finish its init and request its first invocation (seconds). A function whose `Timeout` plus 2 seconds is longer waits that long instead. See [Slow cold starts](#slow-cold-starts) |
 | `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_PER_FUNCTION` | `max(4, cpus)` | Maximum idle (warm) containers kept per function |
 | `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_TOTAL` | `128` | Maximum idle (warm) containers kept across all functions, LRU-evicted beyond it. `0` = unbounded. See the note below |
+| `FLOCI_SERVICES_LAMBDA_MAX_PROVISIONED_ENVIRONMENTS` | *(unset)* | Most environments started per function for provisioned concurrency, whatever number is configured. `0` starts none. Unset starts all |
 | `FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS` | *(unset)* | Comma-separated functions whose environments start when they are deployed. See [Environments ahead of calls](#environments-ahead-of-calls) |
 | `FLOCI_SERVICES_LAMBDA_REGION_CONCURRENCY_LIMIT` | `1000` | Maximum concurrent executions per region |
 | `FLOCI_SERVICES_LAMBDA_UNRESERVED_CONCURRENCY_MIN` | `100` | Minimum unreserved capacity `PutFunctionConcurrency` must leave |

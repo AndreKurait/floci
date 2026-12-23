@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
@@ -38,6 +39,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -463,6 +465,106 @@ class ProvisionedConcurrencyPoolTest {
     private void ready() {
         await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> "READY".equals(get().status()));
+    }
+
+    /** A pool that starts at most {@code maxEnvironments} for each function, with room for four per function. */
+    private void limitEnvironments(int maxEnvironments, LambdaConcurrencyLimiter limiter) {
+        pool.shutdown();
+        pool = new ProvisionedConcurrencyPool(launcher, functions, aliases, storage, Clock.systemUTC(), 4, 0, false, 15,
+                limiter, Executors.newSingleThreadScheduledExecutor(), DeadlineWaits.SYSTEM, maxEnvironments);
+    }
+
+    private static void assertCapacity(String status, int allocated, int available,
+                                       ProvisionedConcurrencyPool.Status actual) {
+        assertEquals(List.of(status, 20, allocated, available),
+                List.of(actual.status(), actual.requested(), actual.allocated(), actual.available()));
+    }
+
+    @Test
+    void aLimitStartsFewerEnvironmentsAndKeepsThePublishedNumber() throws Exception {
+        LambdaConcurrencyLimiter limiter = new LambdaConcurrencyLimiter();
+        limitEnvironments(2, limiter);
+
+        put(20);
+        Environment first = launched();
+        Environment second = launched();
+        first.initialized.complete(null);
+        await().atMost(Duration.ofSeconds(5)).until(() -> get().available() == 1);
+        assertCapacity("IN_PROGRESS", 1, 1, get());
+        second.initialized.complete(null);
+        ready();
+
+        assertCapacity("READY", 20, 20, get());
+        assertEquals(980, limiter.unreservedCapacity(ACCOUNT, REGION));
+        ContainerHandle busy = pool.acquire(version, "live");
+        assertNotNull(busy);
+        assertCapacity("READY", 20, 19, get());
+        assertNotNull(pool.acquire(version, "live"));
+        assertNull(pool.acquire(version, "live"), "the third call starts an environment of its own");
+        assertCapacity("READY", 20, 18, get());
+        assertTrue(pool.release(busy, false));
+        assertCapacity("READY", 20, 19, get());
+        assertEquals(2, launcher.starts.get());
+    }
+
+    @Test
+    void withALimitOfNoneNothingStartsAndEachConfigurationIsReady() {
+        LambdaConcurrencyLimiter limiter = new LambdaConcurrencyLimiter();
+        limitEnvironments(0, limiter);
+
+        put(20);
+
+        assertCapacity("READY", 20, 20, get());
+        assertCapacity("READY", 20, 20, pool.list(REGION, "example", ACCOUNT, null, null).items().getFirst().status());
+        assertNull(pool.acquire(version, "live"));
+        assertEquals(980, limiter.unreservedCapacity(ACCOUNT, REGION));
+        assertEquals(0, launcher.starts.get());
+        pool.delete(REGION, "example", "live", ACCOUNT);
+        assertEquals(1000, limiter.unreservedCapacity(ACCOUNT, REGION));
+    }
+
+    /** The alias that comes second has none until the other gives the environment up, and is READY all the time. */
+    @Test
+    void theAliasesOfAFunctionShareItsLimit() throws Exception {
+        limitEnvironments(1, new LambdaConcurrencyLimiter());
+        LambdaFunction next = function(ACCOUNT, REGION, "2");
+        alias(ACCOUNT, REGION, "next", "2", Map.of());
+        put(20);
+        launched().initialized.complete(null);
+        ready();
+
+        pool.put(REGION, "example", "next", 20, ACCOUNT);
+        assertCapacity("READY", 20, 20, pool.get(REGION, "example", "next", ACCOUNT));
+        assertNull(pool.acquire(next, "next"));
+        assertEquals(1, launcher.starts.get());
+
+        pool.delete(REGION, "example", "live", ACCOUNT);
+        Environment freed = launched();
+        assertCapacity("READY", 20, 20, pool.get(REGION, "example", "next", ACCOUNT));
+        freed.initialized.complete(null);
+        await().atMost(Duration.ofSeconds(5)).until(() -> pool.acquire(next, "next") != null);
+        assertEquals(2, launcher.starts.get());
+    }
+
+    @Test
+    void anEnvironmentWithinTheLimitThatFailsToInitializeFailsTheConfiguration() throws Exception {
+        limitEnvironments(1, new LambdaConcurrencyLimiter());
+        put(20);
+
+        launched().initialized.completeExceptionally(new IllegalStateException("broken"));
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> "FAILED".equals(get().status()));
+        assertCapacity("FAILED", 0, 0, get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({",2147483647", "0,0", "3,3", "-1,2147483647"})
+    void onlyALimitOfZeroOrMoreHolds(Integer configured, int expected) {
+        EmulatorConfig config = drainConfig(15);
+        when(config.services().lambda().maxProvisionedEnvironments())
+                .thenReturn(configured == null ? OptionalInt.empty() : OptionalInt.of(configured));
+
+        assertEquals(expected, ProvisionedConcurrencyPool.resolveMaxEnvironments(config));
     }
 
     @Test

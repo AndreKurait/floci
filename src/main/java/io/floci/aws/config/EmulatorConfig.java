@@ -4926,6 +4926,19 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int warmPoolMaxTotal();
 
         /**
+         * The most environments that start for the provisioned concurrency of a function, all of its versions
+         * and aliases together. A configuration keeps the number it asks for: it becomes READY and reports
+         * that number as allocated and available once the environments within the limit are initialized. Calls
+         * that find none of them free start an environment, as calls beyond the provisioned number do. With
+         * {@code 0} none starts, so an error of the function's initialization shows with its first call.
+         *
+         * <p>Unset starts as many as each configuration asks for. A negative value is ignored with a warning.
+         *
+         * Env var: FLOCI_SERVICES_LAMBDA_MAX_PROVISIONED_ENVIRONMENTS
+         */
+        OptionalInt maxProvisionedEnvironments();
+
+        /**
          * Functions whose environments start as soon as they are deployed, ahead of their calls, so
          * that the first call meets no cold start. Each entry is {@code NAME[:QUALIFIER][=COUNT]}:
          * the function, with the version or alias if its calls name one, and how many environments
