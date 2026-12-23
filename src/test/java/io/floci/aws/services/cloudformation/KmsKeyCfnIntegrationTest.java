@@ -13,6 +13,7 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeyMetadata;
 import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
 import software.amazon.awssdk.services.kms.model.SigningAlgorithmSpec;
@@ -21,6 +22,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
+import java.time.Duration;
+import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -214,6 +217,37 @@ class KmsKeyCfnIntegrationTest {
             cfn.updateStack(request -> request.stackName(stack).templateBody(template.toString()));
             assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
             assertFalse(kms.getKeyRotationStatus(request -> request.keyId(id)).keyRotationEnabled());
+        });
+    }
+
+    @Test
+    void sdkAppliesTheRotationPeriodAndSchedulesARemovedKeyForDeletionAfterThePendingWindow() throws Exception {
+        String stack = "kms-rotation-period-" + Long.toString(System.nanoTime(), 36);
+        ObjectNode template = JacksonConfig.jsonMapper().createObjectNode();
+        ObjectNode properties = keyProperties(template);
+        properties.put("EnableKeyRotation", true).put("RotationPeriodInDays", 100).put("PendingWindowInDays", 9);
+        withStack(stack, (cfn, kms) -> {
+            cfn.createStack(request -> request.stackName(stack).templateBody(template.toString()));
+            CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
+            String id = physicalId(cfn, stack, "Key");
+            assertEquals(100, kms.getKeyRotationStatus(request -> request.keyId(id)).rotationPeriodInDays());
+
+            properties.put("RotationPeriodInDays", 200);
+            cfn.updateStack(request -> request.stackName(stack).templateBody(template.toString()));
+            CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE");
+            assertEquals(200, kms.getKeyRotationStatus(request -> request.keyId(id)).rotationPeriodInDays());
+
+            properties.remove("RotationPeriodInDays");
+            cfn.updateStack(request -> request.stackName(stack).templateBody(template.toString()));
+            CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE");
+            assertEquals(365, kms.getKeyRotationStatus(request -> request.keyId(id)).rotationPeriodInDays());
+
+            cfn.deleteStack(request -> request.stackName(stack));
+            CfnStackWaits.awaitStackDeleted(stack);
+            KeyMetadata removed = kms.describeKey(request -> request.keyId(id)).keyMetadata();
+            assertEquals("PendingDeletion", removed.keyStateAsString());
+            long days = Duration.between(Instant.now(), removed.deletionDate().plusSeconds(3600)).toDays();
+            assertEquals(9, days);
         });
     }
 

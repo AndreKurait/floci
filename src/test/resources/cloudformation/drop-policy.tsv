@@ -231,6 +231,8 @@ AWS::KMS::Key	KeySpec	keep:a drop names the create default, so a key holding ano
 AWS::KMS::Key	KeyUsage	keep:a drop names the create default, so a key holding another value fails the update, as a change does
 AWS::KMS::Key	MultiRegion	keep:a drop names the create default, so a key holding another value fails the update, as a change does
 AWS::KMS::Key	Origin	keep:a drop names the create default, so a key holding another value fails the update, as a change does
+AWS::KMS::Key	PendingWindowInDays	default:30	the CloudFormation page: the default value is 30 days; the window counts when the key leaves the stack
+AWS::KMS::Key	RotationPeriodInDays	default:365	the CloudFormation page: if no value is specified, the default value is 365 days
 AWS::KMS::Key	Tags	clear	every update drives the stack's own tag keys to the template; tags added outside the stack stay
 AWS::Lambda::Alias	Description	clear
 AWS::Lambda::Alias	FunctionName	create-only	a drop fails: the provisioner requires it

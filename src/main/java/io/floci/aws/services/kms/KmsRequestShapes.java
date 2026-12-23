@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RequestShapeModel;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 
@@ -156,6 +157,19 @@ final class KmsRequestShapes {
     static Range range(String operation, String member) {
         return require(Holder.READINGS.ranges().getOrDefault(operation, Map.of()).get(member),
                 operation + "." + member + " range");
+    }
+
+    /** Refuses a {@code value} outside the range the model gives {@code operation}'s integer {@code member}. */
+    static void requireInRange(String operation, String member, long value) {
+        Range range = range(operation, member);
+        if (range.min() <= value && value <= range.max()) {
+            return;
+        }
+        throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
+                + Character.toLowerCase(member.charAt(0)) + member.substring(1)
+                + "' failed to satisfy constraint: Member must have value "
+                + (value < range.min() ? "greater than or equal to " + range.min()
+                        : "less than or equal to " + range.max()));
     }
 
     /**

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
@@ -935,6 +936,23 @@ public class KmsService implements ResourceProvider {
         return result;
     }
 
+    /**
+     * The waiting period a ScheduleKeyDeletion asks for: an integer in the range the model gives, of the days the API
+     * reference says KMS takes within it, and the days it says KMS reads when the request gives none.
+     */
+    public static int pendingWindowInDays(Integer days) {
+        ParameterWindows.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
+        if (days == null) {
+            return Math.toIntExact(window.defaultValue());
+        }
+        KmsRequestShapes.requireInRange("ScheduleKeyDeletion", "PendingWindowInDays", days);
+        if (days < window.min() || window.max() < days) {
+            throw new AwsException("ValidationException",
+                    "PendingWindowInDays must be between " + window.min() + " and " + window.max(), 400);
+        }
+        return days;
+    }
+
     public void scheduleKeyDeletion(String keyId, int pendingWindowInDays, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
@@ -1184,6 +1202,13 @@ public class KmsService implements ResourceProvider {
         return anchor + (elapsedPeriods + 1) * period;
     }
 
+    /** Refuses a RotationPeriodInDays outside the range the model gives; null asks for the default period. */
+    public static void requireRotationPeriod(Integer rotationPeriodInDays) {
+        if (rotationPeriodInDays != null) {
+            KmsRequestShapes.requireInRange("EnableKeyRotation", "RotationPeriodInDays", rotationPeriodInDays);
+        }
+    }
+
     public void enableKeyRotation(String keyId, String region) {
         enableKeyRotation(keyId, null, region);
     }
@@ -1249,7 +1274,7 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static final int DEFAULT_ROTATION_PERIOD_DAYS = 365;
+    public static final int DEFAULT_ROTATION_PERIOD_DAYS = 365;
 
     public String rotateKeyOnDemand(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);

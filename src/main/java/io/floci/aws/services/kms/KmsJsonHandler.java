@@ -7,7 +7,6 @@ import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -354,8 +353,7 @@ public class KmsJsonHandler {
     private static Integer limit(String operation, JsonNode request) {
         Integer limit = integer(request, "Limit");
         if (limit != null) {
-            KmsRequestShapes.Range range = KmsRequestShapes.range(operation, "Limit");
-            validateRange("limit", limit, range.min(), range.max());
+            KmsRequestShapes.requireInRange(operation, "Limit", limit);
         }
         return limit;
     }
@@ -917,7 +915,7 @@ public class KmsJsonHandler {
 
     private Response handleScheduleKeyDeletion(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
-        int days = pendingWindowInDays(request);
+        int days = KmsService.pendingWindowInDays(integer(request, "PendingWindowInDays"));
         service.scheduleKeyDeletion(keyId, days, region);
 
         KmsKey key = service.describeKey(keyId, region);
@@ -927,26 +925,6 @@ public class KmsJsonHandler {
         response.put("KeyState", key.getKeyState());
         response.put("PendingWindowInDays", days);
         return Response.ok(response).build();
-    }
-
-    /**
-     * The waiting period a ScheduleKeyDeletion asks for: an integer in the range the model gives, refused as
-     * {@code Limit} is when it is not one, of the days the API reference says KMS takes within it, and the days it
-     * says KMS reads when the request gives none.
-     */
-    private static int pendingWindowInDays(JsonNode request) {
-        ParameterWindows.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
-        Integer days = integer(request, "PendingWindowInDays");
-        if (days == null) {
-            return Math.toIntExact(window.defaultValue());
-        }
-        KmsRequestShapes.Range range = KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays");
-        validateRange("pendingWindowInDays", days, range.min(), range.max());
-        if (days < window.min() || window.max() < days) {
-            throw new AwsException("ValidationException",
-                    "PendingWindowInDays must be between " + window.min() + " and " + window.max(), 400);
-        }
-        return days;
     }
 
     private Response handleCancelKeyDeletion(JsonNode request, String region) {
@@ -1090,10 +1068,7 @@ public class KmsJsonHandler {
 
     private Response handleEnableKeyRotation(JsonNode request, String region) {
         Integer rotationPeriodInDays = integer(request, "RotationPeriodInDays");
-        if (rotationPeriodInDays != null) {
-            KmsRequestShapes.Range range = KmsRequestShapes.range("EnableKeyRotation", "RotationPeriodInDays");
-            validateRange("rotationPeriodInDays", rotationPeriodInDays, range.min(), range.max());
-        }
+        KmsService.requireRotationPeriod(rotationPeriodInDays);
         service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), rotationPeriodInDays, region);
         return Response.ok().build();
     }
@@ -1217,8 +1192,7 @@ public class KmsJsonHandler {
         if (!numberOfBytes.isNumber()) {
             return null;
         }
-        KmsRequestShapes.Range range = KmsRequestShapes.range(operation, "NumberOfBytes");
-        validateRange("numberOfBytes", JsonNodes.asInt(numberOfBytes, 0), range.min(), range.max());
+        KmsRequestShapes.requireInRange(operation, "NumberOfBytes", JsonNodes.asInt(numberOfBytes, 0));
         return JsonNodes.asInt(numberOfBytes, 0);
     }
 
@@ -1232,17 +1206,6 @@ public class KmsJsonHandler {
             throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
                     + Character.toLowerCase(member.charAt(0)) + member.substring(1)
                     + "' failed to satisfy constraint: Member must satisfy regular expression pattern: " + pattern);
-        }
-    }
-
-    private static void validateRange(String member, long value, long min, long max) {
-        if (value < min) {
-            throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
-                    + member + "' failed to satisfy constraint: Member must have value greater than or equal to " + min);
-        }
-        if (max < value) {
-            throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
-                    + member + "' failed to satisfy constraint: Member must have value less than or equal to " + max);
         }
     }
 

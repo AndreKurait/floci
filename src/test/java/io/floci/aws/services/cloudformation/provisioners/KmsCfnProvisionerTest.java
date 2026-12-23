@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -24,6 +25,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -86,6 +88,52 @@ class KmsCfnProvisionerTest {
 
         verify(kms).updateKeyDescription(KEY_ID, "before", REGION);
         assertNull(resource.getAttributes().get(CfnRollback.KMS_KEY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aRollbackRestoresTheRotationPeriodAndThePendingWindow() {
+        KmsKey before = rotated(100);
+        when(kms.describeKey(KEY_ID, REGION)).thenReturn(before, rotated(200));
+        StackResource resource = resource();
+        provisioner.provision(resource, mapper.createObjectNode().put("EnableKeyRotation", true)
+                .put("RotationPeriodInDays", 200).put("PendingWindowInDays", 9), update());
+        verify(kms).enableKeyRotation(KEY_ID, 200, REGION);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(kms).enableKeyRotation(KEY_ID, 100, REGION);
+        provisioner.delete(resource, REGION);
+        verify(kms).scheduleKeyDeletion(KEY_ID, 30, REGION);
+    }
+
+    @Test
+    void aRemovedKeyWaitsForTheWindowOfTheTemplate() {
+        when(kms.describeKey(KEY_ID, REGION)).thenReturn(rotated(100));
+        StackResource resource = resource();
+        provisioner.provision(resource, mapper.createObjectNode().put("PendingWindowInDays", 9), update());
+
+        provisioner.delete(resource, REGION);
+
+        verify(kms).scheduleKeyDeletion(KEY_ID, 9, REGION);
+    }
+
+    @Test
+    void aPeriodOrWindowOutsideTheRangeFailsBeforeTheKeyIsCreated() {
+        ProvisionContext create = new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000",
+                "stack");
+        for (ObjectNode props : List.of(mapper.createObjectNode().put("RotationPeriodInDays", 89),
+                mapper.createObjectNode().put("PendingWindowInDays", 31))) {
+            assertEquals("ValidationException", assertThrows(AwsException.class,
+                    () -> provisioner.provision(resource(), props, create)).getErrorCode());
+        }
+        verifyNoInteractions(kms);
+    }
+
+    private static KmsKey rotated(int periodInDays) {
+        KmsKey key = key("");
+        key.setKeyRotationEnabled(true);
+        key.setRotationPeriodInDays(periodInDays);
+        return key;
     }
 
     @Test

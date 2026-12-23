@@ -3,7 +3,8 @@
 ## CloudFormation keys
 
 `AWS::KMS::Key` honors `KeySpec`, `KeyUsage`, `KeyPolicy`, `MultiRegion`,
-`Origin`, `Description`, `Enabled`, `EnableKeyRotation`, and `Tags`. Key policies
+`Origin`, `Description`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`,
+`PendingWindowInDays`, and `Tags`. Key policies
 resolve CloudFormation intrinsic functions. Updates preserve key identity and
 cryptographic material. Changes to immutable `KeySpec`, `KeyUsage`, `Origin`, or
 `MultiRegion` fail before mutable properties are applied. Omitting the key spec
@@ -12,7 +13,10 @@ and usage creates a symmetric encryption key. Dropping a previously declared
 stays unchanged. A retained `floci:override-id` must equal the key's ID and any
 other `floci:` reserved tag is rejected before the update changes the key.
 Failed updates restore the prior key settings and stack-owned tags, preserving
-tags added outside the stack.
+tags added outside the stack. A key that leaves its stack is
+[scheduled for deletion](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kms-key.html)
+after `PendingWindowInDays`, 30 days when the template has none, unless its `DeletionPolicy` keeps it.
+`BypassPolicyLockoutSafetyCheck` is ignored: Floci does not make the check it skips.
 
 **Protocol:** JSON 1.1 (`X-Amz-Target: TrentService.*`)
 **Endpoint:** `POST http://localhost:4566/`
