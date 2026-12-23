@@ -6366,6 +6366,41 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void associateVpcCidrBlockRefusesABlockOverlappingOneTheVpcHolds() {
+        // VPC User Guide: "The CIDR block must not overlap with any existing CIDR block that's associated with the
+        // VPC." A block the same as or larger than a held one is refused by the covering-route check; one inside it
+        // is what the overlap check adds.
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.8.0.0/16", false).getVpcId();
+        service.associateVpcCidrBlock("us-east-1", vpcId, "10.9.0.0/16");
+        for (String cidr : List.of("10.8.1.0/24", "10.8.0.0/28", "10.9.128.0/17", "10.8.0.0/16", "10.9.0.0/16")) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.associateVpcCidrBlock("us-east-1", vpcId, cidr), cidr);
+            assertEquals("InvalidVpc.Range", error.getErrorCode(), cidr);
+            assertEquals(400, error.getHttpStatus(), cidr);
+        }
+        AwsException inside = assertThrows(AwsException.class,
+                () -> service.associateVpcCidrBlock("us-east-1", vpcId, "10.9.128.0/17"));
+        assertTrue(inside.getMessage().contains("overlaps the CIDR block 10.9.0.0/16 of the VPC"),
+                inside.getMessage());
+        assertEquals(2, service.describeVpcs("us-east-1", List.of(vpcId), Map.of()).getFirst()
+                .getCidrBlockAssociationSet().size());
+    }
+
+    @Test
+    void associateVpcCidrBlockAcceptsABlockNextToOnesTheVpcHoldsAndOneTheVpcLetGo() {
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.8.0.0/16", false).getVpcId();
+        assertEquals("10.9.0.0/16", service.associateVpcCidrBlock("us-east-1", vpcId, "10.9.0.0/16").getCidrBlock());
+        String letGo = service.associateVpcCidrBlock("us-east-1", vpcId, "10.10.0.0/16").getAssociationId();
+        service.disassociateVpcCidrBlock("us-east-1", letGo);
+        assertEquals("10.10.1.0/24",
+                service.associateVpcCidrBlock("us-east-1", vpcId, "10.10.1.0/24").getCidrBlock());
+        assertEquals(3, service.describeVpcs("us-east-1", List.of(vpcId), Map.of()).getFirst()
+                .getCidrBlockAssociationSet().size());
+    }
+
+    @Test
     void createVpcAndAssociateVpcCidrBlockRejectIpv4PrefixOutsideSlash16ToSlash28() {
         // VPC User Guide: "The allowed block size is between a /28 netmask and /16 netmask."
         Ec2Service service = mockModeService();
