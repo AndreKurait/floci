@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -79,7 +80,7 @@ import java.util.regex.Pattern;
  * through an endpoint domain is not part of this service.
  */
 @ApplicationScoped
-public class LambdaWebService implements Resettable {
+public class LambdaWebService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(LambdaWebService.class);
 
@@ -220,6 +221,17 @@ public class LambdaWebService implements Resettable {
         domains.clear();
         originHosts.clear();
         code.clear();
+    }
+
+    /** Takes the account's endpoint domains out of service and deletes the code its revisions copied. */
+    @Override
+    public void purgeAccount(String accountId) {
+        domains.forEach((domain, locator) -> {
+            if (accountId.equals(locator.accountId())) {
+                unindex(domain);
+            }
+        });
+        code.deleteAccount(accountId);
     }
 
     /**

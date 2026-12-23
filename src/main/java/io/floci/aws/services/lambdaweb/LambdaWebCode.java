@@ -98,6 +98,15 @@ public class LambdaWebCode {
         deleteTree(baseDir);
     }
 
+    /** Removes every copy of the account, or throws when one stays. */
+    void deleteAccount(String accountId) {
+        try {
+            FileTrees.delete(baseDir.resolve(segment(accountId)));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not delete the web function code of account " + accountId, e);
+        }
+    }
+
     /**
      * Removes every copy no stored revision names: those a restart in memory mode orphaned, and
      * any a failed delete left behind.

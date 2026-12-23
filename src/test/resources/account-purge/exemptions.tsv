@@ -98,8 +98,6 @@ services.inspector2.Inspector2Service	storage only
 services.iot.IotMqttBrokerService	to do: MQTT sessions and their timers
 services.kinesisvideo.KinesisVideoService	storage only
 services.kms.KmsCustomKeyStoreService	to do: key store connection attempts in flight
-services.lambdaweb.LambdaWebEnvironmentManager	to do: web function containers
-services.lambdaweb.LambdaWebService	to do: web function code and endpoint hosts
 services.macie2.MacieService	storage only
 services.marketplace.MarketplaceAgreementService	storage only
 services.marketplace.MarketplaceDeploymentService	storage only

@@ -8,6 +8,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
@@ -80,7 +81,7 @@ import java.util.stream.Stream;
  * {@code platform.*} events of each phase.
  */
 @ApplicationScoped
-public class LambdaWebEnvironmentManager implements ContainerTeardown {
+public class LambdaWebEnvironmentManager implements ContainerTeardown, AccountPurgeable {
 
     static final int APP_PORT = 3000;
     static final String TASK_DIR = "/var/task";
@@ -280,6 +281,8 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
     private final byte[] runtime;
     /** The environments of each endpoint in each region. A list is only touched inside a map operation on its key. */
     private final ConcurrentHashMap<String, List<Environment>> pools = new ConcurrentHashMap<>();
+    /** The containers a purge has not seen removed yet, with the account of each. */
+    private final ConcurrentHashMap<String, String> notRemoved = new ConcurrentHashMap<>();
     private final ScheduledExecutorService reaper = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "lambda-web-environments");
         thread.setDaemon(true);
@@ -519,6 +522,31 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
         ContainerTeardowns.stopContainers(allEnvironments(), this::discard,
                 "Could not stop every Lambda Web environment");
         metrics.awaitPublished(METRICS_WAIT);
+    }
+
+    /**
+     * Stops every environment of the account, also one that still answers requests, and fails while Docker keeps the
+     * container of one. The request that starts an environment stops it itself once it finds it stopped.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<Environment> owned = allEnvironments().stream()
+                .filter(environment -> accountId.equals(environment.accountId)).toList();
+        for (Environment environment : owned) {
+            if (environment.containerId != null) {
+                notRemoved.put(environment.containerId, accountId);
+            }
+        }
+        try {
+            AccountPurgeable.purgeEach(owned, this::discard);
+        } finally {
+            AccountPurgeable.purgeEach(notRemoved.entrySet().stream()
+                    .filter(container -> accountId.equals(container.getValue())).map(Map.Entry::getKey).toList(),
+                    containerId -> {
+                        lifecycleManager.stopAndRemoveStrict(containerId, null);
+                        notRemoved.remove(containerId);
+                    });
+        }
     }
 
     /** The live environment that writes {@code logStream}, the one a response names. */
