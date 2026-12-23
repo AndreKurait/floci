@@ -8,6 +8,7 @@ import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testing.TestAccounts;
+import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -151,9 +152,7 @@ class ElbV2TcpDataPlaneIntegrationTest {
 
         awaitHealthyTarget();
 
-        try (ServerSocket reservation = new ServerSocket(0)) {
-            listenerPort = reservation.getLocalPort();
-        }
+        listenerPort = FreePorts.anyInterfacePort();
         listenerArn = client.createListener(request -> request
                 .loadBalancerArn(loadBalancerArn)
                 .protocol(ProtocolEnum.TCP)
@@ -382,9 +381,7 @@ class ElbV2TcpDataPlaneIntegrationTest {
     @Test
     void modifyingTcpListenerPortReleasesOldPortAndServesNewPort() throws Exception {
         int oldPort = listenerPort;
-        try (ServerSocket reservation = new ServerSocket(0)) {
-            listenerPort = reservation.getLocalPort();
-        }
+        listenerPort = FreePorts.anyInterfacePort();
         client.modifyListener(request -> request.listenerArn(listenerArn).port(listenerPort));
         await().atMost(Duration.ofSeconds(5)).ignoreException(ConnectException.class)
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
@@ -691,10 +688,7 @@ class ElbV2TcpDataPlaneIntegrationTest {
                 String targetGroup = group;
                 member.registerTargets(request -> request.targetGroupArn(targetGroup)
                         .targets(TargetDescription.builder().id("127.0.0.1").port(backend.actualPort()).build()));
-                int port;
-                try (ServerSocket reservation = new ServerSocket(0)) {
-                    port = reservation.getLocalPort();
-                }
+                int port = FreePorts.anyInterfacePort();
                 String listener = member.createListener(request -> request.loadBalancerArn(balancer)
                         .protocol(ProtocolEnum.TCP).port(port).defaultActions(Action.builder()
                                 .type(ActionTypeEnum.FORWARD).targetGroupArn(targetGroup).build()))

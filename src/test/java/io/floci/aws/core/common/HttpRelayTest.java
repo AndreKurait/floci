@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -14,7 +15,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
-import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -98,10 +98,7 @@ class HttpRelayTest {
 
     @Test
     void aBackendThatCantBeAskedIsAnsweredWithServiceUnavailable() throws Exception {
-        int closed;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            closed = socket.getLocalPort();
-        }
+        int closed = FreePorts.anyInterfacePort();
         int front = front(closed);
 
         Answered answer = send(front, HttpMethod.GET, "/", "", Map.of());

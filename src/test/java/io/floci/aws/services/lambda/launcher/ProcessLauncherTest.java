@@ -14,6 +14,7 @@ import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
@@ -28,7 +29,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -185,7 +185,7 @@ class ProcessLauncherTest {
         Vertx vertx = Vertx.vertx();
         try {
             RuntimeApiPortAllocator ports = mock(RuntimeApiPortAllocator.class);
-            when(ports.allocate()).thenReturn(freePort());
+            when(ports.allocate()).thenReturn(FreePorts.anyInterfacePort());
             RuntimeApiServer server = new RuntimeApiServerFactory(vertx, ports).create();
             when(runtimeApiServerFactory.create()).thenReturn(server);
             ContainerHandle handle = launch(function(codeDirectory(CURL_BOOTSTRAP, true)));
@@ -418,12 +418,6 @@ class ProcessLauncherTest {
         Path file = output.resolve(name);
         Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> Files.exists(file));
         return Files.readAllLines(file);
-    }
-
-    private static int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private Path codeDirectory(String script, boolean executable) throws IOException {

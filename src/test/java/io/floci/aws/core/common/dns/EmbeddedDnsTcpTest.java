@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.dns;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
@@ -148,10 +149,7 @@ class EmbeddedDnsTcpTest {
 
     @Test
     void failedForwardingDoesNotBreakOtherQueriesOnTheConnection() throws Exception {
-        int unused;
-        try (ServerSocket reserved = new ServerSocket(0, 1, InetAddress.getByName(ADDRESS))) {
-            unused = reserved.getLocalPort();
-        }
+        int unused = FreePorts.anyInterfacePort();
         int port = start(forwarding(unused));
         try (Socket client = connect(port)) {
             client.getOutputStream().write(framed(query("db.corp.internal", 31)));

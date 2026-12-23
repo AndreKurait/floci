@@ -9,6 +9,7 @@ import io.floci.aws.services.eventbridge.EventBridgeInvoker;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.LocalHttpsServer;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -31,8 +32,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -228,10 +227,7 @@ class EventBridgeV2ConfluentIntegrationTest {
     @Test
     void aRegistryThatCannotBeReachedFailsTheWholeRequest() throws Exception {
         String name = "v2-confluent-conn-" + suffix();
-        int port;
-        try (ServerSocket socket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
-            port = socket.getLocalPort();
-        }
+        int port = FreePorts.anyInterfacePort();
         try (EventBridgeClient classic = AwsTestClients.create(EventBridgeClient.builder(), ACCOUNT,
                 Region.US_EAST_1);
              EventBridgeV2Client events = rootClient()) {

@@ -6,6 +6,7 @@ import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RdsMockProfile;
+import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -42,7 +43,6 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.net.URI;
@@ -448,9 +448,7 @@ class ElbV2BackendTlsIntegrationTest {
                         .matcher(Matcher.builder().httpCode(matcher).build()))
                 .targetGroups().getFirst().targetGroupArn();
         cleanup.add(() -> elb.deleteTargetGroup(r -> r.targetGroupArn(groupArn)));
-        try (ServerSocket reservation = new ServerSocket(0)) {
-            listenerPort = reservation.getLocalPort();
-        }
+        listenerPort = FreePorts.anyInterfacePort();
         String listener = elb.createListener(r -> r.loadBalancerArn(arn).protocol("HTTP").port(listenerPort)
                         .defaultActions(Action.builder().type("forward").targetGroupArn(groupArn).build()))
                 .listeners().getFirst().listenerArn();

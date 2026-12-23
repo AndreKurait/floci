@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import io.smallrye.config.PropertiesConfigSource;
@@ -58,7 +59,7 @@ class BridgeGatewayRelayTest {
      */
     @Test
     void itAlsoListensOnExactlyEachGatewayItIsToldOf() throws Exception {
-        int port = freePort();
+        int port = FreePorts.anyInterfacePort();
         Vertx vertx = Vertx.vertx();
         BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
         try {
@@ -82,7 +83,7 @@ class BridgeGatewayRelayTest {
     /** A gateway whose port another process holds is told to the caller, and tried again when next asked for. */
     @Test
     void aGatewayItCannotListenOnFailsAndIsTriedAgain() throws Exception {
-        int port = freePort();
+        int port = FreePorts.anyInterfacePort();
         Vertx vertx = Vertx.vertx();
         BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
         try {
@@ -106,7 +107,7 @@ class BridgeGatewayRelayTest {
     /** An API on every address answers on the gateway itself, so the relay opens nothing there and refuses nothing. */
     @Test
     void withAnApiOnEveryAddressAGatewayNeedsNoListener() throws Exception {
-        int port = freePort();
+        int port = FreePorts.anyInterfacePort();
         Vertx vertx = Vertx.vertx();
         BridgeGatewayRelay relay = relay(vertx, "0.0.0.0", port);
         try {
@@ -125,7 +126,7 @@ class BridgeGatewayRelayTest {
      */
     @Test
     void withAnApiOnOneOtherAddressAGatewayIsRefused() throws Exception {
-        int port = freePort();
+        int port = FreePorts.anyInterfacePort();
         Vertx vertx = Vertx.vertx();
         BridgeGatewayRelay relay = relay(vertx, "192.0.2.10", port);
         try {
@@ -147,7 +148,7 @@ class BridgeGatewayRelayTest {
      */
     @Test
     void theSubnetsOfAGatewaysNetworkAreAdmittedWithoutReadingDocker() throws Exception {
-        int port = freePort();
+        int port = FreePorts.anyInterfacePort();
         Vertx vertx = Vertx.vertx();
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port, docker);
@@ -170,7 +171,7 @@ class BridgeGatewayRelayTest {
     /** Once its network is gone the gateway may be another network's, whose containers Floci does not serve there. */
     @Test
     void aGatewayItLeavesIsClosedAndCanBeRelayedOnAgain() throws Exception {
-        int port = freePort();
+        int port = FreePorts.anyInterfacePort();
         Vertx vertx = Vertx.vertx();
         BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
         try {
@@ -198,7 +199,7 @@ class BridgeGatewayRelayTest {
      */
     @Test
     void onlyTheDefaultBridgesGatewayIsWarnedOfWithAdviceToWidenTheApi() throws Exception {
-        int port = freePort();
+        int port = FreePorts.anyInterfacePort();
         Vertx vertx = Vertx.vertx();
         BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
         try (ServerSocket onBridge = new ServerSocket(port, 1, InetAddress.getByName("127.0.2.1"));
@@ -219,12 +220,6 @@ class BridgeGatewayRelayTest {
         } finally {
             relay.onStop(null);
             vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        }
-    }
-
-    private static int freePort() throws IOException {
-        try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-            return probe.getLocalPort();
         }
     }
 

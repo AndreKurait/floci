@@ -1514,10 +1514,7 @@ class RdsServiceTest {
 
     @Test
     void standaloneCertificatePreparationDoesNotBlockUnrelatedMetadata() throws Exception {
-        int port;
-        try (ServerSocket reservation = new ServerSocket(0)) {
-            port = reservation.getLocalPort();
-        }
+        int port = FreePorts.anyInterfacePort();
         when(rdsConfig.proxyBasePort()).thenReturn(port);
         when(rdsConfig.proxyMaxPort()).thenReturn(port);
         RdsProxyTlsCertificates certificates = mock(RdsProxyTlsCertificates.class);

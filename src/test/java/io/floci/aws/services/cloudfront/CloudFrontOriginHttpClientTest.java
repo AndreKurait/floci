@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.core5.http.message.BasicHttpResponse;
@@ -477,10 +478,7 @@ class CloudFrontOriginHttpClientTest {
 
     @Test
     void retriesARefusedConnectionForANonIdempotentRequest() throws Exception {
-        int refusedPort;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            refusedPort = socket.getLocalPort();
-        }
+        int refusedPort = FreePorts.anyInterfacePort();
         AtomicInteger resolutions = new AtomicInteger();
         DnsResolver resolver = countingResolver(resolutions, InetAddress.getByName("127.0.0.1"));
         try (CloudFrontOriginHttpClient client = new CloudFrontOriginHttpClient(

@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.aws.testutil.FreePorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -132,10 +133,7 @@ class GelfLogListenerTest {
     // so it cannot start and its log never arrives; or one created for another port being claimed.
     @Test
     void aRestartedListenerTakesTheSamePortAndClaimsOnlyContainersDialingIt() throws IOException {
-        int port;
-        try (ServerSocket free = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
-            port = free.getLocalPort();
-        }
+        int port = FreePorts.anyInterfacePort();
         GelfLogListener before = new GelfLogListener(mock(DockerClient.class), true, "127.0.0.1", port, 8);
         String created = before.logConfigFor("token-a", ROTATION).getConfig().get("gelf-address");
         before.close();

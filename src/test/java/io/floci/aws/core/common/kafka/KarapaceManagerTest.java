@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
+import io.floci.aws.testutil.FreePorts;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.DockerHostResolver;
@@ -26,7 +27,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -564,10 +564,7 @@ class KarapaceManagerTest {
     @Test
     void hostModeResetReusesTheOnlyAvailablePort() throws Exception {
         int endpointPort = startFakeRestServer();
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
+        int port = FreePorts.anyInterfacePort();
         when(config.services().pipes().kafkaRestBridge().hostPortBase()).thenReturn(port);
         when(config.services().pipes().kafkaRestBridge().hostPortMax()).thenReturn(port);
         when(containerDetector.isRunningInContainer()).thenReturn(false);

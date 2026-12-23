@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -30,7 +31,7 @@ class ElbV2TlsReadinessTest {
     @Test
     void connectionRefusalBeforeBindDoesNotEndReadiness() throws Exception {
         try (ServerSocket listener = new ServerSocket()) {
-            int port = unusedLoopbackPort();
+            int port = FreePorts.anyInterfacePort();
             AtomicInteger refusals = new AtomicInteger();
             ElbV2TlsReadiness.await(() -> {
                 try (Socket socket = new Socket()) {
@@ -167,7 +168,7 @@ class ElbV2TlsReadinessTest {
 
     @Test
     void permanentlyStoppedListenerStillTimesOut() throws Exception {
-        int port = unusedLoopbackPort();
+        int port = FreePorts.anyInterfacePort();
         assertThrows(ConditionTimeoutException.class, () -> ElbV2TlsReadiness.await(
                 Duration.ofMillis(350), () -> {
                     try (Socket socket = new Socket()) {
@@ -262,11 +263,5 @@ class ElbV2TlsReadinessTest {
             }
         })));
         assertEquals(1, attempts.get());
-    }
-
-    private static int unusedLoopbackPort() throws IOException {
-        try (ServerSocket reservation = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return reservation.getLocalPort();
-        }
     }
 }

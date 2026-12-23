@@ -15,16 +15,15 @@ import io.floci.aws.services.amazonmq.model.BrokerInstance;
 import io.floci.aws.services.amazonmq.model.MqUser;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
+import io.floci.aws.testutil.FreePorts;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
 
-import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -327,7 +326,8 @@ class RabbitMqManagerTest {
             assertTrue(manager.adoptRunningContainer(brokerAnswering("b-running", consoleUrl)));
             assertFalse(manager.adoptRunningContainer(brokerAnswering("b-stopped", consoleUrl)));
             assertFalse(manager.adoptRunningContainer(brokerAnswering("b-gone", consoleUrl)));
-            assertFalse(manager.adoptRunningContainer(brokerAnswering("b-silent", "http://127.0.0.1:" + closedPort())));
+            String silentUrl = "http://127.0.0.1:" + FreePorts.anyInterfacePort();
+            assertFalse(manager.adoptRunningContainer(brokerAnswering("b-silent", silentUrl)));
             // A broker created before the floci-aws- prefix runs in a container of the old name.
             assertTrue(manager.adoptRunningContainer(brokerAnswering("b-legacy", consoleUrl)));
 
@@ -338,12 +338,6 @@ class RabbitMqManagerTest {
                     "nothing is adopted once shutdown removed the containers");
         } finally {
             console.stop(0);
-        }
-    }
-
-    private static int closedPort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
         }
     }
 

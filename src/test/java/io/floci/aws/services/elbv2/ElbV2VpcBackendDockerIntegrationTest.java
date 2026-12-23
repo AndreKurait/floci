@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -37,7 +38,6 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.ServerSocket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -178,10 +178,7 @@ class ElbV2VpcBackendDockerIntegrationTest {
                 .scheme("internal").subnets(subnetA, subnetB).securityGroups(callerGroup)).loadBalancers().getFirst();
         Executable deleteBalancer = () -> elb.deleteLoadBalancer(r -> r.loadBalancerArn(balancer.loadBalancerArn()));
         cleanup.addFirst(deleteBalancer);
-        int port;
-        try (ServerSocket reservation = new ServerSocket(0)) {
-            port = reservation.getLocalPort();
-        }
+        int port = FreePorts.anyInterfacePort();
         elb.createListener(r -> r.loadBalancerArn(balancer.loadBalancerArn()).protocol("HTTP").port(port)
                 .defaultActions(action -> action.type("forward").targetGroupArn(targetArn)));
         HttpClient http = vertx.createHttpClient();

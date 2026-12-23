@@ -40,9 +40,7 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.DataInputStream;
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -439,10 +437,7 @@ class ElbV2NetworkTlsListenerTest {
         Vertx vertx = Vertx.vertx();
         GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
                 "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
-        int closedPort;
-        try (ServerSocket free = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            closedPort = free.getLocalPort();
-        }
+        int closedPort = FreePorts.anyInterfacePort();
         ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
         ElbV2DataPlane plane = plane(vertx, networks, closedPort);
         try {

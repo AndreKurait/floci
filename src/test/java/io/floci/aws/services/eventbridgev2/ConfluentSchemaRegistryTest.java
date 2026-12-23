@@ -10,6 +10,7 @@ import io.floci.aws.services.eventbridge.EventBridgeInvoker.ConnectionHttpParame
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.testing.LocalHttpsServer;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,8 +22,6 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -216,10 +215,7 @@ class ConfluentSchemaRegistryTest {
     @Test
     @ResourceLock(ParallelLocks.PORTS)
     void aClosedPortFailsTheWholeRequest() throws Exception {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
-            port = socket.getLocalPort();
-        }
+        int port = FreePorts.anyInterfacePort();
 
         AwsException thrown = assertThrows(AwsException.class,
                 () -> registry.fetch("https://localhost:" + port, connection, 1));

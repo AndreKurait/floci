@@ -10,6 +10,7 @@ import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.TimelineDeadlineWaits;
+import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
@@ -25,8 +26,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -262,10 +261,7 @@ class ElbV2HealthCheckerTest {
 
     @Test
     void tcpProbeRejectsAClosedPort() throws Exception {
-        int port;
-        try (ServerSocket listener = new ServerSocket(0)) {
-            port = listener.getLocalPort();
-        }
+        int port = FreePorts.anyInterfacePort();
         ElbV2HealthChecker checker = healthChecker();
         TargetGroup group = targetGroup(port, "200", 1, 1);
         group.setProtocol("TCP");
@@ -342,10 +338,7 @@ class ElbV2HealthCheckerTest {
 
     @Test
     void tcpCheckFailsWhenTheConnectionIsRefused() throws Exception {
-        int closedPort;
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            closedPort = socket.getLocalPort();
-        }
+        int closedPort = FreePorts.anyInterfacePort();
         ElbV2HealthChecker checker = healthChecker();
         TargetGroup targetGroup = tcpTargetGroup(closedPort);
         TargetDescription target = target("127.0.0.1", closedPort);

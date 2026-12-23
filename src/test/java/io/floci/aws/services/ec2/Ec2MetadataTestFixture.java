@@ -9,7 +9,6 @@ import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
 
 import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -65,10 +64,7 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
     }
 
     void startUnregistered(EmulatorConfig config, InetAddress bindAddress) throws Exception {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0, 1, bindAddress)) {
-            port = socket.getLocalPort();
-        }
+        int port = FreePorts.anyInterfacePort();
         when(config.services().ec2().imdsPort()).thenReturn(port);
         vertx = Vertx.vertx();
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
