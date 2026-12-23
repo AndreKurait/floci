@@ -867,12 +867,19 @@ As on AWS, nothing is published while the service has no `RUNNING` task, so an a
 `RunningTaskCount` sees missing data rather than a zero: set `TreatMissingData` to `breaching`
 to alarm on a stopped service.
 
+A cluster that `CreateCluster` or CloudFormation creates without the setting takes the account's
+default, which `PutAccountSettingDefault` sets.
+
+The cluster's log group `/aws/ecs/containerinsights/<cluster>/performance` exists as soon as the
+setting is on, with a retention of one day, so a stack can make metric filters and subscriptions
+for it. It stays empty, and it stays when the setting is turned off or the cluster is deleted.
+
 Known differences from AWS:
 
 - Only these three service task counts are published. CPU, memory, network and storage metrics,
   the cluster and task dimension sets, and the performance log events are not.
-- The account default set with `PutAccountSettingDefault` does not turn metrics on for a cluster;
-  only the cluster's own setting does.
+- A new cluster takes the account's default, but not a value that `PutAccountSetting` set for one
+  user or role. The `default` cluster takes it only when `CreateCluster` creates it.
 - A stack update that removes `ClusterSettings` leaves the cluster's settings in place: declare
   `containerInsights` as `disabled` to stop the metrics.
 
