@@ -78,7 +78,7 @@ final class ResourceCreation<R> {
     List<R> run(Function<String, R> create) {
         if (limit == 1) {
             for (String id : order) {
-                if (stop.getAsBoolean()) {
+                if (stop.getAsBoolean() || Thread.currentThread().isInterrupted()) {
                     break;
                 }
                 waiting.remove(id);

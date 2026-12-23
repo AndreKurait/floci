@@ -47,6 +47,7 @@ class CloudFormationParallelCreateServiceTest {
     private final List<String> deleted = new CopyOnWriteArrayList<>();
     private final CountDownLatch release = new CountDownLatch(1);
     private final CountDownLatch failed = new CountDownLatch(1);
+    private volatile boolean deletedInterrupted;
 
     @AfterEach
     void stop() {
@@ -253,6 +254,7 @@ class CloudFormationParallelCreateServiceTest {
         assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
         assertFalse(events(stack).contains("Later:CREATE_IN_PROGRESS"), () -> events(stack).toString());
         assertEquals(2, deleted.size());
+        assertFalse(deletedInterrupted, "the shutdown's interrupt reached the rollback");
     }
 
     @Test
@@ -324,7 +326,10 @@ class CloudFormationParallelCreateServiceTest {
             function.setFunctionArn("arn:aws:lambda:us-west-2:000000000000:function:" + function.getFunctionName());
             return function;
         });
-        doAnswer(call -> deleted.add(call.getArgument(1))).when(lambda).deleteFunction(eq(REGION), anyString());
+        doAnswer(call -> {
+            deletedInterrupted |= Thread.currentThread().isInterrupted();
+            return deleted.add(call.getArgument(1));
+        }).when(lambda).deleteFunction(eq(REGION), anyString());
         service.createChangeSet(STACK, "create", "CREATE", template, null, Map.of(), List.of(), Map.of(), REGION);
         Future<?> create = service.executeChangeSet(STACK, "create", REGION);
         assertTrue(entered.await(10, TimeUnit.SECONDS), "independent functions did not overlap");

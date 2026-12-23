@@ -2541,6 +2541,32 @@ A stack that reached `UPDATE_ROLLBACK_FAILED` under an earlier Floci version kep
 state before the update. `ContinueUpdateRollback` then retries every `UPDATE_FAILED` resource and
 keeps the template the stack holds.
 
+## Operations a restart interrupts
+
+With [persistent storage](../configuration/storage.md), a stack whose operation was running when Floci stopped does not
+keep its `_IN_PROGRESS` status. Once Floci listens again, the operation goes on or the stack gets the nearest of AWS's
+[stack statuses](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/view-stack-events.html#cfn-console-view-stack-data-resources-status-codes)
+that a request can leave again, with a stack event such as `Floci stopped before the update of the stack finished.`
+`DeleteStack` works from each of them:
+
+| Stored status | What happens |
+|---|---|
+| `DELETE_IN_PROGRESS` | The delete goes on, and ends in `DELETE_COMPLETE` or `DELETE_FAILED` |
+| `CREATE_IN_PROGRESS`, `ROLLBACK_IN_PROGRESS` | The create is rolled back, to `ROLLBACK_COMPLETE` or `ROLLBACK_FAILED`. With `DisableRollback`, and for a nested stack, whose parent deletes it: `CREATE_FAILED` |
+| `UPDATE_IN_PROGRESS`, `UPDATE_ROLLBACK_IN_PROGRESS` | `UPDATE_ROLLBACK_FAILED`. The resources the update had started on are `UPDATE_FAILED`, and `ContinueUpdateRollback` rolls them back |
+| `UPDATE_COMPLETE_CLEANUP_IN_PROGRESS` | `UPDATE_COMPLETE`, as the update itself was done. The stack's next update or its delete removes the old resources that are left |
+| `UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS` | `UPDATE_ROLLBACK_COMPLETE` |
+| `IMPORT_IN_PROGRESS`, `IMPORT_ROLLBACK_IN_PROGRESS` | `IMPORT_ROLLBACK_COMPLETE`, as an import changes no resource |
+
+These deletes and rollbacks run in the background, so neither the start of Floci nor another request waits for them.
+They run as the stack's service role. A stack without one has no caller left to check, so with IAM enforcement a delete
+that needs a permission is refused, and the stack ends in `DELETE_FAILED` or `ROLLBACK_FAILED`. `DeleteStack` then
+deletes the rest as its own caller.
+
+A stack is stored before and after each resource. A resource that was still being created when Floci stopped is `CREATE_FAILED`
+without a physical ID, and is not deleted, since nothing says whether it exists. With `hybrid` storage the stack also
+does not know a resource created after the last flush.
+
 ## Stack status events
 
 Every status a stack records, root or nested, goes to the default EventBridge bus of the stack's
