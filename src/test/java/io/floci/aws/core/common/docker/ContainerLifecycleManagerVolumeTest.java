@@ -9,7 +9,6 @@ import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
-import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.RemoveVolumeCmd;
 import com.github.dockerjava.api.command.StartContainerCmd;
@@ -22,6 +21,7 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.WaitContainerCondition;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.efs.EfsAccessPointRecord;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.TimelineDeadlineWaits;
 import io.floci.core.docker.ContainerDetector;
@@ -706,15 +706,13 @@ class ContainerLifecycleManagerVolumeTest {
             when(dockerClient.createVolumeCmd()).thenReturn(mock(CreateVolumeCmd.class, RETURNS_SELF));
         }
         initHelperExiting(0);
-        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
-        when(dockerClient.listContainersCmd()).thenReturn(list);
-        when(list.exec()).thenReturn(List.of());
         RemoveVolumeCmd remove = mock(RemoveVolumeCmd.class);
         lenient().when(dockerClient.removeVolumeCmd("floci-aws-efs-access-point-state")).thenReturn(remove);
 
         manager.ensureAccessPointVolume("shared", 1000L, 1000L, "0700", "busybox:stable");
-        manager.stopManagedContainers();
-        manager.stopManagedContainers();
+        EfsAccessPointRecord record = new EfsAccessPointRecord(config, manager);
+        record.stopManagedContainers();
+        record.stopManagedContainers();
 
         verify(remove, times(removed ? 1 : 0)).exec();
     }

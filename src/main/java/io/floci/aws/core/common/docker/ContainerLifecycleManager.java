@@ -139,7 +139,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
 
     private final StripedLocks accessPointVolumeLocks = new StripedLocks(64);
     private final Map<String, String> initializedAccessPointVolumes = new ConcurrentHashMap<>();
-    /** Whether this process created the volume {@link #removeAccessPointState} removes. */
+    /** Whether this process created the volume {@link #removeCreatedAccessPointState} removes. */
     private volatile boolean accessPointStateCreated;
 
     /** Daemon CPU count, resolved on first use. Null until then, so that empty can mean "unknown". */
@@ -328,17 +328,14 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     public void stopManagedContainers() {
         removeNeverStartedContainers();
         internalDns.removeUnusedVolumes();
-        removeAccessPointState();
     }
 
     /**
-     * Removes the volume that records which access points' roots are initialized, when the file systems end with this
-     * process. Nothing else would, as it has no label to be found by. One that was there before is kept: another Floci
-     * on the same daemon may use it.
+     * Removes the volume that records which access points' roots are initialized. Nothing else would, as it has no label
+     * to be found by. One that was there before is kept: another Floci on the same daemon may use it.
      */
-    private void removeAccessPointState() {
-        if (accessPointStateCreated && "memory".equals(
-                config.storage().services().efs().mode().orElseGet(() -> config.storage().mode()))) {
+    public void removeCreatedAccessPointState() {
+        if (accessPointStateCreated) {
             accessPointStateCreated = !removeVolume(
                     ContainerStorageHelper.dockerName(config, EFS_ACCESS_POINT_STATE_VOLUME));
         }
@@ -346,7 +343,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
 
     /**
      * Removes the containers this Floci created and never started. Runs after every service's own teardown (this
-     * manager's order is the last but one), so no launch is still creating one: a container in the {@code created}
+     * manager's order comes behind theirs), so no launch is still creating one: a container in the {@code created}
      * state can never run again, and a launch interrupted between Docker creating it and the caller learning its id
      * leaves one that no service holds a handle for. Only a container Docker reports as {@code created}, carrying
      * Floci's label and this deployment's owner, goes; any other state belongs to the service that keeps it.
