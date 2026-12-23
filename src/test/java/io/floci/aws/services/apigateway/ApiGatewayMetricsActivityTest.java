@@ -4,6 +4,8 @@ import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Drained;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Samples;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Scope;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Series;
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.WebSocketMetric;
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.WebSocketStage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -270,6 +272,69 @@ class ApiGatewayMetricsActivityTest {
         request(200, 5);
 
         assertEquals(2, activity.drain().size());
+    }
+
+    @Test
+    void aWebSocketEventCountsOnceUnderTheApiAndTheStage() {
+        activity.webSocketEvent(webSocketStage(), WebSocketMetric.CONNECT_COUNT);
+        activity.webSocketEvent(webSocketStage(), WebSocketMetric.MESSAGE_COUNT);
+        activity.webSocketEvent(webSocketStage(), WebSocketMetric.MESSAGE_COUNT);
+        activity.webSocketEvent(webSocketStage(), WebSocketMetric.CLIENT_ERROR);
+        activity.webSocketEvent(webSocketStage(), WebSocketMetric.INTEGRATION_ERROR);
+        activity.webSocketEvent(webSocketStage(), WebSocketMetric.EXECUTION_ERROR);
+
+        List<Drained> drained = activity.drain();
+
+        assertEquals(1, drained.size());
+        assertTrue(drained.getFirst().stage().webSocket());
+        assertFalse(drained.getFirst().stage().http());
+        assertEquals("abc123", drained.getFirst().stage().apiId());
+        assertEquals("prod", drained.getFirst().stage().stageName());
+        assertEquals(Set.of(API, STAGE), drained.getFirst().series().keySet());
+        for (Series key : List.of(API, STAGE)) {
+            Map<String, Samples> samples = drained.getFirst().series().get(key);
+            assertEquals(Set.of("ConnectCount", "MessageCount", "ClientError", "IntegrationError", "ExecutionError"),
+                    samples.keySet());
+            assertSamples(samples.get("ConnectCount"), 1, 1);
+            assertSamples(samples.get("MessageCount"), 2, 2);
+            assertSamples(samples.get("ClientError"), 1, 1);
+            assertSamples(samples.get("IntegrationError"), 1, 1);
+            assertSamples(samples.get("ExecutionError"), 1, 1);
+        }
+    }
+
+    @Test
+    void aWebSocketIntegrationCallRecordsItsLatencyInMilliseconds() {
+        long startedAt = activity.webSocketIntegrationStarted();
+        nanos.addAndGet(30 * MILLI);
+        activity.webSocketIntegrationFinished(webSocketStage(), startedAt);
+
+        Map<String, Samples> samples = onlyStage().get(STAGE);
+
+        assertEquals(Set.of("IntegrationLatency"), samples.keySet());
+        assertSamples(samples.get("IntegrationLatency"), 1, 30);
+    }
+
+    @Test
+    void aWebSocketStageAndAnHttpStageOfTheSameIdsKeepSeparateSamples() {
+        activity.webSocketEvent(webSocketStage(), WebSocketMetric.MESSAGE_COUNT);
+        activity.begin();
+        activity.httpStage("111111111111", "eu-west-1", "abc123", "prod");
+        activity.finish(200, () -> 1);
+
+        assertEquals(2, activity.drain().size());
+    }
+
+    @Test
+    void aWebSocketEventDoesNotLeakIntoTheNextTick() {
+        activity.webSocketEvent(webSocketStage(), WebSocketMetric.CONNECT_COUNT);
+
+        assertEquals(1, activity.drain().size());
+        assertTrue(activity.drain().isEmpty());
+    }
+
+    private static WebSocketStage webSocketStage() {
+        return new WebSocketStage("111111111111", "eu-west-1", "abc123", "prod");
     }
 
     private void request(int status, long latencyMillis) {

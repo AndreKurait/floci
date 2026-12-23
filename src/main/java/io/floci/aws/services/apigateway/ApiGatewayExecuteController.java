@@ -456,12 +456,22 @@ public class ApiGatewayExecuteController {
     /** Maximum payload size for @connections POST (128 KB, matching AWS limit). */
     private static final int MAX_CONNECTIONS_PAYLOAD_BYTES = 128 * 1024;
 
-    private Response handlePostToConnection(String connectionId, byte[] body) {
+    private Response handlePostToConnection(String apiId, String stageName, String connectionId, byte[] body) {
         try {
             webSocketConnectionManager.sendMessage(connectionId, new String(body, StandardCharsets.UTF_8));
+            countMessageToConnection(apiId, stageName);
             return Response.ok().build();
         } catch (IllegalStateException e) {
             return connectionGone();
+        }
+    }
+
+    /** Counts a message posted to a client as one of its WebSocket stage's {@code MessageCount}. */
+    private void countMessageToConnection(String apiId, String stageName) {
+        if (metrics != null) {
+            apiGatewayV2Service.findApiOwner(apiId).ifPresent(owner -> metrics.webSocketEvent(
+                    new ApiGatewayMetricsActivity.WebSocketStage(owner.accountId(), owner.region(), apiId, stageName),
+                    ApiGatewayMetricsActivity.WebSocketMetric.MESSAGE_COUNT));
         }
     }
 
@@ -549,8 +559,8 @@ public class ApiGatewayExecuteController {
                         .type(MediaType.APPLICATION_JSON).build();
             }
             String connectionId = connectionId(proxy);
-            return connectionOf(apiId, stageName, connectionId) ? handlePostToConnection(connectionId, body)
-                    : connectionGone();
+            return connectionOf(apiId, stageName, connectionId)
+                    ? handlePostToConnection(apiId, stageName, connectionId, body) : connectionGone();
         }
         return dispatch("POST", apiId, stageName, proxy, headers, uriInfo, body);
     }

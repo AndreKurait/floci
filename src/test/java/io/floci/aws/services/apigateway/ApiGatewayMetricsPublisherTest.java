@@ -2,6 +2,8 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.WebSocketMetric;
+import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.WebSocketStage;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.Datapoint;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
@@ -29,7 +31,9 @@ import static org.mockito.Mockito.mock;
  * IntegrationLatency, 4XXError, 5XXError and the cache counts under {@code ApiName}, {@code ApiName, Stage} and, for a
  * method with detailed metrics, {@code ApiName, Method, Resource, Stage}, found by the query an alarm on them runs; and
  * for an HTTP API stage 4xx, 5xx, Count, Latency, IntegrationLatency and DataProcessed under {@code ApiId},
- * {@code ApiId, Stage} and, for a route with detailed metrics, {@code ApiId, Method, Resource, Stage}.
+ * {@code ApiId, Stage} and, for a route with detailed metrics, {@code ApiId, Method, Resource, Stage}; and for a
+ * WebSocket API stage ConnectCount, MessageCount, ClientError, IntegrationError, ExecutionError and IntegrationLatency
+ * under {@code ApiId} and {@code ApiId, Stage}.
  */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ApiGatewayMetricsPublisherTest {
@@ -241,6 +245,73 @@ class ApiGatewayMetricsPublisherTest {
 
         assertEquals(1, points.size());
         assertEquals(1, points.getFirst().sum());
+    }
+
+    @Test
+    void aWebSocketStagePublishesItsEventsUnderTheApiIdAndTheStage() {
+        webSocketEvent(WebSocketMetric.CONNECT_COUNT);
+        webSocketEvent(WebSocketMetric.MESSAGE_COUNT);
+        webSocketEvent(WebSocketMetric.MESSAGE_COUNT);
+        webSocketEvent(WebSocketMetric.CLIENT_ERROR);
+        webSocketEvent(WebSocketMetric.INTEGRATION_ERROR);
+        webSocketEvent(WebSocketMetric.EXECUTION_ERROR);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        for (List<Dimension> dimensions : List.of(apiId(), apiIdStage("prod"))) {
+            assertSamples(datapoint("ConnectCount", dimensions, tick), 1, 1, "Count");
+            assertSamples(datapoint("MessageCount", dimensions, tick), 2, 2, "Count");
+            assertSamples(datapoint("ClientError", dimensions, tick), 1, 1, "Count");
+            assertSamples(datapoint("IntegrationError", dimensions, tick), 1, 1, "Count");
+            assertSamples(datapoint("ExecutionError", dimensions, tick), 1, 1, "Count");
+        }
+    }
+
+    @Test
+    void aWebSocketIntegrationPublishesItsLatencyInMilliseconds() {
+        WebSocketStage stage = new WebSocketStage(ACCOUNT, REGION, "abc123", "prod");
+        activity.webSocketIntegrationFinished(stage, activity.webSocketIntegrationStarted());
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        Datapoint integration = datapoint("IntegrationLatency", apiIdStage("prod"), tick);
+        assertNotNull(integration);
+        assertAll(
+                () -> assertEquals(1, integration.sampleCount(), "SampleCount"),
+                () -> assertEquals("Milliseconds", integration.unit(), "Unit"));
+    }
+
+    @Test
+    void aWebSocketStagePublishesNeitherTheRestNorTheHttpNames() {
+        webSocketEvent(WebSocketMetric.MESSAGE_COUNT);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        assertNull(datapoint("Count", apiIdStage("prod"), tick));
+        assertNull(datapoint("4xx", apiIdStage("prod"), tick));
+        assertNull(datapoint("4XXError", apiIdStage("prod"), tick));
+        assertNull(datapoint("MessageCount", apiStage("abc123", "prod"), tick));
+    }
+
+    @Test
+    void anAlarmQueryOnTheWebSocketStageSeesTheMetric() {
+        webSocketEvent(WebSocketMetric.EXECUTION_ERROR);
+        Instant tick = tick();
+        publisher.publish(tick);
+        Instant minute = tick.minusSeconds(30).truncatedTo(ChronoUnit.MINUTES);
+
+        List<Datapoint> points = cloudWatch.getMetricStatistics(NAMESPACE, "ExecutionError", apiIdStage("prod"),
+                minute.minusSeconds(60), minute.plusSeconds(120), 60, List.of("Sum"), null, REGION);
+
+        assertEquals(1, points.size());
+        assertEquals(1, points.getFirst().sum());
+    }
+
+    private void webSocketEvent(WebSocketMetric metric) {
+        activity.webSocketEvent(new WebSocketStage(ACCOUNT, REGION, "abc123", "prod"), metric);
     }
 
     private void httpRequest(String stageName, int status, String routeKey, long bytes) {
