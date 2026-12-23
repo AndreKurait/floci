@@ -94,6 +94,29 @@ final class IamManagedPolicyDeletes {
         deletePolicyTolerating(iamService, policyArn);
     }
 
+    /**
+     * As {@link #detachAndDeletePolicy}, for a policy that an update replaced: CloudFormation's own
+     * delete asks IAM for the policy's entities, too.
+     */
+    static void detachFromAllAndDeletePolicy(IamService iamService, String policyArn) {
+        IamService.PolicyEntities entities;
+        try {
+            entities = iamService.listEntitiesForPolicy(policyArn);
+        } catch (AwsException e) {
+            if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return;
+        }
+        detachTargets(policyArn, entities.roles().stream().map(IamRole::getRoleName).toList(),
+                iamService::detachRolePolicy);
+        detachTargets(policyArn, entities.users().stream().map(IamUser::getUserName).toList(),
+                iamService::detachUserPolicy);
+        detachTargets(policyArn, entities.groups().stream().map(IamGroup::getGroupName).toList(),
+                iamService::detachGroupPolicy);
+        deletePolicyTolerating(iamService, policyArn);
+    }
+
     static <T> List<String> recordedTargets(String targets, String ids, List<T> attached,
                                             Function<T, String> idGetter,
                                             Function<T, String> nameGetter) {
