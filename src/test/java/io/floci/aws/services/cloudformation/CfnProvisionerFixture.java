@@ -129,6 +129,7 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaCodeSigningConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaEventInvokeConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaEventSourceMappingCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LambdaLayerVersionPermissionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaMicrovmsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaVersionAliasCfnProvisioner;
@@ -237,6 +238,7 @@ import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaCodeSigningConfigService;
+import io.floci.aws.services.lambda.LambdaLayerPolicyService;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
@@ -676,6 +678,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new LambdaAddressingCfnProvisioner(lambdaService));
                 discovered.add(new LambdaEventInvokeConfigCfnProvisioner(lambdaService));
                 discovered.add(new LambdaResourcePolicyCfnProvisioner(lambdaService));
+                discovered.add(new LambdaLayerVersionPermissionCfnProvisioner(
+                        mock(LambdaLayerPolicyService.class), CfnResourceAccesses.unchecked()));
                 discovered.add(new LambdaVersionAliasCfnProvisioner(lambdaService,
                         mock(ProvisionedConcurrencyPool.class), mock(LambdaAliasDeployment.class)));
                 discovered.add(new LambdaEventSourceMappingCfnProvisioner(lambdaService,

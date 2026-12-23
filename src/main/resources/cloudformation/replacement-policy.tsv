@@ -196,6 +196,7 @@ AWS::Lambda::EventInvokeConfig	engine
 AWS::Lambda::EventSourceMapping	unchecked:not read yet
 AWS::Lambda::Function	inline:Provision deletes the previously named function on replacement.
 AWS::Lambda::LayerVersion	unchecked:not read yet
+AWS::Lambda::LayerVersionPermission	engine
 AWS::Lambda::MicrovmImage	own:A reused image can change its physical id from a name to an ARN.
 AWS::Lambda::NetworkConnector	own:A reused connector can change its physical id from an id to an ARN.
 AWS::Lambda::Permission	inline:Provision removes the previous statement before adding its replacement.

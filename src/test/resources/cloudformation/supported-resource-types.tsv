@@ -196,6 +196,7 @@ AWS::Lambda::EventInvokeConfig	LambdaEventInvokeConfigCfnProvisioner
 AWS::Lambda::EventSourceMapping	LambdaEventSourceMappingCfnProvisioner
 AWS::Lambda::Function	LambdaCfnProvisioner
 AWS::Lambda::LayerVersion	LambdaCfnProvisioner
+AWS::Lambda::LayerVersionPermission	LambdaLayerVersionPermissionCfnProvisioner
 AWS::Lambda::MicrovmImage	LambdaMicrovmsCfnProvisioner
 AWS::Lambda::NetworkConnector	LambdaMicrovmsCfnProvisioner
 AWS::Lambda::Permission	LambdaAddressingCfnProvisioner

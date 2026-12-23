@@ -965,6 +965,12 @@
     "Description",
     "Content"
   ],
+  "AWS::Lambda::LayerVersionPermission": [
+    "OrganizationId",
+    "Principal",
+    "Action",
+    "LayerVersionArn"
+  ],
   "AWS::Lambda::MicrovmImage": [
     "Name"
   ],

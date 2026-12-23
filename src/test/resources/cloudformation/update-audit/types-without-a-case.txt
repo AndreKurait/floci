@@ -104,6 +104,7 @@ AWS::IoT::Thing
 AWS::IoT::TopicRule
 AWS::Lambda::CodeSigningConfig
 AWS::Lambda::LayerVersion
+AWS::Lambda::LayerVersionPermission
 AWS::Lambda::MicrovmImage
 AWS::Lambda::NetworkConnector
 AWS::Lambda::Permission
