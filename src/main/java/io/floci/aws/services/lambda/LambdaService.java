@@ -5044,8 +5044,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private void storeDeploymentPackage(LambdaFunction fn, DeploymentPackage zip, String region) {
-        boolean stored = putTasksObjectQuietly(s3Service, region, codeObjectKey(fn), zip,
-                "deployment package for " + fn.getFunctionName());
+        // As the function's account, whose tasks bucket GetFunction reads: a reactive sync runs as the owner of the bucket
+        // the package comes from, which can be another account.
+        boolean stored = RequestScopes.callInAccount(ownerAccount(fn), region, () -> putTasksObjectQuietly(
+                s3Service, region, codeObjectKey(fn), zip, "deployment package for " + fn.getFunctionName()));
         if (!stored && requiresStoredTasksObject(config)) {
             throw new AwsException("ServiceException",
                     "Could not store the deployment package for '" + fn.getFunctionName()
