@@ -1248,8 +1248,9 @@ data source gets a role that may use its table or function, unless `ServiceRoleA
 a permission for this API to invoke it. The API logs to CloudWatch Logs with a generated role, unless `Logging` is
 `false` or names a role. As SAM does it, that default leaves `ExcludeVerboseContent` unset, though the page above says
 it is `true`. A resolver without code returns what its last function returned; one without a `Pipeline`, and an
-`Auth` that has an unknown property or lacks the settings of its `Type`, fail the template. `Cache` expands
-too, but Floci does not provision the AppSync type behind it, so it creates nothing.
+`Auth` that has an unknown property, lacks the settings of its `Type` or has those of another, fail the template. SAM
+itself ignores the last. `Cache` expands too, but Floci does not provision the AppSync type behind it, so it creates
+nothing.
 
 ## SAM function events
 
