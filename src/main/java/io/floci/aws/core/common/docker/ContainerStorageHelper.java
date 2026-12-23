@@ -57,6 +57,8 @@ public final class ContainerStorageHelper {
     public static final String COMPONENT_LABEL = FlociLabels.key("component");
     /** The Floci process run that created an ECS container. */
     public static final String ECS_RUN_LABEL = FlociLabels.key("ecs.run");
+    /** The EC2 instance an ECS task's container is placed on. */
+    public static final String ECS_INSTANCE_LABEL = FlociLabels.key("ecs.instance");
     /** Marks the proxy holding the ECS container-credentials address on a network. */
     public static final String ECS_CREDENTIALS_PROXY_LABEL = FlociLabels.key("ecs.credentials-proxy");
     /** Marks the helper that owns a protected workload's network namespace and firewall. */

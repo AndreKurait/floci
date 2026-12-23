@@ -33,6 +33,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * instance when its first task mounts it, shared by all its tasks and removed with the instance, or when Floci stops.
  * After the copy the instance and its tasks do not see each other's changes to it. A path that the operator approved on
  * the Docker host ({@link HostVolumePolicy#isApproved}) does not come here.
+ *
+ * <p>The path of the Docker socket is the exception: {@link EcsInstanceDockerSocket} stands in for it.
  */
 @ApplicationScoped
 public class EcsInstanceVolumes {
@@ -43,6 +45,7 @@ public class EcsInstanceVolumes {
     private static final int EXEC_SECONDS = 30;
 
     private final ContainerLifecycleManager containers;
+    private final EcsInstanceDockerSocket dockerSockets;
     private final EmulatorConfig config;
     /** By EC2 instance id. */
     private final Map<String, Host> hosts = new ConcurrentHashMap<>();
@@ -50,13 +53,17 @@ public class EcsInstanceVolumes {
     private static final class Host {
         /** The volume of each path. */
         private final Map<String, String> volumes = new ConcurrentHashMap<>();
+        /** Its Docker socket once a task has mounted it; guarded by this host. */
+        private EcsInstanceDockerSocket.Open dockerSocket;
         private final Set<String> tasks = ConcurrentHashMap.newKeySet();
         private volatile boolean terminated;
     }
 
     @Inject
-    public EcsInstanceVolumes(ContainerLifecycleManager containers, EmulatorConfig config) {
+    public EcsInstanceVolumes(ContainerLifecycleManager containers, EcsInstanceDockerSocket dockerSockets,
+                              EmulatorConfig config) {
         this.containers = containers;
+        this.dockerSockets = dockerSockets;
         this.config = config;
     }
 
@@ -64,7 +71,7 @@ public class EcsInstanceVolumes {
     public static boolean holds(String sourcePath) {
         try {
             Path path = Path.of(sourcePath).normalize();
-            return path.getNameCount() > 0 && VIRTUAL.stream().noneMatch(path::startsWith) && !path.endsWith("docker.sock");
+            return path.getNameCount() > 0 && VIRTUAL.stream().noneMatch(path::startsWith);
         } catch (InvalidPathException e) {
             return false;
         }
@@ -73,7 +80,7 @@ public class EcsInstanceVolumes {
     /**
      * The mount that gives a container of {@code taskArn}, which runs on {@code instance}, its directory
      * {@code sourcePath} at {@code containerPath}. A directory the instance does not have is made empty, as Docker makes
-     * it on a container instance.
+     * it on a container instance. For the Docker socket the mount is the one that stands in for it.
      *
      * @param labels what marks the volume as Floci's
      * @throws AwsException for a path that is no directory of files, as /proc or a single file
@@ -86,10 +93,24 @@ public class EcsInstanceVolumes {
         Host host = hosts.computeIfAbsent(instance.getInstanceId(), id -> new Host());
         host.tasks.add(taskArn);
         String path = Path.of(sourcePath).normalize().toString();
+        if (HostVolumePolicy.isDockerSocket(path)) {
+            return new Mount().withType(MountType.BIND).withSource(dockerSocket(host, instance, labels))
+                    .withTarget(containerPath).withReadOnly(readOnly);
+        }
         String volume = host.volumes.computeIfAbsent(path, missing -> make(instance, path, labels));
         // Without the image's own content of containerPath, which Docker would copy into an empty volume.
         return new Mount().withType(MountType.VOLUME).withSource(volume).withTarget(containerPath)
                 .withReadOnly(readOnly).withVolumeOptions(new VolumeOptions().withNoCopy(true));
+    }
+
+    /** Where the Docker daemon finds the socket of {@code instance}, opened for the first task that mounts it. */
+    private String dockerSocket(Host host, Instance instance, Map<String, String> labels) {
+        synchronized (host) {
+            if (host.dockerSocket == null) {
+                host.dockerSocket = dockerSockets.open(instance.getInstanceId(), labels);
+            }
+            return dockerSockets.path(host.dockerSocket);
+        }
     }
 
     /** The containers of the task are gone. */
@@ -120,8 +141,13 @@ public class EcsInstanceVolumes {
             }
             host.volumes.values().removeIf(volume -> containers.removeOwnedVolumeOutcome(volume)
                     != ContainerLifecycleManager.VolumeRemoval.FAILED);
-            if (host.volumes.isEmpty()) {
-                hosts.remove(instanceId, host);
+            synchronized (host) {
+                if (host.dockerSocket != null && dockerSockets.close(host.dockerSocket)) {
+                    host.dockerSocket = null;
+                }
+                if (host.volumes.isEmpty() && host.dockerSocket == null) {
+                    hosts.remove(instanceId, host);
+                }
             }
         });
     }

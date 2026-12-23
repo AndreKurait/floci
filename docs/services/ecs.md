@@ -1118,7 +1118,14 @@ can name any instance: they get a network of their own, and their host volumes a
   the copy. A directory that the instance does not have is empty. A task that mounts a file, `/proc`, `/sys` or `/dev`
   does not start. Nothing of the Docker host is mounted in their place, with one exception: a path in a directory that
   `FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS` approves is the Docker host's, a single file too.
-  `FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES` opens nothing here, see [Host volume safety](#host-volume-safety).
+  `FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES` opens nothing here, see [Host volume safety](#host-volume-safety). For
+  `/var/run/docker.sock` see the next point.
+- **Docker socket:** a host volume with the `sourcePath` `/var/run/docker.sock` gives the task a socket on which Floci
+  itself answers, that lists only the containers of tasks on the same instance, without their environment, and refuses
+  everything else. It is never the socket of the Docker host, which gives root on that host, and no setting changes this.
+  `GET /containers/json`, `GET /containers/{id}/json` and `GET /events` show the containers with the labels the ECS agent
+  sets. Their environment is left out because it holds credentials. `/_ping` and `/version` answer too. Every other call
+  gets status 403, where the socket of a real instance gives control over that instance.
 
 Tasks in `bridge` mode keep a network of their own. In a guest VM a task cannot use the network of the instance.
 
@@ -1468,7 +1475,7 @@ Always rejected, regardless of configuration:
 
 - Relative paths, and any path containing a `..` segment.
 - The bare filesystem root (`/`).
-- The Docker daemon socket and any directory that contains it (e.g. `/var/run`, `/run`, `/var`), including via a symlink that resolves onto one of these paths. The protected socket is the one Floci's own Docker client connects to, resolved the same way the client resolves it: `floci.docker.docker-host`, then `DOCKER_HOST`, then the active Docker context (Colima, OrbStack, Rancher Desktop, Podman), then `/var/run/docker.sock`. The conventional locations `/var/run/docker.sock` and `/run/docker.sock` are always protected as well.
+- The Docker daemon socket and any directory that contains it (e.g. `/var/run`, `/run`, `/var`), including via a symlink that resolves onto one of these paths. The protected socket is the one Floci's own Docker client connects to, resolved the same way the client resolves it: `floci.docker.docker-host`, then `DOCKER_HOST`, then the active Docker context (Colima, OrbStack, Rancher Desktop, Podman), then `/var/run/docker.sock`. The conventional locations `/var/run/docker.sock` and `/run/docker.sock` are always protected as well. A task on an [EC2 instance](#ec2-instances-as-container-instances) that runs in a container gets a socket on which Floci itself answers, never this one.
 
 **By default, with no configuration, every host `sourcePath` is rejected.** You must explicitly opt in with one of:
 

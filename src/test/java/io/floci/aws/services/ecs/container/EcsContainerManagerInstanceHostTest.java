@@ -39,6 +39,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -59,6 +60,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -156,6 +158,7 @@ class EcsContainerManagerInstanceHostTest {
         manager.startTask(task, definition(NetworkMode.host), List.of(), REGION);
 
         verify(builder).withNetworkMode("container:helper");
+        verify(builder).withLabels(Map.of(ContainerStorageHelper.ECS_INSTANCE_LABEL, INSTANCE_ID));
         verify(builder, never()).withPortBinding(anyInt(), anyInt());
         verify(builder, never()).withDynamicPort(anyInt());
         assertTrue(task.isOnInstanceNetwork());
@@ -316,8 +319,8 @@ class EcsContainerManagerInstanceHostTest {
 
     /** Also where the operator approved everything. */
     @ParameterizedTest
-    @ValueSource(strings = {"/", "/var/run/docker.sock", "/run/docker.sock", "/var/run", "/run"})
-    void theDockerSocketAndWhatHoldsItStayClosedOnAnInstance(String path) {
+    @ValueSource(strings = {"/", "/var/run", "/run"})
+    void whatHoldsTheDockerSocketStaysClosedOnAnInstance(String path) {
         when(config.services().ecs().allowUnsafeHostVolumes()).thenReturn(true);
         when(config.services().ecs().hostVolumeRoots()).thenReturn(Optional.of(List.of("/")));
 
@@ -326,6 +329,43 @@ class EcsContainerManagerInstanceHostTest {
         verify(volumes, never()).mount(any(), any(), anyString(), anyString(), anyBoolean(), anyMap());
         verify(builder, never()).withBind(anyString(), anyString());
         verify(builder, never()).withReadOnlyBind(anyString(), anyString());
+    }
+
+    /** Also where the operator approved everything: what the task gets there is no mount of the Docker host's socket. */
+    @ParameterizedTest
+    @ValueSource(strings = {"/var/run/docker.sock", "/run/docker.sock"})
+    void theDockerSocketIsNeverTheDockerHosts(String path) {
+        when(config.services().ecs().allowUnsafeHostVolumes()).thenReturn(true);
+        when(config.services().ecs().hostVolumeRoots()).thenReturn(Optional.of(List.of("/", path)));
+        when(volumes.mount(any(), any(), anyString(), anyString(), anyBoolean(), anyMap())).thenReturn(new Mount());
+
+        manager.startTask(task(), withVolume(path, true), List.of(), REGION);
+
+        verify(volumes).mount(eq(instance), eq(task().getTaskArn()), eq(path), eq("/data"), eq(true), anyMap());
+        verify(builder, never()).withBind(anyString(), anyString());
+        verify(builder, never()).withReadOnlyBind(anyString(), anyString());
+
+        EcsTask elsewhere = task();
+        elsewhere.setOnSelfRegisteredInstance(false);
+        assertThrows(AwsException.class, () -> manager.startTask(elsewhere, withVolume(path, true), List.of(), REGION));
+    }
+
+    /** The label opens the instance's Docker socket on the container, so neither the definition nor the image sets it. */
+    @Test
+    void aTaskElsewhereCannotClaimToRunOnTheInstance() {
+        EcsTask elsewhere = task();
+        elsewhere.setOnSelfRegisteredInstance(false);
+        TaskDefinition definition = definition(NetworkMode.bridge);
+        Map<String, String> claimed = Map.of(ContainerStorageHelper.ECS_INSTANCE_LABEL, INSTANCE_ID);
+        definition.getContainerDefinitions().getFirst().setDockerLabels(claimed);
+
+        manager.startTask(elsewhere, definition, List.of(), REGION);
+        InOrder order = inOrder(builder);
+        order.verify(builder).withLabels(claimed);
+        order.verify(builder).withLabels(Map.of(ContainerStorageHelper.ECS_INSTANCE_LABEL, ""));
+
+        manager.startTask(task(), definition(NetworkMode.bridge), List.of(), REGION);
+        order.verify(builder).withLabels(claimed);
     }
 
     /** It resolves as its instance does, through Floci, so the AWS services answer it by their own names. */

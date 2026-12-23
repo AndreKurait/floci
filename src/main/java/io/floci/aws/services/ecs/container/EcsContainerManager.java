@@ -766,7 +766,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
                         .withLabels(EcsAgentLabels.forDocker(task, taskDef, def.getName()))
                         .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                                 "ecs", taskId, regionResolver.getAccountId(), region))
-                        .withLabels(ownerLabels());
+                        .withLabels(ownerLabels())
+                        // Always set, as Docker takes a label of the image that is not: it decides which instance's
+                        // Docker socket shows the container.
+                        .withLabels(Map.of(ContainerStorageHelper.ECS_INSTANCE_LABEL,
+                                instance == null ? "" : instance.getInstanceId()));
                 if (dnsVpc != null) {
                     specBuilder.inVpc(new VpcNetworkOwner(dnsVpc.accountId(), dnsVpc.region(), dnsVpc.vpcId()));
                 } else if (taskDef.getNetworkMode() == NetworkMode.awsvpc
