@@ -2798,7 +2798,7 @@ public class Ec2QueryHandler {
         if (ids.isEmpty()) {
             ids = getList(p, "FlowLogIds.member");
         }
-        List<FlowLog> logs = flowLogService.describeFlowLogs(region, ids);
+        List<FlowLog> logs = flowLogService.describeFlowLogs(region, ids, getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeFlowLogsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

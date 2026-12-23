@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
@@ -223,6 +224,26 @@ public class FlowLogService {
     }
 
     public List<FlowLog> describeFlowLogs(String region, List<String> flowLogIds) {
+        return describeFlowLogs(region, flowLogIds, List.of());
+    }
+
+    /**
+     * The names of the Filter.N list in the API reference for DescribeFlowLogs. Any other name is refused, as AWS
+     * refuses it, rather than left out of the match.
+     */
+    static final Set<String> DESCRIBE_FLOW_LOGS_FILTER_NAMES = Set.of(
+            "deliver-log-status",
+            "flow-log-id",
+            "log-destination-type",
+            "log-group-name",
+            "resource-id",
+            "tag-key",
+            "traffic-type");
+
+    List<FlowLog> describeFlowLogs(String region, List<String> flowLogIds,
+                                   List<Map.Entry<String, List<String>>> filters) {
+        Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(),
+                DESCRIBE_FLOW_LOGS_FILTER_NAMES);
         List<FlowLog> result = new ArrayList<>();
         for (FlowLog fl : flowLogs.scan(k -> true)) {
             if (region != null && fl.getRegion() != null && !region.equals(fl.getRegion())) {
@@ -231,9 +252,32 @@ public class FlowLogService {
             if (flowLogIds != null && !flowLogIds.isEmpty() && !flowLogIds.contains(fl.getFlowLogId())) {
                 continue;
             }
-            result.add(fl);
+            if (filters.stream().allMatch(filter -> matchesFilter(fl, region, filter.getKey(), filter.getValue()))) {
+                result.add(fl);
+            }
         }
         return result;
+    }
+
+    private boolean matchesFilter(FlowLog fl, String region, String name, List<String> values) {
+        if (name.startsWith("tag:") || "tag-key".equals(name)) {
+            return Ec2Service.matchesTagFilter(ec2Service.resourceTags(region, fl.getFlowLogId()), name, values,
+                    FlowLogService::admits);
+        }
+        return switch (name) {
+            case "deliver-log-status" -> admits(values, fl.getDeliverLogsStatus());
+            case "flow-log-id" -> admits(values, fl.getFlowLogId());
+            case "log-destination-type" -> admits(values, fl.getLogDestinationType());
+            case "log-group-name" -> admits(values, fl.getLogGroupName());
+            case "resource-id" -> admits(values, fl.getResourceId());
+            case "traffic-type" -> admits(values, fl.getTrafficType());
+            default -> false;
+        };
+    }
+
+    /** Whether {@code value} is one of {@code patterns}, wildcards honoured; a filter without values admits none. */
+    private static boolean admits(List<String> patterns, String value) {
+        return value != null && patterns.stream().anyMatch(pattern -> Ec2Service.wildcardMatches(pattern, value));
     }
 
     public List<String> deleteFlowLogs(String region, List<String> flowLogIds) {

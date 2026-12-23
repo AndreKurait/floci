@@ -24580,19 +24580,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return switch (filterName) {
                 case "volume-id" -> matchesValue(values, mod.getVolumeId());
                 case "modification-state" -> matchesValue(values, mod.getModificationState());
-                case "target-size" -> matchesValue(values, mod.getTargetSize() != null ? String.valueOf(mod.getTargetSize()) : null);
-                case "target-volume-type" -> matchesValue(values, mod.getTargetVolumeType());
-                case "target-iops" -> matchesValue(values, mod.getTargetIops() != null ? String.valueOf(mod.getTargetIops()) : null);
-                case "original-size" -> matchesValue(values, mod.getOriginalSize() != null ? String.valueOf(mod.getOriginalSize()) : null);
-                case "original-volume-type" -> matchesValue(values, mod.getOriginalVolumeType());
-                case "original-iops" -> matchesValue(values, mod.getOriginalIops() != null ? String.valueOf(mod.getOriginalIops()) : null);
+                case "target-size" -> mod.getTargetSize() != null
+                        && matchesValue(values, String.valueOf(mod.getTargetSize()));
+                case "target-volume-type" -> mod.getTargetVolumeType() != null
+                        && matchesValue(values, mod.getTargetVolumeType());
+                case "target-iops" -> mod.getTargetIops() != null
+                        && matchesValue(values, String.valueOf(mod.getTargetIops()));
+                case "original-size" -> mod.getOriginalSize() != null
+                        && matchesValue(values, String.valueOf(mod.getOriginalSize()));
+                case "original-volume-type" -> mod.getOriginalVolumeType() != null
+                        && matchesValue(values, mod.getOriginalVolumeType());
+                case "original-iops" -> mod.getOriginalIops() != null
+                        && matchesValue(values, String.valueOf(mod.getOriginalIops()));
                 case "originalMultiAttachEnabled" -> mod.getOriginalMultiAttachEnabled() != null
                         && matchesValue(values, String.valueOf(mod.getOriginalMultiAttachEnabled()));
                 case "targetMultiAttachEnabled" -> mod.getTargetMultiAttachEnabled() != null
                         && matchesValue(values, String.valueOf(mod.getTargetMultiAttachEnabled()));
                 case "start-time" -> mod.getStartTime() != null
                         && matchesValue(values, ISO_FMT.format(mod.getStartTime()));
-                default -> true;
+                // A name DescribeVolumesModifications does not document matches none.
+                default -> false;
             };
         }
         if (resource instanceof NetworkInterface ni) {
@@ -25596,8 +25603,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeVolumesModifications(region, volumeIds, filterList(filters));
     }
 
+    /**
+     * The names of the Filter.N list in the API reference for DescribeVolumesModifications. Any other name is
+     * refused, as AWS refuses it, rather than left out of the match.
+     */
+    static final Set<String> DESCRIBE_VOLUMES_MODIFICATIONS_FILTER_NAMES = Set.of(
+            "modification-state",
+            "original-iops",
+            "original-size",
+            "original-volume-type",
+            "originalMultiAttachEnabled",
+            "start-time",
+            "target-iops",
+            "target-size",
+            "target-volume-type",
+            "targetMultiAttachEnabled",
+            "volume-id");
+
     List<VolumeModification> describeVolumesModifications(String region, List<String> volumeIds,
                                                           List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_VOLUMES_MODIFICATIONS_FILTER_NAMES);
         if (volumeIds != null && !volumeIds.isEmpty()) {
             for (String id : volumeIds) {
                 if (volumeModifications.get(key(region, id)).isEmpty()) {

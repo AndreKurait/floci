@@ -2683,7 +2683,7 @@ owner nothing.
 | DescribeVolumes | Lists or returns stored EBS volume records. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteVolume | Deletes an EBS volume record. |
 | ModifyVolume | Modifies size, type, IOPS, throughput, or multi-attach settings of an EBS volume record. |
-| DescribeVolumesModifications | Reports the current modification state for EBS volumes, filterable by volume ID and state. |
+| DescribeVolumesModifications | Reports the current modification state for EBS volumes. Every documented filter name (`modification-state`, `original-*`, `target-*`, `originalMultiAttachEnabled`, `targetMultiAttachEnabled`, `start-time`, `volume-id`) is answered from the stored modification, and a value the modification does not carry matches nothing. A name AWS does not document, including a tag filter, is refused with `InvalidParameterValue` instead of matching every modification. A filter with no values matches nothing. |
 | AttachVolume | Attaches a volume to an instance at the requested device; returns the attachment in `attaching` state. |
 | DetachVolume | Detaches a volume from an instance, optionally forced; returns the attachment in `detaching` state. |
 
@@ -2731,7 +2731,7 @@ Snapshot creation requires an available or in-use volume and stores independent 
 | Action | Description |
 |--------|-------------|
 | CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. `DestinationOptions` (`FileFormat`, `HiveCompatiblePartitions`, `PerHourPartition`) are stored and returned by `DescribeFlowLogs`; an `s3` flow log created without them reports `plain-text`, `false`, `false`, and a `cloud-watch-logs` flow log omits the element. A partition flag that is not a boolean is refused. A request naming a VPC, subnet, network interface, transit gateway or transit gateway attachment that does not exist is refused whole (`InvalidVpcId.NotFound`, `InvalidSubnetId.NotFound`, `InvalidNetworkInterfaceId.NotFound`, `InvalidTransitGatewayID.NotFound`, `InvalidTransitGatewayAttachmentID.NotFound`), dry run or not, and nothing is created, as AWS answers it. `DryRun=true` is answered with `DryRunOperation` once the request is one Floci would carry out, and nothing is created. |
-| DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. `deliver-log-status`, `flow-log-id`, `log-destination-type`, `log-group-name`, `resource-id`, `traffic-type`, `tag-key` and `tag:<key>` filters are answered from the flow log, and a filter with no values matches nothing. A name AWS does not document is refused with `InvalidParameterValue` instead of listing every flow log. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteFlowLogs | Deletes the named flow logs. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
 CloudFormation `AWS::EC2::FlowLog` accepts `LogGroupName`, including a `Ref`
