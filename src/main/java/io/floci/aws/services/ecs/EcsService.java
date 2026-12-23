@@ -3659,7 +3659,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (desiredCount < 0) {
                 throw new AwsException("InvalidParameterException", "desiredCount cannot be a negative number.", 400);
             }
-            svc.setDesiredCount(desiredCount);
+            // A daemon service runs one task on each ACTIVE container instance, whatever count the request gives.
+            svc.setDesiredCount(SCHEDULING_DAEMON.equals(request.getSchedulingStrategy())
+                    ? activeContainerInstances(cluster).size() : desiredCount);
             svc.setLoadBalancers(request.getLoadBalancers());
             svc.setServiceRegistries(request.getServiceRegistries());
             svc.setNetworkConfiguration(request.getNetworkConfiguration());
@@ -7142,6 +7144,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return existing != null ? existing : recovered;
     }
 
+    private List<ContainerInstance> activeContainerInstances(EcsCluster cluster) {
+        String prefix = containerInstanceKey(cluster.getClusterArn(), "");
+        return containerInstances.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(prefix))
+                .map(Map.Entry::getValue)
+                .filter(ci -> STATUS_ACTIVE.equals(ci.getStatus()))
+                .toList();
+    }
+
     /**
      * DAEMON scheduling: exactly one task on each ACTIVE container instance of the cluster,
      * none anywhere else. {@code desiredCount} is derived from the instance count, as AWS
@@ -7150,12 +7161,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     private void reconcileDaemonService(String key, EcsServiceModel svc, String clusterName, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterName, region);
-        String prefix = containerInstanceKey(cluster.getClusterArn(), "");
-        List<ContainerInstance> activeInstances = containerInstances.entrySet().stream()
-                .filter(e -> e.getKey().startsWith(prefix))
-                .map(Map.Entry::getValue)
-                .filter(ci -> "ACTIVE".equals(ci.getStatus()))
-                .toList();
+        List<ContainerInstance> activeInstances = activeContainerInstances(cluster);
         Set<String> activeArns = activeInstances.stream()
                 .map(ContainerInstance::getContainerInstanceArn)
                 .collect(Collectors.toSet());
