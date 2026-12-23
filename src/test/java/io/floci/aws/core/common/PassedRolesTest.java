@@ -796,6 +796,19 @@ class PassedRolesTest {
     }
 
     @Test
+    void aDeliveryStreamsTransformNamesItsRoleInTheProcessorParameterOfThatName() {
+        String processing = "{\"ProcessingConfiguration\":{\"Processors\":[{\"Type\":\"Lambda\",\"Parameters\":["
+                + "{\"ParameterName\":\"LambdaArn\",\"ParameterValue\":\"" + ROLES + "function\"},"
+                + "{\"ParameterName\":\"RoleArn\",\"ParameterValue\":\"" + ROLES + "transform\"}]}]}}}";
+        List<PassedRole> expected = List.of(passed("transform", "firehose.amazonaws.com"));
+
+        assertEquals(expected, PassedRoles.of("firehose:CreateDeliveryStream",
+                json("{\"ExtendedS3DestinationConfiguration\":" + processing), LOOKUPS));
+        assertEquals(expected, PassedRoles.of("firehose:UpdateDestination",
+                json("{\"RedshiftDestinationUpdate\":" + processing), LOOKUPS));
+    }
+
+    @Test
     void anOptionGroupPassesTheRoleEachOptionTakesInItsIamRoleSettingToRds() {
         String audit = "OptionsToInclude.OptionConfiguration.1.OptionSettings.OptionSetting.";
         String backup = "OptionsToInclude.member.2.OptionSettings.member.";

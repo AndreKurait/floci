@@ -4198,6 +4198,11 @@ when the caller may not pass the role.
   grants access to the S3 bucket where you want to store your audit logs." The table reads the
   `Value` of each such setting beside its `Name`, every setting of every option a `ModifyOptionGroup`
   request includes, in either list form.
+- A Firehose Lambda processor names the role its function is invoked as in the `ParameterValue` of the
+  parameter whose `ParameterName` is `RoleArn`, one of the names the
+  [API reference](https://docs.aws.amazon.com/firehose/latest/APIReference/API_ProcessorParameter.html) lists. The
+  table reads it in every processor of every destination a `CreateDeliveryStream` or `UpdateDestination` request
+  configures.
 - An AWS Marketplace `StartChangeSet` change adding an AMI product's delivery options names the
   role AWS Marketplace reads each AMI with, deep in its details: the Catalog API's single-AMI page
   describes `AccessRoleArn` as the "IAM role Amazon Resource Name (ARN) used by AWS Marketplace to
