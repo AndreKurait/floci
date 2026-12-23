@@ -926,6 +926,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             creatingFunctions.remove(fn.getFunctionArn());
         }
         LOG.infov("Created Lambda function: {0} in region {1}", functionName, region);
+        warmPool.deployed(fn, null);
         if (Boolean.TRUE.equals(request.get("Publish"))) {
             return publishVersion(region, functionName, null);
         }
@@ -1402,6 +1403,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         functionStore.save(region, fn);
         LOG.infov("Updated code for function: {0}", functionName);
+        warmPool.deployed(fn, null);
         if (Boolean.TRUE.equals(request.get("Publish"))) {
             return publishVersion(region, functionName, null);
         }
@@ -1685,6 +1687,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // LastUpdateStatus reports the last update of either kind, so this one replaces a failed sync's.
         failedReactiveSyncs.remove(fn.getFunctionArn());
         LOG.infov("Updated configuration for function: {0}", functionName);
+        warmPool.deployed(fn, null);
         return fn;
     }
 
@@ -3393,6 +3396,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 String lockKey = fn.getFunctionArn();
                 SNAP_START_INIT_THREADS.execute(() -> initializeSnapStartVersion(region, snapshot, lockKey));
             }
+            warmPool.deployed(snapshot, snapshot.getVersion());
             return snapshot;
         }
     }
@@ -4274,7 +4278,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (aliasStore != null) aliasStore.save(region, alias);
         }
         LOG.infov("Created alias {0} for function {1} in {2}", aliasName, functionName, region);
+        aliasDeployed(region, alias);
         return alias;
+    }
+
+    private void aliasDeployed(String region, LambdaAlias alias) {
+        functionStore.get(region, alias.getFunctionName(), alias.getFunctionVersion())
+                .ifPresent(version -> warmPool.deployed(version, alias.getName()));
     }
 
     public LambdaAlias getAlias(String region, String functionName, String aliasName) {
@@ -4328,6 +4338,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             alias.setRevisionId(UUID.randomUUID().toString());
             if (aliasStore != null) aliasStore.save(region, alias);
             warmPool.provisionedAliasUpdated();
+            if (functionVersion != null) {
+                aliasDeployed(region, alias);
+            }
             return alias;
         }
     }
@@ -6200,6 +6213,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
                 // Push to warm workers
                 warmPool.pushCodeUpdate(fn);
+                warmPool.deployed(fn, null);
                 failedReactiveSyncs.remove(fn.getFunctionArn());
             } catch (Exception e) {
                 LOG.warnv("Failed reactive sync for function {0}: {1}", fn.getFunctionName(), e.getMessage());

@@ -4856,6 +4856,18 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("128")
         int warmPoolMaxTotal();
 
+        /**
+         * Functions whose environments start as soon as they are deployed, ahead of their calls, so
+         * that the first call meets no cold start. Each entry is {@code NAME[:QUALIFIER][=COUNT]}:
+         * the function, with the version or alias if its calls name one, and how many environments
+         * wait for calls, 1 by default. {@code *} stands for any part of a name. The first entry
+         * that matches counts. They start in the background, after the environments that calls wait
+         * for, and stay until their first call. Unset starts none.
+         *
+         * Env var: FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS (comma-separated)
+         */
+        Optional<List<String>> preInitializedFunctions();
+
         /** Docker network to attach Lambda containers to. Empty = default bridge. */
         Optional<String> dockerNetwork();
 

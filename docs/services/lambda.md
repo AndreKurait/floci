@@ -1071,6 +1071,7 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_INIT_TIMEOUT_SECONDS` | `10` | Time a newly started runtime has to finish its init and request its first invocation (seconds). A function whose `Timeout` plus 2 seconds is longer waits that long instead. See [Slow cold starts](#slow-cold-starts) |
 | `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_PER_FUNCTION` | `max(4, cpus)` | Maximum idle (warm) containers kept per function |
 | `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_TOTAL` | `128` | Maximum idle (warm) containers kept across all functions, LRU-evicted beyond it. `0` = unbounded. See the note below |
+| `FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS` | *(unset)* | Comma-separated functions whose environments start when they are deployed. See [Environments ahead of calls](#environments-ahead-of-calls) |
 | `FLOCI_SERVICES_LAMBDA_REGION_CONCURRENCY_LIMIT` | `1000` | Maximum concurrent executions per region |
 | `FLOCI_SERVICES_LAMBDA_UNRESERVED_CONCURRENCY_MIN` | `100` | Minimum unreserved capacity `PutFunctionConcurrency` must leave |
 | `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED` | `false` | Enable bind-mount hot-reload via `S3Bucket=hot-reload` |
@@ -1161,6 +1162,33 @@ FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY=8
 
 Hot reload mounts your own directory and uses no volume. The `process` and `kubernetes` executors use none
 either.
+
+### Environments ahead of calls
+
+The first call of a function waits until its environment has started. AWS sometimes starts one earlier: "For
+functions using on-demand concurrency, Lambda might occasionally initialize execution environments ahead of
+invocation requests" ([Lambda execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)).
+Floci does so for the functions you name:
+
+```bash
+FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS=create-order,resize-*=3,checkout:live
+```
+
+Each entry is `NAME[:QUALIFIER][=COUNT]`:
+
+- `NAME` is the function's name. `*` stands for any part of it.
+- `QUALIFIER` is the version or alias your calls name. Without it, the environment runs the unpublished version,
+  which is what a call without a qualifier reaches.
+- `COUNT` is how many environments wait for calls, 1 by default. A function that is called several times at once
+  needs one for each call.
+
+The first entry that matches counts. The environments start in the background when the function is created or
+updated, the version published or the alias pointed at it, and calls that are starting an environment go first.
+Each stays until its first call, longer than `container-idle-timeout-seconds` if need be; after that it is a warm
+container like any other. One that fails to initialize is stopped, and the first call starts its own as usual.
+
+An environment that starts this early runs its initialization code before resources that are created later exist.
+If that code reads one of them, leave the function out. With `ephemeral: true` the setting has no effect.
 
 ### Bounding warm containers
 
@@ -1651,7 +1679,8 @@ started for a function without SnapStart, for `$LATEST`, for a hot-reload functi
 `container-idle-timeout-seconds`, like any other, and a version still `Pending` when Floci
 restarts reads `Active`. Lambda answers an `Invoke` of a `Pending` version with
 `ResourceConflictException`; Floci makes the call wait for the environment being initialized and
-runs on it.
+runs on it. [Environments ahead of calls](#environments-ahead-of-calls) shows how to start those of
+other functions.
 
 A function's execution environments write their logs, `START`, `END` and `REPORT`
 included, to the `LogGroup` its `LoggingConfig` names, creating the group when it does not
