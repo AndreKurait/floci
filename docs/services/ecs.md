@@ -787,7 +787,8 @@ until the new tasks have taken over. A deleted (`INACTIVE`) service reports an e
 state, and `IN_PROGRESS` before that: `desiredCount` of its tasks run, no task of an earlier
 deployment is left, and behind a load balancer their targets are `healthy`. The steady-state
 event, `SUCCESSFUL` in `DescribeServiceDeployments` and `SERVICE_DEPLOYMENT_COMPLETED` follow
-the same rule. The deployment `id` is derived from the service ARN and its
+the same rule. Floci looks at each new task of a service again after 100 ms, so one whose
+process ends at once completes no deployment. The deployment `id` is derived from the service ARN and its
 task definition, so it is stable across calls and across restarts, and rolls over when
 the task definition changes. `createdAt` tracks the deployment rather than the service:
 it is the service's creation time until a task-definition change starts a new

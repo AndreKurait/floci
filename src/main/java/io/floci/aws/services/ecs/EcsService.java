@@ -276,6 +276,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * and drains the previous deployment's reads as settled after the third.
      */
     private static final int SERVICE_STABLE_PASSES = 3;
+    /** How long after its start a service's new task is looked at first, see {@link #firstLookMillis}. */
+    private static final long FIRST_LOOK_MILLIS = 100;
     /** ListServices answers with ten ARNs per page when the request names no maxResults. */
     private static final int DEFAULT_SERVICE_PAGE_SIZE = 10;
     public static final String STATUS_ACTIVE = "ACTIVE";
@@ -329,6 +331,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private final Map<String, LaunchFailure> launchFailures = new ConcurrentHashMap<>();
     /** The services, by ARN, that wait for a container instance to run a task on. */
     private final Map<String, Unplaced> unplaced = new ConcurrentHashMap<>();
+    /**
+     * How long a service's new task has to live before it completes a deployment: a process that fails at once has ended by
+     * then, and the reconciler's next pass, which would notice, can be seconds away. 0 looks at no task early, for tests
+     * that drive the reconciler themselves.
+     */
+    long firstLookMillis;
     /** The accounts closed for good. Their services' records outlive the end of their tasks, and start no others. */
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
@@ -406,6 +414,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     void init() {
         initializeStorage();
         releasePreviousRunLeftovers();
+        firstLookMillis = FIRST_LOOK_MILLIS;
         scheduleReconciliation(reconciler);
     }
 
@@ -874,7 +883,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (!ownedBy(task, svc, cluster) || !TaskStatus.RUNNING.name().equals(task.getLastStatus())) {
                 continue;
             }
-            if (isStaleForDeployment(task, currentDeploymentId, taskDefinitionArn)) {
+            if (task.isJustStarted() || isStaleForDeployment(task, currentDeploymentId, taskDefinitionArn)) {
                 return false;
             }
             current++;
@@ -2215,6 +2224,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 boolean stopRequested;
                 synchronized (task) {
                     taskHandles.put(taskArn, handle);
+                    task.setJustStarted(firstLookMillis > 0 && task.getOwningServiceArn() != null);
                     markTaskRunning(task);
                     adjustRunningTasksCount(cluster, 1);
                     LOG.infov("Started ECS task (docker): {0}", taskArn);
@@ -2227,6 +2237,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     if (eventPublisher != null) {
                         eventPublisher.emitTaskLadder(task, TaskStatus.PENDING, TaskStatus.RUNNING, region);
                     }
+                }
+                if (task.isJustStarted()) {
+                    lookSoon(task);
                 }
                 if (stopRequested) {
                     stopTask(cluster.getClusterName(), taskArn, task.getStoppedReason(), task.getStopCode(), region);
@@ -2251,6 +2264,25 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         persistCluster(region, cluster);
+    }
+
+    /** Stops a service's new task when its process has ended at once, and lets it count for its deployment otherwise. */
+    private void lookSoon(EcsTask task) {
+        String taskArn = task.getTaskArn();
+        Thread.ofVirtual().name("ecs-first-look").start(() -> {
+            try {
+                Thread.sleep(firstLookMillis);
+                if (tasks.get(taskArn) == task) {
+                    RequestScopes.runAs(taskAccountId(taskArn), () -> reconcileTask(taskArn));
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException e) {
+                LOG.debugv("Could not look at the new ECS task {0}: {1}", taskArn, e.getMessage());
+            } finally {
+                task.setJustStarted(false);
+            }
+        });
     }
 
     private void failLaunch(EcsTask task, String reason, String region) {
@@ -6387,11 +6419,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Whether the service "is healthy and at the desired number of tasks", with none left of an earlier deployment. ECS
-     * calls that a steady state, and it completes the deployment. A target that fails later does not take that back.
+     * calls that a steady state, and it completes the deployment. A target that fails later does not take that back. A task
+     * that has only just started does not count yet, because its process may end at once.
      */
     private boolean isAtSteadyState(EcsServiceModel svc) {
         List<EcsTask> current = runningOnCurrentDeployment(svc);
-        return current.size() >= svc.getDesiredCount() && tasksOfEarlierDeployments(svc).findAny().isEmpty()
+        return current.size() >= svc.getDesiredCount() && current.stream().noneMatch(EcsTask::isJustStarted)
+                && tasksOfEarlierDeployments(svc).findAny().isEmpty()
                 && (deploymentId(svc).equals(svc.getLastSettledDeploymentId())
                         || current.stream().allMatch(task -> loadBalancerTargetsHealthy(task, svc)));
     }

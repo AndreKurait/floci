@@ -24,6 +24,8 @@ public class EcsTask {
     private String owningServiceArn;
     /** Launched in the background for its service, which has not counted how the launch ended yet. */
     private boolean launchToCount;
+    /** Set while a process that fails at once may not have ended yet: until then the task completes no deployment. */
+    private volatile boolean justStarted;
     /** Cloud Map service ids this task actually registered in, independent of later service updates. */
     private List<String> serviceDiscoveryServiceIds = List.of();
     /**
@@ -169,6 +171,9 @@ public class EcsTask {
 
     public boolean isLaunchToCount() { return launchToCount; }
     public void setLaunchToCount(boolean launchToCount) { this.launchToCount = launchToCount; }
+
+    public boolean isJustStarted() { return justStarted; }
+    public void setJustStarted(boolean justStarted) { this.justStarted = justStarted; }
 
     public String getOwningServiceArn() { return owningServiceArn; }
     public void setOwningServiceArn(String owningServiceArn) { this.owningServiceArn = owningServiceArn; }

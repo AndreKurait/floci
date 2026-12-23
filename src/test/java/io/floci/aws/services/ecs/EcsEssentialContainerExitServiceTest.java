@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Queue;
 
 import static io.floci.aws.services.ecs.EcsTestExecutors.queuedExecutor;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -337,7 +338,50 @@ class EcsEssentialContainerExitServiceTest {
         verify(manager, times(1)).stopTaskAndCollectExitCodes(handle);
     }
 
+    /** The reconciler's next pass, which notices an ended process, can be seconds away: until then the service seemed deployed. */
+    @Test
+    void aServiceTaskWhoseProcessEndsAtOnceCompletesNoDeployment() throws Exception {
+        service.firstLookMillis = 50;
+        when(manager.getExitCodeIfStopped(anyString())).thenReturn(1);
+        registerDefinition(false);
+        EcsServiceModel fails = service.createService(CLUSTER, "fails-at-once", "essential-exit", 1,
+                LaunchType.FARGATE, List.of(), null, REGION);
+
+        service.reconcile();
+
+        assertEquals("IN_PROGRESS", rolloutState(fails));
+        await().atMost(Duration.ofSeconds(5)).until(() -> !service.listTasks(CLUSTER, null, "STOPPED", null, REGION).isEmpty());
+        service.awaitPendingStops();
+        assertEquals("IN_PROGRESS", rolloutState(fails));
+        assertTrue(service.eventsFor(fails).isEmpty(), "no steady state");
+        EcsTask ended = service.describeTasks(CLUSTER, service.listTasks(CLUSTER, null, "STOPPED", null, REGION), REGION)
+                .getFirst();
+        assertEquals("STOPPED", ended.getLastStatus());
+        assertEquals("EssentialContainerExited", ended.getStopCode());
+
+        when(manager.getExitCodeIfStopped(anyString())).thenReturn(null);
+        service.reconcile();
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> "COMPLETED".equals(rolloutState(fails)));
+        assertEquals(1, runningTasksCount());
+    }
+
+    private String rolloutState(EcsServiceModel svc) {
+        return service.deploymentsFor(svc).getFirst().getRolloutState();
+    }
+
     private EcsTask runningTask(boolean explicitEssential) {
+        registerDefinition(explicitEssential);
+        String taskArn = service.runTask(CLUSTER, "essential-exit", 1, LaunchType.FARGATE, null, null,
+                List.of(), null, REGION).getFirst().getTaskArn();
+        launches.remove().run();
+        EcsTask task = service.describeTasks(CLUSTER, List.of(taskArn), REGION).getFirst();
+        assertEquals("RUNNING", task.getLastStatus());
+        assertEquals(1, runningTasksCount());
+        return task;
+    }
+
+    private void registerDefinition(boolean explicitEssential) {
         ContainerDefinition app = new ContainerDefinition();
         app.setName("app");
         app.setImage("app:1");
@@ -350,13 +394,6 @@ class EcsEssentialContainerExitServiceTest {
         sidecar.setEssential(false);
         service.registerTaskDefinition("essential-exit", List.of(app, sidecar), null, null, null,
                 null, null, List.of(), REGION);
-        String taskArn = service.runTask(CLUSTER, "essential-exit", 1, LaunchType.FARGATE, null, null,
-                List.of(), null, REGION).getFirst().getTaskArn();
-        launches.remove().run();
-        EcsTask task = service.describeTasks(CLUSTER, List.of(taskArn), REGION).getFirst();
-        assertEquals("RUNNING", task.getLastStatus());
-        assertEquals(1, runningTasksCount());
-        return task;
     }
 
     private Map<String, Integer> completeDockerStop() {

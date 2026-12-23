@@ -13,6 +13,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -22,6 +23,7 @@ import software.amazon.awssdk.services.ecs.model.Container;
 import software.amazon.awssdk.services.ecs.model.ContainerDefinition;
 import software.amazon.awssdk.services.ecs.model.Resource;
 import software.amazon.awssdk.services.ecs.model.RunTaskResponse;
+import software.amazon.awssdk.services.ecs.model.Service;
 import software.amazon.awssdk.services.ecs.model.Task;
 
 import java.time.Duration;
@@ -132,6 +134,29 @@ class EcsEssentialContainerExitDockerNightlyIntegrationTest {
         assertEquals(17, container(stopped, "app").exitCode());
         assertThrows(NotFoundException.class, () -> docker.inspectContainerCmd(appId).exec());
         assertThrows(NotFoundException.class, () -> docker.inspectContainerCmd(sidecarId).exec());
+    }
+
+    /** Its task runs for some milliseconds each time, which must never look like a finished deployment. */
+    @Test
+    void aServiceWhoseCommandFailsAtOnceIsNeverDeployed() {
+        definition = client.registerTaskDefinition(request -> request.family("fails-" + UUID.randomUUID())
+                .networkMode("bridge").containerDefinitions(ContainerDefinition.builder().name("app")
+                        .image(TestImages.BUSYBOX).essential(true).memory(64).command("false").build()))
+                .taskDefinition().taskDefinitionArn();
+        client.createService(request -> request.cluster(cluster).serviceName("fails").taskDefinition(definition)
+                .desiredCount(1).launchType("EC2"));
+        try {
+            await("two tasks to end").atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(50)).until(() -> {
+                Service service = client.describeServices(request -> request.cluster(cluster).services("fails"))
+                        .services().getFirst();
+                assertEquals("IN_PROGRESS", service.deployments().getFirst().rolloutStateAsString());
+                assertTrue(service.events().isEmpty(), service.events().toString());
+                return client.listTasks(request -> request.cluster(cluster).desiredStatus("STOPPED"))
+                        .taskArns().size() >= 2;
+            });
+        } finally {
+            client.deleteService(request -> request.cluster(cluster).service("fails").force(true));
+        }
     }
 
     private ContainerDefinition containerDefinition(String name, boolean essential, int exitCode) {
