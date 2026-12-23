@@ -59,8 +59,10 @@ import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
@@ -71,6 +73,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private static final Logger LOG = Logger.getLogger(VpcRoutingManager.class);
     private static final String COMPONENT = "vpc-public-transport";
     private static final String NAT_SERVICE = "vpc-nat";
+    /** How many NAT gateways' namespaces are made at once, over all calls. */
+    static final int NAT_STARTS = 8;
 
     private final EmulatorConfig config;
     private final Ec2Service ec2;
@@ -88,12 +92,18 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     /** What {@link #publicInstanceAddresses} answers. */
     private volatile Set<String> publicInstances = Set.of();
     private final Map<String, PublicAddress> publicAddresses = Collections.synchronizedMap(new LinkedHashMap<>());
-    private final Map<String, NatRuntime> nats = new LinkedHashMap<>();
-    private final Set<String> deletingNats = new HashSet<>();
+    /** Gateways a pass may route to. Changed and walked with the monitor held; safe for a single lookup without it. */
+    private final Map<String, NatRuntime> nats = Collections.synchronizedMap(new LinkedHashMap<>());
+    /** Gateways whose namespace is being made without the monitor. No pass routes to one until it is in {@link #nats}. */
+    private final Map<String, NatStart> natStarts = new HashMap<>();
+    /** Never held by a thread that waits for the monitor, so a pass may wait for it. */
+    private final Semaphore natStartPermits = new Semaphore(NAT_STARTS);
+    private final Set<String> deletingNats = ConcurrentHashMap.newKeySet();
     /** Includes exact namespaces whose owners have begun removal but Docker still reports as running. */
     private final Set<String> unavailableNamespaces = ConcurrentHashMap.newKeySet();
     private static final List<String> TRANSPORT_SUBNETS = List.of("198.18.0.0/16", "198.19.0.0/16");
-    private String publicNetwork;
+    /** Changed with the monitor held. It stays while a gateway is in {@link #natStarts} or {@link #nats}. */
+    private volatile String publicNetwork;
     private volatile boolean draining;
     /** Whether the process is shutting down, not resetting ({@link #beginShutdown}). */
     private volatile boolean shuttingDown;
@@ -198,6 +208,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             // wait for a pass in progress.
             Endpoint endpoint = new Endpoint(identity, eni.getSubnetId(), helper,
                     guardedDevice(helper, identity.logicalAddress()), List.copyOf(resolvers));
+            // Before a pass can take the namespace up, so that the routes it gets include its gateways.
+            restoreNats(identity.accountId(), identity.region(), identity.vpcId());
             arrivals.add(new Arrival(key, endpoint));
             synchronized (this) {
                 admitArrivals();
@@ -519,24 +531,50 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 && ip.equals(InetAddress.ofLiteral(observed));
     }
 
-    /** Create holds the native EIP and private address before attaching the runtime. */
-    public synchronized void createNat(String account, String region, NatGateway gateway) {
+    /**
+     * Create holds the native EIP and private address before attaching the runtime. Returns once the gateway's
+     * namespace is ready for a pass to route to. Making it takes seconds of Docker work that concerns no other
+     * namespace, so the monitor is held only to admit the gateway and to hand it to the passes.
+     */
+    public void createNat(String account, String region, NatGateway gateway) {
         if (!enabled()) {
             return;
         }
-        requireActive();
-        validateConfiguration();
         String key = key(account, region, gateway.getNatGatewayId());
-        if (deletingNats.contains(key)) {
-            throw new IllegalStateException("NAT declaration is being deleted");
+        while (true) {
+            NatStart start;
+            boolean mine = false;
+            synchronized (this) {
+                requireActive();
+                validateConfiguration();
+                if (deletingNats.contains(key)) {
+                    throw new IllegalStateException("NAT declaration is being deleted");
+                }
+                NatRuntime existing = nats.get(key);
+                if (existing != null && existing.retiring) {
+                    throw new IllegalStateException("NAT packet runtime is retiring");
+                }
+                if (existing != null) {
+                    return;
+                }
+                start = natStarts.get(key);
+                if (start == null) {
+                    start = new NatStart(declaredNat(account, region, gateway));
+                    natStarts.put(key, start);
+                    mine = true;
+                }
+            }
+            if (mine) {
+                runNatStart(key, gateway.getNatGatewayId(), start);
+                return;
+            }
+            // Another call's start: once it has ended, the gateway is there or this call makes it.
+            start.ended.join();
         }
-        NatRuntime existing = nats.get(key);
-        if (existing != null && existing.retiring) {
-            throw new IllegalStateException("NAT packet runtime is retiring");
-        }
-        if (existing != null) {
-            return;
-        }
+    }
+
+    /** The runtime of the gateway as it is declared now, not as the caller last saw it. */
+    private NatRuntime declaredNat(String account, String region, NatGateway gateway) {
         if (!"public".equals(gateway.getConnectivityType()) || gateway.getNatGatewayAddresses().size() != 1) {
             throw new AwsException("UnsupportedOperation", "Packet routing supports single-address public NAT gateways.",
                     400);
@@ -559,57 +597,144 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                     400);
         }
         NatGatewayAddress address = gateway.getNatGatewayAddresses().getFirst();
-        String privateIp = VpcRouteSelection.ipv4(address.getPrivateIp());
-        String publicIp = VpcRouteSelection.ipv4(address.getPublicIp());
         // Ec2Service already reserves this address through its native NAT declaration
         // and, for automatically assigned addresses, its VPC allocation lease.
-        NatRuntime runtime = new NatRuntime(account, region, gateway.getVpcId(),
-                gateway.getSubnetId(), privateIp, publicIp);
-        nats.put(key, runtime);
+        return new NatRuntime(account, region, gateway.getVpcId(), gateway.getSubnetId(),
+                VpcRouteSelection.ipv4(address.getPrivateIp()), VpcRouteSelection.ipv4(address.getPublicIp()));
+    }
+
+    /**
+     * Makes an admitted gateway's namespace and hands it to the passes. A failure removes what was made; a namespace
+     * that can't be removed is kept, retiring, for its deletion to retry.
+     */
+    private void runNatStart(String key, String id, NatStart start) {
+        NatRuntime runtime = start.runtime;
+        boolean removed = false;
         try {
-            LocallyBuiltHelperImage.ensureBuilt(docker, containers,
-                    config.network().securityGroupEnforcement().helperImage(), "floci/network-helper:local",
-                    "/docker/network-helper.Dockerfile");
-            String network = publicNetwork();
-            ContainerSpec spec = containers.newContainer(config.network().securityGroupEnforcement().helperImage())
-                    .withName(ContainerStorageHelper.resourceName(config, NAT_SERVICE, null,
-                            gateway.getNatGatewayId() + "-" + UUID.randomUUID()))
+            startNat(id, runtime);
+        } catch (Throwable failure) {
+            try {
+                retireNat(runtime);
+                removed = true;
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        } finally {
+            synchronized (this) {
+                if (!removed) {
+                    nats.put(key, runtime);
+                }
+                natStarts.remove(key);
+            }
+            start.ended.complete(null);
+        }
+    }
+
+    private void startNat(String id, NatRuntime runtime) {
+        String image = config.network().securityGroupEnforcement().helperImage();
+        LocallyBuiltHelperImage.ensureBuilt(docker, containers, image, "floci/network-helper:local",
+                "/docker/network-helper.Dockerfile");
+        String network = publicNetwork;
+        if (network == null) {
+            synchronized (this) {
+                network = publicNetwork();
+            }
+        }
+        natStartPermits.acquireUninterruptibly();
+        try {
+            // Either may have begun while this start waited for its turn.
+            requireActive();
+            if (runtime.retiring) {
+                throw new IllegalStateException("NAT declaration is being deleted");
+            }
+            ContainerSpec spec = containers.newContainer(image)
+                    .withName(ContainerStorageHelper.resourceName(config, NAT_SERVICE, null, id + "-" + UUID.randomUUID()))
                     .withDockerNetwork(Optional.of(network)).withCapAdd("NET_ADMIN")
                     .withNetworkSysctl("net.ipv4.ip_forward", "1")
                     .withNetworkSysctl("net.ipv4.conf.all.rp_filter", "0")
                     .withNetworkSysctl("net.ipv4.conf.default.rp_filter", "0")
                     .withEntrypoint(List.of("sh", "-c")).withCmd(List.of("exec sleep 2147483647"))
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                            NAT_SERVICE, gateway.getNatGatewayId(), account, region))
+                            NAT_SERVICE, id, runtime.account, runtime.region))
                     .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, owner()))
                     .build();
-            runtime.namespace = namespace(lifecycle.createAndStart(spec).containerId());
-            run(runtime.namespace.id(), VpcRoutingCommands.natGuard());
-            if (vpcs.attach(account, region, gateway.getVpcId(), gateway.getSubnetId(),
-                    runtime.namespace.id(), privateIp).isEmpty()) {
+            // Held from the moment it exists, so that every later failure removes it.
+            String helper = lifecycle.createAndStart(spec).containerId();
+            runtime.namespace = new NetworkNamespaceLease(helper, spec.name());
+            run(helper, VpcRoutingCommands.natGuard());
+            if (vpcs.attach(runtime.account, runtime.region, runtime.vpc, runtime.subnet, helper,
+                    runtime.privateIp).isEmpty()) {
                 throw new IllegalStateException("Cannot attach the NAT gateway at its native private address");
             }
-            runtime.transport = networkAddress(runtime.namespace.id(), network);
-            runtime.privateDevice = deviceFor(runtime.namespace.id(), privateIp);
-            runtime.publicDevice = deviceFor(runtime.namespace.id(), runtime.transport);
-        } catch (RuntimeException failure) {
-            try {
-                retireNat(runtime);
-                nats.remove(key, runtime);
-            } catch (RuntimeException cleanupFailure) {
-                failure.addSuppressed(cleanupFailure);
-            }
-            throw failure;
+            runtime.transport = networkAddress(helper, network);
+            JsonNode devices = addresses(helper, new String[]{"ip", "-j", "-4", "address"}, 10);
+            runtime.privateDevice = deviceFor(devices, runtime.privateIp);
+            runtime.publicDevice = deviceFor(devices, runtime.transport);
+        } finally {
+            natStartPermits.release();
         }
     }
 
-    /** A failed retirement keeps the runtime record and the native allocation for a later retry. */
-    public synchronized void prepareNatDeletion(String account, String region, String id) {
-        deletingNats.add(key(account, region, id));
-        NatRuntime runtime = nats.get(key(account, region, id));
-        if (runtime != null) {
-            runtime.retiring = true;
-            retireNat(runtime);
+    /**
+     * Makes the VPC's gateways that have no runtime, side by side and without the monitor: a restart leaves them to the
+     * first namespace that arrives in their VPC. Returns once each is ready, also one that another call is making.
+     */
+    private void restoreNats(String account, String region, String vpc) {
+        PolicyApplyBatch.run(ec2.describeNatGateways(region, List.of(), Map.of()).stream()
+                .filter(gateway -> lacksRuntime(account, region, vpc, gateway))
+                .<Runnable>map(gateway -> () -> RequestScopes.runAs(account, region,
+                        () -> restoreNat(account, region, vpc, gateway)))
+                .toList(), NAT_STARTS);
+    }
+
+    private void restoreNat(String account, String region, String vpc, NatGateway gateway) {
+        try {
+            createNat(account, region, gateway);
+        } catch (RuntimeException failure) {
+            if (ec2.describeNatGateways(region, List.of(), Map.of()).stream()
+                    .filter(current -> gateway.getNatGatewayId().equals(current.getNatGatewayId()))
+                    .anyMatch(current -> lacksRuntime(account, region, vpc, current))) {
+                throw failure;
+            }
+            LOG.debugv("NAT gateway {0} was deleted before its runtime was ready: {1}", gateway.getNatGatewayId(),
+                    failure.getMessage());
+        }
+    }
+
+    /** Whether a namespace of the VPC needs a runtime made for this gateway; one that is being deleted gets none. */
+    private boolean lacksRuntime(String account, String region, String vpc, NatGateway gateway) {
+        if (!"available".equals(gateway.getState()) || !"public".equals(gateway.getConnectivityType())
+                || !vpc.equals(gateway.getVpcId())) {
+            return false;
+        }
+        String key = key(account, region, gateway.getNatGatewayId());
+        NatRuntime runtime = nats.get(key);
+        return (runtime == null || runtime.retiring) && !deletingNats.contains(key);
+    }
+
+    /**
+     * A failed retirement keeps the runtime record and the native allocation for a later retry. A gateway that is still
+     * being made is retired once that ends, so its container is gone before its addresses are released.
+     */
+    public void prepareNatDeletion(String account, String region, String id) {
+        String key = key(account, region, id);
+        NatStart start;
+        synchronized (this) {
+            deletingNats.add(key);
+            start = natStarts.get(key);
+            if (start != null) {
+                start.runtime.retiring = true;
+            }
+        }
+        if (start != null) {
+            start.ended.join();
+        }
+        synchronized (this) {
+            NatRuntime runtime = nats.get(key);
+            if (runtime != null) {
+                retireNat(runtime);
+            }
         }
     }
 
@@ -707,12 +832,15 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             validateNativePublicInterface(endpoint);
         }
         for (Endpoint endpoint : activeEndpoints()) {
-            RequestScopes.runAs(endpoint.identity.accountId(), endpoint.identity.region(), () -> {
-                Topology topology = reads.topology(endpoint.identity.accountId(), endpoint.identity.region());
+            String account = endpoint.identity.accountId();
+            String region = endpoint.identity.region();
+            RequestScopes.runAs(account, region, () -> {
+                Topology topology = reads.topology(account, region);
                 for (NatGateway gateway : topology.nats) {
-                    if ("available".equals(gateway.getState()) && "public".equals(gateway.getConnectivityType())
-                            && endpoint.identity.vpcId().equals(gateway.getVpcId())) {
-                        createNat(endpoint.identity.accountId(), endpoint.identity.region(), gateway);
+                    // A start in progress needs this monitor to end; the call that waits for it runs the next pass.
+                    if (lacksRuntime(account, region, endpoint.identity.vpcId(), gateway)
+                            && !natStarts.containsKey(key(account, region, gateway.getNatGatewayId()))) {
+                        restoreNat(account, region, endpoint.identity.vpcId(), gateway);
                     }
                 }
             });
@@ -1369,28 +1497,37 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     private String deviceFor(String helper, String address, String[] command, int timeoutSeconds) {
-        String literal = VpcRouteSelection.ipv4(address);
+        return deviceFor(addresses(helper, command, timeoutSeconds), address);
+    }
+
+    /** The namespace's devices and their addresses, as {@code ip -j address} prints them. */
+    private JsonNode addresses(String helper, String[] command, int timeoutSeconds) {
         ContainerExec.Result result = ContainerExec.run(docker, helper, command, timeoutSeconds)
                 .throwIfTimedOut(helper);
         if (result.exitCode() != 0) {
             throw new IllegalStateException("Cannot inspect namespace addresses: " + result.summary());
         }
         try {
-            List<String> matches = new ArrayList<>();
-            for (JsonNode device : mapper.readTree(result.stdout())) {
-                for (JsonNode value : device.path("addr_info")) {
-                    if (literal.equals(value.path("local").asString())) {
-                        matches.add(VpcRoutingCommands.device(device.path("ifname").asString()));
-                    }
-                }
-            }
-            if (matches.size() != 1) {
-                throw new IllegalStateException("Native address is absent or ambiguous inside its namespace: " + literal);
-            }
-            return matches.getFirst();
+            return mapper.readTree(result.stdout());
         } catch (JacksonException failure) {
             throw new IllegalStateException("Cannot decode namespace addresses", failure);
         }
+    }
+
+    private static String deviceFor(JsonNode devices, String address) {
+        String literal = VpcRouteSelection.ipv4(address);
+        List<String> matches = new ArrayList<>();
+        for (JsonNode device : devices) {
+            for (JsonNode value : device.path("addr_info")) {
+                if (literal.equals(value.path("local").asString())) {
+                    matches.add(VpcRoutingCommands.device(device.path("ifname").asString()));
+                }
+            }
+        }
+        if (matches.size() != 1) {
+            throw new IllegalStateException("Native address is absent or ambiguous inside its namespace: " + literal);
+        }
+        return matches.getFirst();
     }
 
     private NetworkNamespaceLease namespace(String helper) {
@@ -1468,7 +1605,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     private void removeEmptyPublicNetwork() {
-        if (publicNetwork == null || !nats.isEmpty() || !publicAddresses.isEmpty() || hasPublicInstances()) {
+        if (publicNetwork == null || !nats.isEmpty() || !natStarts.isEmpty() || !publicAddresses.isEmpty()
+                || hasPublicInstances()) {
             return;
         }
         awsApi.retire();
@@ -1508,8 +1646,18 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     @Override
-    public synchronized void stopManagedContainers() {
+    public void stopManagedContainers() {
         beginTeardown();
+        // No start is admitted any more. Those admitted need the monitor to end, and are then retired with the others.
+        List<NatStart> starts;
+        synchronized (this) {
+            starts = List.copyOf(natStarts.values());
+        }
+        starts.forEach(start -> start.ended.join());
+        retireManagedContainers();
+    }
+
+    private synchronized void retireManagedContainers() {
         // Each NAT owns its namespace, so only their Docker calls run together; the map stays with this thread.
         Set<String> retired = ConcurrentHashMap.newKeySet();
         ContainerTeardowns.stopEach(List.copyOf(nats.entrySet()), entry -> {
@@ -1537,7 +1685,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     @Override
     public synchronized void clear() {
         removeEmptyPublicNetwork();
-        if (!endpoints.isEmpty() || !nats.isEmpty() || !publicAddresses.isEmpty() || publicNetwork != null) {
+        if (!endpoints.isEmpty() || !nats.isEmpty() || !natStarts.isEmpty() || !publicAddresses.isEmpty()
+                || publicNetwork != null) {
             throw new IllegalStateException("VPC packet resources have not finished retirement");
         }
         unavailableNamespaces.clear();
@@ -1679,6 +1828,16 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
+    /** One gateway whose namespace is being made; {@link #ended} completes once that has succeeded or failed. */
+    private static final class NatStart {
+        final NatRuntime runtime;
+        final CompletableFuture<Void> ended = new CompletableFuture<>();
+
+        NatStart(NatRuntime runtime) {
+            this.runtime = runtime;
+        }
+    }
+
     private static final class NatRuntime {
         final String account;
         final String region;
@@ -1691,7 +1850,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         String privateDevice;
         String publicDevice;
         String applied;
-        boolean retiring;
+        /** Set with the monitor held or by the gateway's own start, which reads it without. */
+        volatile boolean retiring;
 
         NatRuntime(String account, String region, String vpc, String subnet, String privateIp, String publicIp) {
             this.account = account;

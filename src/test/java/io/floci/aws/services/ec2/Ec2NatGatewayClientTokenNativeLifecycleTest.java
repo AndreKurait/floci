@@ -11,8 +11,11 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -161,6 +164,39 @@ class Ec2NatGatewayClientTokenNativeLifecycleTest {
             } finally {
                 returnFromCommit.countDown();
             }
+        }
+    }
+
+    @Test
+    void gatewaysStartingTogetherInOneSubnetHoldDifferentAddresses() throws Exception {
+        Fixture fixture = new Fixture();
+        int gateways = 6;
+        CountDownLatch starting = new CountDownLatch(gateways);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            starting.countDown();
+            await(release);
+            return null;
+        }).when(fixture.routing).createNat(eq(ACCOUNT), eq(REGION), any());
+        try (ExecutorService workers = Executors.newFixedThreadPool(gateways)) {
+            List<Future<NatGateway>> creations = new ArrayList<>();
+            for (int index = 0; index < gateways; index++) {
+                String allocation = fixture.service.allocateAddress(REGION).getAllocationId();
+                creations.add(workers.submit(() -> fixture.service.createNatGateway(REGION, fixture.subnet, allocation,
+                        "public", List.of())));
+            }
+            try {
+                assertTrue(starting.await(10, TimeUnit.SECONDS), "every gateway starts before the first has finished");
+            } finally {
+                release.countDown();
+            }
+            Set<String> addresses = new HashSet<>();
+            for (Future<NatGateway> creation : creations) {
+                NatGateway gateway = creation.get(10, TimeUnit.SECONDS);
+                assertEquals("available", gateway.getState());
+                addresses.add(gateway.getNatGatewayAddresses().getFirst().getPrivateIp());
+            }
+            assertEquals(gateways, addresses.size(), addresses.toString());
         }
     }
 

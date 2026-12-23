@@ -267,6 +267,13 @@ Routing reconciliation plans changes under its topology lock and applies changed
 helpers with at most four concurrent workers. Each helper's guard and route writes
 remain ordered, unchanged policies are skipped, and all writers finish before
 successful state is published or failure quarantine begins.
+A NAT gateway's namespace is made without that lock, at most eight gateways at a
+time, and reconciliation routes to it only once its guard, addresses and
+interfaces are ready; until then its destinations stay dropped. After a restart,
+the first protected namespace that arrives in a VPC waits for that VPC's gateways
+before its own routes are installed. Deleting a gateway that is still starting
+waits for the start to end and then retires it, and reconciliation leaves out a
+gateway whose deletion is in progress.
 While that guard is active, endpoint route installation refreshes dynamic
 neighbors for only the distinct managed next-hop IPv4 addresses and interfaces.
 Each selector is an exact `/32`. This lets a retained guest learn a recreated
