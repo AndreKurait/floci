@@ -1,10 +1,12 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.testutil.FreePorts;
+import io.floci.aws.testutil.LogCapture;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.impl.HttpClientResponseImpl;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +20,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.LogRecord;
 
 import static io.floci.aws.testing.AlbFixtures.HEALTH_CHECK_PATH;
 import static io.floci.aws.testing.AlbFixtures.createListener;
@@ -31,6 +34,7 @@ import static io.floci.aws.testing.AlbFixtures.withHealthCheck;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 abstract class ElbV2BackendConnectionTestSupport {
@@ -101,7 +105,7 @@ abstract class ElbV2BackendConnectionTestSupport {
         assertEquals(List.of("charge-once"), consumed);
     }
 
-    /** Nobody reads that answer any more: it is not passed on, and the target sees its call end. */
+    /** Nobody reads that answer any more: it is not passed on, the target sees its call end, and that is no error. */
     @Test
     void endsTheCallToTheTargetWhenTheClientHasLeftBeforeTheAnswer() throws Exception {
         CompletableFuture<HttpServerRequest> arrived = new CompletableFuture<>();
@@ -113,18 +117,25 @@ abstract class ElbV2BackendConnectionTestSupport {
         List<Throwable> uncaught = new CopyOnWriteArrayList<>();
         Handler<Throwable> usual = vertx.exceptionHandler();
         vertx.exceptionHandler(uncaught::add);
+        List<LogRecord> logged;
         try {
-            try (Socket client = new Socket("127.0.0.1", listenerPort)) {
-                client.getOutputStream().write("GET /slow HTTP/1.1\r\nHost: slow\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-                arrived.get(5, TimeUnit.SECONDS);
-            }
-            // Long enough for the load balancer to see the client's end of the connection close.
-            vertx.setTimer(300, ignored -> arrived.join().response().end("late"));
-            ended.get(5, TimeUnit.SECONDS);
+            logged = LogCapture.capture(HttpClientResponseImpl.class, () -> assertDoesNotThrow(() -> {
+                try (Socket client = new Socket("127.0.0.1", listenerPort)) {
+                    client.getOutputStream().write(
+                            "GET /slow HTTP/1.1\r\nHost: slow\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    arrived.get(5, TimeUnit.SECONDS);
+                }
+                // Long enough for the load balancer to see the client's end of the connection close.
+                vertx.setTimer(300, ignored -> arrived.join().response().end("late"));
+                ended.get(5, TimeUnit.SECONDS);
+                // The answer's own end is reported a moment after the connection's.
+                await().during(Duration.ofMillis(200)).until(() -> true);
+            }));
         } finally {
             vertx.exceptionHandler(usual);
         }
         assertEquals(List.of(), uncaught);
+        assertEquals(List.of(), logged.stream().map(LogCapture::formatted).toList());
     }
 
     @AfterEach
