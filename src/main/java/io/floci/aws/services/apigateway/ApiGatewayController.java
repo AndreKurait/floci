@@ -2494,10 +2494,12 @@ public class ApiGatewayController {
         if (api.getMinimumCompressionSize() != null) {
             node.put("minimumCompressionSize", api.getMinimumCompressionSize());
         }
-        // Not settable on a REST API here, so the emulated value is always the AWS default.
-        // Report it rather than omitting it, because a client that reads an absent member back
-        // as null sees it as a difference from the configuration it just sent and never converges.
-        node.put("disableExecuteApiEndpoint", false);
+        // Always reported, never omitted: a client that reads an absent member back as null sees it as
+        // a difference from the configuration it just sent and never converges.
+        node.put("disableExecuteApiEndpoint", api.isDisableExecuteApiEndpoint());
+        if (api.getVersion() != null) {
+            node.put("version", api.getVersion());
+        }
 
         // AWS returns the policy JSON-escaped inside the string ({\"Version\":...}), and the
         // Terraform provider unquotes it on read, so a raw document here would fail to parse.

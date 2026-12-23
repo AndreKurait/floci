@@ -188,6 +188,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final String EPC_TYPES_PATH = "/endpointConfiguration/types/";
     private static final String EPC_VPC_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
     private static final String MIN_COMPRESSION_PATH = "/minimumCompressionSize";
+    private static final String DISABLE_EXECUTE_API_PATH = "/disableExecuteApiEndpoint";
+    private static final String BINARY_MEDIA_TYPES_PATH = "/binaryMediaTypes/";
     /** The largest {@code minimumCompressionSize} AWS accepts: 10 MiB. */
     private static final int MAX_MINIMUM_COMPRESSION_SIZE = 10_485_760;
     /** A stage's cache cluster size, in GB, when one is enabled without a size. */
@@ -388,6 +390,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (request.get("minimumCompressionSize") != null) {
             api.setMinimumCompressionSize(minimumCompressionSize(request.get("minimumCompressionSize")));
         }
+        if (request.get("version") instanceof String version) {
+            api.setVersion(version);
+        }
+        if (request.get("disableExecuteApiEndpoint") != null) {
+            api.setDisableExecuteApiEndpoint(booleanValue("disableExecuteApiEndpoint",
+                    String.valueOf(request.get("disableExecuteApiEndpoint"))));
+        }
 
         EndpointConfiguration endpointConfiguration = new EndpointConfiguration();
         if (request.get(EPC_KEY) instanceof Map<?, ?> epMap) {
@@ -441,6 +450,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
         LOG.infov("Created REST API: {0} ({1}) in {2}", name, api.getId(), region);
         return api;
+    }
+
+    /** A boolean member as {@code true} or {@code false} in any case; the JSON value or a patch operation's text. */
+    private static boolean booleanValue(String member, String value) {
+        if ("true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)) {
+            return Boolean.parseBoolean(value);
+        }
+        throw new AwsException("BadRequestException", "Invalid value for " + member + ": expected true or false.", 400);
     }
 
     /** A valid {@code apiKeySource}: {@code HEADER} or {@code AUTHORIZER}, as AWS spells them. */
@@ -4835,6 +4852,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             // Worked out before anything is set: the store hands back the live API, and a rejected
             // endpoint change or API key source must leave it as it was.
             EndpointConfiguration endpointConfiguration = patchEndpointConfiguration(api, patchOperations, region);
+            List<String> binaryMediaTypes = patchBinaryMediaTypes(api, patchOperations);
             for (Map<String, String> op : patchOperations) {
                 if (!"replace".equals(op.get("op"))) {
                     continue;
@@ -4843,6 +4861,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     apiKeySource(op.get("value"));
                 } else if (MIN_COMPRESSION_PATH.equals(op.get("path")) && !clearsCompression(op.get("value"))) {
                     minimumCompressionSize(op.get("value"));
+                } else if (DISABLE_EXECUTE_API_PATH.equals(op.get("path"))) {
+                    booleanValue("disableExecuteApiEndpoint", op.get("value"));
                 }
             }
             for (Map<String, String> op : patchOperations) {
@@ -4866,7 +4886,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     // A patch without a value turns compression off, which is how
                     // aws_api_gateway_rest_api clears minimum_compression_size.
                     api.setMinimumCompressionSize(clearsCompression(value) ? null : minimumCompressionSize(value));
+                } else if ("/version".equals(path)) {
+                    api.setVersion(value);
+                } else if (DISABLE_EXECUTE_API_PATH.equals(path)) {
+                    api.setDisableExecuteApiEndpoint(booleanValue("disableExecuteApiEndpoint", value));
                 }
+            }
+            if (binaryMediaTypes != null) {
+                api.setBinaryMediaTypes(binaryMediaTypes);
             }
             if (endpointConfiguration != null) {
                 api.setEndpointConfiguration(endpointConfiguration);
@@ -4874,6 +4901,34 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         apiStore.put(apiKey(region, apiId), api);
         return api;
+    }
+
+    /**
+     * The binary media types {@code patchOperations} leave {@code api} with, or null when none of them
+     * touches the list. {@code add} and {@code remove /binaryMediaTypes/<type>} put a type in and take it
+     * out, the type written as a JSON pointer segment ({@code ~1} for a slash), as {@code image~1png}.
+     * A type already in the list is not added twice, and one that is not in it is not an error to remove.
+     */
+    private static List<String> patchBinaryMediaTypes(RestApi api, List<Map<String, String>> patchOperations) {
+        List<String> types = new ArrayList<>(api.getBinaryMediaTypes());
+        boolean patched = false;
+        for (Map<String, String> op : patchOperations) {
+            String path = op.getOrDefault("path", "");
+            if (!path.startsWith(BINARY_MEDIA_TYPES_PATH) || path.length() == BINARY_MEDIA_TYPES_PATH.length()) {
+                continue;
+            }
+            String type = path.substring(BINARY_MEDIA_TYPES_PATH.length()).replace("~1", "/").replace("~0", "~");
+            if ("add".equals(op.get("op"))) {
+                if (!types.contains(type)) {
+                    types.add(type);
+                }
+                patched = true;
+            } else if ("remove".equals(op.get("op"))) {
+                types.remove(type);
+                patched = true;
+            }
+        }
+        return patched ? types : null;
     }
 
     /** True when a {@code /minimumCompressionSize} patch value turns compression off. */

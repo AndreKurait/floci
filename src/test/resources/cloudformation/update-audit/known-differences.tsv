@@ -35,6 +35,9 @@ QueueFifo	ba	sqs-queues.attributes.MaximumMessageSize	the queue has the default 
 QueueFifo	ba	sqs-queues.attributes.ReceiveMessageWaitTimeSeconds	the queue has the default without storing it
 QueueFifo	ba	sqs-queues.attributes.VisibilityTimeout	the queue has the default without storing it
 QueueSse	both	sqs-queues.attributes	the queue has the default without storing it
+RestApi	ba	apigateway-apis.apiKeySource	open: no AWS page says what dropping it does
+RestApi	ba	apigateway-apis.binaryMediaTypes	open: no AWS page says what dropping it does
+RestApi	ba	apigateway-apis.disableExecuteApiEndpoint	open: no AWS page says what dropping it does
 Role	ba	iam-roles.description	UpdateRole can empty a description, not remove it
 ScalableTarget	ab	iam-roles	the service-linked role comes with the account's first target
 Secret	both	secretsmanager-secrets.versions	the previous version stays

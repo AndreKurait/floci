@@ -41,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -79,7 +80,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertEquals(Set.of("RestApiId", "RootResourceId"), r.getAttributes().keySet());
         assertEquals("api-1", r.getAttributes().get("RestApiId"));
         assertEquals("root-1", r.getAttributes().get("RootResourceId"));
-        verify(api, never()).putRestApi(anyString(), anyString(), anyString(), anyString());
+        verify(api, never()).putRestApi(anyString(), anyString(), anyString(), anyString(), anyBoolean());
     }
 
     @Test
@@ -99,7 +100,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 ctx);
 
         InOrder order = inOrder(api);
-        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString());
+        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
         order.verify(api).updateRestApi("us-east-1", "api-1",
                 List.of(op("replace", "/policy", mapper.readTree(policy).toString())));
     }
@@ -163,7 +164,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         InOrder order = inOrder(api);
         order.verify(api).updateRestApi("us-east-1", "api-1", List.of(op("replace", "/policy", "")));
-        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString());
+        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
     }
 
     @Test
@@ -187,7 +188,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
         AwsException rejected = new AwsException("BadRequestException", "Invalid OpenAPI input", 400);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString())).thenThrow(rejected);
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false))).thenThrow(rejected);
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
 
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
@@ -213,7 +214,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx()));
 
         assertSame(rejected, failure);
-        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString());
+        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
         verify(api).deleteRestApi("us-east-1", "api-1");
     }
 
@@ -222,7 +223,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
         AwsException rejected = new AwsException("BadRequestException", "Invalid OpenAPI input", 400);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString())).thenThrow(rejected);
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false))).thenThrow(rejected);
         AwsException cleanupFailure = new AwsException("TooManyRequestsException", "Too Many Requests", 429);
         doThrow(cleanupFailure).doNothing().when(api).deleteRestApi("us-east-1", "api-1");
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
@@ -315,7 +316,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         provisioner.provision(r, props("""
                 {"Name": "shop", "Body": {"openapi": "3.0.1", "info": {"title": "shop"}, "paths": {}}}
                 """), ctx("api-1"));
-        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString());
+        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
 
         // PutRestApi replaced the API's resources, methods and models, which the snapshot does not hold.
         assertFalse(provisioner.rollbackUpdate(r));
@@ -324,7 +325,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     @Test
     void restApiUpdateWhoseBodyIsRejectedPutsThePatchBack() throws Exception {
         existingApi(restApi("api-1", "shop", "v1", "REGIONAL"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
 
@@ -346,7 +347,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiUpdateReportsARollbackFailureWhenItsPatchCannotBePutBack() throws Exception {
         RestApi existing = restApi("api-1", "shop", "v1", "REGIONAL");
         existingApi(existing);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         AwsException restoreFailure = new AwsException("TooManyRequestsException", "Too Many Requests", 429);
         when(api.updateRestApi(eq("us-east-1"), eq("api-1"), any())).thenReturn(existing).thenThrow(restoreFailure);
@@ -392,7 +393,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiRetriedRollbackPutsBackThePatchWhoseFirstRestoreFailed() throws Exception {
         RestApi existing = restApi("api-1", "shop", "v1", "REGIONAL");
         existingApi(existing);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         when(api.updateRestApi(eq("us-east-1"), eq("api-1"), any())).thenReturn(existing)
                 .thenThrow(new AwsException("TooManyRequestsException", "Too Many Requests", 429))
@@ -414,7 +415,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     @Test
     void restApiFailedUpdateWhoseOwnUndoCompletedLeavesNoSnapshotForARetry() throws Exception {
         existingApi(restApi("api-1", "shop", "v1", "REGIONAL"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         StackResource attempted = resource("AWS::ApiGateway::RestApi", "Api");
         assertThrows(AwsException.class, () -> provisioner.provision(attempted, props("""
@@ -466,7 +467,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 .thenThrow(new AwsException("NotFoundException", "Invalid API id specified", 404));
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-2", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-2")).thenReturn(Optional.of("root-2"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
 
@@ -503,7 +504,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 .thenThrow(new AwsException("NotFoundException", "Invalid API id specified", 404));
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-2", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-2")).thenReturn(Optional.of("root-2"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString()))
+        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString(), eq(false)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         doThrow(new AwsException("TooManyRequestsException", "Too Many Requests", 429))
                 .when(api).deleteRestApi("us-east-1", "api-2");
@@ -518,6 +519,188 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertTrue(r.getAttributes().getOrDefault(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "").contains("api-2"));
         // Listed for the next cleanup, which the resource the engine restores inherits.
         assertTrue(r.getAttributes().getOrDefault(CfnRollback.REPLACEMENT_CLEANUP_ATTR, "").contains("\"api-2\""));
+    }
+
+    @Test
+    void restApiCreatePassesItsSettingsBinaryMediaTypesAndTags() throws Exception {
+        // Red before the provisioner read these properties: the API came up with the default API key
+        // source, no compression, no binary media types and no tags.
+        when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
+        when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "ApiKeySourceType": "AUTHORIZER", "MinimumCompressionSize": 1024,
+                 "Version": "2024-01", "DisableExecuteApiEndpoint": true,
+                 "BinaryMediaTypes": ["image/png", "application/octet-stream"],
+                 "Tags": [{"Key": "team", "Value": "edge"}]}
+                """), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createRestApi(eq("us-east-1"), request.capture());
+        assertEquals("AUTHORIZER", request.getValue().get("apiKeySource"));
+        assertEquals(1024, request.getValue().get("minimumCompressionSize"));
+        assertEquals("2024-01", request.getValue().get("version"));
+        assertEquals(true, request.getValue().get("disableExecuteApiEndpoint"));
+        assertEquals(List.of("image/png", "application/octet-stream"), request.getValue().get("binaryMediaTypes"));
+        assertEquals(Map.of("team", "edge"), request.getValue().get("tags"));
+        verify(api, never()).tagResource(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void restApiCreateWithoutThoseSettingsSendsNoneOfThem() throws Exception {
+        when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
+        when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createRestApi(eq("us-east-1"), request.capture());
+        assertEquals(Set.of("name", "description"), request.getValue().keySet());
+    }
+
+    @Test
+    void restApiUpdateAppliesItsSettingsAndTurnsBinaryMediaTypesIntoAddsAndRemoves() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setBinaryMediaTypes(List.of("image/png", "text/x~y"));
+        existingApi(existing);
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "ApiKeySourceType": "AUTHORIZER", "MinimumCompressionSize": 10,
+                 "Version": "v2", "DisableExecuteApiEndpoint": "true",
+                 "BinaryMediaTypes": ["image/png", "application/octet-stream"]}
+                """), ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/apiKeySource", "AUTHORIZER"), op("replace", "/minimumCompressionSize", "10"),
+                op("replace", "/version", "v2"), op("replace", "/disableExecuteApiEndpoint", "true"),
+                Map.of("op", "add", "path", "/binaryMediaTypes/application~1octet-stream"),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/text~1x~0y")));
+    }
+
+    @Test
+    void restApiUpdateLeavesTheSettingsAndTagsItDoesNotDeclare() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setApiKeySource("AUTHORIZER");
+        existing.setBinaryMediaTypes(List.of("image/png"));
+        existing.setDisableExecuteApiEndpoint(true);
+        existing.setVersion("v1");
+        existingApi(existing);
+
+        // Nothing declared and nothing declared before: not one of them is touched.
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"),
+                ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null)));
+        verify(api, never()).untagResource(anyString(), anyString(), any());
+        verify(api, never()).tagResource(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void restApiUpdateThatDropsItsMinimumCompressionSizeTurnsCompressionOff() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setMinimumCompressionSize(10);
+        existingApi(existing);
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"),
+                ctx("api-1", props("{\"Name\": \"shop\", \"MinimumCompressionSize\": 10}")));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/minimumCompressionSize", null)));
+    }
+
+    @Test
+    void restApiUpdateWithAnEmptyBinaryMediaTypesListRemovesTheTypes() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setBinaryMediaTypes(List.of("image/png"));
+        existingApi(existing);
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"),
+                props("{\"Name\": \"shop\", \"BinaryMediaTypes\": []}"), ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/image~1png")));
+    }
+
+    @Test
+    void restApiUpdateDrivesItsTagsToTheTemplatesAndItsRollbackPutsThePreviousOnesBack() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setTags(new HashMap<>(Map.of("team", "edge", "old", "x")));
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+
+        provisioner.provision(r, props("""
+                {"Name": "shop", "Tags": [{"Key": "team", "Value": "core"}, {"Key": "new", "Value": "y"}]}
+                """), ctx("api-1"));
+
+        verify(api).untagResource("us-east-1", "api-1", List.of("old"));
+        verify(api).tagResource("us-east-1", "api-1", Map.of("team", "core", "new", "y"));
+
+        RestApi live = restApi("api-1", "shop", null, "REGIONAL");
+        live.setTags(new HashMap<>(Map.of("team", "core", "new", "y")));
+        when(api.getRestApi("us-east-1", "api-1")).thenReturn(live);
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).untagResource("us-east-1", "api-1", List.of("new"));
+        verify(api).tagResource("us-east-1", "api-1", Map.of("team", "edge", "old", "x"));
+    }
+
+    @Test
+    void restApiRollbackPutsBackTheSettingsTheUpdateChanged() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setMinimumCompressionSize(10);
+        existing.setBinaryMediaTypes(List.of("image/png"));
+        existing.setVersion("v1");
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+        provisioner.provision(r, props("""
+                {"Name": "shop", "ApiKeySourceType": "AUTHORIZER", "MinimumCompressionSize": 20, "Version": "v2",
+                 "DisableExecuteApiEndpoint": true, "BinaryMediaTypes": ["text/plain"]}
+                """), ctx("api-1"));
+        RestApi live = restApi("api-1", "shop", null, "REGIONAL");
+        live.setApiKeySource("AUTHORIZER");
+        live.setMinimumCompressionSize(20);
+        live.setVersion("v2");
+        live.setDisableExecuteApiEndpoint(true);
+        live.setBinaryMediaTypes(List.of("text/plain"));
+        when(api.getRestApi("us-east-1", "api-1")).thenReturn(live);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/apiKeySource", "HEADER"), op("replace", "/minimumCompressionSize", "10"),
+                op("replace", "/version", "v1"), op("replace", "/disableExecuteApiEndpoint", "false"),
+                Map.of("op", "add", "path", "/binaryMediaTypes/image~1png"),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/text~1plain")));
+    }
+
+    @Test
+    void restApiUpdateOfABodyKeepsItsModeAndFailOnWarningsAndReappliesItsSettingsAfterTheImport() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existingApi(existing);
+        // The import's extensions replaced the types the template declares.
+        RestApi imported = restApi("api-1", "shop", null, "REGIONAL");
+        imported.setBinaryMediaTypes(List.of("image/jpeg"));
+        when(api.getRestApi("us-east-1", "api-1")).thenReturn(existing).thenReturn(imported);
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "Mode": "merge", "FailOnWarnings": true, "MinimumCompressionSize": 10,
+                 "BinaryMediaTypes": ["image/png"], "Body": {"openapi": "3.0.1", "paths": {}}}
+                """), ctx("api-1"));
+
+        InOrder order = inOrder(api);
+        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("merge"), anyString(), eq(true));
+        order.verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/minimumCompressionSize", "10"),
+                Map.of("op", "add", "path", "/binaryMediaTypes/image~1png"),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/image~1jpeg")));
     }
 
     @Test
@@ -1308,7 +1491,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx("api-1")));
 
         assertSame(reapplyFailure, failure);
-        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString());
+        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
         return r;
     }
 

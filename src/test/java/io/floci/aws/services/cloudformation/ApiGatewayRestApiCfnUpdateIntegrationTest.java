@@ -13,6 +13,8 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -83,6 +85,24 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
               "Outputs":{"ApiId":{"Value":{"Ref":"Api"}}}
             }
             """;
+    /** The API's name with the properties a test declares after it, then any extra resources. */
+    private static final String SETTINGS_TEMPLATE = """
+            {
+              "Resources": {
+                "Api": {"Type":"AWS::ApiGateway::RestApi", "Properties":{"Name":"cfn-restapi-settings"%s}}%s
+              },
+              "Outputs":{"ApiId":{"Value":{"Ref":"Api"}}}
+            }
+            """;
+    private static final String FIRST_SETTINGS = """
+            ,"ApiKeySourceType":"AUTHORIZER", "MinimumCompressionSize":1024, "Version":"2024-01",
+             "DisableExecuteApiEndpoint":true, "BinaryMediaTypes":["image/png","application/octet-stream"],
+             "Tags":[{"Key":"team","Value":"edge"},{"Key":"stage","Value":"dev"}]""";
+    private static final String SECOND_SETTINGS = """
+            ,"ApiKeySourceType":"HEADER", "MinimumCompressionSize":2048, "Version":"2024-02",
+             "DisableExecuteApiEndpoint":false, "BinaryMediaTypes":["image/jpeg","application/octet-stream"],
+             "Tags":[{"Key":"team","Value":"core"}]""";
+
     /** Fails after the API has been patched: its parent does not exist. */
     private static final String FAILING_RESOURCE = """
             ,
@@ -136,6 +156,71 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
                     .body("description", equalTo("first"))
                     .body("endpointConfiguration.types", contains("REGIONAL"));
             assertPaths(apiId, "/", "/items");
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
+    void settingsBinaryMediaTypesAndTagsAreCreatedUpdatedAndLeftWhenDropped() {
+        String stack = "apigw-cfn-restapi-settings-it";
+        try {
+            stackAction(stack, "CreateStack", SETTINGS_TEMPLATE.formatted(FIRST_SETTINGS, ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("apiKeySource", equalTo("AUTHORIZER"))
+                    .body("minimumCompressionSize", equalTo(1024))
+                    .body("version", equalTo("2024-01"))
+                    .body("disableExecuteApiEndpoint", equalTo(true))
+                    .body("binaryMediaTypes", containsInAnyOrder("image/png", "application/octet-stream"))
+                    .body("tags.team", equalTo("edge"))
+                    .body("tags.stage", equalTo("dev"));
+
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(SECOND_SETTINGS, ""));
+            assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_COMPLETE").get("ApiId"));
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("apiKeySource", equalTo("HEADER"))
+                    .body("minimumCompressionSize", equalTo(2048))
+                    .body("version", equalTo("2024-02"))
+                    .body("disableExecuteApiEndpoint", equalTo(false))
+                    .body("binaryMediaTypes", containsInAnyOrder("image/jpeg", "application/octet-stream"))
+                    .body("tags.team", equalTo("core"))
+                    .body("tags", not(hasKey("stage")));
+
+            // The properties the template no longer declares stay as they are, except the compression size,
+            // which API Gateway turns off when it has no value.
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted("", ""));
+            assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_COMPLETE").get("ApiId"));
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("$", not(hasKey("minimumCompressionSize")))
+                    .body("version", equalTo("2024-02"))
+                    .body("binaryMediaTypes", containsInAnyOrder("image/jpeg", "application/octet-stream"));
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
+    void failedUpdatePutsTheApiSettingsBinaryMediaTypesAndTagsBack() {
+        String stack = "apigw-cfn-restapi-settings-rollback-it";
+        try {
+            stackAction(stack, "CreateStack", SETTINGS_TEMPLATE.formatted(FIRST_SETTINGS, ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(SECOND_SETTINGS, """
+                    ,
+                        "Broken": {"Type":"AWS::ApiGateway::Resource", "Properties":{
+                          "RestApiId":{"Ref":"Api"}, "ParentId":"missing0", "PathPart":"broken"}}"""));
+            assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_COMPLETE").get("ApiId"));
+
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("apiKeySource", equalTo("AUTHORIZER"))
+                    .body("minimumCompressionSize", equalTo(1024))
+                    .body("version", equalTo("2024-01"))
+                    .body("disableExecuteApiEndpoint", equalTo(true))
+                    .body("binaryMediaTypes", containsInAnyOrder("image/png", "application/octet-stream"))
+                    .body("tags.team", equalTo("edge"))
+                    .body("tags.stage", equalTo("dev"));
         } finally {
             deleteStack(stack);
         }
