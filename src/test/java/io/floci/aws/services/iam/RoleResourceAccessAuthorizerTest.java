@@ -56,6 +56,8 @@ class RoleResourceAccessAuthorizerTest {
     private static final String ACTION = "lambda:InvokeFunction";
     private static final String OWN_FUNCTION = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:sum";
     private static final String OTHER_FUNCTION = "arn:aws:lambda:eu-west-1:" + OTHER_ACCOUNT + ":function:sum";
+    private static final String SUBSCRIPTION = "arn:aws:sns:us-east-1:" + OTHER_ACCOUNT
+            + ":shared:2f1c8d9e-5b1a-4c0f-9a3d-7e6b5a4c3d2e";
     private static final String INVOKE_ANYTHING = """
             {"Version":"2012-10-17","Statement":[
               {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"}]}""";
@@ -265,6 +267,88 @@ class RoleResourceAccessAuthorizerTest {
         Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
 
         assertThat(refusal.orElseThrow(), containsString("with an explicit deny in a resource-based policy"));
+    }
+
+    /**
+     * A subscription of the role's account to a topic of another account has the topic's ARN with an id: as a request
+     * sent directly is decided, the role's own policies decide the use of what its account owns there.
+     */
+    @Test
+    void aSubscriptionTheRolesAccountOwnsUnderAnotherAccountsTopicIsDecidedByTheRolesOwnPolicies() {
+        allowed("sns:Unsubscribe", "*");
+
+        assertThat(authorizer.refusal(ROLE, "sns:Unsubscribe", SUBSCRIPTION, "us-east-1", Map.of()).orElseThrow(),
+                containsString("no resource-based policy allows the sns:Unsubscribe"));
+        assertThat(authorizerWhereSubscriptionsBelongTo(ACCOUNT)
+                .refusal(ROLE, "sns:Unsubscribe", SUBSCRIPTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aSubscriptionOfAnotherAccountIsNotTheRolesToUse() {
+        allowed("sns:Unsubscribe", "*");
+
+        Optional<String> refusal = authorizerWhereSubscriptionsBelongTo(OTHER_ACCOUNT)
+                .refusal(ROLE, "sns:Unsubscribe", SUBSCRIPTION, "us-east-1", Map.of());
+
+        assertThat(refusal.orElseThrow(), containsString("no resource-based policy allows the sns:Unsubscribe"));
+    }
+
+    @Test
+    void theTopicsPolicyGrantsTheRoleNothingOnASubscriptionItsAccountOwns() {
+        allowed("sqs:SendMessage", "*");
+        when(functionPolicies.getResourcePolicies("sns", "sns:Unsubscribe", SUBSCRIPTION)).thenReturn(List.of(
+                new ResourcePolicy(topicPolicy("Allow"), OTHER_ACCOUNT)));
+
+        Optional<String> refusal = authorizerWhereSubscriptionsBelongTo(ACCOUNT)
+                .refusal(ROLE, "sns:Unsubscribe", SUBSCRIPTION, "us-east-1", Map.of());
+
+        assertThat(refusal.orElseThrow(), containsString("no identity-based policy allows the sns:Unsubscribe"));
+    }
+
+    @Test
+    void theTopicsPolicyStillRefusesTheRoleOnASubscriptionItsAccountOwns() {
+        allowed("sns:Unsubscribe", "*");
+        when(functionPolicies.getResourcePolicies("sns", "sns:Unsubscribe", SUBSCRIPTION)).thenReturn(List.of(
+                new ResourcePolicy(topicPolicy("Deny"), OTHER_ACCOUNT)));
+
+        Optional<String> refusal = authorizerWhereSubscriptionsBelongTo(ACCOUNT)
+                .refusal(ROLE, "sns:Unsubscribe", SUBSCRIPTION, "us-east-1", Map.of());
+
+        assertThat(refusal.orElseThrow(), containsString("with an explicit deny in a resource-based policy"));
+    }
+
+    private static String topicPolicy(String effect) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":{"AWS":"%s"},
+                "Action":"sns:Unsubscribe","Resource":"%s"}]}""".formatted(effect, ROLE, SUBSCRIPTION);
+    }
+
+    /** An authorizer whose SNS holds each subscription under another account's topic as the {@code owner}'s own. */
+    @SuppressWarnings("unchecked")
+    private RoleResourceAccessAuthorizer authorizerWhereSubscriptionsBelongTo(String owner) {
+        StoredResourceArns subscriptions = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "sns";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean ownedByCaller(String action, String arn, String accountId) {
+                return SUBSCRIPTION.equals(arn) && owner.equals(accountId);
+            }
+        };
+        Instance<StoredResourceArns> stored = mock(Instance.class);
+        when(stored.iterator()).thenAnswer(call -> List.of(subscriptions).iterator());
+        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
+        return new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
+                providers, new ResourceArnBuilder(JacksonConfig.jsonMapper(), stored), conditionContext,
+                new PassedRoleLookups(iamService, List.of()));
     }
 
     /** A refusal a session's policy alone makes names the session policy, not a permissions boundary. */

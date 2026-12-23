@@ -3611,8 +3611,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * whose Deny still refuses.
      */
     private static ResourcePolicyDecision withoutAnotherAccountsAllow(ResourcePolicyDecision decision) {
-        return decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
-                ? ResourcePolicyDecision.NEUTRAL : decision;
+        return decision.withoutAnotherAccountsAllow();
     }
 
     /** The connection the request being checked arrived on, or null for a check made off a request. */

@@ -23,10 +23,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -46,6 +49,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -56,6 +60,9 @@ class SnsCfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:events";
     private static final String SET_TOPIC_ATTRIBUTES = "sns:SetTopicAttributes";
+    private static final String SUBSCRIBE = "sns:Subscribe";
+    private static final String SET_SUBSCRIPTION_ATTRIBUTES = "sns:SetSubscriptionAttributes";
+    private static final String UNSUBSCRIBE = "sns:Unsubscribe";
 
     private SnsService sns;
     private CfnResourceAccess access;
@@ -1218,6 +1225,203 @@ class SnsCfnProvisionerTest {
         assertEquals("InvalidParameter", error.getErrorCode());
         assertEquals("arn:prior", resource.getPhysicalId());
         verify(sns, never()).setSubscriptionAttribute(anyString(), eq("RawMessageDelivery"), anyString(), anyString());
+    }
+
+    /** A topic is any account's, so subscribing asks with every value the request has, in the subscription's Region. */
+    @Test
+    void aSubscriptionAsksToSubscribeWithItsValuesBeforeItSubscribes() {
+        String topic = "arn:aws:sns:us-west-2:111111111111:events";
+        when(sns.subscribeWithStatus(anyString(), anyString(), anyString(), eq("us-west-2"), anyMap()))
+                .thenReturn(new SnsService.SubscriptionCreation(subscription("arn:sub"), true));
+
+        StackResource r = provision("AWS::SNS::Subscription", """
+                {"TopicArn": "%s", "Protocol": "sqs", "Endpoint": "arn:queue", "Region": "us-west-2",
+                 "RawMessageDelivery": true, "FilterPolicy": {"kind": ["a"]}}
+                """.formatted(topic));
+
+        ArgumentCaptor<JsonNode> asked = ArgumentCaptor.forClass(JsonNode.class);
+        InOrder order = inOrder(access, sns);
+        order.verify(access).require(eq(SUBSCRIBE), asked.capture(), eq("us-west-2"));
+        order.verify(sns).subscribeWithStatus(eq(topic), eq("sqs"), eq("arn:queue"), eq("us-west-2"), anyMap());
+        JsonNode body = asked.getValue();
+        assertEquals(topic, body.path("TopicArn").asString());
+        assertEquals("sqs", body.path("Protocol").asString());
+        assertEquals("arn:queue", body.path("Endpoint").asString());
+        assertEquals("true", body.path("Attributes").path("RawMessageDelivery").asString());
+        assertEquals("{\"kind\":[\"a\"]}", body.path("Attributes").path("FilterPolicy").asString());
+        assertEquals("arn:sub", r.getPhysicalId());
+    }
+
+    @Test
+    void aSubscriptionTheCallerMayNotMakeIsNotMadeAndKeepsNoId() {
+        doThrow(denied()).when(access).require(eq(SUBSCRIBE), any(), eq(REGION));
+        StackResource r = new StackResource();
+        r.setLogicalId("Sub");
+        r.setResourceType("AWS::SNS::Subscription");
+        r.setAttributes(new HashMap<>());
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"TopicArn": "arn:aws:sns:us-east-1:111111111111:events", "Protocol": "sqs", "Endpoint": "arn:queue"}
+                """), ctx));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        verify(sns, never()).subscribeWithStatus(anyString(), anyString(), anyString(), anyString(), anyMap());
+        assertNull(r.getPhysicalId());
+        assertFalse(r.getAttributes().containsKey("Arn"));
+    }
+
+    @Test
+    void aReplacementAsksToSubscribeBeforeItSubscribesAndKeepsTheOldOneWhenRefused() {
+        doThrow(denied()).when(access).require(eq(SUBSCRIBE), any(), eq(REGION));
+        StackResource resource = existingSubscription();
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"replacement"}
+                """), subscriptionUpdate(props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
+                """))));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        ArgumentCaptor<JsonNode> asked = ArgumentCaptor.forClass(JsonNode.class);
+        verify(access).require(eq(SUBSCRIBE), asked.capture(), eq(REGION));
+        assertEquals("replacement", asked.getValue().path("Endpoint").asString());
+        verify(sns, never()).subscribeWithStatus(anyString(), anyString(), anyString(), anyString(), anyMap());
+        assertEquals("arn:prior", resource.getPhysicalId());
+    }
+
+    @Test
+    void anInPlaceUpdateAsksForEachAttributeItSetsBeforeItReadsOrWritesAny() {
+        when(sns.getSubscriptionAttributes("arn:prior", REGION))
+                .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
+
+        provisioner.provision(existingSubscription(), props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","RawMessageDelivery":true,
+                 "FilterPolicy":{"kind":["updated"]}}
+                """), subscriptionUpdate(null));
+
+        ArgumentCaptor<JsonNode> asked = ArgumentCaptor.forClass(JsonNode.class);
+        InOrder order = inOrder(access, sns);
+        order.verify(access, times(2)).require(eq(SET_SUBSCRIPTION_ATTRIBUTES), asked.capture(), eq(REGION));
+        order.verify(sns).getSubscriptionAttributes("arn:prior", REGION);
+        order.verify(sns, times(2)).setSubscriptionAttribute(eq("arn:prior"), anyString(), anyString(), eq(REGION));
+        assertEquals(Set.of("RawMessageDelivery", "FilterPolicy"), asked.getAllValues().stream()
+                .map(body -> body.path("AttributeName").asString()).collect(Collectors.toSet()));
+        asked.getAllValues().forEach(body -> assertEquals("arn:prior", body.path("SubscriptionArn").asString()));
+        verify(access, never()).require(eq(SUBSCRIBE), any(), anyString());
+    }
+
+    @Test
+    void anInPlaceUpdateTheCallerMayNotMakeChangesNothing() {
+        doThrow(denied()).when(access).require(eq(SET_SUBSCRIPTION_ATTRIBUTES), any(), eq(REGION));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(existingSubscription(), props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","RawMessageDelivery":true}
+                """), subscriptionUpdate(null)));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        verify(sns, never()).getSubscriptionAttributes(anyString(), anyString());
+        verify(sns, never()).setSubscriptionAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void anInPlaceUpdateWithNothingToSetAsksForNothing() {
+        when(sns.getSubscriptionAttributes("arn:prior", REGION))
+                .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
+
+        provisioner.provision(existingSubscription(), props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
+                """), subscriptionUpdate(props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
+                """)));
+
+        verifyNoInteractions(access);
+    }
+
+    @Test
+    void deletingASubscriptionAsksToUnsubscribeInItsRegionBeforeItUnsubscribes() {
+        String arn = "arn:aws:sns:us-west-2:111111111111:events:1";
+
+        provisioner.delete("AWS::SNS::Subscription", arn, REGION);
+
+        ArgumentCaptor<JsonNode> asked = ArgumentCaptor.forClass(JsonNode.class);
+        InOrder order = inOrder(access, sns);
+        order.verify(access).require(eq(UNSUBSCRIBE), asked.capture(), eq("us-west-2"));
+        order.verify(sns).unsubscribe(arn, "us-west-2");
+        assertEquals(arn, asked.getValue().path("SubscriptionArn").asString());
+    }
+
+    @Test
+    void aSubscriptionTheCallerMayNotRemoveIsKept() {
+        String arn = "arn:aws:sns:us-east-1:111111111111:events:1";
+        doThrow(denied()).when(access).require(eq(UNSUBSCRIBE), any(), eq(REGION));
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::SNS::Subscription", arn, REGION));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+    }
+
+    @Test
+    void undoingAReplacementAsksToUnsubscribeTheSubscriptionItMade() {
+        when(sns.getSubscriptionAttributes("arn:prior", REGION))
+                .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
+        when(sns.subscribe("t", "sqs", "replacement", REGION, Map.of())).thenReturn(subscription("arn:replacement"));
+        StackResource resource = existingSubscription();
+        provisioner.provision(resource, props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"replacement"}
+                """), subscriptionUpdate(props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
+                """)));
+        doThrow(denied()).when(access).require(eq(UNSUBSCRIBE), any(), eq(REGION));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+        reset(access);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(access).require(eq(UNSUBSCRIBE), argThat(body -> "arn:replacement"
+                .equals(body.path("SubscriptionArn").asString())), eq(REGION));
+        verify(sns).unsubscribe("arn:replacement", REGION);
+    }
+
+    /** A replacement the caller was refused made nothing, so undoing it asks for nothing and removes nothing. */
+    @Test
+    void undoingARefusedReplacementAsksForNothingAndRemovesNothing() {
+        doThrow(denied()).when(access).require(eq(SUBSCRIBE), any(), eq(REGION));
+        StackResource resource = existingSubscription();
+        assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"replacement"}
+                """), subscriptionUpdate(props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
+                """))));
+        reset(access);
+
+        provisioner.rollbackUpdate(resource);
+
+        verifyNoInteractions(access);
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+        assertEquals("arn:prior", resource.getPhysicalId());
+    }
+
+    @Test
+    void undoingARefusedCreateAsksForNothingAndRemovesNothing() {
+        doThrow(denied()).when(access).require(eq(SUBSCRIBE), any(), eq(REGION));
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Sub");
+        resource.setResourceType("AWS::SNS::Subscription");
+        resource.setAttributes(new HashMap<>());
+        assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
+                """), ctx));
+        reset(access);
+
+        provisioner.rollbackUpdate(resource);
+
+        verifyNoInteractions(access);
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+        assertNull(resource.getPhysicalId());
     }
 
     private static StackResource existingSubscription() {

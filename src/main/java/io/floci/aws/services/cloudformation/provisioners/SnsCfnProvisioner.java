@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -629,12 +630,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         boolean created = true;
         if (inPlace) {
             subscriptionArn = ctx.priorPhysicalId();
-            // A subscription removed outside the stack is not updated or adopted: NotFound before any write.
-            snsService.getSubscriptionAttributes(subscriptionArn, region);
+            Map<String, String> writes = new LinkedHashMap<>();
             // Validate the firehose role before changing other attributes, including a removed role.
             if (attributes.containsKey("SubscriptionRoleArn") || ctx.previouslyDeclared("SubscriptionRoleArn")) {
-                snsService.setSubscriptionAttribute(subscriptionArn, "SubscriptionRoleArn",
-                        attributes.getOrDefault("SubscriptionRoleArn", ""), region);
+                writes.put("SubscriptionRoleArn", attributes.getOrDefault("SubscriptionRoleArn", ""));
             }
             Map<String, String> desired = new HashMap<>(attributes);
             desired.remove("SubscriptionRoleArn");
@@ -649,9 +648,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             if (!desired.containsKey("FilterPolicyScope") && ctx.previouslyDeclared("FilterPolicyScope")) {
                 desired.put("FilterPolicyScope", "MessageAttributes");
             }
-            desired.forEach((name, value) ->
-                    snsService.setSubscriptionAttribute(subscriptionArn, name, value, region));
+            writes.putAll(desired);
+            requireSubscriptionWrites(subscriptionArn, writes, region);
+            // A subscription removed outside the stack is not updated or adopted: NotFound before any write.
+            snsService.getSubscriptionAttributes(subscriptionArn, region);
+            writes.forEach((name, value) -> snsService.setSubscriptionAttribute(subscriptionArn, name, value, region));
         } else {
+            requireSubscribe(topicArn, protocol, endpoint, attributes, region);
             SnsService.SubscriptionCreation creation =
                     snsService.subscribeWithStatus(topicArn, protocol, endpoint, region, attributes);
             subscriptionArn = creation.subscription().getSubscriptionArn();
@@ -662,6 +665,41 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         // A subscription the update only adopted, because another one already had these values, is not
         // deleted by a rollback.
         ReplacementCleanup.record(r, ctx, attributesBefore, ctx.isUpdate() && !inPlace, created);
+    }
+
+    /**
+     * Requires the right to subscribe to a topic with these values. The topic is its account's, whatever account the
+     * stack is in, so the topic's own policy decides there as it does for a direct request.
+     */
+    private void requireSubscribe(String topicArn, String protocol, String endpoint, Map<String, String> attributes,
+                                  String region) {
+        ObjectNode body = MAPPER.createObjectNode();
+        putIfPresent(body, "TopicArn", topicArn);
+        putIfPresent(body, "Protocol", protocol);
+        putIfPresent(body, "Endpoint", endpoint);
+        if (!attributes.isEmpty()) {
+            ObjectNode members = body.putObject("Attributes");
+            attributes.forEach(members::put);
+        }
+        access.require("sns:Subscribe", body, region);
+    }
+
+    /** Requires the right to set each attribute a subscription is about to be given. */
+    private void requireSubscriptionWrites(String subscriptionArn, Map<String, String> writes, String region) {
+        writes.forEach((name, value) -> access.require("sns:SetSubscriptionAttributes",
+                MAPPER.createObjectNode().put("SubscriptionArn", subscriptionArn).put("AttributeName", name)
+                        .put("AttributeValue", value), region));
+    }
+
+    /** Requires the right to remove a subscription, whether the stack is deleted or its change is undone. */
+    private void requireUnsubscribe(String subscriptionArn, String region) {
+        access.require("sns:Unsubscribe", MAPPER.createObjectNode().put("SubscriptionArn", subscriptionArn), region);
+    }
+
+    private static void putIfPresent(ObjectNode body, String member, String value) {
+        if (value != null) {
+            body.put(member, value);
+        }
     }
 
     /**
@@ -918,9 +956,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         switch (resourceType) {
             case TOPIC -> CfnDeletes.safeDelete("topic", physicalId,
                     () -> snsService.deleteTopic(physicalId, region), "NotFound");
-            case SUBSCRIPTION -> CfnDeletes.safeDelete("subscription", physicalId,
-                    () -> snsService.unsubscribe(physicalId, AwsArnUtils.regionOrDefault(physicalId, region)),
-                    "NotFound");
+            case SUBSCRIPTION -> {
+                String subscriptionRegion = AwsArnUtils.regionOrDefault(physicalId, region);
+                requireUnsubscribe(physicalId, subscriptionRegion);
+                CfnDeletes.safeDelete("subscription", physicalId,
+                        () -> snsService.unsubscribe(physicalId, subscriptionRegion), "NotFound");
+            }
             // No entity to remove, and the id does not name the topics.
             case TOPIC_POLICY -> { }
             default -> throw new IllegalStateException(

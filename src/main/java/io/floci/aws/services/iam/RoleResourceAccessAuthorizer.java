@@ -593,7 +593,13 @@ public class RoleResourceAccessAuthorizer {
 
         List<ResourcePolicy> policies = resource == null ? List.of()
                 : ResourcePolicyProviders.policiesFor(resourcePolicies, resource.service(), action, resourceArn);
-        String ownerAccount = ResourcePolicyProviders.ownerAccount(policies, resourceArn);
+        // What the principal's account owns under another account's ARN (its subscription to another account's
+        // topic) is judged as a direct request judges it: by the principal's own policies, the ARN's account's policy
+        // only able to refuse.
+        boolean ownedByPrincipal = resource != null
+                && resourceArns.ownedByCaller(resource.service(), action, resourceArn, principalAccount);
+        String ownerAccount = ownedByPrincipal ? principalAccount
+                : ResourcePolicyProviders.ownerAccount(policies, resourceArn);
         List<String> documents = policies.stream()
                 .map(ResourcePolicy::policyDocument)
                 .filter(document -> document != null && !document.isBlank())
@@ -606,6 +612,9 @@ public class RoleResourceAccessAuthorizer {
                         documents.isEmpty() ? null : documents, requestPrincipal, action, resourceArn, context),
                         !documents.isEmpty(), resourceArn),
                 requestPrincipal, action, resourceArn, context, request == null ? null : () -> request);
+        if (ownedByPrincipal) {
+            resourcePolicy = resourcePolicy.withoutAnotherAccountsAllow();
+        }
         ResourceAccountRelationship relationship = relationship(principalAccount, ownerAccount);
         Decision decision = evaluator.evaluateResolvedResourcePolicy(
                 principal.withScpLevels(scpLevels), resourcePolicy, relationship, action, resourceArn, context);

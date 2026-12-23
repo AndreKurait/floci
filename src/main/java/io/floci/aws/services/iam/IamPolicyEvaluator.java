@@ -127,7 +127,16 @@ public class IamPolicyEvaluator {
          * KMS key". An explicit Deny in any policy still refuses it ("a caller can be denied access by an explicit
          * DENY statement [...] in the key policy, IAM policy, or grant").
          */
-        GRANT
+        GRANT;
+
+        /**
+         * This decision of the policy of a resource the caller's account owns under another account's ARN
+         * ({@code StoredResourceArns.ownedByCaller}), as it counts there: the policy belongs
+         * to the account of the ARN, so its Allow grants the caller nothing and its Deny still refuses.
+         */
+        public ResourcePolicyDecision withoutAnotherAccountsAllow() {
+            return this == ALLOW || this == ALLOW_DIRECT ? NEUTRAL : this;
+        }
     }
 
     /** What a request came to: allowed, denied by an explicit Deny, or denied for want of an Allow. */
