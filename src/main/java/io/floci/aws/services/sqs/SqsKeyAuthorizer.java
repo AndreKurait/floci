@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.sqs.SqsKeyUseCache.Use;
+import io.floci.aws.services.sqs.SqsService.MoveSource;
 import io.floci.aws.services.sqs.SqsService.QueueKey;
 import io.floci.aws.services.sqs.SqsService.ReceiveKeys;
 import io.floci.aws.services.sqs.model.Message;
@@ -35,8 +36,9 @@ import java.util.Set;
  * <p>The caller is the signer of the request, the role an integration calls as or the service that sends for its
  * own account ({@link Caller}); the checks keep to the key's own policy and the caller's, as KMS does, so another
  * account's key needs both. With IAM enforcement on, a key KMS holds nothing under is refused: the caller is not
- * allowed it. A key KMS holds that is not enabled refuses a send in KMS's words, with IAM enforcement on or off, once
- * the caller is allowed it. With enforcement off a key KMS holds nothing under, such as a name that no key answers
+ * allowed it. A key KMS holds that is not enabled refuses a send, a receive of a message encrypted with it and a
+ * message move task that reads or writes under it in KMS's words, with IAM enforcement on or off, once the caller is
+ * allowed it. With enforcement off a key KMS holds nothing under, such as a name that no key answers
  * to, is not decided: the queue was given it when KMS did not hold it, and the request that would have used it still
  * works.
  *
@@ -119,9 +121,12 @@ public class SqsKeyAuthorizer {
      * Checks {@code caller} for a receive from the queue {@code queueUrl} names, before it takes a message: SQS
      * decrypts each message it returns with the key it was encrypted with when it was sent, which stays the queue's
      * key of that day through a change of the queue's key and through a dead-letter queue. A queue with no message to
-     * return asks KMS for nothing, so nothing is checked.
+     * return asks KMS for nothing, so nothing is checked. With IAM enforcement off the queue is not read here:
+     * {@link #requireReceived} refuses the messages a receive returned under a key that is not enabled.
      *
-     * @throws AwsException {@code KMS.AccessDeniedException} when the caller's policies or the key's refuse it
+     * @throws AwsException {@code KMS.AccessDeniedException} when the caller's policies or the key's refuse it,
+     *         {@code KMS.DisabledException} or {@code KMS.KMSInvalidStateException} when KMS holds the key and
+     *         cannot use it
      */
     public void requireConsumer(Caller caller, String queueUrl, String region) {
         if (!iamEnforcementFilter.enforces()) {
@@ -138,12 +143,15 @@ public class SqsKeyAuthorizer {
      * back by the receipt handle it had when this method was called, and a message another consumer has received
      * since keeps its newer handle and stays with that consumer.
      *
-     * @throws AwsException {@code KMS.AccessDeniedException} when the caller's policies or the key's refuse it
+     * <p>With IAM enforcement off a message is still refused, and put back, when the key it was encrypted with is
+     * disabled or pending deletion: SQS cannot decrypt it whoever asks, and the permissions of the caller are not
+     * asked.
+     *
+     * @throws AwsException {@code KMS.AccessDeniedException} when the caller's policies or the key's refuse it,
+     *         {@code KMS.DisabledException} or {@code KMS.KMSInvalidStateException} when KMS holds the key and
+     *         cannot use it
      */
     public void requireReceived(Caller caller, String queueUrl, String region, List<Message> received) {
-        if (!iamEnforcementFilter.enforces()) {
-            return;
-        }
         Set<String> keyArns = new LinkedHashSet<>();
         received.stream().map(Message::getKmsKey).filter(Objects::nonNull).forEach(keyArns::add);
         if (keyArns.isEmpty()) {
@@ -151,14 +159,46 @@ public class SqsKeyAuthorizer {
         }
         List<Taken> taken = received.stream().map(Taken::of).toList();
         try {
-            requireDecryptable(caller, sqsService.receiveKeys(queueUrl, region), keyArns);
+            requireDecryptable(caller, sqsService.receiveContext(queueUrl, region), keyArns);
         } catch (RuntimeException failure) {
             release(queueUrl, region, taken);
             throw failure;
         }
     }
 
+    /**
+     * Checks {@code caller} for StartMessageMoveTask: SQS reads each message of the source queue, which needs
+     * {@code kms:Decrypt} on every key a message was encrypted with, and writes it to its destination, the queue
+     * {@code destinationArn} names or, without one, the queue it was sent to before it was dead-lettered, which needs
+     * what a send needs. A key KMS holds that is not enabled refuses the move whether or not IAM enforcement is on,
+     * once the caller is allowed it. A source or destination that does not exist is left for the move to refuse.
+     *
+     * @throws AwsException {@code KMS.AccessDeniedException} when the caller's policies or the key's refuse it,
+     *         {@code KMS.DisabledException} or {@code KMS.KMSInvalidStateException} when KMS holds the key and
+     *         cannot use it
+     */
+    public void requireMessageMove(Caller caller, String sourceArn, String destinationArn, String region) {
+        MoveSource source = sqsService.moveSource(sourceArn, region);
+        requireDecryptable(caller, source.keys(), source.keys().keyArns());
+        if (destinationArn != null) {
+            sqsService.queueKeyByArn(destinationArn, region).ifPresent(key -> requireWritable(caller, key));
+            return;
+        }
+        for (String originalQueueUrl : source.originalQueueUrls()) {
+            sqsService.queueKey(originalQueueUrl, region).ifPresent(key -> requireWritable(caller, key));
+        }
+    }
+
+    private void requireWritable(Caller caller, QueueKey key) {
+        refusal(caller, SEND, key, Use.PRODUCE).ifPresent(refusal -> {
+            throw refusal;
+        });
+    }
+
     private void requireDecryptable(Caller caller, ReceiveKeys receive, Collection<String> keyArns) {
+        if (receive.queueArn() == null) {
+            return;
+        }
         for (String keyArn : keyArns) {
             QueueKey key = new QueueKey(receive.queueArn(), keyArn, receive.reusePeriodSeconds());
             refusal(caller, RECEIVE, key, Use.CONSUME).ifPresent(refusal -> {
@@ -200,7 +240,7 @@ public class SqsKeyAuthorizer {
             return Optional.empty();
         }
         Optional<AwsException> refusal = allowedRefusal(caller, operation, key);
-        if (refusal.isEmpty() && use == Use.PRODUCE) {
+        if (refusal.isEmpty()) {
             refusal = usableRefusal(key);
         }
         if (refusal.isEmpty() && requester != null) {

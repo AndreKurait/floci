@@ -98,7 +98,7 @@ public class SqsQueryHandler {
             case "ListQueueTags" -> handleListQueueTags(params, region);
             case "PurgeQueue" -> handlePurgeQueue(params, region);
             case "ListDeadLetterSourceQueues" -> handleListDeadLetterSourceQueues(params, region);
-            case "StartMessageMoveTask" -> handleStartMessageMoveTask(params, region);
+            case "StartMessageMoveTask" -> handleStartMessageMoveTask(params, region, caller);
             case "ListMessageMoveTasks" -> handleListMessageMoveTasks(params, region);
             case "CancelMessageMoveTask" -> handleCancelMessageMoveTask(params, region);
             case "AddPermission" -> handleAddPermission(params, region);
@@ -550,10 +550,11 @@ public class SqsQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("ListDeadLetterSourceQueues", null, xml.build())).build();
     }
 
-    private Response handleStartMessageMoveTask(MultivaluedMap<String, String> params, String region) {
+    private Response handleStartMessageMoveTask(MultivaluedMap<String, String> params, String region, Caller caller) {
         String sourceArn = getParam(params, "SourceArn");
         String destinationArn = getParam(params, "DestinationArn");
         int maxRate = getIntParam(params, "MaxNumberOfMessagesPerSecond", 0);
+        keyAuthorizer.requireMessageMove(caller, sourceArn, destinationArn, region);
         String taskHandle = sqsService.startMessageMoveTask(sourceArn, destinationArn, maxRate, region);
         XmlBuilder xml = new XmlBuilder().elem("TaskHandle", taskHandle);
         return Response.ok(AwsQueryResponse.envelope("StartMessageMoveTask", null, xml.build())).build();

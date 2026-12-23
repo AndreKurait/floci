@@ -80,7 +80,7 @@ public class SqsJsonHandler {
             case "ListQueueTags" -> handleListQueueTags(request, region);
             case "PurgeQueue" -> handlePurgeQueue(request, region);
             case "ListDeadLetterSourceQueues" -> handleListDeadLetterSourceQueues(request, region);
-            case "StartMessageMoveTask" -> handleStartMessageMoveTask(request, region);
+            case "StartMessageMoveTask" -> handleStartMessageMoveTask(request, region, caller);
             case "ListMessageMoveTasks" -> handleListMessageMoveTasks(request, region);
             case "CancelMessageMoveTask" -> handleCancelMessageMoveTask(request, region);
             case "AddPermission" -> handleAddPermission(request, region);
@@ -580,10 +580,11 @@ public class SqsJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleStartMessageMoveTask(JsonNode request, String region) {
+    private Response handleStartMessageMoveTask(JsonNode request, String region, Caller caller) {
         String sourceArn = JsonNodes.asText(request.path("SourceArn"), null);
         String destinationArn = JsonNodes.asText(request.path("DestinationArn"), null);
         int maxRate = JsonNodes.asInt(request.path("MaxNumberOfMessagesPerSecond"), 0);
+        keyAuthorizer.requireMessageMove(caller, sourceArn, destinationArn, region);
         String taskHandle = sqsService.startMessageMoveTask(sourceArn, destinationArn, maxRate, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("TaskHandle", taskHandle);

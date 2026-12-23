@@ -289,6 +289,97 @@ class SqsServiceTest {
         assertEquals("arn:aws:sqs:us-east-1:111111111111:shared-keyed", keys.queueArn());
     }
 
+    @Test
+    void receiveContext_namesTheQueueAndItsReusePeriodWithoutReadingTheMessages() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("context-keyed",
+                Map.of("KmsMasterKeyId", "key-one", "KmsDataKeyReusePeriodSeconds", "60"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "body", null, region);
+
+        SqsService.ReceiveKeys context = sqsService.receiveContext(queue.getQueueUrl(), region);
+
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:context-keyed", context.queueArn());
+        assertEquals(60, context.reusePeriodSeconds());
+        assertTrue(context.keyArns().isEmpty());
+    }
+
+    @Test
+    void receiveContext_holdsNothingForAQueueThatDoesNotExist() {
+        SqsService.ReceiveKeys context = sqsService.receiveContext(BASE_URL + "/000000000000/missing", "us-east-1");
+
+        assertNull(context.queueArn());
+        assertTrue(context.keyArns().isEmpty());
+    }
+
+    @Test
+    void moveSource_namesTheKeyOfEveryMessageIncludingOnesInFlightOrDelayed() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("move-busy", Map.of("KmsMasterKeyId", "key-one"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "first", null, region);
+        sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-two"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "now", null, region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-three"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "later", 60, region);
+
+        SqsService.MoveSource source = sqsService.moveSource(queueArn("move-busy"), region);
+
+        assertEquals(Set.of("key-one", "key-two", "key-three"), source.keys().keyArns());
+        assertEquals(queueArn("move-busy"), source.keys().queueArn());
+    }
+
+    @Test
+    void moveSource_namesTheQueuesDeadLetteredMessagesCameFrom() {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("origins-dlq", null, region);
+        String dlqArn = queueArn("origins-dlq");
+        Queue source = sqsService.createQueue("origins-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        sqsService.sendMessage(source.getQueueUrl(), "stranded", 0, null, null, region);
+        sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
+        sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
+        sqsService.sendMessage(dlq.getQueueUrl(), "sent directly", 0, null, null, region);
+
+        SqsService.MoveSource moveSource = sqsService.moveSource(dlqArn, region);
+
+        assertEquals(Set.of(source.getQueueUrl()), moveSource.originalQueueUrls());
+        assertTrue(moveSource.keys().keyArns().isEmpty());
+    }
+
+    @Test
+    void moveSource_holdsNothingForAQueueThatDoesNotExistOrAnArnThatIsNoQueue() {
+        SqsService.MoveSource missing = sqsService.moveSource(queueArn("missing"), "us-east-1");
+        SqsService.MoveSource notAQueue = sqsService.moveSource("arn:aws:sns:us-east-1:000000000000:topic", "us-east-1");
+        SqsService.MoveSource noArn = sqsService.moveSource(null, "us-east-1");
+
+        for (SqsService.MoveSource none : List.of(missing, notAQueue, noArn)) {
+            assertNull(none.keys().queueArn());
+            assertTrue(none.keys().keyArns().isEmpty());
+            assertTrue(none.originalQueueUrls().isEmpty());
+        }
+    }
+
+    @Test
+    void queueKeyByArn_namesTheKeyOfTheQueueTheArnNames() {
+        String region = "us-east-1";
+        sqsService.createQueue("by-arn", Map.of("KmsMasterKeyId", "key-one"), region);
+
+        SqsService.QueueKey key = sqsService.queueKeyByArn(queueArn("by-arn"), region).orElseThrow();
+
+        assertEquals("key-one", key.keyArn());
+        assertEquals(queueArn("by-arn"), key.queueArn());
+    }
+
+    @Test
+    void queueKeyByArn_holdsNothingForAQueueWithNoKeyOrNoQueueOrAnArnThatIsNoQueue() {
+        String region = "us-east-1";
+        sqsService.createQueue("by-arn-plain", null, region);
+
+        assertTrue(sqsService.queueKeyByArn(queueArn("by-arn-plain"), region).isEmpty());
+        assertTrue(sqsService.queueKeyByArn(queueArn("by-arn-missing"), region).isEmpty());
+        assertTrue(sqsService.queueKeyByArn("arn:aws:sns:us-east-1:000000000000:topic", region).isEmpty());
+        assertTrue(sqsService.queueKeyByArn(null, region).isEmpty());
+    }
+
     @ParameterizedTest
     @CsvSource({",300", "60,60", "30,60", "86400,86400", "90000,86400", "abc,300", "3600,3600"})
     void queueKey_reuseKeepsTheDocumentedPeriodWithinItsRange(String attribute, int expected) {
