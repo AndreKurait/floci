@@ -941,14 +941,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             LOG.warnv(e, "Could not read the route targets'' state for route table {0}", routeTable.getRouteTableId());
             return;
         }
-        tellRouteTableListeners(listener -> listener.onRouteTableUpdated(region, view), routeTable.getRouteTableId());
+        tellRouteTableListeners(listener -> listener.onRouteTableUpdated(region, view), routeTable.getRouteTableId(),
+                routeTable.getVpcId());
     }
 
     /**
      * Tells every route table listener, those added directly and then the CDI ones, through {@code call}; one that
-     * fails is logged, naming {@code what} it was told about, and the others are still told.
+     * fails is logged, naming {@code what} it was told about, and the others are still told. The packet routes of
+     * {@code vpcId} follow.
      */
-    private void tellRouteTableListeners(Consumer<VpcRouteTableListener> call, String what) {
+    private void tellRouteTableListeners(Consumer<VpcRouteTableListener> call, String what, String vpcId) {
         for (VpcRouteTableListener listener : routeTableListeners) {
             try {
                 call.accept(listener);
@@ -965,7 +967,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
-        notifyPacketTopologyChanged();
+        notifyPacketTopologyChanged(vpcId);
     }
 
     private VpcRoutingManager packetRouting() {
@@ -976,9 +978,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return routing.enabled() ? routing : null;
     }
 
-    private void notifyPacketTopologyChanged() {
+    private void notifyPacketTopologyChanged(String vpcId) {
+        notifyPacketTopologyChanged(Collections.singleton(vpcId));
+    }
+
+    /** One pass over the native routes once a target in these VPCs changed, unless none of them has a namespace. */
+    private void notifyPacketTopologyChanged(Collection<String> vpcIds) {
         VpcRoutingManager routing = packetRouting();
-        if (routing != null) {
+        if (routing != null && vpcIds.stream().anyMatch(vpcId -> vpcId == null || !routing.isIdle(vpcId))) {
             routing.reconcile();
         }
     }
@@ -12025,7 +12032,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             vpc = putDefaultVpc(region, callerAccountId(), ids);
         }
-        notifyPacketTopologyChanged();
+        notifyPacketTopologyChanged(vpc.getVpcId());
         notifyCurrentRouteTable(region, ids.routeTable());
         return vpc;
     }
@@ -12359,7 +12366,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private void notifyGatewayEndpointChanged(VpcEndpoint endpoint) {
         if (routesPackets(endpoint)) {
-            notifyPacketTopologyChanged();
+            notifyPacketTopologyChanged(endpoint.getVpcId());
         }
     }
 
@@ -12658,9 +12665,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
-        if (deleted.stream().anyMatch(Ec2Service::routesPackets)) {
-            notifyPacketTopologyChanged();
-        }
+        notifyPacketTopologyChanged(deleted.stream().filter(Ec2Service::routesPackets).map(VpcEndpoint::getVpcId)
+                .toList());
         return new VpcEndpointDeletion(deleted, notFound);
     }
 
@@ -15570,7 +15576,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         tellRouteTableListeners(listener -> listener.onVpcTargetsChanged(accountId, region, vpcId),
-                "the targets of VPC " + vpcId);
+                "the targets of VPC " + vpcId, vpcId);
     }
 
     @PreDestroy
@@ -19436,7 +19442,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             igw.setAttachments(new ArrayList<>(List.of(new InternetGatewayAttachment(vpcId, "available"))));
             internetGateways.put(key(region, igwId), igw);
         }
-        notifyPacketTopologyChanged();
+        notifyPacketTopologyChanged(vpcId);
     }
 
     public void detachInternetGateway(String region, String igwId, String vpcId) {
@@ -19463,7 +19469,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .filter(a -> !a.getVpcId().equals(vpcId)).toList()));
             internetGateways.put(key(region, igwId), igw);
         }
-        notifyPacketTopologyChanged();
+        notifyPacketTopologyChanged(vpcId);
     }
 
     private InternetGateway getRequiredInternetGateway(String region, String igwId) {
@@ -22501,9 +22507,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 return completeTokenNatGatewayCreation(region, natGateway, routing);
             }
             try {
-                routing.createNat(account, region, natGateway);
+                createNatRuntime(routing, account, region, natGateway);
                 natGateway = completeNatRuntime(region, natGateway, null);
-                routing.reconcile();
+                notifyPacketTopologyChanged(natGateway.getVpcId());
             } catch (RuntimeException failure) {
                 natGateway = completeNatRuntime(region, natGateway, failure);
                 LOG.errorv(failure, "Failed to prepare NAT gateway {0}", natGateway.getNatGatewayId());
@@ -22512,7 +22518,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return clientToken == null ? natGateway : new NatGateway(natGateway);
     }
 
-
+    /** Waits for the gateway's namespace only when its VPC has a workload that could use it. */
+    private static void createNatRuntime(VpcRoutingManager routing, String account, String region, NatGateway gateway) {
+        if (routing.isIdle(gateway.getVpcId())) {
+            routing.createNatAhead(account, region, gateway);
+        } else {
+            routing.createNat(account, region, gateway);
+        }
+    }
 
     private Object natGatewayLifecycleLock(String region, String natGatewayId) {
         return natGatewayLifecycleLocks.lockFor(callerAccountId() + "/" + key(region, natGatewayId));
@@ -22532,7 +22545,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             RuntimeException nativeFailure = null;
             try {
-                routing.createNat(callerAccountId(), region, current);
+                createNatRuntime(routing, callerAccountId(), region, current);
             } catch (RuntimeException failure) {
                 nativeFailure = failure;
                 LOG.errorv(failure, "Failed to prepare NAT gateway {0}", created.getNatGatewayId());
@@ -22552,7 +22565,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 natGateways.putAllAtomically(Map.of(key(region, current.getNatGatewayId()), new NatGateway(current)));
             }
             if (nativeFailure == null) {
-                routing.reconcile();
+                notifyPacketTopologyChanged(current.getVpcId());
             }
             return current;
         }

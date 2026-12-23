@@ -367,6 +367,85 @@ class VpcNatStartTest {
     }
 
     @Test
+    void onlyTheFirstNamespaceOfItsVpcWaitsForAGatewayMadeAhead() throws Exception {
+        Block block = blockStarts();
+        manager.createNatAhead(ACCOUNT, REGION, declare(1, "nat-1"));
+        declared.get("nat-1").setState("available");
+        block.entered(1);
+        CompletableFuture<Void> first = register(1);
+        waitUntil(() -> waits(first));
+        register(2).get(15, TimeUnit.SECONDS);
+        assertFalse(first.isDone());
+        block.release();
+        first.get(15, TimeUnit.SECONDS);
+
+        assertEquals(List.of("nat-1"), started);
+        assertTrue(routedThroughNat(1), latest(1));
+    }
+
+    @Test
+    void aNamespaceThatArrivedBeforeTheGatewayWasAvailableIsRoutedToItOnceItIsReady() throws Exception {
+        Block block = blockStarts();
+        manager.createNatAhead(ACCOUNT, REGION, declare(1, "nat-1"));
+        block.entered(1);
+        register(1).get(15, TimeUnit.SECONDS);
+        assertFalse(routedThroughNat(1), latest(1));
+
+        declared.get("nat-1").setState("available");
+        block.release();
+
+        waitUntil(() -> routedThroughNat(1));
+        assertEquals(List.of("nat-1"), started);
+    }
+
+    @Test
+    void theFirstNamespaceMakesAGatewayAgainThatCouldNotBeMadeAhead() throws Exception {
+        CountDownLatch removed = new CountDownLatch(1);
+        onAttach = gateway -> {
+            throw new IllegalStateException("no such network");
+        };
+        onRemove = helper -> removed.countDown();
+        declare(1, "nat-1").setState("available");
+        manager.createNatAhead(ACCOUNT, REGION, declared.get("nat-1"));
+        assertTrue(removed.await(15, TimeUnit.SECONDS));
+        onAttach = gateway -> { };
+
+        register(1).get(15, TimeUnit.SECONDS);
+
+        assertEquals(List.of("nat-1", "nat-1"), started);
+        assertEquals(Set.of("helper-nat-1"), running);
+        assertTrue(routedThroughNat(1), latest(1));
+    }
+
+    @Test
+    void aVpcIsIdleBeforeItsFirstNamespaceArrivesAndAfterItsLastOneLeft() throws Exception {
+        create(2).get(15, TimeUnit.SECONDS);
+        CountDownLatch passing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        List<InternetGateway> internet = ec2.describeInternetGateways(REGION, List.of(), Map.of());
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenAnswer(call -> {
+            passing.countDown();
+            await(release);
+            return internet;
+        });
+        assertTrue(manager.isIdle("vpc-1"));
+        CompletableFuture<Void> pass = async(manager::reconcile);
+        assertTrue(passing.await(15, TimeUnit.SECONDS));
+        CompletableFuture<Void> arrival = register(1);
+        waitUntil(() -> callers.get(arrival).getState() == Thread.State.BLOCKED);
+
+        assertFalse(manager.isIdle("vpc-1"), "its namespace waits for the next pass");
+        assertTrue(manager.isIdle("vpc-2"), "a gateway alone uses no route");
+        release.countDown();
+        pass.get(15, TimeUnit.SECONDS);
+        arrival.get(15, TimeUnit.SECONDS);
+        assertFalse(manager.isIdle("vpc-1"));
+
+        manager.unregister(ACCOUNT, REGION, "eni-1");
+        assertTrue(manager.isIdle("vpc-1"));
+    }
+
+    @Test
     void aRestoredGatewayThatFailsFailsTheRegistrationAndNoOther() throws Exception {
         register(2).get(15, TimeUnit.SECONDS);
         String before = latest(2);
