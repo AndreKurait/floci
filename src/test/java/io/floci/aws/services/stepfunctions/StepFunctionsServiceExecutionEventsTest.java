@@ -20,6 +20,8 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -165,6 +167,32 @@ class StepFunctionsServiceExecutionEventsTest {
         assertEquals("StateMachineDoesNotExist", nested.getErrorCode());
         assertEquals(Set.of(), executions.keysIn("000000000000"));
         assertEquals(Set.of(), mapRuns.keysIn("000000000000"));
+    }
+
+    // Catches: a Distributed Map worker that ends after its account is purged opens a run and registers children.
+    @Test
+    void aMapRunOfAPurgedAccountRegistersNoChild() {
+        StepFunctionsService service = buildService();
+        String purged = "arn:aws:states:us-east-1:000000000000:mapRun:standard-sm/Map:1";
+        String other = "arn:aws:states:us-east-1:222222222222:mapRun:standard-sm/Map:1";
+        StateMachine machine = stateMachine(STANDARD_SM_ARN, "standard-sm", "STANDARD");
+
+        service.purgeAccount("000000000000");
+        service.openMapRun(purged);
+        service.openMapRun(other);
+
+        assertNull(service.startMapRunChild(purged,
+                child("arn:aws:states:us-east-1:000000000000:execution:standard-sm/Map:c1"), machine, false));
+        assertNotNull(service.startMapRunChild(other,
+                child("arn:aws:states:us-east-1:222222222222:execution:standard-sm/Map:c1"), machine, false));
+    }
+
+    private static Execution child(String executionArn) {
+        Execution child = new Execution();
+        child.setExecutionArn(executionArn);
+        child.setName("c1");
+        child.setStatus("RUNNING");
+        return child;
     }
 
     // Catches: the purge of one account, or one before a reset, keeps an execution from being stored.
