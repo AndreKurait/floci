@@ -77,8 +77,9 @@ public class OrganizationsStoredResourceArns implements StoredResourceArns {
     /**
      * A handshake invites the account that reads it: a party to it, as DescribeHandshake lets the invitee read it
      * beside the management account that sent it, so the invitee's own policies decide, the root of its account
-     * allowed and an IAM identity by what it grants, and no policy of the organization is asked. An account that is
-     * no party to the handshake is judged across accounts, the organization's resource policy deciding beside its own.
+     * allowed and an IAM identity by what it grants. The organization's resource policy is another account's there: its
+     * Allow grants the identity nothing and a Deny in it still refuses. An account that is no party to the handshake
+     * is judged across accounts, the organization's resource policy deciding beside its own.
      */
     @Override
     public boolean ownedByCaller(String action, String arn, String accountId) {

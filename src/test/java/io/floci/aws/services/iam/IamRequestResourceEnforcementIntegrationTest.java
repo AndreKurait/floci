@@ -5508,10 +5508,59 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .body("__type", equalTo("AccessDeniedException")).body("message", equalTo(notAParty));
     }
 
+    /**
+     * The organization's resource policy is another account's policy on the handshake an invited account reads, so
+     * its Allow naming a user of that account, or the account's root, grants the user nothing without the user's own
+     * grant, whatever the user's other policies are, while a Deny in it refuses the user whatever its own grant says.
+     * The root of the invited account is not a user: its own policies are unchecked, and a Deny naming a user does
+     * not reach it.
+     */
+    @Test
+    void anOrganizationsPolicyAloneDoesNotLetAnInviteeUserReadItsHandshake() {
+        OrganizationsFixture organizations = new OrganizationsFixture();
+        organizations.request(ORGANIZATION_OWNER, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}").post("/").then()
+                .statusCode(200);
+        cleanup.register(organizations::cleanup);
+        JsonPath invitation = organizations.request(ORGANIZATION_OWNER, "InviteAccountToOrganization",
+                "{\"Target\":{\"Id\":\"" + INVITEE + "\",\"Type\":\"ACCOUNT\"}}").post("/").then().statusCode(200)
+                .extract().jsonPath();
+        String handshake = "{\"HandshakeId\":\"" + invitation.getString("Handshake.Id") + "\"}";
+        cleanup.register(() -> organizations.request(ORGANIZATION_OWNER, "CancelHandshake", handshake).post("/"));
+        String handshakeArn = invitation.getString("Handshake.Arn");
+        String read = "organizations:DescribeHandshake";
+        User invitee = userIn(INVITEE, "res-policy-invitee");
+        String inviteeArn = "arn:aws:iam::" + INVITEE + ":user/" + invitee.name();
+        invitee.policy(allowOn("organizations:ListRoots", "*"));
+
+        organizations.request(ORGANIZATION_OWNER, "PutResourcePolicy",
+                organizationPolicy("Allow", inviteeArn, read, handshakeArn)).post("/").then().statusCode(200);
+        cleanup.register(() -> organizations.request(ORGANIZATION_OWNER, "DeleteResourcePolicy", "{}").post("/"));
+        refusedJson(organizations(invitee, "DescribeHandshake", handshake), read);
+        organizations.request(ORGANIZATION_OWNER, "PutResourcePolicy", delegation(INVITEE, read, handshakeArn))
+                .post("/").then().statusCode(200);
+        refusedJson(organizations(invitee, "DescribeHandshake", handshake), read);
+
+        invitee.policy(allowOn(read, handshakeArn));
+        organizations(invitee, "DescribeHandshake", handshake).statusCode(200);
+        organizations.request(ORGANIZATION_OWNER, "PutResourcePolicy",
+                organizationPolicy("Allow", inviteeArn, read, handshakeArn)).post("/").then().statusCode(200);
+        organizations(invitee, "DescribeHandshake", handshake).statusCode(200);
+
+        organizations.request(ORGANIZATION_OWNER, "PutResourcePolicy",
+                organizationPolicy("Deny", inviteeArn, read, handshakeArn)).post("/").then().statusCode(200);
+        refusedJson(organizations(invitee, "DescribeHandshake", handshake), read);
+        organizations.request(INVITEE, "DescribeHandshake", handshake).post("/").then().statusCode(200);
+    }
+
     /** PutResourcePolicy's body: a delegation policy letting the account run the action on the resource. */
     private static String delegation(String account, String action, String resource) {
-        return "{\"Content\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\","
-                + "\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::" + account + ":root\\\"},"
+        return organizationPolicy("Allow", "arn:aws:iam::" + account + ":root", action, resource);
+    }
+
+    /** PutResourcePolicy's body: one statement of the effect, for the principal's ARN, on the action and resource. */
+    private static String organizationPolicy(String effect, String principal, String action, String resource) {
+        return "{\"Content\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"" + effect
+                + "\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"" + principal + "\\\"},"
                 + "\\\"Action\\\":\\\"" + action + "\\\",\\\"Resource\\\":\\\"" + resource + "\\\"}]}\"}";
     }
 

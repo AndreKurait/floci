@@ -430,8 +430,9 @@ public interface StoredResourceArns {
     /**
      * Whether the caller's account, {@code accountId}, owns what a request for {@code action} acts on although its ARN,
      * {@code arn}, names another account (its subscription to another account's topic, whose ARN is the topic's with an
-     * ID), so the caller's own policies decide the request; false when the account the ARN names owns it, or nothing is
-     * held under the ARN.
+     * ID), so the caller's own policies decide the request, a policy of the resource, which the account the ARN names
+     * holds, being another account's: its Deny refuses and its Allow grants nothing; false when the account the ARN
+     * names owns it, or nothing is held under the ARN.
      */
     default boolean ownedByCaller(String action, String arn, String accountId) {
         return false;
