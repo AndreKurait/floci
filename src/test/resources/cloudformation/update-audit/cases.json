@@ -291,6 +291,18 @@
     "a": {"Description": "before", "GroupSet": ["@{SgA}"], "SourceDestCheck": false, "Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Description": "after", "GroupSet": ["@{SgB}"], "Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "TransitGateway": {
+    "type": "AWS::EC2::TransitGateway",
+    "fixed": {"AmazonSideAsn": 64700, "DefaultRouteTableAssociation": "disable", "DefaultRouteTablePropagation": "disable"},
+    "a": {"Description": "before", "AutoAcceptSharedAttachments": "enable", "DnsSupport": "disable", "SecurityGroupReferencingSupport": "enable", "VpnEcmpSupport": "disable", "TransitGatewayCidrBlocks": ["10.90.0.0/24", "10.91.0.0/24"], "Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Description": "after", "TransitGatewayCidrBlocks": ["10.91.0.0/24", "10.92.0.0/24"], "Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "TransitGatewayRouteTable": {
+    "type": "AWS::EC2::TransitGatewayRouteTable",
+    "fixed": {"TransitGatewayId": "@{Transit}"},
+    "a": {"Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "VpcPeeringConnection": {
     "type": "AWS::EC2::VPCPeeringConnection",
     "fixed": {"VpcId": "@{Vpc}", "PeerVpcId": "vpc-0123456789abcdef0"},

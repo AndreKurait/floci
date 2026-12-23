@@ -124,6 +124,13 @@ AWS::EC2::SecurityGroupIngress	none:no property is updated in place
 AWS::EC2::Subnet	own
 AWS::EC2::SubnetNetworkAclAssociation	own
 AWS::EC2::SubnetRouteTableAssociation	own
+AWS::EC2::TransitGateway	own
+AWS::EC2::TransitGatewayAttachment	own
+AWS::EC2::TransitGatewayRoute	own
+AWS::EC2::TransitGatewayRouteTable	own
+AWS::EC2::TransitGatewayRouteTableAssociation	own
+AWS::EC2::TransitGatewayRouteTablePropagation	own
+AWS::EC2::TransitGatewayVpcAttachment	own
 AWS::EC2::VPC	own
 AWS::EC2::VPCCidrBlock	own
 AWS::EC2::VPCDHCPOptionsAssociation	own

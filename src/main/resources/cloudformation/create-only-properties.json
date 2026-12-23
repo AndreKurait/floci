@@ -545,6 +545,36 @@
     "SubnetId",
     "RouteTableId"
   ],
+  "AWS::EC2::TransitGateway": [
+    "AmazonSideAsn",
+    "MulticastSupport"
+  ],
+  "AWS::EC2::TransitGatewayAttachment": [
+    "TransitGatewayId",
+    "VpcId"
+  ],
+  "AWS::EC2::TransitGatewayRoute": [
+    "Blackhole",
+    "DestinationCidrBlock",
+    "TransitGatewayAttachmentId",
+    "TransitGatewayRouteTableId"
+  ],
+  "AWS::EC2::TransitGatewayRouteTable": [
+    "TransitGatewayId"
+  ],
+  "AWS::EC2::TransitGatewayRouteTableAssociation": [
+    "TransitGatewayAttachmentId",
+    "TransitGatewayRouteTableId"
+  ],
+  "AWS::EC2::TransitGatewayRouteTablePropagation": [
+    "TransitGatewayAttachmentId",
+    "TransitGatewayRouteTableId"
+  ],
+  "AWS::EC2::TransitGatewayVpcAttachment": [
+    "SubnetIds",
+    "TransitGatewayId",
+    "VpcId"
+  ],
   "AWS::EC2::VPC": [
     "CidrBlock",
     "Ipv4IpamPoolId",

@@ -17,7 +17,8 @@ final class SettledValues {
     }
 
     static String digest(JsonNode props, ProvisionContext ctx) {
-        return Digests.sha256Hex(ctx.engine().resolveNodeOmittingNoValue(props).toString());
+        // Null for a resource without Properties.
+        return Digests.sha256Hex(String.valueOf(ctx.engine().resolveNodeOmittingNoValue(props)));
     }
 
     static boolean unchanged(StackResource resource, JsonNode props, String digest, ProvisionContext ctx) {

@@ -71,6 +71,11 @@ AWS::EC2::NetworkAclEntry
 AWS::EC2::NetworkInterfaceAttachment
 AWS::EC2::SubnetNetworkAclAssociation
 AWS::EC2::SubnetRouteTableAssociation
+AWS::EC2::TransitGatewayAttachment
+AWS::EC2::TransitGatewayRoute
+AWS::EC2::TransitGatewayRouteTableAssociation
+AWS::EC2::TransitGatewayRouteTablePropagation
+AWS::EC2::TransitGatewayVpcAttachment
 AWS::EC2::VPCCidrBlock
 AWS::EC2::VPCDHCPOptionsAssociation
 AWS::EC2::VPCGatewayAttachment
