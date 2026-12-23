@@ -262,10 +262,12 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
     private static Path copyOf(LambdaFunction fn, Path code) {
         Path copy = null;
         try {
+            // The code path can be a link, which a walk would not follow.
+            Path root = code.toRealPath();
             copy = Files.createTempDirectory("floci-lambda-" + fn.getFunctionName() + "-");
-            try (Stream<Path> paths = Files.walk(code)) {
+            try (Stream<Path> paths = Files.walk(root)) {
                 for (Path source : (Iterable<Path>) paths::iterator) {
-                    Path target = copy.resolve(code.relativize(source).toString());
+                    Path target = copy.resolve(root.relativize(source).toString());
                     if (Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) {
                         Files.createDirectories(target);
                     } else {

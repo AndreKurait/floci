@@ -23,20 +23,21 @@ import static org.mockito.Mockito.when;
 /** {@code LambdaSharedPackagesTest} tests the sharing itself, with functions and S3. */
 class SharedPackagesTest {
 
-    /** A ZIP as a filesystem stands in for one that doesn't tell when an inode changed. */
+    /** A ZIP as a filesystem stands in for one that has no symbolic links. */
     @Test
-    void functionsDoNotWaitForFilesTheFilesystemCannotVouchFor(@TempDir Path dir) throws IOException {
+    void functionsDoNotWaitForFilesTheyCannotLeadTo(@TempDir Path dir) throws IOException {
         S3Service s3 = mock(S3Service.class);
         byte[] zip = ZipExtractorTest.zipWith("index.js", "v1");
         S3Object object = new S3Object("code", "package.zip", zip, "application/zip");
         when(s3.putObject(anyString(), anyString(), any(byte[].class), anyString(), any())).thenReturn(object);
-        SharedPackages packages = new SharedPackages(s3);
         SharedPackages.Source source = SharedPackages.Source.of("000000000000", object);
         try (FileSystem other = FileSystems.newFileSystem(dir.resolve("other.zip"), Map.of("create", "true"))) {
             Path region = Files.createDirectory(other.getPath("/region"));
+            SharedPackages packages = new SharedPackages(s3, new CodeStore(region));
             SharedPackages.Destination first = new SharedPackages.Destination(region.resolve("first"), "tasks", "first");
             try (DeploymentPackage unpacked = packages.open(source, first, () -> DeploymentPackage.of(zip))) {
                 unpacked.putObject(s3, "tasks", "first", "application/zip");
+                Files.createDirectory(first.codePath());
                 packages.installed(unpacked, first);
             }
 

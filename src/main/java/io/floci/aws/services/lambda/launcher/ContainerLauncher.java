@@ -520,6 +520,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // allow-list in force now, and the Docker daemon checks that it exists at start.
         // Image functions carry an imageUri rather than a local path.
         String hotReloadMount = fn.isHotReload() ? HotReloadPathPolicy.launchPath(config, fn) : null;
+        Path code = null;
         if (!fn.isHotReload() && !"Image".equals(fn.getPackageType())) {
             if (fn.getCodeLocalPath() == null) {
                 // A null path used to skip validation entirely, which made the one state that
@@ -532,11 +533,12 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                         + ("$LATEST".equals(fn.getVersion()) ? "" : " version " + fn.getVersion())
                         + " (function has no deployed code)");
             }
-            Path codePath = Path.of(fn.getCodeLocalPath());
-            if (!Files.exists(codePath)) {
+            try {
+                code = CodeTree.of(fn);
+            } catch (IOException e) {
                 throw new RuntimeException("Code directory not found for function '"
                         + fn.getFunctionName() + "': " + fn.getCodeLocalPath()
-                        + " (function may have been deleted or updated)");
+                        + " (function may have been deleted or updated)", e);
             }
         }
 
@@ -698,7 +700,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         LambdaCodeVolumes.CodeVolume codeVolume = null;
         if (hotReloadMount != null) {
             specBuilder.withReadOnlyBind(hotReloadMount, TASK_DIR);
-        } else if (fn.getCodeLocalPath() != null && shouldUseCodeVolume(Path.of(fn.getCodeLocalPath()))) {
+        } else if (code != null && shouldUseCodeVolume(code)) {
             codeVolume = codeVolumes.reserve(fn, image);
             reservedCodeVolume = codeVolume;
             if (codeVolume != null) {
@@ -755,9 +757,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // Hot-reload functions skip the tar-copy — the bind-mount already wires the host path.
         DockerClient dockerClient = lifecycleManager.getDockerClient();
         AdditionalDockerNetworks.attach(dockerClient, containerId, additionalNetworks);
-        if (!fn.isHotReload() && fn.getCodeLocalPath() != null && codeVolume == null) {
-            copyDirToContainer(dockerClient, containerId, Path.of(fn.getCodeLocalPath()), TASK_DIR,
-                    fn.getFunctionName());
+        if (code != null && codeVolume == null) {
+            copyDirToContainer(dockerClient, containerId, code, TASK_DIR, fn.getFunctionName());
         }
 
         // 3. Copy layer contents into /opt (layers are merged in order)
@@ -1439,7 +1440,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         AtomicReference<String> copied = new AtomicReference<>();
         copyDirToContainerStrict(lifecycleManager.getDockerClient(), helperId,
                 Path.of(fn.getCodeLocalPath()), TASK_DIR, fn.getFunctionName(),
-                (sourceDir, out) -> copied.set(CodeTree.writeTarDigested(sourceDir, out)));
+                (sourceDir, out) -> copied.set(CodeTree.writeTarDigested(sourceDir.toRealPath(), out)));
         if (!tree.equals(copied.get())) {
             throw new IllegalStateException("What was copied into code volume " + volName
                     + " is not the code of function '" + fn.getFunctionName() + "'");
@@ -1460,7 +1461,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             try {
                 checkId = createContainer(spec, fn, configuredDockerFlags());
                 boolean reached = ContainerFiles.read(lifecycleManager.getDockerClient(), checkId,
-                        TASK_DIR + "/" + CodeTree.anyFile(Path.of(fn.getCodeLocalPath())), 1).isPresent();
+                        TASK_DIR + "/" + CodeTree.anyFile(CodeTree.of(fn)), 1).isPresent();
                 settle(reached ? CopyHelper.NEVER_STARTED : CopyHelper.STARTED);
                 return reached;
             } catch (IOException | RuntimeException e) {
