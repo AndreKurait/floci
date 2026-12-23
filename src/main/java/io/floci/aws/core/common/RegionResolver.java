@@ -45,6 +45,7 @@ public class RegionResolver {
     private final String defaultRegion;
     private final String defaultAccountId;
     private final String defaultPartition;
+    private boolean allowUnknownRegions;
 
     // Field-injected so the two-arg constructor used in tests remains valid.
     @Inject
@@ -57,6 +58,7 @@ public class RegionResolver {
     public RegionResolver(EmulatorConfig config) {
         this(config.defaultRegion(), config.defaultAccountId(),
                 effectivePartition(config.defaultRegion(), config.partitions().id()));
+        this.allowUnknownRegions = config.partitions().allowUnknownRegions();
     }
 
     /** Derives the deployment partition from the default region. */
@@ -150,6 +152,16 @@ public class RegionResolver {
      */
     public static boolean isKnownRegion(String region) {
         return AwsPartitions.forRegion(region).isPresent();
+    }
+
+    /**
+     * Whether a Region label a request body or an ARN names is one this deployment refuses: no partition publishes it or
+     * admits it by its pattern, and {@code floci.partitions.allow-unknown-regions} is off. The signing Region is refused
+     * by {@code AccountContextFilter}; this is the same rule for a Region carried in a member, where AWS answers with the
+     * service's own validation error. A resolver made without configuration refuses what no partition knows.
+     */
+    public boolean refusesRegion(String region) {
+        return !allowUnknownRegions && !isKnownRegion(region);
     }
 
     /** A colon separates ARN fields and cannot be part of a request's region label. */

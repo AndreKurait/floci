@@ -4,8 +4,10 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -89,6 +91,12 @@ final class RequestConditionKeys {
             }
         });
         return keys;
+    }
+
+    /** A wire member's SDK input path, or its own path where its name and layout are unchanged. */
+    static String inputMember(String action, String member) {
+        JsonNode path = TABLE.path("inputMembers").path(action).path(member);
+        return path.isString() ? JsonNodes.asText(path) : member;
     }
 
     /**
@@ -228,6 +236,18 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action} takes that hold whether its request has a member, each with that member of the body's top
+     * level: {@code secretsmanager:ModifyRotationRules}, "whether the rotation rules of the secret are to be modified",
+     * with a RotateSecret's {@code RotationRules}. Empty for an action taking none.
+     */
+    static Map<String, String> presentMembers(String action) {
+        Map<String, String> members = new LinkedHashMap<>();
+        TABLE.path("presentMembers").path(action).properties()
+                .forEach(entry -> members.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return members;
+    }
+
+    /**
      * The keys a request for {@code operation}, as {@code <namespace>:<Operation>}, checked as {@code action}, takes
      * from what its upload recorded when it was created rather than from its own request: {@code s3:UploadPart}'s and
      * {@code s3:CompleteMultipartUpload}'s encryption keys for {@code s3:PutObject}, as measured on AWS. Empty for an
@@ -342,6 +362,26 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys of {@code action} read from a field of each entry of its {@link #entryList} ({@code events:source},
+     * from {@code Entries.*.Source}), which a check of one entry holds that entry's value of alone; empty for an action
+     * of no such list.
+     */
+    static Set<String> entryKeys(String action) {
+        String list = entryList(action);
+        if (list == null) {
+            return Set.of();
+        }
+        String field = list + ".*.";
+        Set<String> keys = new LinkedHashSet<>();
+        for (String key : requestKeys(action)) {
+            if (members(action, key).stream().anyMatch(member -> member.startsWith(field))) {
+                keys.add(key);
+            }
+        }
+        return Collections.unmodifiableSet(keys);
+    }
+
+    /**
      * The APIs a request of {@code entry} gives the member at {@code member} in, each its protocol and API version
      * ({@code rest-json/2018-11-29}), where another API serves the operation too and its request carries no such
      * member, or its page names the operation for no key of it: v2's {@code authorizerType}, on a CreateAuthorizer v1
@@ -389,7 +429,7 @@ final class RequestConditionKeys {
      * request gives it by what that service finds it by: the Cloud Map namespace ECS's {@code ecs:namespace} holds the
      * ARN of, which a Service Connect configuration names by its name, and the KMS key S3's
      * {@code s3:x-amz-server-side-encryption-aws-kms-key-id} holds the ARN of, which a write names by its ID, an alias
-     * or an ARN. Null when the table gives none.
+     * or an ARN, as a CreateSecret or UpdateSecret does {@code secretsmanager:KmsKeyArn}'s. Null when the table gives none.
      */
     static FoundResource foundResource(String action, String key) {
         return ArnResources.FOUND.getOrDefault(action, Map.of()).get(key);

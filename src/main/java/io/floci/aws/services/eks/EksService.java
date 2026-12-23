@@ -1,10 +1,12 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -13,6 +15,8 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
+import io.floci.aws.core.common.docker.SubnetVpcs;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -27,6 +31,7 @@ import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.VpcRouters;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
@@ -39,11 +44,15 @@ import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.AccessEntry;
+import io.floci.aws.services.eks.model.AccessPolicy;
+import io.floci.aws.services.eks.model.AssociateEncryptionConfigRequest;
+import io.floci.aws.services.eks.model.AssociateIdentityProviderConfigRequest;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ComputeConfig;
+import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.CreateFargateProfileRequest;
 import io.floci.aws.services.eks.model.CreateNodeGroupRequest;
@@ -51,6 +60,8 @@ import io.floci.aws.services.eks.model.ElasticLoadBalancing;
 import io.floci.aws.services.eks.model.EncryptionConfig;
 import io.floci.aws.services.eks.model.FargateProfile;
 import io.floci.aws.services.eks.model.FargateProfileStatus;
+import io.floci.aws.services.eks.model.IdentityProviderConfigRequest;
+import io.floci.aws.services.eks.model.IdentityProviderConfigRequest.IdentityProviderConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
@@ -58,13 +69,24 @@ import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.NodegroupScalingConfig;
 import io.floci.aws.services.eks.model.NodegroupStatus;
 import io.floci.aws.services.eks.model.OidcIdentity;
+import io.floci.aws.services.eks.model.OidcIdentityProviderConfig;
 import io.floci.aws.services.eks.model.Provider;
+import io.floci.aws.services.eks.model.RemoteNetworkConfig;
+import io.floci.aws.services.eks.model.RemoteNetworkConfig.RemoteNetwork;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
+import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
+import io.floci.aws.services.eks.model.UpdateLabelsPayload;
+import io.floci.aws.services.eks.model.UpdateNodegroupConfigRequest;
+import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
+import io.floci.aws.services.eks.model.UpdateTaintsPayload;
 import io.floci.aws.services.eks.model.UpgradePolicy;
+import io.floci.aws.services.eks.model.ZonalShiftConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -110,7 +132,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener {
+public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener, ContainerVpcSource {
 
     private static final Logger LOG = Logger.getLogger(EksService.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -139,6 +161,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final EksClusterManager clusterManager;
+    /** What checks a caller's KMS key. A service that was given none, null, refuses every key. */
+    private final EksEncryptionKeyAccess keyAccess;
     private final Ec2Service ec2Service;
     private final EksOidcService oidcService;
     private final EksAccessEntryService accessEntries;
@@ -171,13 +195,18 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private final Set<String> clustersBeingCreated = ConcurrentHashMap.newKeySet();
     private final Map<String, ClusterCreateClaim> pendingClusterCreates = new ConcurrentHashMap<>();
 
+    /** Finds the VPC of the subnets its containers' requests name; set by CDI. */
+    @Inject
+    SubnetVpcs subnetVpcs;
+
     @Inject
     public EksService(StorageFactory storageFactory, EmulatorConfig config,
             RegionResolver regionResolver, EksClusterManager clusterManager, Ec2Service ec2Service,
             EksOidcService oidcService, EksAccessEntryService accessEntries,
             EksPodIdentityAssociationService podIdentityAssociations,
             EksAddonService addons, AutoScalingService autoScaling,
-            jakarta.enterprise.inject.Instance<EksAutoModeCleanup> autoModeCleanups) {
+            jakarta.enterprise.inject.Instance<EksAutoModeCleanup> autoModeCleanups,
+            EksEncryptionKeyAccess keyAccess) {
         this.storage = storageFactory.create("eks", "eks-clusters.json",
                 new TypeReference<Map<String, Cluster>>() {
                 });
@@ -192,6 +221,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         this.config = config;
         this.regionResolver = regionResolver;
         this.clusterManager = clusterManager;
+        this.keyAccess = keyAccess;
         this.ec2Service = ec2Service;
         this.oidcService = oidcService;
         this.accessEntries = accessEntries;
@@ -217,21 +247,76 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         && entry.value().getArn().equals(cluster.getArn()))
                 .map(AccountAwareStorageBackend.AccountEntry::accountId).findFirst().orElse(null);
         if (accountId == null) {
-            LOG.infov("The k3s node of EKS cluster {0} exited after its cluster was deleted; it isn''t started again",
-                    cluster.getName());
+            LOG.infov("The k3s node of EKS cluster {0} exited (code {1}) after its cluster was deleted; it isn''t "
+                    + "started again", cluster.getName(), String.valueOf(exit.exitCode()));
             return;
         }
         String key = clusterKey(cluster);
         synchronized (capacityLock(accountId, key)) {
+            // The record read again under the lock decides, not the one the exit captured: the cluster may have been
+            // deleted and created again under its name meanwhile.
+            Cluster current;
             synchronized (clustersBeingDeleted) {
-                if (isClusterDeleting(accountId, cluster) || findClusterForAccount(accountId, key).isEmpty()) {
-                    LOG.infov("The k3s node of EKS cluster {0} exited while its cluster is deleted; it isn''t "
-                            + "started again", cluster.getName());
+                current = isClusterDeleting(accountId, cluster)
+                        ? null : findClusterForAccount(accountId, key).orElse(null);
+                if (current == null) {
+                    LOG.infov("The k3s node of EKS cluster {0} exited (code {1}) while its cluster is deleted; it "
+                            + "isn''t started again", cluster.getName(), String.valueOf(exit.exitCode()));
                     return;
                 }
             }
-            clusterManager.restartExitedNode(exit);
+            EksClusterManager.NodeExitOutcome outcome = clusterManager.restartExitedNode(exit, current);
+            if (outcome == EksClusterManager.NodeExitOutcome.LEFT_STOPPED && EksClusterManager.neverReady(current)) {
+                failNeverReadyCluster(accountId, current, exit.exitCode());
+            }
         }
+    }
+
+    /**
+     * A cluster whose control plane never became ready, its node left stopped, is FAILED, as CreateCluster marks one
+     * whose k3s node can't start, and as EKS reports a cluster it could not create. The node groups that waited for its
+     * node fail with it. Its stopped container, host port and VPC lease stay until DeleteCluster removes them.
+     */
+    private void failNeverReadyCluster(String accountId, Cluster cluster, int exitCode) {
+        String key = clusterKey(cluster);
+        synchronized (clustersBeingDeleted) {
+            if (isClusterDeleting(accountId, cluster) || findClusterForAccount(accountId, key).isEmpty()) {
+                return;
+            }
+            cluster.setStatus(ClusterStatus.FAILED);
+            putClusterForAccount(accountId, cluster);
+        }
+        LOG.errorv("EKS cluster {0} is FAILED: its k3s node exited (code {1}) before its control plane was ever "
+                + "ready, and is left stopped", cluster.getName(), String.valueOf(exitCode));
+        failNodeGroupsAwaitingNodes(accountId, cluster);
+    }
+
+    /** Fails the node groups that waited for the node of {@code cluster}, which will never come up. */
+    private void failNodeGroupsAwaitingNodes(String accountId, Cluster cluster) {
+        String clusterKey = clusterKey(cluster);
+        Set<String> awaiting = nodeGroupsAwaitingNodes.remove(capacityKey(accountId, clusterKey));
+        if (awaiting == null) {
+            return;
+        }
+        for (Nodegroup nodeGroup : listNodeGroupsForCluster(clusterKey, accountId)) {
+            if (nodeGroup.getStatus() == NodegroupStatus.CREATING && awaiting.contains(nodeGroup.getNodegroupName())) {
+                nodeGroup.setStatus(NodegroupStatus.CREATE_FAILED);
+                nodeGroup.setHealth(failedNodeGroupHealth(nodeGroup.getNodegroupName(),
+                        "The control plane of cluster " + cluster.getName() + " never became ready"));
+                putNodeGroupForAccount(accountId, nodeGroupKey(clusterKey, nodeGroup.getNodegroupName()), nodeGroup);
+            }
+        }
+    }
+
+    /** As above, with nothing to check a caller's KMS key with, so a cluster that names one is refused. */
+    public EksService(StorageFactory storageFactory, EmulatorConfig config,
+            RegionResolver regionResolver, EksClusterManager clusterManager, Ec2Service ec2Service,
+            EksOidcService oidcService, EksAccessEntryService accessEntries,
+            EksPodIdentityAssociationService podIdentityAssociations,
+            EksAddonService addons, AutoScalingService autoScaling,
+            jakarta.enterprise.inject.Instance<EksAutoModeCleanup> autoModeCleanups) {
+        this(storageFactory, config, regionResolver, clusterManager, ec2Service,
+                oidcService, accessEntries, podIdentityAssociations, addons, autoScaling, autoModeCleanups, null);
     }
 
     /** As above, with no EKS Auto Mode load balancers to delete with a cluster. */
@@ -562,7 +647,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             if (cluster == null || cluster.getArn() == null) {
                 String fallbackArn = AwsArnUtils.Arn.of("eks", regionOfKey(clusterKey), accountId,
-                        "cluster/" + clusterName).toString();
+                        EksResourceType.CLUSTER.prefix() + clusterName).toString();
                 appliedClusterUserData.remove(fallbackArn);
             }
             synchronized (clustersBeingDeleted) {
@@ -822,7 +907,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         nodeRenewals.shutdownNow();
         if (!config.services().eks().mock()) {
             boolean keepRunning = config.services().eks().keepRunningOnShutdown();
-            for (Cluster cluster : allClusters()) {
+            ContainerTeardowns.stopContainers(allClusters(), cluster -> {
                 try {
                     if (keepRunning) {
                         clusterManager.detachCluster(cluster);
@@ -833,15 +918,22 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     LOG.warnv("Could not clean up EKS cluster {0} during shutdown: {1}",
                             cluster.getName(), e.getMessage());
                 }
-            }
+            }, "Could not clean up every EKS cluster");
         }
     }
 
+    /** Creates a cluster that names no KMS key: with one, IAM enforcement refuses a request without a caller. */
     public Cluster createCluster(CreateClusterRequest request) {
-        return createCluster(request, null);
+        return createCluster(request, null, null);
     }
 
-    Cluster createCluster(CreateClusterRequest request, JsonNode rawRequest) {
+    /** As {@code caller}, whose permissions on the cluster's KMS key are checked; null with IAM enforcement off. */
+    public Cluster createCluster(CreateClusterRequest request, Caller caller) {
+        return createCluster(request, null, caller);
+    }
+
+    Cluster createCluster(CreateClusterRequest request, JsonNode rawRequest, Caller caller) {
+        requireKeyAccess(buildEncryptionConfig(request.getEncryptionConfig()), caller);
         String name = request.getName();
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameterException", "Cluster name is required", 400);
@@ -965,6 +1057,38 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
+    /**
+     * Under IAM enforcement, refuses a cluster role of another account than the cluster's. EKS assumes the cluster role
+     * in the cluster's own account, and a role can be passed only to a service of its own account; an
+     * {@code iam:PassRole} grant on every resource would otherwise let a cluster name another account's role, whose
+     * credentials EKS Auto Mode's block storage controller is then given.
+     */
+    private void requireClusterAccountRole(String accountId, String roleArn) {
+        if (!config.services().iam().enforcementEnabled() || roleArn == null || !AwsArnUtils.isArn(roleArn)) {
+            return;
+        }
+        if (!accountId.equals(AwsArnUtils.parse(roleArn).accountId())) {
+            throw new AwsException("InvalidParameterException",
+                    "roleArn must identify an IAM role in the cluster's account", 400);
+        }
+    }
+
+    /**
+     * Under IAM enforcement, refuses an EKS Auto Mode node role that is not, path included, the ARN of a role that
+     * exists in the cluster's account. {@code iam:PassRole} is checked on the ARN a request gives, while the NodeClass
+     * gives the nodes the role by its name, so any other text would give them a role nobody was checked for.
+     */
+    private void requireClusterAccountNodeRole(String accountId, ComputeConfig compute) {
+        String nodeRole = compute == null ? null : compute.nodeRoleArn();
+        if (!config.services().iam().enforcementEnabled() || nodeRole == null || nodeRole.isEmpty()) {
+            return;
+        }
+        if (accessEntries == null || !accessEntries.isRoleOf(accountId, nodeRole)) {
+            throw new AwsException("InvalidParameterException",
+                    "nodeRoleArn must be the ARN of an IAM role in the cluster's account", 400);
+        }
+    }
+
     /** Node pools launch their nodes with the node role, so a compute configuration naming pools names it. */
     private static void requireNodePoolsWithRole(ComputeConfig compute) {
         if (compute == null) {
@@ -1002,7 +1126,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String region = regionResolver.getRegion();
         String resolvedVpcId = validateSubnetsAndResolveVpcId(region, request.getResourcesVpcConfig());
         String accountId = regionResolver.getAccountId();
-        String arn = AwsArnUtils.Arn.of("eks", region, accountId, "cluster/" + name).toString();
+        requireClusterAccountRole(accountId, request.getRoleArn());
+        requireClusterAccountNodeRole(accountId, request.getComputeConfig());
+        String arn = AwsArnUtils.Arn.of("eks", region, accountId, EksResourceType.CLUSTER.prefix() + name).toString();
 
         Cluster cluster = new Cluster();
         cluster.setName(name);
@@ -1014,6 +1140,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         cluster.setStorageConfig(request.getStorageConfig());
         cluster.setUpgradePolicy(upgradePolicy);
         cluster.setDeletionProtection(Boolean.TRUE.equals(request.getDeletionProtection()));
+        cluster.setZonalShiftConfig(named(request.getZonalShiftConfig()));
+        cluster.setControlPlaneScalingConfig(requireTier(request.getControlPlaneScalingConfig()));
         cluster.setArn(arn);
         cluster.setAccountId(accountId);
         cluster.setCreatedAt(Instant.now());
@@ -1062,7 +1190,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String ipFamily = resolveIpFamily(request.getKubernetesNetworkConfig());
         ResourcesVpcConfig vpcConfig = buildVpcConfigResponse(request.getResourcesVpcConfig(), resolvedVpcId, ipFamily);
         String vpcCidr = resolveClusterVpcCidr(region, vpcConfig.getVpcId());
-        KubernetesNetworkConfig networkConfig = buildNetworkConfig(request.getKubernetesNetworkConfig(), vpcCidr);
+        RemoteNetworkConfig remoteNetworks = requireRemoteNetworks(request.getRemoteNetworkConfig(),
+                authenticationMode, ipFamily, vpcCidr, null);
+        KubernetesNetworkConfig networkConfig = buildNetworkConfig(request.getKubernetesNetworkConfig(), vpcCidr,
+                RemoteNetworkConfig.cidrs(remoteNetworks));
         Logging logging = buildLogging(request.getLogging());
         List<EncryptionConfig> encryptionConfig = buildEncryptionConfig(request.getEncryptionConfig());
         SecurityGroup clusterSg = null;
@@ -1080,11 +1211,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         cluster.setResourcesVpcConfig(vpcConfig);
         cluster.setKubernetesNetworkConfig(networkConfig);
+        cluster.setRemoteNetworkConfig(remoteNetworks);
         cluster.setPodCidr(EksClusterManager.DEFAULT_POD_CIDR);
         cluster.setLogging(logging);
         cluster.setEncryptionConfig(encryptionConfig);
         cluster.setStatus(ClusterStatus.CREATING);
-        cluster.setPlatformVersion("eks.1");
+        cluster.setPlatformVersion(PLATFORM_VERSION);
         cluster.setCertificateAuthority(new CertificateAuthority(""));
 
         boolean madeNodeEntry = false;
@@ -1209,6 +1341,20 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 .orElseThrow(() -> clusterNotFound(name));
     }
 
+    /** The VPC of a node's cluster, for what its pods may reach. */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, "eks").flatMap(named -> vpcOfCluster(named.accountId(),
+                named.region(), named.resourceId()));
+    }
+
+    /** The VPC of {@code accountId}'s cluster {@code name} in {@code region}; empty when there is none. */
+    public Optional<ContainerVpcSource.Told> vpcOfCluster(String accountId, String region, String name) {
+        return findAuthenticationCluster(accountId, region, name).map(cluster -> cluster.getResourcesVpcConfig() == null
+                ? ContainerVpcSource.Told.UNKNOWN : ContainerVpcSource.Told.of(subnetVpcs, accountId, region,
+                        cluster.getResourcesVpcConfig().getVpcId(), cluster.getResourcesVpcConfig().getSubnetIds()));
+    }
+
     /** The Region of {@code cluster}, from its ARN. */
     public String clusterRegion(Cluster cluster) {
         return resolveClusterRegion(cluster);
@@ -1222,9 +1368,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     /**
      * The ARN of what an EKS route names in the caller's account, looked up as its handler looks it up: the
      * cluster {@code clusterName} when {@code collection} is null, or else the node group, Fargate profile,
-     * add-on, access entry or Pod Identity association {@code name} in that cluster, by the route's
-     * collection segment, or for the update {@code name} the add-on it was made to. Empty when there is none,
-     * or the handler would refuse the lookup. Deleted add-ons and Fargate profiles retain their ARN for scoped IAM deletion waiters.
+     * add-on, identity provider, access entry or Pod Identity association {@code name} in that cluster, by the route's
+     * collection segment, or for the update {@code name} the add-on or node group it was made to. Empty when there
+     * is none, or the handler would refuse the lookup. Deleted add-ons and Fargate profiles retain their ARN for
+     * scoped IAM deletion waiters.
      */
     public Optional<String> findResourceArn(String clusterName, String collection, String name) {
         Optional<Cluster> cluster = storage.get(requestClusterKey(clusterName));
@@ -1238,10 +1385,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 case "addons" -> addons.authorizationArn(cluster.get(), name).orElse(null);
                 case "access-entries" -> accessEntries.describe(cluster.get(), name).accessEntryArn();
                 case "pod-identity-associations" -> podIdentityAssociations.describe(cluster.get(), name).associationArn();
-                case "updates" -> {
-                    String addon = addons.updateAddonName(cluster.get(), name);
-                    yield addon == null ? null : addons.describe(cluster.get(), addon).addonArn();
-                }
+                case "updates" -> addons.updatedResourceArn(cluster.get(), name).orElse(null);
+                case "identity-provider-configs" -> EksIdentityProviders.require(cluster.get(),
+                        new IdentityProviderConfigRequest(IdentityProviderConfig.oidc(name), null))
+                        .identityProviderConfigArn();
                 default -> null;
             });
         } catch (AwsException expected) {
@@ -1265,14 +1412,190 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return defaultPublicAccessCidrs(network == null ? null : network.getIpFamily());
     }
 
+    /**
+     * UpdateClusterVersion, up by one minor version or back ({@link EksClusterVersions}). The cluster reports the new
+     * version at once, and its k3s keeps the one it runs ({@link Cluster#runningVersion()}).
+     */
+    public Update updateClusterVersion(String name, UpdateClusterVersionRequest request) {
+        String key = clusterKey(requireClusterInRequestRegion(name));
+        if (request == null || request.version() == null || request.version().isBlank()) {
+            throw new AwsException("InvalidParameterException", "version is required", 400);
+        }
+        if (request.rollbackConfig() != null && !request.rollbackConfig().valid()) {
+            throw new AwsException("InvalidParameterException",
+                    "rollbackConfig.timeoutMinutes must be between 120 and 10080", 400);
+        }
+        EksAddonService.KeptRequest kept = EksAddonService.KeptRequest.of("UpdateClusterVersion",
+                request.clientRequestToken(), request);
+        String accountId = regionResolver.getAccountId();
+        synchronized (capacityLock(accountId, key)) {
+            Cluster cluster = requireClusterInRequestRegion(name);
+            EksAddonService.requireActiveCluster(cluster);
+            Optional<Update> repeated = addons.repeatedUpdate(cluster, null, kept);
+            if (repeated.isPresent()) {
+                return repeated.get();
+            }
+            String type = EksClusterVersions.requireUpdate(cluster, request.version(),
+                    Boolean.TRUE.equals(request.force()), listNodeGroupsForCluster(key, accountId),
+                    addons.lastVersionChange(cluster), Instant.now());
+            List<Update> made = new ArrayList<>();
+            saveClusterIfNotDeleting(accountId, key, current -> {
+                current.setK3sVersion(current.runningVersion());
+                current.setVersion(request.version());
+                made.add(addons.recordUpdateOf(current, null, type,
+                        List.of(new UpdateParam("Version", request.version()),
+                                new UpdateParam("PlatformVersion", current.getPlatformVersion())), kept));
+            });
+            if (made.isEmpty()) {
+                throw clusterNotFound(name);
+            }
+            if (!config.services().eks().mock()) {
+                LOG.infov("EKS cluster {0} reports Kubernetes version {1} from now on; its k3s stays as it was created",
+                        name, request.version());
+            }
+            return made.getFirst();
+        }
+    }
+
+    /** AssociateEncryptionConfig: a cluster that has no encryption configuration gets one, and keeps it. */
+    public Update associateEncryptionConfig(String name, AssociateEncryptionConfigRequest request, Caller caller) {
+        String key = clusterKey(requireClusterInRequestRegion(name));
+        List<EncryptionConfig> encryption = buildEncryptionConfig(request == null ? null : request.encryptionConfig());
+        if (encryption == null) {
+            throw new AwsException("InvalidParameterException", "encryptionConfig is required", 400);
+        }
+        requireKeyAccess(encryption, caller);
+        EksAddonService.KeptRequest kept = EksAddonService.KeptRequest.of("AssociateEncryptionConfig",
+                request.clientRequestToken(), request);
+        String accountId = regionResolver.getAccountId();
+        synchronized (capacityLock(accountId, key)) {
+            Cluster cluster = requireClusterInRequestRegion(name);
+            EksAddonService.requireActiveCluster(cluster);
+            Optional<Update> repeated = addons.repeatedUpdate(cluster, null, kept);
+            if (repeated.isPresent()) {
+                return repeated.get();
+            }
+            if (cluster.getEncryptionConfig() != null && !cluster.getEncryptionConfig().isEmpty()) {
+                throw new AwsException("InvalidRequestException", "Cluster " + name
+                        + " already has an encryption configuration", 400);
+            }
+            List<Update> made = new ArrayList<>();
+            saveClusterIfNotDeleting(accountId, key, current -> {
+                current.setEncryptionConfig(encryption);
+                made.add(addons.recordUpdateOf(current, null, "AssociateEncryptionConfig",
+                        List.of(new UpdateParam("EncryptionConfig", MAPPER.writeValueAsString(encryption))), kept));
+            });
+            if (made.isEmpty()) {
+                throw clusterNotFound(name);
+            }
+            return made.getFirst();
+        }
+    }
+
+    /** AssociateIdentityProviderConfig: the cluster keeps the provider, and its API server goes on without it. */
+    public Update associateIdentityProviderConfig(String name, AssociateIdentityProviderConfigRequest request) {
+        OidcIdentityProviderConfig requested = request == null ? null : request.oidc();
+        requireClusterInRequestRegion(name);
+        EksIdentityProviders.requireValid(requested);
+        if (request.tags() != null) {
+            checkTagLimits(request.tags());
+        }
+        return changeIdentityProviders(name, "AssociateIdentityProviderConfig", request.clientRequestToken(), request,
+                requested.identityProviderConfigName(), cluster -> {
+                    EksIdentityProviders.requireRoom(EksIdentityProviders.of(cluster), cluster, requested);
+                    AwsArnUtils.Arn owner = AwsArnUtils.parse(cluster.getArn());
+                    String arn = AwsArnUtils.Arn.of("eks", owner.region(), owner.accountId(),
+                            EksResourceType.IDENTITY_PROVIDER_CONFIG.prefix() + name + "/" + IdentityProviderConfig.OIDC
+                                    + "/" + requested.identityProviderConfigName() + "/" + UUID.randomUUID())
+                            .toString();
+                    return Stream.concat(EksIdentityProviders.of(cluster).stream(),
+                            Stream.of(requested.associated(name, arn, request.tags()))).toList();
+                });
+    }
+
+    public OidcIdentityProviderConfig describeIdentityProviderConfig(String name,
+                                                                     IdentityProviderConfigRequest request) {
+        return EksIdentityProviders.require(requireClusterInRequestRegion(name), request);
+    }
+
+    public PaginatedResult<IdentityProviderConfig> listIdentityProviderConfigs(String name, Integer maxResults,
+                                                                               String nextToken) {
+        Cluster cluster = requireClusterInRequestRegion(name);
+        return Pagination.paginate(EksIdentityProviders.of(cluster).stream()
+                        .map(config -> IdentityProviderConfig.oidc(config.identityProviderConfigName())).toList(),
+                IdentityProviderConfig::name, EksAccessEntryService.pageSize(maxResults), nextToken,
+                "identity-provider-configs:" + cluster.getArn(), token -> new AwsException(
+                        "InvalidParameterException", "Invalid nextToken", 400));
+    }
+
+    public Update disassociateIdentityProviderConfig(String name, IdentityProviderConfigRequest request) {
+        requireClusterInRequestRegion(name);
+        String provider = request == null || request.identityProviderConfig() == null ? null
+                : request.identityProviderConfig().name();
+        return changeIdentityProviders(name, "DisassociateIdentityProviderConfig",
+                request == null ? null : request.clientRequestToken(), request, provider, cluster -> {
+                    OidcIdentityProviderConfig gone = EksIdentityProviders.require(cluster, request);
+                    return EksIdentityProviders.of(cluster).stream().filter(config -> config != gone).toList();
+                });
+    }
+
+    /**
+     * Gives the cluster {@code provider} again as it was, its ARN and tags among it, in the place of one that took its
+     * name: what undoes a stack's replacement of it.
+     */
+    public void restoreIdentityProviderConfig(String name, OidcIdentityProviderConfig provider) {
+        String restored = provider.identityProviderConfigName();
+        changeIdentityProviders(name, "AssociateIdentityProviderConfig", null, provider, restored, cluster -> {
+            List<OidcIdentityProviderConfig> others = EksIdentityProviders.of(cluster).stream()
+                    .filter(config -> !restored.equals(config.identityProviderConfigName())).toList();
+            EksIdentityProviders.requireRoom(others, cluster, provider);
+            return Stream.concat(others.stream(), Stream.of(provider)).toList();
+        });
+    }
+
+    /** Gives the cluster the providers {@code change} makes of it, and records the {@code operation} that did. */
+    private Update changeIdentityProviders(String name, String operation, String clientRequestToken, Object request,
+                                           String provider,
+                                           Function<Cluster, List<OidcIdentityProviderConfig>> change) {
+        String key = requestClusterKey(name);
+        EksAddonService.KeptRequest kept = EksAddonService.KeptRequest.of(operation, clientRequestToken, request);
+        String accountId = regionResolver.getAccountId();
+        synchronized (capacityLock(accountId, key)) {
+            Cluster cluster = requireClusterInRequestRegion(name);
+            EksAddonService.requireActiveCluster(cluster);
+            Optional<Update> repeated = addons.repeatedUpdate(cluster, null, kept);
+            if (repeated.isPresent()) {
+                return repeated.get();
+            }
+            List<Update> made = new ArrayList<>();
+            saveClusterIfNotDeleting(accountId, key, current -> {
+                current.setIdentityProviderConfigs(change.apply(current));
+                made.add(addons.recordUpdateOf(current, null, operation, List.of(new UpdateParam(
+                        "IdentityProviderConfig",
+                        MAPPER.writeValueAsString(List.of(IdentityProviderConfig.oidc(provider))))), kept));
+            });
+            if (made.isEmpty()) {
+                throw clusterNotFound(name);
+            }
+            return made.getFirst();
+        }
+    }
+
+    /** Checks the caller's permissions on the key a request gives a cluster, before anything is made of it. */
+    private void requireKeyAccess(List<EncryptionConfig> encryption, Caller caller) {
+        if (encryption == null) {
+            return;
+        }
+        Objects.requireNonNull(keyAccess, "nothing to check the caller's permissions on the KMS key with")
+                .requireMayGive(caller, encryption.getFirst().getProvider().getKeyArn(), regionResolver.getRegion());
+    }
+
     private static final Map<String, Integer> AUTHENTICATION_MODE_RANK =
             Map.of("CONFIG_MAP", 0, "API_AND_CONFIG_MAP", 1, "API", 2);
 
     /**
-     * UpdateClusterConfig for {@code resourcesVpcConfig} endpoint access, {@code logging},
-     * {@code accessConfig.authenticationMode} and {@code upgradePolicy}. AWS accepts more members and lets the subnets
-     * and security groups change; floci applies these four families and refuses a different subnet or security group
-     * list.
+     * UpdateClusterConfig for the members of {@link UpdateClusterConfigRequest}. AWS accepts more, which the REST
+     * endpoint refuses.
      * Each family the request names is stored as its own {@link Update} and all are returned in order. The
      * REST endpoint refuses a request naming more than one family, as EKS does, so it returns the only one. The
      * request is kept with the first update, and a repeat of its {@code clientRequestToken} returns that update.
@@ -1281,11 +1604,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public synchronized List<Update> updateClusterConfig(String name, UpdateClusterConfigRequest request) {
         Cluster cluster = requireClusterInRequestRegion(name);
         EksAddonService.requireActiveCluster(cluster);
-        if (request == null || (request.resourcesVpcConfig() == null && request.logging() == null
-                && request.accessConfig() == null && request.upgradePolicy() == null && !request.changesAutoMode()
-                && request.deletionProtection() == null)) {
+        if (request == null || request.namesNoSetting()) {
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
-                    + "logging, accessConfig, upgradePolicy, deletionProtection and the EKS Auto Mode configuration only", 400);
+                    + "logging, accessConfig, upgradePolicy, deletionProtection, zonalShiftConfig, "
+                    + "remoteNetworkConfig, controlPlaneScalingConfig and the EKS Auto Mode configuration only", 400);
         }
         String token = request.clientRequestToken();
         if (token != null && !token.isBlank()) {
@@ -1367,6 +1689,19 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     + "change the supportType", 400);
         }
         AutoMode nextAutoMode = request.changesAutoMode() ? requireAutoModeChange(cluster, request) : null;
+        if (nextAutoMode != null) {
+            // What the update leaves: a role the request omits is the stored one.
+            requireClusterAccountNodeRole(AwsArnUtils.accountOrDefault(cluster.getArn(), regionResolver.getAccountId()),
+                    nextAutoMode.compute());
+        }
+        ZonalShiftConfig zonalShift = named(request.zonalShiftConfig());
+        ControlPlaneScalingConfig scaling = requireTier(request.controlPlaneScalingConfig());
+        // Both lists empty is the request that removes the configuration; neither list names nothing to change.
+        RemoteNetworkConfig requestedNetworks = request.remoteNetworkConfig();
+        boolean networksRequested = requestedNetworks != null && (requestedNetworks.remoteNodeNetworks() != null
+                || requestedNetworks.remotePodNetworks() != null);
+        RemoteNetworkConfig remoteNetworks = !networksRequested ? null
+                : requireRemoteNetworks(cluster, requestedNetworks, requestedMode == null ? mode : requestedMode);
         // Read before the write below, which may change this very object.
         boolean blockStorageWasOn = StorageConfig.blockStorageOn(cluster.getStorageConfig());
         // Read inside the write below, from the copy it replaces, so a concurrent update can't hide a change.
@@ -1411,6 +1746,26 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         List.of(new UpdateParam("DeletionProtection", String.valueOf(requestedProtection))), null,
                         updates.isEmpty() ? request : null));
             }
+            if (zonalShift != null) {
+                current.setZonalShiftConfig(zonalShift);
+                updates.add(addons.recordUpdate(current, "ZonalShiftConfigUpdate",
+                        List.of(new UpdateParam("ZonalShiftConfig", json(zonalShift))), null,
+                        updates.isEmpty() ? request : null));
+            }
+            if (networksRequested) {
+                current.setRemoteNetworkConfig(remoteNetworks);
+                updates.add(addons.recordUpdate(current, "RemoteNetworkConfigUpdate",
+                        List.of(new UpdateParam("RemoteNetworkConfig", json(requestedNetworks))), null,
+                        updates.isEmpty() ? request : null));
+            }
+            if (scaling != null) {
+                String previousTier = ControlPlaneScalingConfig.tierOf(current.getControlPlaneScalingConfig());
+                current.setControlPlaneScalingConfig(scaling);
+                updates.add(addons.recordUpdate(current, "ControlPlaneScalingConfigUpdate",
+                        List.of(new UpdateParam("UpdatedTier", scaling.tier()),
+                                new UpdateParam("PreviousTier", previousTier)), null,
+                        updates.isEmpty() ? request : null));
+            }
             if (endpointRequested && currentVpc != null) {
                 currentVpc.setEndpointPublicAccess(finalPublicAccess);
                 currentVpc.setEndpointPrivateAccess(finalPrivateAccess);
@@ -1453,8 +1808,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         if (updates.isEmpty()) {
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
-                    + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
-                    + "configuration only", 400);
+                    + "deletionProtection, zonalShiftConfig.enabled, remoteNetworkConfig, "
+                    + "controlPlaneScalingConfig.tier, logging, accessConfig.authenticationMode, "
+                    + "upgradePolicy.supportType and the EKS Auto Mode configuration only", 400);
         }
         if (endpointRequested && !config.services().eks().mock() && clusterManager != null) {
             // An endpoint update changes the access (requireEndpointChange): its node answers the private endpoint, or
@@ -1509,6 +1865,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         && Objects.equals(a.getPublicAccessCidrs(), b.getPublicAccessCidrs())
                         && Objects.equals(a.getControlPlaneEgressMode(), b.getControlPlaneEgressMode());
         return sameVpc && Objects.equals(existing.deletionProtection(), request.deletionProtection())
+                && Objects.equals(existing.zonalShiftConfig(), request.zonalShiftConfig())
+                && Objects.equals(existing.remoteNetworkConfig(), request.remoteNetworkConfig())
+                && Objects.equals(existing.controlPlaneScalingConfig(), request.controlPlaneScalingConfig())
                 && Objects.equals(existing.logging(), request.logging())
                 && Objects.equals(existing.accessConfig(), request.accessConfig())
                 && Objects.equals(existing.upgradePolicy(), request.upgradePolicy())
@@ -1516,6 +1875,87 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 && Objects.equals(existing.storageConfig(), request.storageConfig())
                 && Objects.equals(elasticLoadBalancing(existing.kubernetesNetworkConfig()),
                         elasticLoadBalancing(request.kubernetesNetworkConfig()));
+    }
+
+    /** {@code config}, or null when it does not say whether zonal shift is enabled. */
+    private static ZonalShiftConfig named(ZonalShiftConfig config) {
+        return config == null || config.enabled() == null ? null : config;
+    }
+
+    /** {@code config}, or null when it names no tier. */
+    private static ControlPlaneScalingConfig requireTier(ControlPlaneScalingConfig config) {
+        if (config == null || config.tier() == null) {
+            return null;
+        }
+        if (!ControlPlaneScalingConfig.TIERS.contains(config.tier())) {
+            throw new AwsException("InvalidParameterException",
+                    "The specified parameter controlPlaneScalingConfig.tier is not valid: " + config.tier(), 400);
+        }
+        return config;
+    }
+
+    /** The private IPv4 ranges, RFC 1918's and RFC 6598's, that hybrid nodes and their pods have addresses in. */
+    private static final List<String> REMOTE_NETWORK_RANGES =
+            List.of("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10");
+
+    /** As below, for a cluster that exists. */
+    private RemoteNetworkConfig requireRemoteNetworks(Cluster cluster, RemoteNetworkConfig requested,
+                                                      String authenticationMode) {
+        KubernetesNetworkConfig network = cluster.getKubernetesNetworkConfig();
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        return requireRemoteNetworks(requested, authenticationMode, network == null ? null : network.getIpFamily(),
+                vpc == null ? null : resolveClusterVpcCidr(regionResolver.getRegion(), vpc.getVpcId()),
+                network == null ? null : network.getServiceIpv4Cidr());
+    }
+
+    /**
+     * The networks a cluster keeps for EKS Hybrid Nodes, or null when {@code requested} names none. EKS takes them
+     * for an IPv4 cluster that authenticates through access entries, one entry per list, each block within
+     * {@link #REMOTE_NETWORK_RANGES} and overlapping neither another one nor the VPC's or the services'.
+     */
+    private static RemoteNetworkConfig requireRemoteNetworks(RemoteNetworkConfig requested, String authenticationMode,
+                                                             String ipFamily, String vpcCidr, String serviceCidr) {
+        RemoteNetworkConfig networks = RemoteNetworkConfig.named(requested);
+        if (networks == null) {
+            return null;
+        }
+        if ("CONFIG_MAP".equals(authenticationMode)) {
+            throw new AwsException("InvalidParameterException", "remoteNetworkConfig needs the authenticationMode "
+                    + "API or API_AND_CONFIG_MAP", 400);
+        }
+        if ("ipv6".equals(ipFamily)) {
+            throw new AwsException("InvalidParameterException", "remoteNetworkConfig needs the ipFamily ipv4", 400);
+        }
+        requireOneNetwork("remoteNodeNetworks", networks.remoteNodeNetworks());
+        requireOneNetwork("remotePodNetworks", networks.remotePodNetworks());
+        List<String> taken = new ArrayList<>(Stream.of(vpcCidr, serviceCidr).filter(Objects::nonNull).toList());
+        for (String cidr : RemoteNetworkConfig.cidrs(networks)) {
+            if (cidr.contains(":") || !SecurityGroupPolicy.validCidr(cidr)
+                    || REMOTE_NETWORK_RANGES.stream().noneMatch(range -> Ipv4Cidrs.contains(range, cidr))) {
+                throw new AwsException("InvalidParameterException", "The specified parameter remoteNetworkConfig is "
+                        + "not valid: " + cidr + " is not a CIDR block within " + REMOTE_NETWORK_RANGES, 400);
+            }
+            for (String other : taken) {
+                if (Ipv4Cidrs.overlaps(cidr, other)) {
+                    throw new AwsException("InvalidParameterException", "The specified parameter remoteNetworkConfig "
+                            + "is not valid: " + cidr + " overlaps with " + other, 400);
+                }
+            }
+            taken.add(cidr);
+        }
+        return networks;
+    }
+
+    private static void requireOneNetwork(String list, List<RemoteNetwork> networks) {
+        if (networks == null) {
+            return;
+        }
+        RemoteNetwork network = networks.get(0);
+        if (networks.size() > 1 || network == null || network.cidrs() == null || network.cidrs().isEmpty()
+                || network.cidrs().stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InvalidParameterException", "The specified parameter remoteNetworkConfig." + list
+                    + " is not valid: it takes one entry with one or more cidrs", 400);
+        }
     }
 
     private static ElasticLoadBalancing elasticLoadBalancing(KubernetesNetworkConfig network) {
@@ -1761,6 +2201,35 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current -> storeAutoMode(current, new AutoMode(compute, storage, loadBalancing)));
     }
 
+    /** Puts back the deletion protection an update changed. */
+    public void restoreDeletionProtection(String name, boolean deletionProtection) {
+        restoreSetting(name, current -> current.setDeletionProtection(deletionProtection));
+    }
+
+    /** Puts back the zonal shift setting an update changed, null for a cluster that had none. */
+    public void restoreZonalShift(String name, ZonalShiftConfig zonalShift) {
+        restoreSetting(name, current -> current.setZonalShiftConfig(zonalShift));
+    }
+
+    /** Puts back the hybrid node networks an update changed, null for a cluster that had none. */
+    public void restoreRemoteNetworks(String name, RemoteNetworkConfig remoteNetworks) {
+        restoreSetting(name, current -> current.setRemoteNetworkConfig(remoteNetworks));
+    }
+
+    /** Puts back the control plane tier an update changed, null for a cluster that had none. */
+    public void restoreControlPlaneScaling(String name, ControlPlaneScalingConfig scaling) {
+        restoreSetting(name, current -> current.setControlPlaneScalingConfig(scaling));
+    }
+
+    /**
+     * Writes a setting that is only stored back as it was: unlike UpdateClusterConfig it needs no active cluster and
+     * records no update.
+     */
+    private synchronized void restoreSetting(String name, Consumer<Cluster> setting) {
+        Cluster cluster = requireClusterInRequestRegion(name);
+        saveClusterIfNotDeleting(regionResolver.getAccountId(), clusterKey(cluster), setting);
+    }
+
     /** The log types a {@link Logging} setting enables; empty for a null setting. */
     public static Set<String> enabledLogTypes(Logging logging) {
         Set<String> enabled = new HashSet<>();
@@ -1822,7 +2291,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * it a version in standard support, while Floci reports {@link #DEFAULT_K8S_VERSION} for it.
      */
     private static boolean inStandardSupport(Cluster cluster) {
-        return !cluster.isExplicitVersion() || EksVersionCalendar.inStandardSupport(cluster.getVersion(), Instant.now());
+        return (!cluster.isExplicitVersion() && cluster.getK3sVersion() == null)
+                || EksVersionCalendar.inStandardSupport(cluster.getVersion(), Instant.now());
     }
 
     private static final List<String> EGRESS_MODES = List.of("AWS_MANAGED", "CUSTOMER_ROUTED", "CUSTOMER_ISOLATED");
@@ -2181,6 +2651,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return clusterManager.isInstanceJoined(describeCluster(clusterName), instanceId);
     }
 
+    public PaginatedResult<AccessPolicy> listAccessPolicies(Integer maxResults, String nextToken) {
+        return EksAccessPolicyCatalog.list(regionResolver.getPartition(), maxResults, nextToken);
+    }
+
     public List<String> listClusters() {
         // Clusters are stored per account; like AWS, a request only sees its own Region's clusters.
         String region = regionResolver.getRegion();
@@ -2243,6 +2717,58 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw clusterNotFound(name);
         }
         return cluster;
+    }
+
+    /** Shares cluster deletion's lock and re-reads the current incarnation before updating its entry. */
+    public AccessEntry updateAccessEntryInRequestRegion(String name, String principal,
+                                                        UpdateAccessEntryRequest request) {
+        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
+            Cluster cluster = accessEntryUpdateCluster(name, true)
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404));
+            return accessEntries.updateReplacingIdentity(regionResolver.getAccountId(), cluster, principal, request);
+        }
+    }
+
+    /** IAM reads the actual target without migrating legacy rows before authorization. */
+    public Optional<AccessEntry> findAccessEntryUpdateTarget(String name, String principal) {
+        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
+            try {
+                return accessEntryUpdateCluster(name, false)
+                        .flatMap(cluster -> accessEntries.findUpdateTarget(regionResolver.getAccountId(), cluster, principal));
+            } catch (AwsException unavailable) {
+                if (!"InvalidRequestException".equals(unavailable.getErrorCode())) {
+                    throw unavailable;
+                }
+                // The handler answers unavailable clusters after IAM authorization.
+                return Optional.empty();
+            }
+        }
+    }
+
+    private Optional<Cluster> accessEntryUpdateCluster(String name, boolean migrateLegacy) {
+        if (name == null || !name.matches(CLUSTER_NAME_REGEX)) {
+            return Optional.empty();
+        }
+        String account = regionResolver.getAccountId();
+        String region = regionResolver.getRegion();
+        String key = requestClusterKey(name);
+        Predicate<Cluster> owner = cluster -> {
+            if (!name.equals(cluster.getName()) || !AwsArnUtils.isArnFor(cluster.getArn(), "eks")
+                    || (cluster.getAccountId() != null && !account.equals(cluster.getAccountId()))) {
+                return false;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+            return account.equals(arn.accountId()) && region.equals(arn.region())
+                    && regionResolver.getPartition().equals(arn.partition()) && (EksResourceType.CLUSTER.prefix() + name).equals(arn.resource());
+        };
+        Optional<Cluster> found;
+        if (storage instanceof AccountAwareStorageBackend<Cluster> aware) {
+            found = migrateLegacy ? aware.getForAccountMigratingLegacy(account, key, owner)
+                    : aware.getForAccountIncludingLegacyReadOnly(account, key, owner);
+        } else {
+            found = storage.get(key);
+        }
+        return found.filter(owner);
     }
 
     public Cluster deleteCluster(String name) {
@@ -2321,6 +2847,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             String deletedPrefix = deletedFargatePrefix(cluster);
             deletedFargateArns.keys().stream().filter(key -> key.startsWith(deletedPrefix))
                     .toList().forEach(deletedFargateArns::delete);
+            // Remove only this regional cluster's children before its name can be reused.
+            String childPrefix = clusterKey(cluster) + "/";
+            nodeGroupStorage.keys().stream().filter(key -> key.startsWith(childPrefix)).toList()
+                    .forEach(nodeGroupStorage::delete);
+            fargateProfileStorage.keys().stream().filter(key -> key.startsWith(childPrefix)).toList()
+                    .forEach(fargateProfileStorage::delete);
             synchronized (clustersBeingDeleted) {
                 // Under the lock ensureAutoModeNodeEntry takes, so an entry it makes meanwhile goes too, and before
                 // the record, so a delete whose entry cleanup fails can be retried.
@@ -2416,7 +2948,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String accountId = regionResolver.getAccountId();
         String id = UUID.randomUUID().toString();
         String arn = AwsArnUtils.Arn.of("eks", region, accountId,
-                "nodegroup/" + clusterName + "/" + nodegroupName + "/" + id).toString();
+                EksResourceType.NODEGROUP.prefix() + clusterName + "/" + nodegroupName + "/" + id).toString();
 
         Instant now = Instant.now();
         Nodegroup nodeGroup = new Nodegroup();
@@ -2813,6 +3345,304 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         "No nodegroup found for name: " + nodegroupName, 404));
     }
 
+    /**
+     * UpdateNodegroupConfig. As every update here it is complete at once, and {@code clientRequestToken} makes a
+     * repeat of the request return the update of the first one.
+     */
+    public Update updateNodeGroupConfig(String clusterName, String nodegroupName,
+                                        UpdateNodegroupConfigRequest request) {
+        if (request == null || request.namesNoSetting()) {
+            throw new AwsException("InvalidParameterException", "UpdateNodegroupConfig needs at least one of labels, "
+                    + "taints, scalingConfig, updateConfig, nodeRepairConfig and warmPoolConfig", 400);
+        }
+        return updateNodeGroupByRequest(clusterName, nodegroupName, request, null,
+                EksAddonService.KeptRequest.of("UpdateNodegroupConfig", request.clientRequestToken(), request));
+    }
+
+    /**
+     * UpdateNodegroupVersion. A request naming no version moves the node group to the release of the recommended AMI
+     * for the Kubernetes version it has, or for the launch template version it names.
+     */
+    public Update updateNodeGroupVersion(String clusterName, String nodegroupName,
+                                         UpdateNodegroupVersionRequest request) {
+        UpdateNodegroupVersionRequest asked = request != null ? request
+                : new UpdateNodegroupVersionRequest(null, null, null, null, null);
+        return updateNodeGroupByRequest(clusterName, nodegroupName, null, asked,
+                EksAddonService.KeptRequest.of("UpdateNodegroupVersion", asked.clientRequestToken(), asked));
+    }
+
+    private Update updateNodeGroupByRequest(String clusterName, String nodegroupName,
+                                            UpdateNodegroupConfigRequest settings,
+                                            UpdateNodegroupVersionRequest version,
+                                            EksAddonService.KeptRequest kept) {
+        Cluster cluster = requireClusterInRequestRegion(clusterName);
+        EksAddonService.requireActiveCluster(cluster);
+        synchronized (capacityLock(regionResolver.getAccountId(), clusterKey(cluster))) {
+            Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
+            Optional<Update> repeated = addons.repeatedUpdate(cluster, nodeGroup.getNodegroupArn(), kept);
+            if (repeated.isPresent()) {
+                return repeated.get();
+            }
+            if (nodeGroup.getStatus() != NodegroupStatus.ACTIVE && nodeGroup.getStatus() != NodegroupStatus.DEGRADED) {
+                throw new AwsException("ResourceInUseException",
+                        "Nodegroup cannot be updated as it is currently not in Active State", 409);
+            }
+            return updateNodeGroup(cluster, nodeGroup, settings, version, kept).getFirst();
+        }
+    }
+
+    /**
+     * What a stack changes on a node group, as the UpdateNodegroupConfig and UpdateNodegroupVersion that make the
+     * same change, each only when {@code changes} names one of its members: {@code scalingConfig}, {@code labels},
+     * {@code taints}, {@code updateConfig}, {@code nodeRepairConfig} and {@code warmPoolConfig}, and {@code version},
+     * {@code releaseVersion} and {@code launchTemplate}. {@code labels} and {@code taints} are whole, so one they
+     * leave out is removed. Both are checked before anything is written, and any other member is not read.
+     *
+     * @return the updates made, none when the node group has all of {@code changes} already
+     */
+    public List<Update> updateNodeGroup(String clusterName, String nodegroupName, Nodegroup changes) {
+        Cluster cluster = describeCluster(clusterName);
+        synchronized (capacityLock(regionResolver.getAccountId(), clusterKey(cluster))) {
+            Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
+            UpdateNodegroupConfigRequest settings = new UpdateNodegroupConfigRequest(
+                    changes.getLabels() == null ? null
+                            : UpdateLabelsPayload.between(nodeGroup.getLabels(), changes.getLabels()),
+                    changes.getTaints() == null ? null
+                            : UpdateTaintsPayload.between(nodeGroup.getTaints(), changes.getTaints()),
+                    changes.getScalingConfig(), members(changes.getUpdateConfig()),
+                    members(changes.getNodeRepairConfig()), members(changes.getWarmPoolConfig()), null);
+            boolean versionNamed = changes.getVersion() != null || changes.getReleaseVersion() != null
+                    || changes.getLaunchTemplate() != null;
+            return updateNodeGroup(cluster, nodeGroup, settings.namesNoSetting() ? null : settings,
+                    versionNamed ? new UpdateNodegroupVersionRequest(changes.getVersion(),
+                            changes.getReleaseVersion(), members(changes.getLaunchTemplate()), null, null) : null,
+                    null);
+        }
+    }
+
+    /**
+     * Changes a node group in place and records the update of each request that is not null. A size
+     * {@code scalingConfig} leaves out stays, and the node group's Auto Scaling group takes the new sizes. Everything
+     * is checked before anything is written. Called with the cluster's capacity lock held.
+     *
+     * <p>The cluster's one node stands for its node groups' nodes and is not replaced, so, as for a node group created
+     * on a running cluster, labels and taints do not reach it, nor does the user data of a launch template version.
+     */
+    private List<Update> updateNodeGroup(Cluster cluster, Nodegroup nodeGroup, UpdateNodegroupConfigRequest settings,
+                                         UpdateNodegroupVersionRequest version, EksAddonService.KeptRequest kept) {
+        Nodegroup next = nodeGroup.copy();
+        if (settings != null) {
+            changeNodeGroupSettings(nodeGroup, settings, next);
+        }
+        List<UpdateParam> versionParams = version == null ? null
+                : changeNodeGroupVersion(cluster, nodeGroup, version, next);
+        storeNodeGroupSettings(regionResolver.getAccountId(), cluster, nodeGroup, next);
+        boolean nodeChanges = version != null
+                || (settings != null && (settings.labels() != null || settings.taints() != null));
+        if (nodeChanges && !config.services().eks().mock()) {
+            LOG.infov("EKS node group {0} of cluster {1} is updated without replacing the running node; changed "
+                    + "labels, taints, AMI release and launch template user data are not applied to it",
+                    nodeGroup.getNodegroupName(), cluster.getName());
+        }
+        List<Update> updates = new ArrayList<>();
+        if (settings != null) {
+            updates.add(addons.recordUpdateOf(cluster, nodeGroup.getNodegroupArn(), "ConfigUpdate",
+                    EksNodegroupUpdateParams.of(settings), kept));
+        }
+        if (version != null) {
+            updates.add(addons.recordUpdateOf(cluster, nodeGroup.getNodegroupArn(), "VersionUpdate",
+                    versionParams, kept));
+        }
+        return updates;
+    }
+
+    /** The members of a structure a node group keeps as it was sent; null when there is none. */
+    private static Map<String, Object> members(Object structure) {
+        return structure == null ? null : MAPPER.convertValue(structure, new TypeReference<>() { });
+    }
+
+    private static void changeNodeGroupSettings(Nodegroup nodeGroup, UpdateNodegroupConfigRequest settings,
+                                                Nodegroup next) {
+        if (settings.scalingConfig() != null) {
+            next.setScalingConfig(mergedScalingConfig(nodeGroup.getScalingConfig(), settings.scalingConfig()));
+        }
+        if (settings.labels() != null) {
+            next.setLabels(settings.labels().applyTo(nodeGroup.getLabels()));
+        }
+        if (settings.taints() != null) {
+            next.setTaints(settings.taints().applyTo(nodeGroup.getTaints()));
+        }
+        next.setUpdateConfig(namedOr(settings.updateConfig(), nodeGroup.getUpdateConfig()));
+        next.setNodeRepairConfig(namedOr(settings.nodeRepairConfig(), nodeGroup.getNodeRepairConfig()));
+        if (settings.warmPoolConfig() != null) {
+            Map<String, Object> warmPool = new LinkedHashMap<>(settings.warmPoolConfig());
+            // "If not specified during an update, the current value is preserved" (WarmPoolConfig, API reference).
+            Map<String, Object> current = members(nodeGroup.getWarmPoolConfig());
+            if (warmPool.get("enabled") == null && current != null && current.get("enabled") != null) {
+                warmPool.put("enabled", current.get("enabled"));
+            }
+            next.setWarmPoolConfig(warmPool);
+        }
+    }
+
+    /**
+     * Puts back the settings {@link #updateNodeGroup} changes, as {@code before} holds them, with none of its checks: a
+     * stack rollback may return to a version or launch template version an update would refuse.
+     */
+    public void restoreNodeGroup(String clusterName, String nodegroupName, Nodegroup before) {
+        Cluster cluster = describeCluster(clusterName);
+        String accountId = regionResolver.getAccountId();
+        synchronized (capacityLock(accountId, clusterKey(cluster))) {
+            storeNodeGroupSettings(accountId, cluster, describeNodeGroup(clusterName, nodegroupName), before);
+        }
+    }
+
+    /** {@code named}, or {@code current} when an update leaves it out. */
+    private static <T> T namedOr(T named, T current) {
+        return named != null ? named : current;
+    }
+
+    /** Writes the settings of {@code settings} that an update can change to {@code nodeGroup}, and stores it. */
+    private void storeNodeGroupSettings(String accountId, Cluster cluster, Nodegroup nodeGroup, Nodegroup settings) {
+        NodegroupScalingConfig sizes = withDefaultSizes(settings.getScalingConfig());
+        String groupName = autoScalingGroupName(nodeGroup);
+        if (autoScaling != null && groupName != null
+                && !sameSizes(sizes, withDefaultSizes(nodeGroup.getScalingConfig()))) {
+            String region = resolveClusterRegion(cluster);
+            RequestScopes.runAs(accountId, region, () -> autoScaling.resizeEksManagedGroup(region, groupName,
+                    sizes.getMinSize(), sizes.getMaxSize(), sizes.getDesiredSize()));
+        }
+        nodeGroup.setScalingConfig(settings.getScalingConfig());
+        nodeGroup.setLabels(settings.getLabels());
+        nodeGroup.setTaints(settings.getTaints());
+        nodeGroup.setUpdateConfig(settings.getUpdateConfig());
+        nodeGroup.setNodeRepairConfig(settings.getNodeRepairConfig());
+        nodeGroup.setWarmPoolConfig(settings.getWarmPoolConfig());
+        nodeGroup.setVersion(settings.getVersion());
+        nodeGroup.setReleaseVersion(settings.getReleaseVersion());
+        nodeGroup.setLaunchTemplate(settings.getLaunchTemplate());
+        nodeGroup.setModifiedAt(Instant.now());
+        nodeGroupStorage.put(nodeGroupKey(clusterKey(cluster), nodeGroup.getNodegroupName()), nodeGroup);
+    }
+
+    /**
+     * The version half of {@link #updateNodeGroup}, with the rules of EKS's reference and user guide: a node group's
+     * Kubernetes version is at most its cluster's and goes back by one minor version at most, its launch template must
+     * be the one it was created with, in another version, and one that names its own AMI takes no version or release.
+     * A release the request does not name is the one a create would give.
+     *
+     * @return the parameters of the update
+     */
+    private List<UpdateParam> changeNodeGroupVersion(Cluster cluster, Nodegroup nodeGroup,
+                                                     UpdateNodegroupVersionRequest request, Nodegroup next) {
+        String region = resolveClusterRegion(cluster);
+        if (request.launchTemplate() != null) {
+            requireSameLaunchTemplate(region, nodeGroup, request.launchTemplate());
+            next.setLaunchTemplate(request.launchTemplate());
+        }
+        LaunchTemplateData template = validateLaunchTemplate(region, next.getLaunchTemplate());
+        if (template != null && template.getImageId() != null && !template.getImageId().isBlank()
+                && (request.version() != null || request.releaseVersion() != null)) {
+            throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                    + " runs the AMI its launch template names, so version and releaseVersion can't be specified", 400);
+        }
+        if (request.version() != null) {
+            requireNodeGroupVersion(cluster, nodeGroup, request.version());
+            next.setVersion(request.version());
+        }
+        next.setReleaseVersion(defaultReleaseVersion(request.releaseVersion(), template, next.getVersion(),
+                next.getAmiType()));
+        return EksNodegroupUpdateParams.of(request, next, request.launchTemplate() == null ? null
+                : launchTemplate(region, request.launchTemplate()));
+    }
+
+    private static void requireNodeGroupVersion(Cluster cluster, Nodegroup nodeGroup, String version) {
+        if (version.equals(nodeGroup.getVersion()) || version.equals(cluster.getVersion())) {
+            return;
+        }
+        int minor = EksClusterVersions.minor(version);
+        if (minor < 0 || minor > EksClusterVersions.minor(cluster.getVersion())
+                || minor < EksClusterVersions.minor(nodeGroup.getVersion()) - 1) {
+            throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                    + " can't be updated from Kubernetes version " + nodeGroup.getVersion() + " to " + version
+                    + ": it goes up to its cluster's, " + cluster.getVersion() + ", or back by one minor version", 400);
+        }
+    }
+
+    private void requireSameLaunchTemplate(String region, Nodegroup nodeGroup, Object requested) {
+        if (nodeGroup.getLaunchTemplate() == null) {
+            throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                    + " was not created with a launch template, so it cannot be updated with one", 400);
+        }
+        validateLaunchTemplate(region, requested);
+        if (!Objects.equals(launchTemplateId(region, requested),
+                launchTemplateId(region, nodeGroup.getLaunchTemplate()))) {
+            throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                    + " must be updated with the launch template it was created with", 400);
+        }
+    }
+
+    /** The ID of the launch template {@code specification} names by its ID or its name; null when there is none. */
+    private String launchTemplateId(String region, Object specification) {
+        if (!(specification instanceof Map<?, ?> map)) {
+            return null;
+        }
+        String id = asNonBlankString(map.get("id"));
+        return id != null || asNonBlankString(map.get("name")) == null ? id
+                : launchTemplate(region, map).getLaunchTemplateId();
+    }
+
+    /** The launch template {@code specification} names by its ID or its name. */
+    private LaunchTemplate launchTemplate(String region, Map<?, ?> specification) {
+        String id = asNonBlankString(specification.get("id"));
+        return ec2Service.describeLaunchTemplates(region, id != null ? List.of(id) : List.of(),
+                id != null ? List.of() : List.of(asNonBlankString(specification.get("name"))), Map.of()).getFirst();
+    }
+
+    /** The sizes {@code requested} names, and {@code current}'s where it leaves one out, in EKS's order. */
+    private static NodegroupScalingConfig mergedScalingConfig(NodegroupScalingConfig current,
+                                                              NodegroupScalingConfig requested) {
+        NodegroupScalingConfig merged = new NodegroupScalingConfig();
+        NodegroupScalingConfig kept = current != null ? current : new NodegroupScalingConfig();
+        merged.setMinSize(namedOr(requested.getMinSize(), kept.getMinSize()));
+        merged.setMaxSize(namedOr(requested.getMaxSize(), kept.getMaxSize()));
+        merged.setDesiredSize(namedOr(requested.getDesiredSize(), kept.getDesiredSize()));
+        Integer min = merged.getMinSize();
+        Integer max = merged.getMaxSize();
+        Integer desired = merged.getDesiredSize();
+        if (min != null && desired != null && min > desired) {
+            throw new AwsException("InvalidParameterException",
+                    "Minimum capacity " + min + " can't be greater than desired size " + desired, 400);
+        }
+        if (max != null && desired != null && desired > max) {
+            throw new AwsException("InvalidParameterException",
+                    "desired capacity " + desired + " can't be greater than max size " + max, 400);
+        }
+        if (min != null && max != null && min > max) {
+            throw new AwsException("InvalidParameterException",
+                    "Minimum capacity " + min + " can't be greater than max size " + max, 400);
+        }
+        return merged;
+    }
+
+    /** {@code scaling} with a value for each size it leaves out: one node, or as few as the sizes it names allow. */
+    private NodegroupScalingConfig withDefaultSizes(NodegroupScalingConfig scaling) {
+        NodegroupScalingConfig named = scaling != null ? scaling : defaultScalingConfig();
+        NodegroupScalingConfig sizes = new NodegroupScalingConfig();
+        int desired = Objects.requireNonNullElse(named.getDesiredSize(),
+                Objects.requireNonNullElse(named.getMinSize(), 1));
+        sizes.setDesiredSize(desired);
+        sizes.setMinSize(Objects.requireNonNullElse(named.getMinSize(), Math.min(1, desired)));
+        sizes.setMaxSize(Objects.requireNonNullElse(named.getMaxSize(), Math.max(1, desired)));
+        return sizes;
+    }
+
+    private static boolean sameSizes(NodegroupScalingConfig one, NodegroupScalingConfig other) {
+        return Objects.equals(one.getMinSize(), other.getMinSize())
+                && Objects.equals(one.getMaxSize(), other.getMaxSize())
+                && Objects.equals(one.getDesiredSize(), other.getDesiredSize());
+    }
+
     public List<String> listNodeGroups(String clusterName) {
         describeCluster(clusterName);
         String prefix = requestClusterKey(clusterName) + "/";
@@ -2867,7 +3697,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String accountId = regionResolver.getAccountId();
         String id = UUID.randomUUID().toString();
         String arn = AwsArnUtils.Arn.of("eks", region, accountId,
-                "fargateprofile/" + clusterName + "/" + fargateProfileName + "/" + id).toString();
+                EksResourceType.FARGATE_PROFILE.prefix() + clusterName + "/" + fargateProfileName + "/" + id)
+                .toString();
 
         FargateProfile profile = new FargateProfile();
         profile.setFargateProfileName(fargateProfileName);
@@ -2991,7 +3822,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private Map<String, String> retagHoldingLock(String resourceArn, UnaryOperator<Map<String, String>> edit) {
         String resource = AwsArnUtils.isArnFor(resourceArn, "eks") ? AwsArnUtils.parse(resourceArn).resource() : "";
         String[] parts = resource.split("/", -1);
-        boolean child = !"cluster".equals(parts[0]);
+        boolean child = !EksResourceType.CLUSTER.stem().equals(parts[0]);
         if (parts.length < (child ? 3 : 2) || parts[1].isEmpty() || (child && parts[2].isEmpty())) {
             throw new AwsException("BadRequestException", "Invalid resource ARN: " + resourceArn, 400);
         }
@@ -3007,27 +3838,27 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return next;
         };
         TaggableReads reads = new TaggableReads(storage::get, nodeGroupStorage::get, fargateProfileStorage::get);
-        Optional<Map<String, String>> tags = switch (parts[0]) {
-            case "cluster", "nodegroup", "fargateprofile" ->
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(EksResourceType.values(), parts[0])) {
+            case CLUSTER, NODEGROUP, FARGATE_PROFILE, IDENTITY_PROVIDER_CONFIG ->
                     taggable(parts[0], clusterKey, childName, resourceArn, reads)
                             .map(found -> applyTags(found.tags(), change, found.retag()));
-            case "addon" -> addons == null ? Optional.empty() : storage.get(clusterKey)
+            case ADDON -> addons == null ? Optional.empty() : storage.get(clusterKey)
                     .flatMap(cluster -> addons.retag(cluster, childName, resourceArn, change));
-            case "podidentityassociation" -> podIdentityAssociations == null ? Optional.empty()
+            case POD_IDENTITY_ASSOCIATION -> podIdentityAssociations == null ? Optional.empty()
                     : storage.get(clusterKey)
                             .flatMap(cluster -> podIdentityAssociations.retag(cluster, childName, resourceArn, change));
-            case "access-entry" -> accessEntries == null ? Optional.empty() : storage.get(clusterKey)
+            case ACCESS_ENTRY -> accessEntries == null ? Optional.empty() : storage.get(clusterKey)
                     .flatMap(cluster -> accessEntries.retag(cluster, resourceArn, change));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.orElseThrow(() -> new AwsException("NotFoundException",
                 "Resource not found: " + resourceArn, 404));
     }
 
     /**
-     * The tags of the cluster, node group, Fargate profile, add-on, Pod Identity association or access entry whose
-     * ARN is {@code arn} in {@code account}, read in place where the tag handlers read them and matched on the whole
-     * ARN each records; none when there is no such resource.
+     * The tags of the cluster, node group, Fargate profile, identity provider, add-on, Pod Identity association or
+     * access entry whose ARN is {@code arn} in {@code account}, read in place where the tag handlers read them and
+     * matched on the whole ARN each records; none when there is no such resource.
      */
     Map<String, String> tagsInAccount(String account, String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
@@ -3042,16 +3873,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 key -> AccountAwareStorageBackend.readInAccount(nodeGroupStorage, account, key),
                 key -> AccountAwareStorageBackend.readInAccount(fargateProfileStorage, account, key));
         Optional<Cluster> cluster = reads.cluster().apply(clusterKey);
-        Optional<Map<String, String>> tags = switch (parts[0]) {
-            case "cluster", "nodegroup", "fargateprofile" -> taggable(parts[0], clusterKey, child, arn, reads)
-                    .map(Taggable::tags);
-            case "addon" -> addons == null ? Optional.empty()
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(EksResourceType.values(), parts[0])) {
+            case CLUSTER, NODEGROUP, FARGATE_PROFILE, IDENTITY_PROVIDER_CONFIG ->
+                    taggable(parts[0], clusterKey, child, arn, reads).map(Taggable::tags);
+            case ADDON -> addons == null ? Optional.empty()
                     : cluster.flatMap(found -> addons.tagsInAccount(account, found, child, arn));
-            case "podidentityassociation" -> podIdentityAssociations == null ? Optional.empty()
+            case POD_IDENTITY_ASSOCIATION -> podIdentityAssociations == null ? Optional.empty()
                     : cluster.flatMap(found -> podIdentityAssociations.tagsInAccount(account, found, child, arn));
-            case "access-entry" -> accessEntries == null ? Optional.empty()
+            case ACCESS_ENTRY -> accessEntries == null ? Optional.empty()
                     : cluster.flatMap(found -> accessEntries.tagsInAccount(account, found, arn));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.orElse(Map.of());
     }
@@ -3060,10 +3891,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * The access entry whose ARN is {@code arn} in {@code account}, read in place in the cluster the ARN names and
      * matched on the whole ARN it records, as {@link #tagsInAccount} reads its tags; none when there is no such entry.
      */
-    Optional<AccessEntry> accessEntryInAccount(String account, String arn) {
+    public Optional<AccessEntry> accessEntryInAccount(String account, String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
-        if (accessEntries == null || parts.length < 2 || !"access-entry".equals(parts[0]) || parts[1].isEmpty()) {
+        if (accessEntries == null || parts.length < 2 || !EksResourceType.ACCESS_ENTRY.stem().equals(parts[0]) || parts[1].isEmpty()) {
             return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(storage, account, clusterKey(parsed.region(), parts[1]))
@@ -3079,30 +3910,38 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private record Taggable(Map<String, String> tags, Consumer<Map<String, String>> retag) {}
 
     /**
-     * The cluster, node group or Fargate profile of {@code type} whose ARN is the whole of {@code arn}, read through
-     * {@code reads} by its cluster's key and its own name. Tag changes and tag reads both find it here, so they agree
-     * on which resource an ARN names.
+     * The cluster, node group, Fargate profile or identity provider of {@code type} whose ARN is the whole of
+     * {@code arn}, read through {@code reads} by its cluster's key and its own name. Tag changes and tag reads both
+     * find it here, so they agree on which resource an ARN names.
      */
     private Optional<Taggable> taggable(String type, String clusterKey, String name, String arn, TaggableReads reads) {
-        return switch (type) {
-            case "cluster" -> reads.cluster().apply(clusterKey).filter(cluster -> arn.equals(cluster.getArn()))
+        return switch (ArnResourcePrefix.forStem(EksResourceType.values(), type)) {
+            case CLUSTER -> reads.cluster().apply(clusterKey).filter(cluster -> arn.equals(cluster.getArn()))
                     .map(cluster -> new Taggable(cluster.getTags(), next -> {
                         cluster.setTags(new HashMap<>(next));
                         storage.put(clusterKey, cluster);
                     }));
-            case "nodegroup" -> reads.nodegroup().apply(nodeGroupKey(clusterKey, name))
+            case IDENTITY_PROVIDER_CONFIG -> reads.cluster().apply(clusterKey).flatMap(cluster ->
+                    EksIdentityProviders.of(cluster).stream()
+                            .filter(config -> arn.equals(config.identityProviderConfigArn())).findFirst()
+                            .map(config -> new Taggable(config.tags(), next -> {
+                                cluster.setIdentityProviderConfigs(EksIdentityProviders.of(cluster).stream()
+                                        .map(each -> each == config ? config.withTags(next) : each).toList());
+                                storage.put(clusterKey, cluster);
+                            })));
+            case NODEGROUP -> reads.nodegroup().apply(nodeGroupKey(clusterKey, name))
                     .filter(nodegroup -> arn.equals(nodegroup.getNodegroupArn()))
                     .map(nodegroup -> new Taggable(nodegroup.getTags(), next -> {
                         nodegroup.setTags(new HashMap<>(next));
                         nodeGroupStorage.put(nodeGroupKey(clusterKey, name), nodegroup);
                     }));
-            case "fargateprofile" -> reads.fargateProfile().apply(fargateProfileKey(clusterKey, name))
+            case FARGATE_PROFILE -> reads.fargateProfile().apply(fargateProfileKey(clusterKey, name))
                     .filter(profile -> arn.equals(profile.getFargateProfileArn()))
                     .map(profile -> new Taggable(profile.getTags(), next -> {
                         profile.setTags(new HashMap<>(next));
                         fargateProfileStorage.put(fargateProfileKey(clusterKey, name), profile);
                     }));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
     }
 
@@ -3221,7 +4060,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     public static final String DEFAULT_SERVICE_IPV4_CIDR = "10.100.0.0/16";
     public static final String ALTERNATIVE_SERVICE_IPV4_CIDR = "172.20.0.0/16";
+    /** The block EKS falls back to when a cluster's hybrid node networks overlap with the ones above. */
+    private static final String REMOTE_NETWORK_SERVICE_IPV4_CIDR = "172.16.0.0/16";
     public static final String DEFAULT_K8S_VERSION = "1.29";
+    /** The EKS platform version every cluster reports. */
+    static final String PLATFORM_VERSION = "eks.1";
     public static final Pattern K8S_VERSION_PATTERN = Pattern.compile("^1\\.(\\d+)$");
     public static final int MIN_SUPPORTED_K8S_MINOR = 28;
 
@@ -3264,7 +4107,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return null;
     }
 
-    private KubernetesNetworkConfig buildNetworkConfig(KubernetesNetworkConfig request, String vpcCidr) {
+    private KubernetesNetworkConfig buildNetworkConfig(KubernetesNetworkConfig request, String vpcCidr,
+                                                       List<String> remoteCidrs) {
         KubernetesNetworkConfig config = new KubernetesNetworkConfig();
         String requestedCidr = request != null ? request.getServiceIpv4Cidr() : null;
         String resolvedCidr;
@@ -3274,7 +4118,24 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 throw new AwsException("InvalidParameterException",
                         "The specified service IPv4 CIDR " + requestedCidr + " overlaps with the VPC CIDR " + vpcCidr, 400);
             }
+            for (String remoteCidr : remoteCidrs) {
+                if (Ipv4Cidrs.overlaps(requestedCidr, remoteCidr)) {
+                    throw new AwsException("InvalidParameterException", "The specified service IPv4 CIDR "
+                            + requestedCidr + " overlaps with the remote network CIDR " + remoteCidr, 400);
+                }
+            }
             resolvedCidr = requestedCidr;
+        } else if (!remoteCidrs.isEmpty()) {
+            List<String> taken = new ArrayList<>(remoteCidrs);
+            if (vpcCidr != null) {
+                taken.add(vpcCidr);
+            }
+            resolvedCidr = Stream.of(DEFAULT_SERVICE_IPV4_CIDR, ALTERNATIVE_SERVICE_IPV4_CIDR,
+                            REMOTE_NETWORK_SERVICE_IPV4_CIDR)
+                    .filter(block -> taken.stream().noneMatch(cidr -> Ipv4Cidrs.overlaps(block, cidr)))
+                    .findFirst().orElseThrow(() -> new AwsException("InvalidParameterException",
+                            "Every default service IPv4 CIDR block overlaps with the VPC CIDR or a remote network "
+                                    + "CIDR. Please specify a non-overlapping serviceIpv4Cidr.", 400));
         } else {
             if (vpcCidr != null && Ipv4Cidrs.overlaps(DEFAULT_SERVICE_IPV4_CIDR, vpcCidr)) {
                 if (Ipv4Cidrs.overlaps(ALTERNATIVE_SERVICE_IPV4_CIDR, vpcCidr)) {
@@ -3444,15 +4305,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return;
         }
         String region = resolveClusterRegion(cluster);
-        NodegroupScalingConfig defaults = defaultScalingConfig();
-        NodegroupScalingConfig scaling = nodeGroup.getScalingConfig() != null ? nodeGroup.getScalingConfig() : defaults;
+        NodegroupScalingConfig sizes = withDefaultSizes(nodeGroup.getScalingConfig());
         List<String> subnets = nodeGroup.getSubnets() != null ? nodeGroup.getSubnets() : List.of();
         try {
             RequestScopes.runAs(accountId, region, () -> {
                 autoScaling.createEksManagedGroup(region, groupName,
-                        Objects.requireNonNullElse(scaling.getMinSize(), defaults.getMinSize()),
-                        Objects.requireNonNullElse(scaling.getMaxSize(), defaults.getMaxSize()),
-                        Objects.requireNonNullElse(scaling.getDesiredSize(), defaults.getDesiredSize()),
+                        sizes.getMinSize(), sizes.getMaxSize(), sizes.getDesiredSize(),
                         subnets, nodeGroupAutoScalingTags(cluster.getName(), nodeGroup.getNodegroupName()));
                 Instance node = clusterManager != null ? clusterManager.getRegisteredClusterNodeInstance(cluster) : null;
                 if (node != null) {

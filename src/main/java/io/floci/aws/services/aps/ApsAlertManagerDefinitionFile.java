@@ -1,7 +1,6 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.iam.ServicePrincipalKeys;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
@@ -28,11 +27,11 @@ import java.util.Set;
  * to Cortex, which checks the file as Alertmanager does, so a file Floci cannot read goes to Cortex unchanged and is
  * refused with Cortex's reason.
  *
- * <p>As AMP sets {@code api_url}, Floci sets it to its own endpoint, so notifications are published to Floci's SNS.
- * AMP publishes as its service principal, which the topic's access policy has to allow for the workspace ("Giving
- * Amazon Managed Service for Prometheus permission to send alert messages to your Amazon SNS topic"), so every receiver
- * signs with the workspace's service key ({@link ServicePrincipalKeys}), which IAM decides as {@code aps.amazonaws.com}
- * acting for the workspace, by the topic's policy alone.
+ * <p>As AMP sets {@code api_url}, Floci sets it to its own endpoint, so notifications are published to Floci's SNS,
+ * signed with the key the workspace's notifications are published with, whatever topic a receiver names
+ * ({@link ApsPublishKeys}): under IAM enforcement a service-call key for {@code aps.amazonaws.com} and the workspace,
+ * so each publish is decided by the topic's access policy as AMP's is ("Giving Amazon Managed Service for Prometheus
+ * permission to send alert messages to your Amazon SNS topic"); otherwise the workspace's account.
  */
 final class ApsAlertManagerDefinitionFile {
 
@@ -49,10 +48,10 @@ final class ApsAlertManagerDefinitionFile {
      *
      * @param file          the definition as the client sent it
      * @param snsEndpoint   Floci's endpoint as Cortex reaches it
-     * @param workspaceKey  the key standing for AMP acting for the workspace, which every receiver signs with
+     * @param workspaceKey  the key the workspace's notifications are published with, which every receiver signs with
      * @throws AwsException {@code ValidationException} for a receiver AMP does not accept
      */
-    static String forCortex(byte[] file, String snsEndpoint, ServicePrincipalKeys.Key workspaceKey) {
+    static String forCortex(byte[] file, String snsEndpoint, ApsPublishKeys.Key workspaceKey) {
         Node root;
         try {
             root = CortexYaml.compose(file);
@@ -97,7 +96,7 @@ final class ApsAlertManagerDefinitionFile {
      * it.
      */
     private static Node publishToFloci(MappingNode receiver, String snsEndpoint,
-                                       ServicePrincipalKeys.Key workspaceKey) {
+                                       ApsPublishKeys.Key workspaceKey) {
         String name = CortexYaml.member(receiver, "name") instanceof ScalarNode scalar ? scalar.getValue() : "";
         for (NodeTuple entry : receiver.getValue()) {
             String key = entry.getKeyNode() instanceof ScalarNode scalar ? scalar.getValue() : "";
@@ -120,7 +119,7 @@ final class ApsAlertManagerDefinitionFile {
 
     /** A copy of the SNS configuration {@code sns}, publishing to {@code snsEndpoint} signed with the workspace's key. */
     private static MappingNode publishToFloci(String name, MappingNode sns, String snsEndpoint,
-                                              ServicePrincipalKeys.Key workspaceKey) {
+                                              ApsPublishKeys.Key workspaceKey) {
         if (CortexYaml.member(sns, "api_url") != null) {
             throw invalid("Receiver " + name + " sets api_url in sns_configs, which Amazon Managed Service for"
                     + " Prometheus sets.");

@@ -5,7 +5,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Sleeper;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -20,11 +23,13 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -36,6 +41,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.LongSupplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -68,28 +74,40 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     private static final int LAMBDA_DEFAULT_EPHEMERAL_STORAGE_MB = 512;
     private static final String LAMBDA_DEFAULT_TRACING_MODE = "PassThrough";
 
+    /** How long a deletion waits for the function's network interfaces, past the 15 minutes its last call can take. */
+    private static final Duration INTERFACES_TIMEOUT = Duration.ofMinutes(20);
+    private static final Duration INTERFACES_POLL = Duration.ofMillis(250);
+
     private final LambdaService lambdaService;
     private final LambdaLayerService lambdaLayerService;
     private final S3Service s3Service;
     private final EmulatorConfig config;
+    private final CfnOperationCaller operationCaller;
+    private final LongSupplier nanoTime;
+    private final Sleeper sleeper;
 
     @Inject
     public LambdaCfnProvisioner(LambdaService lambdaService, LambdaLayerService lambdaLayerService,
-                                S3Service s3Service, EmulatorConfig config) {
+                                S3Service s3Service, EmulatorConfig config, CfnOperationCaller operationCaller) {
+        this(lambdaService, lambdaLayerService, s3Service, config, operationCaller, System::nanoTime, Thread::sleep);
+    }
+
+    /** For tests that put the wait for a deleted function on a timeline they control. */
+    LambdaCfnProvisioner(LambdaService lambdaService, LambdaLayerService lambdaLayerService,
+                         S3Service s3Service, EmulatorConfig config, CfnOperationCaller operationCaller,
+                         LongSupplier nanoTime, Sleeper sleeper) {
         this.lambdaService = lambdaService;
         this.lambdaLayerService = lambdaLayerService;
         this.s3Service = s3Service;
         this.config = config;
+        this.operationCaller = operationCaller;
+        this.nanoTime = nanoTime;
+        this.sleeper = sleeper;
     }
 
     @Override
     public Set<String> resourceTypes() {
         return Set.of(FUNCTION, LAYER_VERSION);
-    }
-
-    @Override
-    public boolean createsInParallel(String resourceType) {
-        return FUNCTION.equals(resourceType);
     }
 
     @Override
@@ -118,6 +136,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         LambdaFunction existing = getExistingLambda(region, r.getPhysicalId());
         LambdaDesiredState desired = buildLambdaDesiredState(r, props, ctx, existing);
         boolean replacement = lambdaRequiresReplacement(r, desired, existing);
+        ctx.passRoles(r, props, List.of(new RoleRequest("lambda:CreateFunction", JsonNodeFactory.instance.objectNode()
+                .put("Role", (String) desired.createRequest().get("Role")))));
 
         LambdaFunction func;
         if (existing == null || replacement) {
@@ -126,7 +146,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                         "Cannot replace Lambda function " + r.getPhysicalId()
                                 + " without a new FunctionName", 400);
             }
-            func = lambdaService.createFunction(region, desired.createRequest());
+            func = createFunction(region, desired.createRequest());
             if (!ctx.isUpdate()) {
                 // A failed reservation or configuration still owes rollback the function we created.
                 r.setPhysicalId(desired.functionName());
@@ -143,10 +163,14 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
         applyLambdaReservedConcurrency(region, func, desired);
         applyLambdaCodeSigningConfig(ctx, func, desired);
-        applyLambdaRecursionConfig(ctx, func, desired.recursiveLoop());
+        applyLambdaRecursionConfig(ctx, func, desired);
+        applyLambdaRuntimeManagementConfig(ctx, func, desired);
 
         r.setPhysicalId(desired.functionName());
         r.getAttributes().put("Arn", func.getFunctionArn());
+        r.getAttributes().put("SnapStartResponse.ApplyOn", func.getSnapStartApplyOn());
+        // The resource is the unpublished function, which Lambda reports as not optimized.
+        r.getAttributes().put("SnapStartResponse.OptimizationStatus", "Off");
         r.getAttributes().put(LAMBDA_CODE_IDENTITY_ATTR, desired.code().identity());
         r.getAttributes().put(LAMBDA_NAME_MODE_ATTR,
                 desired.explicitFunctionName() ? NAME_MODE_EXPLICIT : NAME_MODE_GENERATED);
@@ -217,7 +241,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
         String role = ctx.resolveOrDefault(props, "Role",
                 AwsArnUtils.Arn.global(AwsRegions.partitionFor(ctx.region()), "iam", ctx.accountId(),
-                        "role/default").toString());
+                        IamResourceType.ROLE.resource("default")).toString());
         createRequest.put("Role", role);
         configRequest.put("Role", role);
 
@@ -251,7 +275,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         configRequest.put("MemorySize", intOrDefault(ctx.resolveOptional(props, "MemorySize"),
                 LAMBDA_DEFAULT_MEMORY_MB));
         configRequest.put("Description", ctx.resolveOptional(props, "Description"));
-        configRequest.put("KMSKeyArn", ctx.resolveOptional(props, "KMSKeyArn"));
+        configRequest.put("KMSKeyArn", ctx.resolveOptional(props, "KmsKeyArn"));
         configRequest.put("Environment", Map.of("Variables", resolveLambdaEnvironment(types, props)));
         putStringListIfPresent(configRequest, types, props, "Architectures");
         configRequest.put("Layers", resolveStringListOrEmpty(types, FUNCTION, props, "Layers"));
@@ -265,6 +289,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         // Empty when the template has none, so that removing it puts the function back on its
         // defaults (Text, or JSON for a durable function, and /aws/lambda/<name>), as on AWS.
         configRequest.put("LoggingConfig", resolveMapOrDefault(types, props, "LoggingConfig", Map.of()));
+        // Empty when the template has none, so that removing it turns SnapStart back off (ApplyOn None).
+        configRequest.put("SnapStart", resolveMapOrDefault(types, props, "SnapStart", Map.of()));
         configRequest.put("FileSystemConfigs", resolveObjectListOrEmpty(types, props, "FileSystemConfigs"));
         putResolvedMapIfPresent(configRequest, types, props, "ImageConfig");
         if (durableConfig != null) {
@@ -290,6 +316,15 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         if (recursiveLoop != null) {
             LambdaService.validateRecursiveLoop(recursiveLoop);
         }
+        RuntimeManagementSpec runtimeManagement = null;
+        JsonNode runtimeManagementNode = types.readProperty(FUNCTION, props, "RuntimeManagementConfig");
+        if (runtimeManagementNode != null) {
+            runtimeManagement = new RuntimeManagementSpec(
+                    optionalText(runtimeManagementNode.get("UpdateRuntimeOn")),
+                    optionalText(runtimeManagementNode.get("RuntimeVersionArn")));
+            LambdaService.validateRuntimeManagementConfig(runtimeManagement.updateRuntimeOn(),
+                    runtimeManagement.runtimeVersionArn());
+        }
         Integer reservedConcurrentExecutions = null;
         String reserved = ctx.resolveOptional(props, "ReservedConcurrentExecutions");
         if (reserved != null) {
@@ -304,7 +339,11 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         types.finish();
         return new LambdaDesiredState(functionName, hasExplicitName, packageType, durableReplacement,
                 createRequest, code, configRequest, tags, props != null && props.has("ReservedConcurrentExecutions"),
-                reservedConcurrentExecutions, recursiveLoop);
+                reservedConcurrentExecutions, recursiveLoop, runtimeManagement);
+    }
+
+    private static String optionalText(JsonNode node) {
+        return node == null || node.isNull() ? null : JsonNodes.asText(node);
     }
 
     /**
@@ -323,6 +362,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
             String s3Bucket = JsonNodes.asText(codeNode.path("S3Bucket"), null);
             String s3Key = JsonNodes.asText(codeNode.path("S3Key"), null);
+            String s3ObjectVersion = JsonNodes.asText(codeNode.path("S3ObjectVersion"), null);
             if (HOT_RELOAD_BUCKET.equals(s3Bucket) && s3Key != null) {
                 // Lambda's bind-mount hot-reload convention: the bucket is a marker and the key
                 // is a directory on the Docker host, so there is no S3 object to probe. Hand the
@@ -351,10 +391,17 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                 // question a metadata lookup answers (issue #2675). Both resolve the object
                 // through the same getObjectMetadata call, so a missing key or bucket still
                 // fails here exactly as before.
+                //
+                // Whether the stack's caller may read it is for Lambda to decide when it does, outside this
+                // try, so a refusal fails the resource and never falls back to the stub.
                 try {
-                    s3Service.headObject(s3Bucket, s3Key);
-                    return new LambdaCodeSpec(Map.of("S3Bucket", s3Bucket, "S3Key", s3Key),
-                            "s3:" + s3Bucket + "\n" + s3Key);
+                    s3Service.headObject(s3Bucket, s3Key, s3ObjectVersion);
+                    return s3ObjectVersion == null
+                            ? new LambdaCodeSpec(Map.of("S3Bucket", s3Bucket, "S3Key", s3Key),
+                                    "s3:" + s3Bucket + "\n" + s3Key)
+                            : new LambdaCodeSpec(Map.of("S3Bucket", s3Bucket, "S3Key", s3Key,
+                                    "S3ObjectVersion", s3ObjectVersion),
+                                    "s3:" + s3Bucket + "\n" + s3Key + "\n" + s3ObjectVersion);
                 } catch (Exception e) {
                     if (!stubLambdaCodeAllowed()) {
                         throw new AwsException("ValidationError",
@@ -409,6 +456,16 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         return !Objects.equals(existingPackageType, desired.packageType()) || desired.durableReplacement();
     }
 
+    /**
+     * Creates the function as who runs the stack operation ({@link CfnOperationCaller#caller}), which the customer
+     * managed key of its environment variables, and the S3 object of its code, must allow: the stack's execution role
+     * or the caller of the operation, a user, a federated user or a role, with the session policies it signed with. An
+     * operation that names no caller is refused where a key or an object is involved.
+     */
+    private LambdaFunction createFunction(String region, Map<String, Object> request) {
+        return lambdaService.createFunction(region, request, operationCaller.caller(region));
+    }
+
     private LambdaFunction updateLambdaFunction(String region,
                                                 LambdaFunction existing,
                                                 LambdaDesiredState desired,
@@ -419,11 +476,12 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             if (Objects.equals(current.getEnvironment(), environmentVariables(configuration.get("Environment")))) {
                 configuration.remove("Environment");
             }
-            current = lambdaService.updateFunctionConfiguration(region, current.getFunctionName(),
-                    configuration);
+            current = lambdaService.updateFunctionConfiguration(region, current.getFunctionName(), configuration,
+                    operationCaller.caller(region));
         }
         if (lambdaCodeChanged(current, desired.code(), r.getAttributes().get(LAMBDA_CODE_IDENTITY_ATTR))) {
-            current = lambdaService.updateFunctionCode(region, current.getFunctionName(), desired.code().request());
+            current = lambdaService.updateFunctionCode(region, current.getFunctionName(), desired.code().request(),
+                    operationCaller.caller(region));
         }
         return current;
     }
@@ -488,13 +546,34 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void applyLambdaRecursionConfig(ProvisionContext ctx, LambdaFunction function, String recursiveLoop) {
+    /**
+     * Floci reconciles removal of a template-owned setting to the service default. A setting
+     * the template never declared remains under the control of direct Lambda API callers.
+     */
+    private void applyLambdaRecursionConfig(ProvisionContext ctx, LambdaFunction fn, LambdaDesiredState desired) {
+        String recursiveLoop = desired.recursiveLoop();
         if (recursiveLoop == null && ctx.previouslyDeclared("RecursiveLoop")) {
-            recursiveLoop = LambdaService.DEFAULT_RECURSIVE_LOOP;
+            recursiveLoop = "Terminate";
         }
-        String current = Objects.requireNonNullElse(function.getRecursiveLoop(), LambdaService.DEFAULT_RECURSIVE_LOOP);
-        if (recursiveLoop != null && !recursiveLoop.equals(current)) {
-            lambdaService.putFunctionRecursionConfig(ctx.region(), function.getFunctionName(), recursiveLoop);
+        if (recursiveLoop != null && !recursiveLoop.equals(fn.getRecursiveLoop())) {
+            lambdaService.putFunctionRecursionConfig(ctx.region(), fn.getFunctionName(), recursiveLoop);
+        }
+    }
+
+    /**
+     * Applies the template's runtime update mode, and puts the default (Auto) back when the previous
+     * template declared one and this one does not. A mode set outside the stack stays when the template
+     * never declared one.
+     */
+    private void applyLambdaRuntimeManagementConfig(ProvisionContext ctx, LambdaFunction fn,
+                                                    LambdaDesiredState desired) {
+        RuntimeManagementSpec runtimeManagement = desired.runtimeManagement();
+        if (runtimeManagement == null && ctx.previouslyDeclared("RuntimeManagementConfig")) {
+            runtimeManagement = new RuntimeManagementSpec(LambdaService.DEFAULT_UPDATE_RUNTIME_ON, null);
+        }
+        if (runtimeManagement != null) {
+            lambdaService.putRuntimeManagementConfig(ctx.region(), fn.getFunctionName(), null,
+                    runtimeManagement.updateRuntimeOn(), runtimeManagement.runtimeVersionArn());
         }
     }
 
@@ -529,7 +608,9 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                     canonicalHotReloadPath((String) request.get("S3Key")));
         }
         if (request.containsKey("S3Bucket") && request.containsKey("S3Key")) {
-            return !Objects.equals(fn.getS3Bucket(), request.get("S3Bucket"))
+            // The function does not say which version of the object it has.
+            return request.containsKey("S3ObjectVersion")
+                    || !Objects.equals(fn.getS3Bucket(), request.get("S3Bucket"))
                     || !Objects.equals(fn.getS3Key(), request.get("S3Key"));
         }
         if (request.containsKey("ZipFile")) {
@@ -618,6 +699,13 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                 }
                 case "LoggingConfig" -> {
                     if (loggingConfigurationChanged(fn, desired)) {
+                        return true;
+                    }
+                }
+                case "SnapStart" -> {
+                    String applyOn = mapString(desired, "ApplyOn");
+                    if (!Objects.equals(fn.getSnapStartApplyOn(),
+                            applyOn == null || applyOn.isBlank() ? "None" : applyOn)) {
                         return true;
                     }
                 }
@@ -938,7 +1026,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             request.put("CompatibleArchitectures", architectures);
         }
 
-        LambdaLayerVersion layer = lambdaLayerService.publishLayerVersion(region, layerName, request);
+        LambdaLayerVersion layer = lambdaLayerService.publishLayerVersion(region, layerName, request,
+                operationCaller.caller(region));
         // CloudFormation Ref on a LayerVersion returns the version ARN; the Lambda's Layers list
         // references it, and ContainerLauncher resolves it back to disk via resolveLayerByArn.
         r.setPhysicalId(layer.getLayerVersionArn());
@@ -953,14 +1042,36 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * Deletes the function and waits until the network interfaces of its environments are gone, for which the delete
+     * handler of AWS::Lambda::Function needs {@code ec2:DescribeNetworkInterfaces}. A call that still runs keeps them,
+     * and the security groups, subnets and VPC that the stack deletes next cannot go before they do.
+     */
     private void deleteLambdaFunctionSafe(String functionName, String region) {
+        LambdaFunction function;
         try {
+            function = lambdaService.getFunction(region, functionName);
             lambdaService.deleteFunction(region, functionName);
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
             }
             LOG.debugv("Lambda function already gone, treating as deleted: {0}", functionName);
+            return;
+        }
+        long started = nanoTime.getAsLong();
+        while (lambdaService.holdsNetworkInterfaces(function)) {
+            if (nanoTime.getAsLong() - started >= INTERFACES_TIMEOUT.toNanos()) {
+                throw new AwsException("ValidationError", "The network interfaces of Lambda function " + functionName
+                        + " were still in use " + INTERFACES_TIMEOUT.toMinutes() + " minutes after its deletion", 400);
+            }
+            try {
+                sleeper.sleep(INTERFACES_POLL);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AwsException("ValidationError", "Interrupted while waiting for the network interfaces of "
+                        + "Lambda function " + functionName, 400);
+            }
         }
     }
 
@@ -1035,7 +1146,10 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                                       Map<String, String> tags,
                                       boolean reservedConcurrentExecutionsPresent,
                                       Integer reservedConcurrentExecutions,
-                                      String recursiveLoop) {}
+                                      String recursiveLoop,
+                                      RuntimeManagementSpec runtimeManagement) {}
+
+    private record RuntimeManagementSpec(String updateRuntimeOn, String runtimeVersionArn) {}
 
     private record LambdaCodeSpec(Map<String, Object> request, String identity) {}
 }

@@ -9,19 +9,24 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.autoscaling.AutoScalingService.AutoScalingInstanceDetails;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
+import io.floci.aws.services.autoscaling.model.AvailabilityZoneImpairmentPolicy;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceLifecyclePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
+import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
+import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
 import io.floci.aws.services.autoscaling.model.ScheduledAction;
 import io.floci.aws.services.autoscaling.model.WarmPoolConfiguration;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -39,11 +44,13 @@ import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @ApplicationScoped
 public class AutoScalingQueryHandler {
@@ -92,9 +99,9 @@ public class AutoScalingQueryHandler {
                 case "SetInstanceHealth"            -> handleSetInstanceHealth(p, region);
                 case "AttachInstances"              -> handleAttachInstances(p, region);
                 case "DetachInstances"              -> handleDetachInstances(p, region);
-                case "TerminateInstanceInAutoScalingGroup" -> handleTerminateInstance(p, region);
                 case "EnterStandby"                 -> handleEnterStandby(p, region);
                 case "ExitStandby"                  -> handleExitStandby(p, region);
+                case "TerminateInstanceInAutoScalingGroup" -> handleTerminateInstance(p, region);
                 // Load balancer attachment
                 case "AttachLoadBalancerTargetGroups"    -> handleAttachLoadBalancerTargetGroups(p, region);
                 case "DetachLoadBalancerTargetGroups"    -> handleDetachLoadBalancerTargetGroups(p, region);
@@ -110,7 +117,7 @@ public class AutoScalingQueryHandler {
                 case "DeleteLifecycleHook"          -> handleDeleteLifecycleHook(p, region);
                 case "DescribeLifecycleHooks"       -> handleDescribeLifecycleHooks(p, region);
                 case "CompleteLifecycleAction"      -> handleCompleteLifecycleAction(p, region);
-                case "RecordLifecycleActionHeartbeat" -> handleRecordLifecycleActionHeartbeat();
+                case "RecordLifecycleActionHeartbeat" -> handleRecordLifecycleActionHeartbeat(p, region);
                 // Scaling policies
                 case "PutScalingPolicy"             -> handlePutScalingPolicy(p, region);
                 case "DeletePolicy"                 -> handleDeletePolicy(p, region);
@@ -152,7 +159,15 @@ public class AutoScalingQueryHandler {
                 p.getFirst("IamInstanceProfile"),
                 nullableBoolParam(p, "AssociatePublicIpAddress"),
                 nullableBoolParam(p, "InstanceMonitoring.Enabled"),
-                parseLaunchConfigurationBlockDeviceMappings(p), parseMetadataOptions(p));
+                parseLaunchConfigurationBlockDeviceMappings(p), parseMetadataOptions(p),
+                new LaunchConfigurationOptions(
+                        p.getFirst("ClassicLinkVPCId"),
+                        memberList(p, "ClassicLinkVPCSecurityGroups"),
+                        nullableBoolParam(p, "EbsOptimized"),
+                        p.getFirst("KernelId"),
+                        p.getFirst("RamdiskId"),
+                        p.getFirst("PlacementTenancy"),
+                        p.getFirst("SpotPrice")));
         String xml = new XmlBuilder()
                 .start("CreateLaunchConfigurationResponse", NS)
                   .raw(AwsQueryResponse.responseMetadata())
@@ -201,6 +216,17 @@ public class AutoScalingQueryHandler {
             if (lc.getKeyName() != null) { xml.elem("KeyName", lc.getKeyName()); }
             if (lc.getUserData() != null) { xml.elem("UserData", lc.getUserData()); }
             if (lc.getIamInstanceProfile() != null) { xml.elem("IamInstanceProfile", lc.getIamInstanceProfile()); }
+            if (lc.getKernelId() != null) { xml.elem("KernelId", lc.getKernelId()); }
+            if (lc.getRamDiskId() != null) { xml.elem("RamdiskId", lc.getRamDiskId()); }
+            if (lc.getEbsOptimized() != null) { xml.elem("EbsOptimized", String.valueOf(lc.getEbsOptimized())); }
+            if (lc.getPlacementTenancy() != null) { xml.elem("PlacementTenancy", lc.getPlacementTenancy()); }
+            if (lc.getSpotPrice() != null) { xml.elem("SpotPrice", lc.getSpotPrice()); }
+            if (lc.getClassicLinkVpcId() != null) { xml.elem("ClassicLinkVPCId", lc.getClassicLinkVpcId()); }
+            if (!lc.getClassicLinkVpcSecurityGroups().isEmpty()) {
+                xml.start("ClassicLinkVPCSecurityGroups");
+                for (String sg : lc.getClassicLinkVpcSecurityGroups()) { xml.elem("member", sg); }
+                xml.end("ClassicLinkVPCSecurityGroups");
+            }
             xml.start("SecurityGroups");
             for (String sg : lc.getSecurityGroups()) { xml.elem("member", sg); }
             xml.end("SecurityGroups");
@@ -290,6 +316,7 @@ public class AutoScalingQueryHandler {
                 p.getFirst("HealthCheckGracePeriod") != null ? Integer.parseInt(p.getFirst("HealthCheckGracePeriod")) : null,
                 tps.isEmpty() ? null : tps,
                 parseAsgOptionalFields(p));
+        service.awaitUpdatedInstances(region, p.getFirst("AutoScalingGroupName"));
         return ok(new XmlBuilder()
                 .start("UpdateAutoScalingGroupResponse", NS)
                   .raw(AwsQueryResponse.responseMetadata())
@@ -316,9 +343,15 @@ public class AutoScalingQueryHandler {
                   .start("DescribeAutoScalingGroupsResult")
                     .start("AutoScalingGroups");
         for (AutoScalingGroup asg : groups) {
-            xml.start("member");
-            appendAsgXml(xml, asg);
-            xml.end("member");
+            service.withGroupDescriptionLock(asg, () -> {
+                // AWS leaves a group deleted since the page was read out of the answer.
+                if (service.findGroup(asg.getRegion(), asg.getAutoScalingGroupName()) == null) {
+                    return;
+                }
+                xml.start("member");
+                appendAsgXml(xml, asg);
+                xml.end("member");
+            });
         }
         xml.end("AutoScalingGroups");
         if (page.nextToken() != null) {
@@ -359,6 +392,20 @@ public class AutoScalingQueryHandler {
         appendInstanceMaintenancePolicyXml(xml, asg.getInstanceMaintenancePolicy());
         appendAvailabilityZoneDistributionXml(xml, asg.getAvailabilityZoneDistribution());
         appendCapacityReservationSpecificationXml(xml, asg.getCapacityReservationSpecification());
+        if (asg.getPlacementGroup() != null) {
+            xml.elem("PlacementGroup", asg.getPlacementGroup());
+        }
+        if (asg.getNewInstancesProtectedFromScaleIn() != null) {
+            xml.elem("NewInstancesProtectedFromScaleIn", String.valueOf(asg.getNewInstancesProtectedFromScaleIn()));
+        }
+        if (asg.getDeletionProtection() != null) {
+            xml.elem("DeletionProtection", asg.getDeletionProtection());
+        }
+        if (asg.getContext() != null) {
+            xml.elem("Context", asg.getContext());
+        }
+        appendAvailabilityZoneImpairmentPolicyXml(xml, asg.getAvailabilityZoneImpairmentPolicy());
+        appendInstanceLifecyclePolicyXml(xml, asg.getInstanceLifecyclePolicy());
         appendEnabledMetricsXml(xml, asg.getEnabledMetrics());
         if (asg.getLaunchConfigurationName() != null) {
             xml.elem("LaunchConfigurationName", asg.getLaunchConfigurationName());
@@ -386,6 +433,11 @@ public class AutoScalingQueryHandler {
         xml.start("AvailabilityZones");
         for (String az : asg.getAvailabilityZones()) { xml.elem("member", az); }
         xml.end("AvailabilityZones");
+        if (asg.getAvailabilityZoneIds() != null) {
+            xml.start("AvailabilityZoneIds");
+            for (String zoneId : asg.getAvailabilityZoneIds()) { xml.elem("member", zoneId); }
+            xml.end("AvailabilityZoneIds");
+        }
 
         if (!asg.getSubnetIds().isEmpty()) {
             xml.elem("VPCZoneIdentifier", String.join(",", asg.getSubnetIds()));
@@ -548,11 +600,9 @@ public class AutoScalingQueryHandler {
 
     private Response handleCreateOrUpdateTags(MultivaluedMap<String, String> p, String region) {
         List<TagRequest> tags = parseTagRequests(p);
-        for (int i = 0; i < tags.size(); i++) {
-            if (tags.get(i).propagateAtLaunch() == null) {
-                throw new AwsException("ValidationError",
-                        tags.get(i).prefix() + ".PropagateAtLaunch is required", 400);
-            }
+        List<TagRequest> incomplete = tags.stream().filter(tag -> tag.propagateAtLaunch() == null).toList();
+        if (!incomplete.isEmpty()) {
+            throw new AwsException("ValidationError", incompleteTagsMessage(incomplete), 400);
         }
         for (TagRequest tag : tags) {
             service.createOrUpdateTags(
@@ -566,6 +616,33 @@ public class AutoScalingQueryHandler {
                 .start("CreateOrUpdateTagsResponse", NS)
                   .raw(AwsQueryResponse.responseMetadata())
                 .end("CreateOrUpdateTagsResponse").build());
+    }
+
+    private Response handleEnableMetricsCollection(MultivaluedMap<String, String> p, String region) {
+        service.enableMetricsCollection(region, p.getFirst("AutoScalingGroupName"),
+                memberList(p, "Metrics"), p.getFirst("Granularity"));
+        return ok(new XmlBuilder()
+                .start("EnableMetricsCollectionResponse", NS)
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("EnableMetricsCollectionResponse").build());
+    }
+
+    private Response handleDisableMetricsCollection(MultivaluedMap<String, String> p, String region) {
+        service.disableMetricsCollection(region, p.getFirst("AutoScalingGroupName"), memberList(p, "Metrics"));
+        return ok(new XmlBuilder()
+                .start("DisableMetricsCollectionResponse", NS)
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("DisableMetricsCollectionResponse").build());
+    }
+
+    private Response handleDeleteTags(MultivaluedMap<String, String> p, String region) {
+        for (TagRequest tag : parseTagRequests(p)) {
+            service.deleteTags(region, tag.resourceId(), tag.resourceType(), List.of(tag.key()));
+        }
+        return ok(new XmlBuilder()
+                .start("DeleteTagsResponse", NS)
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("DeleteTagsResponse").build());
     }
 
     private List<Map.Entry<String, List<String>>> parseFilters(MultivaluedMap<String, String> p) {
@@ -617,53 +694,24 @@ public class AutoScalingQueryHandler {
         return ok(xml.build());
     }
 
-    private Response handleEnableMetricsCollection(MultivaluedMap<String, String> p, String region) {
-        service.enableMetricsCollection(region, p.getFirst("AutoScalingGroupName"),
-                memberList(p, "Metrics"), p.getFirst("Granularity"));
-        return ok(new XmlBuilder()
-                .start("EnableMetricsCollectionResponse", NS)
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("EnableMetricsCollectionResponse").build());
-    }
-
-    private Response handleDisableMetricsCollection(MultivaluedMap<String, String> p, String region) {
-        service.disableMetricsCollection(region, p.getFirst("AutoScalingGroupName"), memberList(p, "Metrics"));
-        return ok(new XmlBuilder()
-                .start("DisableMetricsCollectionResponse", NS)
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("DisableMetricsCollectionResponse").build());
-    }
-
-    private Response handleDeleteTags(MultivaluedMap<String, String> p, String region) {
-        for (TagRequest tag : parseTagRequests(p)) {
-            service.deleteTags(region, tag.resourceId(), tag.resourceType(), List.of(tag.key()));
-        }
-        return ok(new XmlBuilder()
-                .start("DeleteTagsResponse", NS)
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("DeleteTagsResponse").build());
-    }
-
     // ── Instances ─────────────────────────────────────────────────────────────
 
     private Response handleDescribeAutoScalingInstances(MultivaluedMap<String, String> p, String region) {
-        List<AutoScalingService.AutoScalingInstanceDetails> instances = service.describeAutoScalingInstances(
+        List<AutoScalingInstanceDetails> instances = service.describeAutoScalingInstances(
                 region, memberList(p, "InstanceIds"), p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeAutoScalingInstancesResponse", NS)
                   .start("DescribeAutoScalingInstancesResult")
                     .start("AutoScalingInstances");
-        for (AutoScalingService.AutoScalingInstanceDetails details : instances) {
+        for (AutoScalingInstanceDetails details : instances) {
             AsgInstance inst = details.instance();
-            // AWS's samples of this API spell health HEALTHY, and UNHEALTHY follows the same rule.
-            // DescribeAutoScalingGroups and SetInstanceHealth use the stored Healthy and Unhealthy.
-            String healthStatus = inst.getHealthStatus() == null ? null : inst.getHealthStatus().toUpperCase(Locale.ROOT);
+            String healthStatus = inst.getHealthStatus();
             xml.start("member")
                .elem("InstanceId", inst.getInstanceId())
                .elem("AutoScalingGroupName", details.autoScalingGroupName())
                .elem("AvailabilityZone", inst.getAvailabilityZone())
                .elem("LifecycleState", inst.getLifecycleState())
-               .elem("HealthStatus", healthStatus)
+               .elem("HealthStatus", healthStatus != null ? healthStatus.toUpperCase(Locale.ROOT) : null)
                .elem("ProtectedFromScaleIn", String.valueOf(inst.isProtectedFromScaleIn()));
             if (inst.getLaunchConfigurationName() != null) {
                 xml.elem("LaunchConfigurationName", inst.getLaunchConfigurationName());
@@ -736,6 +784,34 @@ public class AutoScalingQueryHandler {
         xml.end("InstanceMaintenancePolicy");
     }
 
+    private static void appendAvailabilityZoneImpairmentPolicyXml(XmlBuilder xml,
+                                                                  AvailabilityZoneImpairmentPolicy policy) {
+        if (policy == null) {
+            return;
+        }
+        xml.start("AvailabilityZoneImpairmentPolicy");
+        if (policy.getZonalShiftEnabled() != null) {
+            xml.elem("ZonalShiftEnabled", String.valueOf(policy.getZonalShiftEnabled()));
+        }
+        if (policy.getImpairedZoneHealthCheckBehavior() != null) {
+            xml.elem("ImpairedZoneHealthCheckBehavior", policy.getImpairedZoneHealthCheckBehavior());
+        }
+        xml.end("AvailabilityZoneImpairmentPolicy");
+    }
+
+    private static void appendInstanceLifecyclePolicyXml(XmlBuilder xml, InstanceLifecyclePolicy policy) {
+        if (policy == null) {
+            return;
+        }
+        xml.start("InstanceLifecyclePolicy");
+        if (policy.getTerminateHookAbandon() != null) {
+            xml.start("RetentionTriggers")
+               .elem("TerminateHookAbandon", policy.getTerminateHookAbandon())
+               .end("RetentionTriggers");
+        }
+        xml.end("InstanceLifecyclePolicy");
+    }
+
     private static void appendAvailabilityZoneDistributionXml(XmlBuilder xml,
                                                               AvailabilityZoneDistribution distribution) {
         if (distribution == null || distribution.getCapacityDistributionStrategy() == null) {
@@ -776,6 +852,10 @@ public class AutoScalingQueryHandler {
         xml.end("CapacityReservationSpecification");
     }
 
+    /**
+     * AWS returns EnabledMetrics on every group, as an empty list when no metrics are enabled, and clients that
+     * read the member directly (botocore leaves an absent list out of the parsed group) depend on it.
+     */
     private static void appendEnabledMetricsXml(XmlBuilder xml, List<String> enabledMetrics) {
         xml.start("EnabledMetrics");
         for (String metric : enabledMetrics == null ? List.<String>of() : enabledMetrics) {
@@ -954,14 +1034,15 @@ public class AutoScalingQueryHandler {
     }
 
     private Response handleTerminateInstance(MultivaluedMap<String, String> p, String region) {
-        service.terminateInstanceInAutoScalingGroup(region,
+        ScalingActivity activity = service.terminateInstanceInAutoScalingGroup(region,
                 p.getFirst("InstanceId"),
                 "true".equalsIgnoreCase(p.getFirst("ShouldDecrementDesiredCapacity")));
-        return ok(new XmlBuilder()
+        XmlBuilder xml = new XmlBuilder()
                 .start("TerminateInstanceInAutoScalingGroupResponse", NS)
-                  .start("TerminateInstanceInAutoScalingGroupResult")
-                  .end("TerminateInstanceInAutoScalingGroupResult")
-                  .raw(AwsQueryResponse.responseMetadata())
+                  .start("TerminateInstanceInAutoScalingGroupResult");
+        appendActivityXml(xml, activity, "Activity");
+        return ok(xml.end("TerminateInstanceInAutoScalingGroupResult")
+                .raw(AwsQueryResponse.responseMetadata())
                 .end("TerminateInstanceInAutoScalingGroupResponse").build());
     }
 
@@ -1162,7 +1243,10 @@ public class AutoScalingQueryHandler {
                 .end("CompleteLifecycleActionResponse").build());
     }
 
-    private Response handleRecordLifecycleActionHeartbeat() {
+    private Response handleRecordLifecycleActionHeartbeat(MultivaluedMap<String, String> p, String region) {
+        service.recordLifecycleActionHeartbeat(region,
+                p.getFirst("AutoScalingGroupName"), p.getFirst("LifecycleHookName"),
+                p.getFirst("InstanceId"), p.getFirst("LifecycleActionToken"));
         return ok(new XmlBuilder()
                 .start("RecordLifecycleActionHeartbeatResponse", NS)
                   .start("RecordLifecycleActionHeartbeatResult").end("RecordLifecycleActionHeartbeatResult")
@@ -1181,7 +1265,8 @@ public class AutoScalingQueryHandler {
                 intParam(p, "ScalingAdjustment", 0),
                 intParam(p, "Cooldown", 300),
                 nullableIntParam(p, "EstimatedInstanceWarmup"),
-                parseTargetTrackingConfiguration(p));
+                parseTargetTrackingConfiguration(p),
+                parseScalingPolicyOptions(p));
         return ok(new XmlBuilder()
                 .start("PutScalingPolicyResponse", NS)
                   .start("PutScalingPolicyResult")
@@ -1221,7 +1306,15 @@ public class AutoScalingQueryHandler {
             if (policy.getEstimatedInstanceWarmup() != null) {
                 xml.elem("EstimatedInstanceWarmup", String.valueOf(policy.getEstimatedInstanceWarmup()));
             }
+            if (policy.getMetricAggregationType() != null) {
+                xml.elem("MetricAggregationType", policy.getMetricAggregationType());
+            }
+            if (policy.getMinAdjustmentMagnitude() != null) {
+                xml.elem("MinAdjustmentMagnitude", String.valueOf(policy.getMinAdjustmentMagnitude()));
+            }
+            appendStepAdjustmentsXml(xml, policy.getStepAdjustments());
             appendTargetTrackingConfigurationXml(xml, policy.getTargetTrackingConfiguration());
+            appendPredictiveScalingConfigurationXml(xml, policy.getPredictiveScalingConfiguration());
             xml.end("member");
         }
         xml.end("ScalingPolicies")
@@ -1280,7 +1373,7 @@ public class AutoScalingQueryHandler {
             dimensions.add(dimension);
         }
         spec.setDimensions(dimensions);
-        spec.setMetrics(parseMetricDataQueries(p));
+        spec.setMetrics(parseMetricDataQueries(p, CUSTOM + "Metrics.member.", "Metrics"));
         return spec;
     }
 
@@ -1307,19 +1400,23 @@ public class AutoScalingQueryHandler {
         return parsed;
     }
 
-    /** CustomizedMetricSpecification.Metrics, the metric data query form. */
+    /**
+     * The metric data query form: CustomizedMetricSpecification.Metrics of a target tracking policy
+     * and the MetricDataQueries of a predictive one. {@code listPrefix} ends in {@code member.};
+     * {@code listName} names the list in an error.
+     */
     private static List<ScalingPolicy.TargetTrackingMetricDataQuery> parseMetricDataQueries(
-            MultivaluedMap<String, String> p) {
+            MultivaluedMap<String, String> p, String listPrefix, String listName) {
         List<ScalingPolicy.TargetTrackingMetricDataQuery> queries = new ArrayList<>();
-        for (int i = 1; p.getFirst(CUSTOM + "Metrics.member." + i + ".Id") != null; i++) {
-            String base = CUSTOM + "Metrics.member." + i + ".";
+        for (int i = 1; p.getFirst(listPrefix + i + ".Id") != null; i++) {
+            String base = listPrefix + i + ".";
             ScalingPolicy.TargetTrackingMetricDataQuery query =
                     new ScalingPolicy.TargetTrackingMetricDataQuery();
             query.setId(p.getFirst(base + "Id"));
             query.setExpression(p.getFirst(base + "Expression"));
             query.setLabel(p.getFirst(base + "Label"));
             query.setPeriod(parseMetricPeriod(p.getFirst(base + "Period"),
-                    "Metrics.member." + i + ".Period"));
+                    listName + ".member." + i + ".Period"));
             query.setReturnData(parseOptionalBoolean(
                     p.getFirst(base + "ReturnData"), "ReturnData"));
             String stat = p.getFirst(base + "MetricStat.Stat");
@@ -1399,16 +1496,16 @@ public class AutoScalingQueryHandler {
         if (spec.getStatistic() != null) { xml.elem("Statistic", spec.getStatistic()); }
         if (spec.getUnit() != null) { xml.elem("Unit", spec.getUnit()); }
         if (spec.getPeriod() != null) { xml.elem("Period", String.valueOf(spec.getPeriod())); }
-        appendMetricDataQueriesXml(xml, spec.getMetrics());
+        appendMetricDataQueriesXml(xml, "Metrics", spec.getMetrics());
         xml.end("CustomizedMetricSpecification");
     }
 
     private static void appendMetricDataQueriesXml(
-            XmlBuilder xml, List<ScalingPolicy.TargetTrackingMetricDataQuery> queries) {
+            XmlBuilder xml, String element, List<ScalingPolicy.TargetTrackingMetricDataQuery> queries) {
         if (queries == null || queries.isEmpty()) {
             return;
         }
-        xml.start("Metrics");
+        xml.start(element);
         for (ScalingPolicy.TargetTrackingMetricDataQuery query : queries) {
             xml.start("member").elem("Id", query.getId());
             if (query.getExpression() != null) { xml.elem("Expression", query.getExpression()); }
@@ -1446,12 +1543,204 @@ public class AutoScalingQueryHandler {
             }
             xml.end("member");
         }
-        xml.end("Metrics");
+        xml.end(element);
+    }
+
+    private static final String PSC = "PredictiveScalingConfiguration.";
+    private static final String PSC_SPECS = PSC + "MetricSpecifications.member.";
+
+    private ScalingPolicyOptions parseScalingPolicyOptions(MultivaluedMap<String, String> p) {
+        return new ScalingPolicyOptions(
+                p.getFirst("MetricAggregationType"),
+                parseOptionalInt(p.getFirst("MinAdjustmentMagnitude"), "MinAdjustmentMagnitude"),
+                parseStepAdjustments(p),
+                parsePredictiveScalingConfiguration(p));
+    }
+
+    /** Numbered members are read from 1 up to the first gap; the service requires each ScalingAdjustment. */
+    private List<ScalingPolicy.StepAdjustment> parseStepAdjustments(MultivaluedMap<String, String> p) {
+        List<ScalingPolicy.StepAdjustment> steps = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            String base = "StepAdjustments.member." + i + ".";
+            String lower = p.getFirst(base + "MetricIntervalLowerBound");
+            String upper = p.getFirst(base + "MetricIntervalUpperBound");
+            String adjustment = p.getFirst(base + "ScalingAdjustment");
+            if (lower == null && upper == null && adjustment == null) {
+                break;
+            }
+            ScalingPolicy.StepAdjustment step = new ScalingPolicy.StepAdjustment();
+            step.setMetricIntervalLowerBound(parseOptionalDouble(lower, base + "MetricIntervalLowerBound"));
+            step.setMetricIntervalUpperBound(parseOptionalDouble(upper, base + "MetricIntervalUpperBound"));
+            step.setScalingAdjustment(parseOptionalInt(adjustment, base + "ScalingAdjustment"));
+            steps.add(step);
+        }
+        return steps;
+    }
+
+    private ScalingPolicy.PredictiveScalingConfiguration parsePredictiveScalingConfiguration(
+            MultivaluedMap<String, String> p) {
+        String mode = p.getFirst(PSC + "Mode");
+        String breachBehavior = p.getFirst(PSC + "MaxCapacityBreachBehavior");
+        Integer schedulingBufferTime = parseOptionalInt(
+                p.getFirst(PSC + "SchedulingBufferTime"), PSC + "SchedulingBufferTime");
+        Integer maxCapacityBuffer = parseOptionalInt(
+                p.getFirst(PSC + "MaxCapacityBuffer"), PSC + "MaxCapacityBuffer");
+        List<ScalingPolicy.PredictiveScalingMetricSpecification> specifications = new ArrayList<>();
+        for (int i = 1; hasParameterWithPrefix(p, PSC_SPECS + i + "."); i++) {
+            specifications.add(parsePredictiveMetricSpecification(p, PSC_SPECS + i + "."));
+        }
+        if (mode == null && breachBehavior == null && schedulingBufferTime == null
+                && maxCapacityBuffer == null && specifications.isEmpty()) {
+            return null;
+        }
+        ScalingPolicy.PredictiveScalingConfiguration configuration = new ScalingPolicy.PredictiveScalingConfiguration();
+        configuration.setMode(mode);
+        configuration.setMaxCapacityBreachBehavior(breachBehavior);
+        configuration.setSchedulingBufferTime(schedulingBufferTime);
+        configuration.setMaxCapacityBuffer(maxCapacityBuffer);
+        configuration.setMetricSpecifications(specifications);
+        return configuration;
+    }
+
+    private static boolean hasParameterWithPrefix(MultivaluedMap<String, String> p, String prefix) {
+        return p.keySet().stream().anyMatch(name -> name.startsWith(prefix));
+    }
+
+    private static ScalingPolicy.PredictiveScalingMetricSpecification parsePredictiveMetricSpecification(
+            MultivaluedMap<String, String> p, String base) {
+        ScalingPolicy.PredictiveScalingMetricSpecification specification =
+                new ScalingPolicy.PredictiveScalingMetricSpecification();
+        specification.setTargetValue(parseOptionalDouble(p.getFirst(base + "TargetValue"), base + "TargetValue"));
+        specification.setPredefinedMetricPairSpecification(
+                parsePredefinedMetric(p, base + "PredefinedMetricPairSpecification."));
+        specification.setPredefinedScalingMetricSpecification(
+                parsePredefinedMetric(p, base + "PredefinedScalingMetricSpecification."));
+        specification.setPredefinedLoadMetricSpecification(
+                parsePredefinedMetric(p, base + "PredefinedLoadMetricSpecification."));
+        specification.setCustomizedScalingMetricDataQueries(parseMetricDataQueries(
+                p, base + "CustomizedScalingMetricSpecification.MetricDataQueries.member.", "MetricDataQueries"));
+        specification.setCustomizedLoadMetricDataQueries(parseMetricDataQueries(
+                p, base + "CustomizedLoadMetricSpecification.MetricDataQueries.member.", "MetricDataQueries"));
+        specification.setCustomizedCapacityMetricDataQueries(parseMetricDataQueries(
+                p, base + "CustomizedCapacityMetricSpecification.MetricDataQueries.member.", "MetricDataQueries"));
+        return specification;
+    }
+
+    private static ScalingPolicy.PredefinedMetricSpecification parsePredefinedMetric(
+            MultivaluedMap<String, String> p, String prefix) {
+        String type = p.getFirst(prefix + "PredefinedMetricType");
+        String resourceLabel = p.getFirst(prefix + "ResourceLabel");
+        if (type == null && resourceLabel == null) {
+            return null;
+        }
+        ScalingPolicy.PredefinedMetricSpecification specification = new ScalingPolicy.PredefinedMetricSpecification();
+        specification.setPredefinedMetricType(type);
+        specification.setResourceLabel(resourceLabel);
+        return specification;
+    }
+
+    private static Double parseOptionalDouble(String value, String name) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Double.parseDouble(value.trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", name + " must be a number.", 400);
+        }
+    }
+
+    private static void appendStepAdjustmentsXml(XmlBuilder xml, List<ScalingPolicy.StepAdjustment> steps) {
+        if (steps == null || steps.isEmpty()) {
+            return;
+        }
+        xml.start("StepAdjustments");
+        for (ScalingPolicy.StepAdjustment step : steps) {
+            xml.start("member");
+            if (step.getMetricIntervalLowerBound() != null) {
+                xml.elem("MetricIntervalLowerBound", String.valueOf(step.getMetricIntervalLowerBound()));
+            }
+            if (step.getMetricIntervalUpperBound() != null) {
+                xml.elem("MetricIntervalUpperBound", String.valueOf(step.getMetricIntervalUpperBound()));
+            }
+            if (step.getScalingAdjustment() != null) {
+                xml.elem("ScalingAdjustment", String.valueOf(step.getScalingAdjustment()));
+            }
+            xml.end("member");
+        }
+        xml.end("StepAdjustments");
+    }
+
+    private static void appendPredictiveScalingConfigurationXml(
+            XmlBuilder xml, ScalingPolicy.PredictiveScalingConfiguration configuration) {
+        if (configuration == null) {
+            return;
+        }
+        xml.start("PredictiveScalingConfiguration").start("MetricSpecifications");
+        for (ScalingPolicy.PredictiveScalingMetricSpecification specification : configuration.getMetricSpecifications()) {
+            xml.start("member");
+            if (specification.getTargetValue() != null) {
+                xml.elem("TargetValue", String.valueOf(specification.getTargetValue()));
+            }
+            appendPredefinedMetricXml(xml, "PredefinedMetricPairSpecification",
+                    specification.getPredefinedMetricPairSpecification());
+            appendPredefinedMetricXml(xml, "PredefinedScalingMetricSpecification",
+                    specification.getPredefinedScalingMetricSpecification());
+            appendPredefinedMetricXml(xml, "PredefinedLoadMetricSpecification",
+                    specification.getPredefinedLoadMetricSpecification());
+            appendPredictiveCustomizedXml(xml, "CustomizedScalingMetricSpecification",
+                    specification.getCustomizedScalingMetricDataQueries());
+            appendPredictiveCustomizedXml(xml, "CustomizedLoadMetricSpecification",
+                    specification.getCustomizedLoadMetricDataQueries());
+            appendPredictiveCustomizedXml(xml, "CustomizedCapacityMetricSpecification",
+                    specification.getCustomizedCapacityMetricDataQueries());
+            xml.end("member");
+        }
+        xml.end("MetricSpecifications");
+        if (configuration.getMode() != null) {
+            xml.elem("Mode", configuration.getMode());
+        }
+        if (configuration.getSchedulingBufferTime() != null) {
+            xml.elem("SchedulingBufferTime", String.valueOf(configuration.getSchedulingBufferTime()));
+        }
+        if (configuration.getMaxCapacityBreachBehavior() != null) {
+            xml.elem("MaxCapacityBreachBehavior", configuration.getMaxCapacityBreachBehavior());
+        }
+        if (configuration.getMaxCapacityBuffer() != null) {
+            xml.elem("MaxCapacityBuffer", String.valueOf(configuration.getMaxCapacityBuffer()));
+        }
+        xml.end("PredictiveScalingConfiguration");
+    }
+
+    private static void appendPredefinedMetricXml(
+            XmlBuilder xml, String element, ScalingPolicy.PredefinedMetricSpecification specification) {
+        if (specification == null) {
+            return;
+        }
+        xml.start(element);
+        if (specification.getPredefinedMetricType() != null) {
+            xml.elem("PredefinedMetricType", specification.getPredefinedMetricType());
+        }
+        if (specification.getResourceLabel() != null) {
+            xml.elem("ResourceLabel", specification.getResourceLabel());
+        }
+        xml.end(element);
+    }
+
+    private static void appendPredictiveCustomizedXml(
+            XmlBuilder xml, String element, List<ScalingPolicy.TargetTrackingMetricDataQuery> queries) {
+        if (queries == null || queries.isEmpty()) {
+            return;
+        }
+        xml.start(element);
+        appendMetricDataQueriesXml(xml, "MetricDataQueries", queries);
+        xml.end(element);
     }
 
     // ── Activities ────────────────────────────────────────────────────────────
 
     private Response handleDescribeScalingActivities(MultivaluedMap<String, String> p, String region) {
+        Set<String> activityIds = new HashSet<>(indexedMembers(p, "ActivityIds"));
         List<ScalingActivity> activities = service.describeScalingActivities(
                 region, p.getFirst("AutoScalingGroupName"), indexedMembers(p, "ActivityIds"),
                 p.getFirst("NextToken"));
@@ -1459,9 +1748,7 @@ public class AutoScalingQueryHandler {
                 .start("DescribeScalingActivitiesResponse", NS)
                   .start("DescribeScalingActivitiesResult")
                     .start("Activities");
-        for (ScalingActivity a : activities) {
-            appendActivityXml(xml, a);
-        }
+        appendActivities(xml, activities);
         xml.end("Activities")
            .end("DescribeScalingActivitiesResult")
            .raw(AwsQueryResponse.responseMetadata())
@@ -1469,8 +1756,18 @@ public class AutoScalingQueryHandler {
         return ok(xml.build());
     }
 
+    private static void appendActivities(XmlBuilder xml, List<ScalingActivity> activities) {
+        for (ScalingActivity a : activities) {
+            appendActivityXml(xml, a);
+        }
+    }
+
     private static void appendActivityXml(XmlBuilder xml, ScalingActivity a) {
-        xml.start("member")
+        appendActivityXml(xml, a, "member");
+    }
+
+    private static void appendActivityXml(XmlBuilder xml, ScalingActivity a, String element) {
+        xml.start(element)
            .elem("ActivityId", a.getActivityId())
            .elem("AutoScalingGroupName", a.getAutoScalingGroupName())
            .elem("StatusCode", a.getStatusCode())
@@ -1480,7 +1777,7 @@ public class AutoScalingQueryHandler {
         if (a.getCause() != null) { xml.elem("Cause", a.getCause()); }
         if (a.getEndTime() != null) { xml.elem("EndTime", ISO_FMT.format(a.getEndTime())); }
         if (a.getStatusMessage() != null) { xml.elem("StatusMessage", a.getStatusMessage()); }
-        xml.end("member");
+        xml.end(element);
     }
 
     // ── Metadata responses ────────────────────────────────────────────────────
@@ -1735,7 +2032,31 @@ public class AutoScalingQueryHandler {
                 p.getFirst("ServiceLinkedRoleARN"),
                 parseInstanceMaintenancePolicy(p),
                 parseAvailabilityZoneDistribution(p),
-                parseCapacityReservationSpecification(p));
+                parseCapacityReservationSpecification(p),
+                p.getFirst("PlacementGroup"),
+                nullableBoolParam(p, "NewInstancesProtectedFromScaleIn"),
+                p.getFirst("DeletionProtection"),
+                p.getFirst("Context"),
+                hasAnyPrefix(p, "AvailabilityZoneIds.") ? memberList(p, "AvailabilityZoneIds") : null,
+                parseAvailabilityZoneImpairmentPolicy(p),
+                parseInstanceLifecyclePolicy(p));
+    }
+
+    private AvailabilityZoneImpairmentPolicy parseAvailabilityZoneImpairmentPolicy(MultivaluedMap<String, String> p) {
+        if (!hasAnyPrefix(p, "AvailabilityZoneImpairmentPolicy.")) {
+            return null;
+        }
+        return new AvailabilityZoneImpairmentPolicy(
+                nullableBoolParam(p, "AvailabilityZoneImpairmentPolicy.ZonalShiftEnabled"),
+                p.getFirst("AvailabilityZoneImpairmentPolicy.ImpairedZoneHealthCheckBehavior"));
+    }
+
+    private InstanceLifecyclePolicy parseInstanceLifecyclePolicy(MultivaluedMap<String, String> p) {
+        if (!hasAnyPrefix(p, "InstanceLifecyclePolicy.")) {
+            return null;
+        }
+        return new InstanceLifecyclePolicy(
+                p.getFirst("InstanceLifecyclePolicy.RetentionTriggers.TerminateHookAbandon"));
     }
 
     private InstanceMaintenancePolicy parseInstanceMaintenancePolicy(MultivaluedMap<String, String> p) {
@@ -1774,6 +2095,7 @@ public class AutoScalingQueryHandler {
         return params.entrySet().stream()
                 .filter(entry -> entry.getKey().startsWith(memberPrefix))
                 .filter(entry -> entry.getKey().substring(memberPrefix.length()).matches("[1-9][0-9]*"))
+                // Positive indexes have no leading zeros: length then text preserves numeric order without overflow.
                 .sorted(Comparator.comparingInt((Map.Entry<String, List<String>> entry) -> entry.getKey().length())
                         .thenComparing(Map.Entry::getKey))
                 .flatMap(entry -> entry.getValue().stream())
@@ -1788,6 +2110,24 @@ public class AutoScalingQueryHandler {
             propagateAtLaunch.put(tag.key(), tag.propagateAtLaunch() == null || tag.propagateAtLaunch());
         }
         return new ParsedTags(tags, propagateAtLaunch);
+    }
+
+    /**
+     * What Auto Scaling answers CreateOrUpdateTags for tags it takes as incomplete (measured on AWS for one
+     * tag without PropagateAtLaunch, also without ResourceType or Value): each such tag is listed with the members it
+     * was given and {@code null} for the ones it was not, and followed by " , ". One entry per tag in request order is
+     * inferred from that format, not measured.
+     */
+    private static String incompleteTagsMessage(List<TagRequest> incomplete) {
+        StringBuilder message = new StringBuilder("Incomplete tags information for these tags. ");
+        for (TagRequest tag : incomplete) {
+            message.append("Tag - 'Key:").append(tag.key())
+                    .append(",PropagateAtLaunch:").append(tag.propagateAtLaunch())
+                    .append(",ResourceId:").append(tag.resourceId())
+                    .append(",ResourceType:").append(tag.resourceType())
+                    .append("' , ");
+        }
+        return message.toString();
     }
 
     private List<TagRequest> parseTagRequests(MultivaluedMap<String, String> p) {

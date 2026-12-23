@@ -1,11 +1,14 @@
 package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -20,8 +23,15 @@ public class Snapshot {
     private Instant startTime;
     private String progress = "100%";
     private boolean encrypted;
+    /** The ARN of the KMS key an encrypted snapshot is encrypted with; null on one stored before keys were kept. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String kmsKeyId;
+    /** Why a copy failed, which DescribeSnapshots reports. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String statusMessage;
     private String region;
     private List<Tag> tags = new ArrayList<>();
+    private Set<String> createVolumePermissionUserIds = new LinkedHashSet<>();
     /**
      * Whether Floci keeps the volume's data for this snapshot, so a volume made from it starts with that data. False
      * for a snapshot taken without volume block devices, of an instance's root volume, or by CreateImage, and for
@@ -60,11 +70,22 @@ public class Snapshot {
     public boolean isEncrypted() { return encrypted; }
     public void setEncrypted(boolean encrypted) { this.encrypted = encrypted; }
 
+    public String getKmsKeyId() { return kmsKeyId; }
+    public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
+
+    public String getStatusMessage() { return statusMessage; }
+    public void setStatusMessage(String statusMessage) { this.statusMessage = statusMessage; }
+
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
+
+    public Set<String> getCreateVolumePermissionUserIds() { return createVolumePermissionUserIds; }
+    public void setCreateVolumePermissionUserIds(Set<String> userIds) {
+        this.createVolumePermissionUserIds = userIds == null ? new LinkedHashSet<>() : new LinkedHashSet<>(userIds);
+    }
     public boolean isHoldsData() { return holdsData; }
     public void setHoldsData(boolean holdsData) { this.holdsData = holdsData; }
     public String getStateMessage() { return stateMessage; }
