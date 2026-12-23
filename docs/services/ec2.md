@@ -2117,9 +2117,11 @@ In this mode, public NAT creation without an attached internet gateway returns a
 failed gateway with failure code `Gateway.NotAttached`. Runtime programming errors fail route API calls.
 NAT gateways start side by side, up to eight at once, and other VPC routing
 changes do not wait for them. While no protected workload is in the VPC, `CreateNatGateway`
-does not wait either: it answers at once, and the first workload that starts in the VPC waits for
-the gateway and reports an error in starting it. Changes to the VPC's routes are then also
-programmed for that workload, not before.
+answers at once and starts no container. Floci starts a gateway's container when a network interface is
+created in a subnet whose routes lead to the gateway, so the gateways of zones without a
+workload have none. The workload waits for its gateway and reports an error in starting it.
+A route that is changed later has its gateway started before the call returns. Changes to the
+routes of a VPC without a workload are programmed for its first workload, not before.
 Deleting a NAT removes forwarding before releasing its addresses; a remaining
 namespace consumer prevents retirement and keeps the reservation for a retry.
 If route reconciliation encounters a namespace Docker confirms is gone, Floci

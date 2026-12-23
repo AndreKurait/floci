@@ -50,6 +50,7 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -234,8 +235,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         StartTimes.since(StartTimes.Step.ROUTES, guarding);
         for (Namespace member : batch) {
             SecurityGroupNftCompiler.Endpoint identity = member.identity();
-            RequestScopes.runAs(identity.accountId(), identity.region(),
-                    () -> restoreNats(identity.accountId(), identity.region(), identity.vpcId()));
+            RequestScopes.runAs(identity.accountId(), identity.region(), () -> makeNats(identity.accountId(),
+                    identity.region(), identity.vpcId(), Set.of(subnets.get(member))));
         }
         List<Arrival> arriving = batch.stream()
                 .map(member -> new Arrival(key(member.identity()), guarded.get(member))).toList();
@@ -299,7 +300,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             Endpoint endpoint = new Endpoint(identity, subnet, helper,
                     guardedDevice(helper, identity.logicalAddress()), List.copyOf(resolvers));
             // Before a pass can take the namespace up, so that the routes it gets include its gateways.
-            restoreNats(identity.accountId(), identity.region(), identity.vpcId());
+            makeNats(identity.accountId(), identity.region(), identity.vpcId(), Set.of(subnet));
             arrivals.add(new Arrival(key, endpoint));
             synchronized (this) {
                 admitArrivals();
@@ -880,29 +881,45 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     /**
-     * {@link #createNat} for a gateway in a VPC that {@link #isIdle}: nobody waits for its namespace but the first
-     * protected namespace that arrives, which also makes it again when this attempt has failed ({@link #restoreNats}).
+     * Called for a new network interface: its namespace will need the gateways that its subnet's routes lead to, so
+     * they are made beside it. The caller does not wait. The namespace does when it registers, and makes a gateway
+     * again whose attempt here has failed.
      */
-    public void createNatAhead(String account, String region, NatGateway gateway) {
-        if (!enabled()) {
+    public void makeNatsAhead(String account, String region, String vpc, String subnet) {
+        if (!enabled() || draining) {
             return;
         }
-        String id = gateway.getNatGatewayId();
-        String vpc = gateway.getVpcId();
-        Thread.ofVirtual().name("vpc-nat-start-" + id).start(() -> {
+        Thread.ofVirtual().name("vpc-nat-start-" + subnet).start(() -> {
             try {
-                RequestScopes.runAs(account, region, () -> restoreNat(account, region, vpc, gateway));
-                if (!isIdle(vpc)) {
-                    // A namespace that arrived before the gateway was available did not wait for it.
-                    reconcile();
-                }
+                RequestScopes.runAs(account, region, () -> makeNats(account, region, vpc, Set.of(subnet)));
             } catch (RuntimeException failure) {
                 if (!draining) {
-                    LOG.warnv(failure, "Could not prepare NAT gateway {0} yet; the first workload in its VPC tries again",
-                            id);
+                    LOG.warnv(failure, "Could not prepare the NAT gateway of subnet {0} yet; its workload tries again",
+                            subnet);
                 }
             }
         });
+    }
+
+    /**
+     * Makes the gateways that the routes of these VPCs' namespaces have come to lead to, before the pass that writes
+     * the routes. A pass makes a missing gateway too, but holds the monitor meanwhile. {@code null} stands for every VPC.
+     */
+    public void makeRoutedNats(Collection<String> vpcs) {
+        if (!enabled()) {
+            return;
+        }
+        boolean every = vpcs.stream().anyMatch(Objects::isNull);
+        Map<List<String>, Set<String>> subnets = new LinkedHashMap<>();
+        synchronized (endpoints) {
+            endpoints.values().stream()
+                    .filter(endpoint -> every || vpcs.contains(endpoint.identity.vpcId()))
+                    .forEach(endpoint -> subnets.computeIfAbsent(List.of(endpoint.identity.accountId(),
+                            endpoint.identity.region(), endpoint.identity.vpcId()), ignored -> new LinkedHashSet<>())
+                            .add(endpoint.subnet));
+        }
+        subnets.forEach((vpc, used) -> RequestScopes.runAs(vpc.get(0), vpc.get(1),
+                () -> makeNats(vpc.get(0), vpc.get(1), vpc.get(2), used)));
     }
 
     /** The runtime of the gateway as it is declared now, not as the caller last saw it. */
@@ -1009,16 +1026,28 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     /**
-     * Makes the VPC's gateways that have no runtime, side by side and without the monitor: a restart leaves them to the
-     * first namespace that arrives in their VPC, and so does a failed {@link #createNatAhead}. Returns once each is
+     * Makes the gateways that routes of these subnets lead to and that have no runtime, side by side and without the
+     * monitor. A VPC often has one gateway for each zone and workloads in one of them: the others stay without a
+     * runtime, and so do those of a restart, until a namespace is in a subnet that uses them. Returns once each is
      * ready, also one that another call is making.
      */
-    private void restoreNats(String account, String region, String vpc) {
-        PolicyApplyBatch.run(ec2.describeNatGateways(region, List.of(), Map.of()).stream()
-                .filter(gateway -> lacksRuntime(account, region, vpc, gateway))
+    private void makeNats(String account, String region, String vpc, Set<String> subnets) {
+        List<NatGateway> missing = ec2.describeNatGateways(region, List.of(), Map.of()).stream()
+                .filter(gateway -> lacksRuntime(account, region, vpc, gateway)).toList();
+        if (missing.isEmpty()) {
+            return;
+        }
+        Set<String> routed = routedNats(vpc, subnets, ec2.describeRouteTables(region, List.of(), Map.of()));
+        PolicyApplyBatch.run(missing.stream().filter(gateway -> routed.contains(gateway.getNatGatewayId()))
                 .<Runnable>map(gateway -> () -> RequestScopes.runAs(account, region,
                         () -> restoreNat(account, region, vpc, gateway)))
                 .toList(), NAT_STARTS);
+    }
+
+    /** The IDs of the gateways that a route of one of these subnets leads to. */
+    private static Set<String> routedNats(String vpc, Set<String> subnets, List<RouteTable> tables) {
+        return subnets.stream().flatMap(subnet -> VpcRouteSelection.subnetRoutes(vpc, subnet, tables).stream())
+                .map(Route::getNatGatewayId).filter(Objects::nonNull).collect(Collectors.toSet());
     }
 
     private void restoreNat(String account, String region, String vpc, NatGateway gateway) {
@@ -1191,9 +1220,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             String region = endpoint.identity.region();
             RequestScopes.runAs(account, region, () -> {
                 Topology topology = reads.topology(account, region);
+                Set<String> routed = routedNats(endpoint.identity.vpcId(), Set.of(endpoint.subnet), topology.tables);
                 for (NatGateway gateway : topology.nats) {
                     // A start in progress needs this monitor to end; the call that waits for it runs the next pass.
-                    if (lacksRuntime(account, region, endpoint.identity.vpcId(), gateway)
+                    if (routed.contains(gateway.getNatGatewayId())
+                            && lacksRuntime(account, region, endpoint.identity.vpcId(), gateway)
                             && !natStarts.containsKey(key(account, region, gateway.getNatGatewayId()))) {
                         restoreNat(account, region, endpoint.identity.vpcId(), gateway);
                     }
