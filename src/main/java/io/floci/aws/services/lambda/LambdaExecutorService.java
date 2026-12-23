@@ -771,7 +771,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
                         ResponseStreamListener listener, String traceId, boolean logTail, ContainerHandle provisioned) {
         ContainerHandle handle;
         try {
-            handle = provisioned != null ? provisioned : warmPool.acquire(fn);
+            handle = provisioned != null ? provisioned : warmPool.acquire(fn, invokedQualifier);
         } catch (Exception e) {
             DockerCapacityExceededException overBudget = DockerCapacityExceededException.findIn(e);
             if (overBudget != null) {

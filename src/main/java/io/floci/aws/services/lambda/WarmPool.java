@@ -56,7 +56,8 @@ import java.util.function.Predicate;
  * In the first mode, a call that finds no idle container starts one, and takes another one of its function that becomes
  * free before the new one is ready. The new one then serves a later call. This is Floci's own choice, so that a slow
  * initialization holds up fewer calls: AWS says only that Lambda creates a new environment when none is available
- * (Lambda Developer Guide, understanding function scaling).
+ * (Lambda Developer Guide, understanding function scaling). A call that the provisioned environments of its version or
+ * alias are too busy for takes one of them in the same way.
  *
  * In the first mode, the functions {@code pre-initialized-functions} names get environments when they are deployed,
  * ahead of their calls. Each stays in the pool until its first call.
@@ -127,7 +128,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
          * The calls that found nothing idle, the longest waiting first. One taken from here always gets a container.
          * A drain leaves them to the containers they started: later ones may have other code.
          */
-        private final Map<String, ArrayDeque<CompletableFuture<ContainerHandle>>> waitingByEnvironment = new HashMap<>();
+        private final Map<String, ArrayDeque<WaitingCall>> waitingByEnvironment = new HashMap<>();
         /**
          * The environments that are starting although their call has moved to another one, the oldest first. Who takes one
          * from here decides what becomes of it: the next call that finds nothing idle, a drain, or the end of its start.
@@ -139,6 +140,16 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     }
 
     /** A container a call started for itself, and what it gets when another one becomes free before. */
+    /** Completed with the container that a call takes instead of the one it has started. */
+    private static final class WaitingCall extends CompletableFuture<ContainerHandle> {
+        /** The version or alias the call names, whose provisioned environments can serve it; null for a call without one. */
+        private final String qualifier;
+
+        private WaitingCall(String qualifier) {
+            this.qualifier = qualifier;
+        }
+    }
+
     private record OwnStart(Lease lease, CompletableFuture<ContainerHandle> freed) {
     }
 
@@ -166,6 +177,9 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         this.maxIdleTotal = resolveMaxTotal(config);
         this.drainTimeoutNanos = TimeUnit.SECONDS.toNanos(resolveDrainTimeout(config));
         this.waits = waits;
+        if (provisioned != null) {
+            provisioned.setWaitingCalls(this::takeWaitingCall);
+        }
         this.preInitialized = config.services().lambda().preInitializedFunctions()
                 .map(PreInitializedFunctions::of).orElse(PreInitializedFunctions.NONE);
     }
@@ -324,8 +338,13 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
      * call waits for it and takes that environment instead of starting a second one.
      */
     public ContainerHandle acquire(LambdaFunction fn) {
+        return acquire(fn, null);
+    }
+
+    /** @param qualifier the version or alias the call names, null for none: a provisioned environment of it can serve the call */
+    ContainerHandle acquire(LambdaFunction fn, String qualifier) {
         awaitEnvironmentInit(fn);
-        ContainerHandle handle = acquireEnvironment(fn, !fn.isHotReload());
+        ContainerHandle handle = acquireEnvironment(fn, !fn.isHotReload(), qualifier);
         awaitingFirstCall.remove(handle);
         return handle;
     }
@@ -416,9 +435,9 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
                 stop -> Thread.ofVirtual().name("lambda-spare-environment").start(stop));
     }
 
-    private static boolean remove(Map<String, ArrayDeque<CompletableFuture<ContainerHandle>>> byEnvironment,
-                                  String environmentKey, CompletableFuture<ContainerHandle> entry) {
-        ArrayDeque<CompletableFuture<ContainerHandle>> entries = byEnvironment.get(environmentKey);
+    private static <T extends CompletableFuture<ContainerHandle>> boolean remove(Map<String, ArrayDeque<T>> byEnvironment,
+            String environmentKey, CompletableFuture<ContainerHandle> entry) {
+        ArrayDeque<T> entries = byEnvironment.get(environmentKey);
         boolean removed = entries != null && entries.remove(entry);
         if (removed && entries.isEmpty()) {
             byEnvironment.remove(environmentKey);
@@ -426,14 +445,33 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         return removed;
     }
 
-    private static CompletableFuture<ContainerHandle> poll(
-            Map<String, ArrayDeque<CompletableFuture<ContainerHandle>>> byEnvironment, String environmentKey) {
-        ArrayDeque<CompletableFuture<ContainerHandle>> entries = byEnvironment.get(environmentKey);
+    private static <T extends CompletableFuture<ContainerHandle>> CompletableFuture<ContainerHandle> poll(
+            Map<String, ArrayDeque<T>> byEnvironment, String environmentKey) {
+        ArrayDeque<T> entries = byEnvironment.get(environmentKey);
         CompletableFuture<ContainerHandle> first = entries == null ? null : entries.poll();
         if (first != null && entries.isEmpty()) {
             byEnvironment.remove(environmentKey);
         }
         return first;
+    }
+
+    /**
+     * Takes the call that has waited longest among those that name {@code qualifier} and wait for the version of
+     * {@code environmentKey}, for the caller to complete. Null when there is none.
+     */
+    private CompletableFuture<ContainerHandle> takeWaitingCall(String functionName, String environmentKey, String qualifier) {
+        PoolState poolState = poolStates.get(functionName);
+        if (poolState == null) {
+            return null;
+        }
+        synchronized (poolState) {
+            WaitingCall longest = poolState.waitingByEnvironment.getOrDefault(environmentKey, new ArrayDeque<>()).stream()
+                    .filter(call -> qualifier.equals(call.qualifier)).findFirst().orElse(null);
+            if (longest != null) {
+                remove(poolState.waitingByEnvironment, environmentKey, longest);
+            }
+            return longest;
+        }
     }
 
     /** Ends a call's waiting. A container that was taken for it meanwhile goes on to the next call or the pool. */
@@ -470,7 +508,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             return false;
         }
         try {
-            releaseInitialized(acquireEnvironment(fn, false), timeoutMs);
+            releaseInitialized(acquireEnvironment(fn, false, null), timeoutMs);
             return true;
         } finally {
             initializing.remove(environmentKey, done);
@@ -504,7 +542,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     }
 
     /** @param first whether to take a container that becomes free before the one started here is ready */
-    private ContainerHandle acquireEnvironment(LambdaFunction fn, boolean first) {
+    private ContainerHandle acquireEnvironment(LambdaFunction fn, boolean first, String qualifier) {
         LifecycleState admission;
         synchronized (capLock) {
             admission = lifecycleState;
@@ -513,7 +551,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         boolean ephemeral = config != null && config.services().lambda().ephemeral();
         ContainerHandle handle = null;
         Lease lease = null;
-        CompletableFuture<ContainerHandle> freed = null;
+        WaitingCall freed = null;
         CompletableFuture<ContainerHandle> own = null;
 
         if (!ephemeral) {
@@ -532,7 +570,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
                         candidate = idle == null ? null : idle.pollFirst();
                         if (candidate == null && first) {
                             // Under the lock that found nothing idle, so that no release falls in between.
-                            freed = new CompletableFuture<>();
+                            freed = new WaitingCall(qualifier);
                             poolState.waitingByEnvironment
                                     .computeIfAbsent(lease.environmentKey(), ignored -> new ArrayDeque<>()).add(freed);
                             own = poll(poolState.spareByEnvironment, lease.environmentKey());
@@ -559,6 +597,14 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         }
         if (freed == null) {
             return lend(fn, handle, lease, admission, false);
+        }
+        // One can have become free before the call was in the queue.
+        ContainerHandle idle = own == null ? acquireProvisioned(fn, qualifier) : null;
+        if (idle != null) {
+            if (leaveQueue(lease, freed)) {
+                return idle;
+            }
+            provisioned.release(idle, false);
         }
         return ownOrFreed(fn, lease, startOr(own, fn, lease, admission), freed);
     }
