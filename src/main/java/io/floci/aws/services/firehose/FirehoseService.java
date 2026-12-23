@@ -3,6 +3,7 @@ package io.floci.aws.services.firehose;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -34,6 +35,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -58,12 +60,14 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class FirehoseService implements ResourceProvider, StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(FirehoseService.class);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String DEFAULT_BUCKET = "floci-firehose-results";
     /** The resource part of a delivery stream's ARN, before its name. */
     private static final String STREAM_RESOURCE = FirehoseResourceType.DELIVERY_STREAM.prefix();
@@ -145,8 +149,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private final Map<String, Deque<PendingRedshiftCopy>> redshiftPending = new ConcurrentHashMap<>();
     // Tracks streams that currently have a drain task queued or running on redshiftDeliveryExecutor.
     private final Set<String> activeRedshiftDrains = ConcurrentHashMap.newKeySet();
-    // Serialises per stream the read, version check, merge and write of a Redshift UpdateDestination, a delete, and
-    // the read and write of a tag call.
+    // Serialises per stream the read, version check, merge and write of an UpdateDestination, a delete, and the read
+    // and write of a tag or an encryption call.
     private final Map<String, Object> redshiftUpdateLocks = new ConcurrentHashMap<>();
     private final Clock clock;
     private final long tickIntervalSeconds;
@@ -483,6 +487,38 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                     "Delivery stream " + name + " already exists.", 409);
         }
 
+        prepareDestination(s3Config, redshift, httpEndpoint);
+        String arn = AwsArnUtils.Arn.of("firehose", region, accountId,
+                STREAM_RESOURCE + name).toString();
+        // CreateDeliveryStream's KinesisStreamSourceConfiguration carries only the ARN and
+        // role -- DeliveryStartTimestamp exists only on the Description shape, which AWS
+        // fills in at creation. Stamping it here, at creation time, is what makes the first
+        // shard iterator in pollKinesisSource start AT_TIMESTAMP=now instead of falling back
+        // to TRIM_HORIZON: attaching Firehose to a stream that already holds records must not
+        // backfill its history into S3.
+        if (source != null && source.getDeliveryStartTimestamp() == null) {
+            source.setDeliveryStartTimestamp(Instant.now());
+        }
+        DeliveryStreamDescription description = new DeliveryStreamDescription(name, arn, s3Config, redshift, source);
+        description.setCreateTimestamp(clock.instant());
+        if (httpEndpoint != null) {
+            description.setDestinations(List.of(new DeliveryStreamDescription.Destination(httpEndpoint)));
+            description.applyDefaults();
+        }
+        description.setAccountId(accountId);
+        description.setTags(tags);
+        if (deliveryStreamType != null && !deliveryStreamType.isBlank()) {
+            description.setDeliveryStreamType(deliveryStreamType);
+        }
+        streamPut(streamKey, description);
+        buffers.put(streamKey, new StreamBuffer());
+        LOG.infov("Created Firehose delivery stream: {0}", name);
+        return arn;
+    }
+
+    /** Checks a whole destination, of a new stream or of a new type, and fills in its processors' defaults. */
+    private static void prepareDestination(S3Destination s3Config, RedshiftDestination redshift,
+                                           HttpEndpointDestination httpEndpoint) {
         validateLogging(null, s3Config);
         validateBufferingHints(s3Config);
         if (s3Config != null) {
@@ -512,32 +548,6 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             ProcessingConfigurationValidator.validateEffective(httpEndpoint.getProcessingConfiguration());
             httpEndpoint.canonicalizeProcessors();
         }
-        String arn = AwsArnUtils.Arn.of("firehose", region, accountId,
-                STREAM_RESOURCE + name).toString();
-        // CreateDeliveryStream's KinesisStreamSourceConfiguration carries only the ARN and
-        // role -- DeliveryStartTimestamp exists only on the Description shape, which AWS
-        // fills in at creation. Stamping it here, at creation time, is what makes the first
-        // shard iterator in pollKinesisSource start AT_TIMESTAMP=now instead of falling back
-        // to TRIM_HORIZON: attaching Firehose to a stream that already holds records must not
-        // backfill its history into S3.
-        if (source != null && source.getDeliveryStartTimestamp() == null) {
-            source.setDeliveryStartTimestamp(Instant.now());
-        }
-        DeliveryStreamDescription description = new DeliveryStreamDescription(name, arn, s3Config, redshift, source);
-        description.setCreateTimestamp(clock.instant());
-        if (httpEndpoint != null) {
-            description.setDestinations(List.of(new DeliveryStreamDescription.Destination(httpEndpoint)));
-            description.applyDefaults();
-        }
-        description.setAccountId(accountId);
-        description.setTags(tags);
-        if (deliveryStreamType != null && !deliveryStreamType.isBlank()) {
-            description.setDeliveryStreamType(deliveryStreamType);
-        }
-        streamPut(streamKey, description);
-        buffers.put(streamKey, new StreamBuffer());
-        LOG.infov("Created Firehose delivery stream: {0}", name);
-        return arn;
     }
 
     public void updateDestination(String name, String currentVersionId, String destinationId, S3Destination update) {
@@ -575,7 +585,34 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         return new UpdateTarget(stream, destination);
     }
 
-    private void updateDestination(String streamKey, String name, String currentVersionId, String destinationId, S3Destination update) {
+    /**
+     * "If the destination type is not the same, [...] Firehose does not merge any parameters": the update is the whole new
+     * destination. The stream is stored as a copy, so that a flush under way ends with the destination it began with.
+     */
+    private void changeDestinationType(String streamKey, UpdateTarget target,
+                                       DeliveryStreamDescription.Destination destination) {
+        FirehoseDestinations.requireWhole(destination);
+        prepareDestination(destination.getExtendedS3DestinationDescription(),
+                destination.getRedshiftDestinationDescription(), destination.getHttpEndpointDestinationDescription());
+        destination.setDestinationId(target.destination().getDestinationId());
+        DeliveryStreamDescription stream = MAPPER.convertValue(target.stream(), DeliveryStreamDescription.class);
+        stream.setDestinations(List.of(destination));
+        stream.applyDefaults();
+        stream.setVersionId(String.valueOf(parseVersionId(stream.getVersionId()) + 1));
+        stream.setLastUpdateTimestamp(clock.instant());
+        streamPut(streamKey, stream);
+        LOG.infov("Changed the destination type of Firehose delivery stream {0}", stream.getDeliveryStreamName());
+    }
+
+    private void updateDestination(String streamKey, String name, String currentVersionId, String destinationId,
+                                   S3Destination update) {
+        synchronized (redshiftUpdateLocks.computeIfAbsent(streamKey, k -> new Object())) {
+            updateS3Destination(streamKey, name, currentVersionId, destinationId, update);
+        }
+    }
+
+    private void updateS3Destination(String streamKey, String name, String currentVersionId, String destinationId,
+                                     S3Destination update) {
         UpdateTarget target = resolveUpdateTarget(streamKey, name, currentVersionId, destinationId);
         DeliveryStreamDescription stream = target.stream();
         DeliveryStreamDescription.Destination destination = target.destination();
@@ -583,14 +620,10 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("InvalidArgumentException",
                     "A destination update is required for UpdateDestination.", 400);
         }
-        if (destination.getRedshiftDestinationDescription() != null) {
-            throw new AwsException("InvalidArgumentException",
-                    "The delivery stream " + name + " has a Redshift destination; use RedshiftDestinationUpdate.", 400);
-        }
-        if (destination.getHttpEndpointDestinationDescription() != null) {
-            throw new AwsException("InvalidArgumentException",
-                    "The delivery stream " + name + " has an HTTP endpoint destination; "
-                            + "use HttpEndpointDestinationUpdate.", 400);
+        if (destination.getRedshiftDestinationDescription() != null
+                || destination.getHttpEndpointDestinationDescription() != null) {
+            changeDestinationType(streamKey, target, new DeliveryStreamDescription.Destination(update));
+            return;
         }
         validateLogging(destination.getExtendedS3DestinationDescription(), update);
         validateBufferingHints(update);
@@ -643,8 +676,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             DeliveryStreamDescription stream = target.stream();
             RedshiftDestination current = target.destination().getRedshiftDestinationDescription();
             if (current == null) {
-                throw new AwsException("InvalidArgumentException",
-                        "The delivery stream " + name + " does not have a Redshift destination.", 400);
+                changeDestinationType(streamKey, target, new DeliveryStreamDescription.Destination(update));
+                return;
             }
             RedshiftDestinationValidator.validateBackupTransition(current.getS3BackupMode(), update.getS3BackupMode());
             String effectiveBackupMode = update.getS3BackupMode() != null
@@ -679,8 +712,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             DeliveryStreamDescription stream = target.stream();
             HttpEndpointDestination current = target.destination().getHttpEndpointDestinationDescription();
             if (current == null) {
-                throw new AwsException("InvalidArgumentException",
-                        "The delivery stream " + name + " does not have an HTTP endpoint destination.", 400);
+                changeDestinationType(streamKey, target, new DeliveryStreamDescription.Destination(update));
+                return;
             }
             validateLogging(loggingView(current), loggingView(update));
             validateBufferingHints(update.getBufferingHints());
@@ -845,7 +878,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     }
 
     public void startDeliveryStreamEncryption(String name, String keyType, String keyArn) {
-        DeliveryStreamDescription stream = describeDeliveryStream(name);
+        describeDeliveryStream(name);
         String effectiveKeyType = keyType == null ? "AWS_OWNED_CMK" : keyType;
         if (!effectiveKeyType.equals("AWS_OWNED_CMK") && !effectiveKeyType.equals("CUSTOMER_MANAGED_CMK")) {
             throw new AwsException("InvalidArgumentException",
@@ -860,27 +893,30 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("InvalidArgumentException",
                     "KeyARN is not a valid KMS key ARN: " + keyArn, 400);
         }
-        stream.setDeliveryStreamEncryptionConfiguration(
-                new DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration(
-                        effectiveKeyType,
-                        effectiveKeyType.equals("CUSTOMER_MANAGED_CMK") ? keyArn : null,
-                        "ENABLED"));
-        streamPut(scopedKey(name), stream);
+        updateEncryption(name, current -> new DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration(
+                effectiveKeyType,
+                effectiveKeyType.equals("CUSTOMER_MANAGED_CMK") ? keyArn : null,
+                "ENABLED"));
     }
 
     public void stopDeliveryStreamEncryption(String name) {
-        DeliveryStreamDescription stream = describeDeliveryStream(name);
-        DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration current =
-                stream.getDeliveryStreamEncryptionConfiguration();
-        String keyType = current == null ? "AWS_OWNED_CMK" : current.getKeyType();
         // Keep the customer key identity on disable: real AWS still reports the KeyARN
         // of a stopped CUSTOMER_MANAGED_CMK stream, and dropping it here would make a
         // later DescribeDeliveryStream forget which key the stream was encrypted with.
-        String keyArn = current == null ? null : current.getKeyArn();
-        stream.setDeliveryStreamEncryptionConfiguration(
-                new DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration(
-                        keyType, keyArn, "DISABLED"));
-        streamPut(scopedKey(name), stream);
+        updateEncryption(name, current -> new DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration(
+                current == null ? "AWS_OWNED_CMK" : current.getKeyType(),
+                current == null ? null : current.getKeyArn(), "DISABLED"));
+    }
+
+    private void updateEncryption(String name,
+            UnaryOperator<DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration> change) {
+        String streamKey = scopedKey(name);
+        synchronized (redshiftUpdateLocks.computeIfAbsent(streamKey, k -> new Object())) {
+            DeliveryStreamDescription stream = describeDeliveryStream(name);
+            stream.setDeliveryStreamEncryptionConfiguration(
+                    change.apply(stream.getDeliveryStreamEncryptionConfiguration()));
+            streamPut(streamKey, stream);
+        }
     }
 
     // A corrupt persisted version can only reach here when the caller echoed it
