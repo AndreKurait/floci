@@ -743,6 +743,11 @@ public class Ec2PrivateLinkService {
 
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
+    /** The name of an endpoint service of another AWS service's own, which no service configuration describes. */
+    public static String newServiceName(String region) {
+        return serviceName(region, "vpce-svc-" + hex(17));
+    }
+
     static String serviceName(String region, String serviceId) {
         String prefix = AwsRegionFacts.vpcEndpointServiceNamePrefix(AwsRegions.partitionFor(region)).orElseThrow();
         return prefix + "." + region + "." + serviceId;

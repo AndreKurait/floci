@@ -150,24 +150,26 @@ class CfnSchemaCoverageTest {
      * reachable code calls the helper. Explicit on purpose: a row must never say "read elsewhere".
      * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location},
      * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}, and
-     * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}.
+     * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}. The Amazon MWAA API's
+     * {@code CreateEnvironmentRequest} reads the create-only settings, which no update sends.
      */
-    private static final Map<String, Set<String>> HELPER_READS = Map.of(
-            "DynamoDbCfnGlobalTable.asTable(", Set.of("ReadOnDemandThroughputSettings",
+    private static final Map<String, Set<String>> HELPER_READS = Map.ofEntries(
+            Map.entry("CreateEnvironmentRequest.class", Set.of("KmsKey", "EndpointManagement")),
+            Map.entry("DynamoDbCfnGlobalTable.asTable(", Set.of("ReadOnDemandThroughputSettings",
                     "ReadProvisionedThroughputSettings", "WriteOnDemandThroughputSettings",
-                    "WriteProvisionedThroughputSettings"),
-            "DynamoDbCfnReplicas.declared(", Set.of("GlobalTableWitnesses", "MultiRegionConsistency"),
-            "DynamoDbCfnTableSettings.declared(", Set.of("ContributorInsightsSpecification", "OnDemandThroughput",
-                    "TableClass"),
-            "ElbClassicCfnPolicies.prepare(", Set.of("Policies"),
-            "ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes"),
-            "ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes"),
-            "ElbV2CfnListenerAttributes.declared(", Set.of("ListenerAttributes"),
-            "ElbV2CfnHealthCheck.declared(", Set.of("HealthCheckEnabled", "HealthCheckIntervalSeconds",
+                    "WriteProvisionedThroughputSettings")),
+            Map.entry("DynamoDbCfnReplicas.declared(", Set.of("GlobalTableWitnesses", "MultiRegionConsistency")),
+            Map.entry("DynamoDbCfnTableSettings.declared(", Set.of("ContributorInsightsSpecification", "OnDemandThroughput",
+                    "TableClass")),
+            Map.entry("ElbClassicCfnPolicies.prepare(", Set.of("Policies")),
+            Map.entry("ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes")),
+            Map.entry("ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes")),
+            Map.entry("ElbV2CfnListenerAttributes.declared(", Set.of("ListenerAttributes")),
+            Map.entry("ElbV2CfnHealthCheck.declared(", Set.of("HealthCheckEnabled", "HealthCheckIntervalSeconds",
                     "HealthCheckPath", "HealthCheckPort", "HealthCheckProtocol", "HealthCheckTimeoutSeconds",
-                    "HealthyThresholdCount", "Matcher", "UnhealthyThresholdCount"),
-            "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
-            "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
+                    "HealthyThresholdCount", "Matcher", "UnhealthyThresholdCount")),
+            Map.entry("OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location")),
+            Map.entry("ctx.resolvePolicyDocument(", Set.of("PolicyDocument")));
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable
      * property of the type counts as read without a name appearing in the source. Explicit, one entry

@@ -13536,6 +13536,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The interface endpoints to {@code serviceName} in the Region, whichever account they are in: the owner of a
+     * shared VPC creates those of a participant's resources.
+     */
+    public List<VpcEndpoint> interfaceEndpointsTo(String region, String serviceName) {
+        return endpointsOfServices(region, Set.of(serviceName)).stream()
+                .map(AccountAwareStorageBackend.OwnedEntry::value)
+                .filter(endpoint -> "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType()))
+                .toList();
+    }
+
+    /**
      * Deletes every endpoint named, or none: an unknown one fails the call with {@code InvalidVpcEndpointId.NotFound}
      * before anything is deleted.
      */
