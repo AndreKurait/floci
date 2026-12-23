@@ -332,6 +332,55 @@ class CognitoIdentityCredentialsIamIntegrationTest {
         }
     }
 
+    // Catches: a developer identity's token, whose iss claim is a URL, read in a trust policy with the URL's scheme, so
+    // that a Deny naming its issuer as AWS writes it misses it.
+    @Test
+    void aDeveloperIdentitysTokenGivesItsIssuerWithoutTheScheme() {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String roleName = "cognito-issuer-" + suffix;
+        List<String> sessions = new ArrayList<>();
+        try (CognitoIdentityClient admin = identities(ROOT); IamClient iam = iam(ROOT);
+             CognitoIdentityClient publicClient = identities(AnonymousCredentialsProvider.create());
+             StsClient anonymousSts = sts(AnonymousCredentialsProvider.create())) {
+            String pool = pool(admin, suffix);
+            String createdRoleArn = null;
+            try {
+                String roleArn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(
+                        trustDenying(pool, issuerCondition("StringNotLike", PRINCIPAL)))).role().arn();
+                createdRoleArn = roleArn;
+                admin.setIdentityPoolRoles(r -> r.identityPoolId(pool).roles(Map.of("authenticated", roleArn)));
+                GetOpenIdTokenForDeveloperIdentityResponse developer = admin.getOpenIdTokenForDeveloperIdentity(r ->
+                        r.identityPoolId(pool).logins(Map.of(PROVIDER, "alice")));
+                exchange(anonymousSts, roleArn, developer.token(), sessions);
+                sessions.add(authenticated(publicClient, developer).accessKeyId());
+
+                iam.updateAssumeRolePolicy(r -> r.roleName(roleName).policyDocument(
+                        trustDenying(pool, issuerCondition("StringLike", PRINCIPAL))));
+                StsException refused = assertThrows(StsException.class,
+                        () -> exchange(anonymousSts, roleArn, developer.token(), sessions));
+                assertEquals("AccessDenied", refused.awsErrorDetails().errorCode());
+                assertThrows(CognitoIdentityException.class, () -> authenticated(publicClient, developer));
+            } finally {
+                sessions.forEach(key -> iamService.unregisterSession(ACCOUNT, key));
+                admin.deleteIdentityPool(r -> r.identityPoolId(pool));
+                if (createdRoleArn != null) {
+                    iam.deleteRole(r -> r.roleName(roleName));
+                }
+            }
+        }
+    }
+
+    private static String issuerCondition(String operator, String issuer) {
+        return "\"" + operator + "\":{\"aws:OriginIdentity/Issuer\":\"" + issuer + "\"}";
+    }
+
+    /** The enhanced flow's credentials for a developer identity's token. */
+    private static Credentials authenticated(CognitoIdentityClient client,
+                                             GetOpenIdTokenForDeveloperIdentityResponse developer) {
+        return client.getCredentialsForIdentity(r -> r.identityId(developer.identityId())
+                .logins(Map.of(PRINCIPAL, developer.token()))).credentials();
+    }
+
     private void exchange(StsClient sts, String roleArn, String token, List<String> sessions) {
         AssumeRoleWithWebIdentityResponse response = sts.assumeRoleWithWebIdentity(r -> r.roleArn(roleArn)
                 .roleSessionName("classic-state").webIdentityToken(token));

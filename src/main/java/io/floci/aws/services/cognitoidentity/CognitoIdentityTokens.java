@@ -82,6 +82,8 @@ public class CognitoIdentityTokens {
     public record Verified(String issuer, String poolId, String identityId, String accountId,
                            String region, List<String> methods, Map<String, String> principalTags,
                            List<String> transitiveTagKeys) {
+        private static final String SCHEME = "https://";
+
         public Verified(String issuer, String poolId, String identityId, String accountId,
                         String region, List<String> methods) {
             this(issuer, poolId, identityId, accountId, region, methods, Map.of(), List.of());
@@ -91,6 +93,11 @@ public class CognitoIdentityTokens {
             methods = List.copyOf(methods);
             principalTags = Map.copyOf(principalTags);
             transitiveTagKeys = List.copyOf(transitiveTagKeys);
+        }
+
+        /** The issuer without the scheme a token signed with a pool's own key gives it, as IAM and a login name it. */
+        public String issuerHost() {
+            return issuer.startsWith(SCHEME) ? issuer.substring(SCHEME.length()) : issuer;
         }
 
         public Map<String, List<String>> trustClaims() {
