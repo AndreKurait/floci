@@ -286,16 +286,19 @@ its `CpuConfigurations` without a new `AgentRuntimeName` fails the update and ro
 does for any custom-named resource that would need replacing. Deleting the stack deletes the resources.
 
 Properties the emulated control plane has no model for are accepted rather than failing the stack,
-logged at `WARN` and named in the resource's stack event: the runtime's `CapacityProviderConfiguration`, `CpuConfigurations`,
-`HooksConfiguration`, `PlatformVersion`, `ResourceConfigurations` and `WorkloadIdentityTemplateArn`; and the memory's
-`MemoryStrategies`.
+logged at `WARN` and named in the resource's stack event: the runtime's `CpuConfigurations`, `HooksConfiguration`,
+`ResourceConfigurations` and `WorkloadIdentityTemplateArn`; and the memory's `MemoryStrategies`.
 
-A runtime's `LifecycleConfiguration`, `RequestHeaderConfiguration` and `FilesystemConfigurations` are stored in the API's
-camelCase shape and returned by `GetAgentRuntime`, per version, like the other configuration. `CreateAgentRuntime` and
-`UpdateAgentRuntime` accept the same three members and refuse a value outside the API's limits with a
-`ValidationException` (a lifetime or idle timeout of 60 to 1209600 seconds, 1 to 20 header names, at most 5 filesystems
-with a `/mnt/<name>` mount path). An update that omits them clears them, and a template's string-typed
-lifecycle numbers are stored as numbers. The filesystem's access point or volume is stored as given: nothing is mounted.
+A runtime's `LifecycleConfiguration`, `RequestHeaderConfiguration`, `FilesystemConfigurations`, `PlatformVersion` and
+`CapacityProviderConfiguration` are stored in the API's camelCase shape and returned by `GetAgentRuntime`, per version, like
+the other configuration. `CreateAgentRuntime` and `UpdateAgentRuntime` accept the same five members and refuse a value
+outside the API's limits with a `ValidationException` (a lifetime or idle timeout of 60 to 1209600 seconds, 1 to 20 header
+names, at most 5 filesystems with a `/mnt/<name>` mount path, a platform version of 1 to 128 characters without whitespace,
+a capacity provider ARN of the documented shape). An update that omits them clears them, and a template's string-typed
+lifecycle numbers are stored as numbers. The filesystem's access point or volume is stored as given: nothing is mounted. The
+capacity provider ARN is checked for its shape only, as the emulated control plane has no capacity providers; the template's
+`CapacityProviderConfiguration.OperatingSystemConfiguration` has no field in the API, so it is accepted, logged at `WARN`
+and not stored.
 
 A memory's `IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources` are stored in the API's camelCase shape and returned by
 `GetMemory`, through the same service call as `CreateMemory` and `UpdateMemory`, so a value the API refuses fails the resource

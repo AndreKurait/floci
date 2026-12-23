@@ -124,12 +124,14 @@ class BedrockAgentCoreControlServiceTest {
     }
 
     @Test
-    void lifecycleRequestHeadersAndFilesystemsAreKeptPerVersionAndClearedByAnUpdateThatOmitsThem() {
+    void lifecycleRequestHeadersFilesystemsPlatformVersionAndCapacityProviderAreKeptPerVersionAndClearedByAnUpdateThatOmitsThem() {
         AgentRuntimeSettings settings = new AgentRuntimeSettings(
                 mapper.createObjectNode().put("maxLifetime", 3600),
                 mapper.createObjectNode().set("requestHeaderAllowlist", mapper.createArrayNode().add("X-Tenant")),
                 mapper.createArrayNode().add(mapper.createObjectNode()
-                        .set("sessionStorage", mapper.createObjectNode().put("mountPath", "/mnt/work"))));
+                        .set("sessionStorage", mapper.createObjectNode().put("mountPath", "/mnt/work"))),
+                "V2", mapper.createObjectNode().put("capacityProviderArn",
+                        "arn:aws:bedrock-agentcore:us-east-1:123456789012:capacity-provider/pool-a1B2c3D4e5"));
         AgentRuntime rt = service.createAgentRuntime("myAgent", artifact(), network(),
                 "arn:aws:iam::000000000000:role/agent", null, null, null, null, settings, null, null, REGION);
         String id = rt.getAgentRuntimeId();
@@ -138,6 +140,9 @@ class BedrockAgentCoreControlServiceTest {
         assertEquals(settings.lifecycleConfiguration(), first.getLifecycleConfiguration());
         assertEquals(settings.requestHeaderConfiguration(), first.getRequestHeaderConfiguration());
         assertEquals(settings.filesystemConfigurations(), first.getFilesystemConfigurations());
+        assertEquals("V2", first.getPlatformVersion());
+        assertEquals(settings.capacityProviderConfiguration(), first.getCapacityProviderConfiguration());
+        assertEquals("V2", service.getAgentRuntime(id, REGION).getPlatformVersion());
 
         service.updateAgentRuntime(id, artifact(), network(), "arn:aws:iam::000000000000:role/agent", null, null,
                 null, null, AgentRuntimeSettings.NONE, REGION);
@@ -147,6 +152,10 @@ class BedrockAgentCoreControlServiceTest {
         assertNull(latest.getLifecycleConfiguration());
         assertNull(latest.getRequestHeaderConfiguration());
         assertNull(latest.getFilesystemConfigurations());
+        assertNull(latest.getPlatformVersion());
+        assertNull(latest.getCapacityProviderConfiguration());
+        assertNull(fresh.getPlatformVersion());
+        assertNull(fresh.getCapacityProviderConfiguration());
         assertEquals(settings.lifecycleConfiguration(), service.resolveVersion(fresh, "1").getLifecycleConfiguration(),
                 "the first version keeps what it was published with");
     }
@@ -155,7 +164,7 @@ class BedrockAgentCoreControlServiceTest {
     void aSettingOutsideTheApiLimitsIsRejectedAndPublishesNothing() {
         String id = create("myAgent").getAgentRuntimeId();
         AgentRuntimeSettings tooShort = new AgentRuntimeSettings(
-                mapper.createObjectNode().put("maxLifetime", 59), null, null);
+                mapper.createObjectNode().put("maxLifetime", 59), null, null, null, null);
 
         AwsException onCreate = assertThrows(AwsException.class, () -> service.createAgentRuntime("other", artifact(),
                 network(), "arn:aws:iam::000000000000:role/agent", null, null, null, null, tooShort, null, null,

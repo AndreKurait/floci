@@ -257,6 +257,8 @@ public class BedrockAgentCoreControlService {
         runtime.setLifecycleConfiguration(settings.lifecycleConfiguration());
         runtime.setRequestHeaderConfiguration(settings.requestHeaderConfiguration());
         runtime.setFilesystemConfigurations(settings.filesystemConfigurations());
+        runtime.setPlatformVersion(settings.platformVersion());
+        runtime.setCapacityProviderConfiguration(settings.capacityProviderConfiguration());
     }
 
     /**
@@ -698,6 +700,8 @@ public class BedrockAgentCoreControlService {
         snap.setLifecycleConfiguration(runtime.getLifecycleConfiguration());
         snap.setRequestHeaderConfiguration(runtime.getRequestHeaderConfiguration());
         snap.setFilesystemConfigurations(runtime.getFilesystemConfigurations());
+        snap.setPlatformVersion(runtime.getPlatformVersion());
+        snap.setCapacityProviderConfiguration(runtime.getCapacityProviderConfiguration());
         snap.setEnvironmentVariables(runtime.getEnvironmentVariables() != null
                 ? new HashMap<>(runtime.getEnvironmentVariables()) : null);
         return snap;

@@ -49,6 +49,8 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
     private static final String ROLLBACK_STACK = "cfn-bedrock-agentcore-rollback";
     private static final String CREATE_ONLY_STACK = "cfn-bedrock-agentcore-create-only";
     private static final String SETTINGS_STACK = "cfn-bedrock-agentcore-settings";
+    private static final String CAPACITY_PROVIDER_ARN_PREFIX =
+            "arn:aws:bedrock-agentcore:us-east-1:000000000000:capacity-provider/";
     private static final String MEMORY_SETTINGS_STACK = "cfn-bedrock-agentcore-memory-settings";
     private static final String CONTAINER_URI = "000000000000.dkr.ecr.us-east-1.amazonaws.com/cfn-agent:latest";
 
@@ -264,13 +266,16 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
                 """.formatted(CONTAINER_URI, settingProperties);
     }
 
-    private static String settingProperties(int maxLifetime) {
+    private static String settingProperties(int maxLifetime, String platformVersion, String capacityProviderName) {
         return """
                 ,
                 "LifecycleConfiguration": {"IdleRuntimeSessionTimeout": "900", "MaxLifetime": %d},
                 "RequestHeaderConfiguration": {"RequestHeaderAllowlist": ["X-Tenant", "X-Trace"]},
-                "FilesystemConfigurations": [{"SessionStorage": {"MountPath": "/mnt/work"}}]
-                """.formatted(maxLifetime);
+                "FilesystemConfigurations": [{"SessionStorage": {"MountPath": "/mnt/work"}}],
+                "PlatformVersion": "%s",
+                "CapacityProviderConfiguration": {"CapacityProviderArn":
+                  "arn:aws:bedrock-agentcore:us-east-1:000000000000:capacity-provider/%s"}
+                """.formatted(maxLifetime, platformVersion, capacityProviderName);
     }
 
     /** A memory whose indexed keys, namespace keys and stream delivery are the given property lines, or none. */
@@ -488,33 +493,43 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
     }
 
     @Test
-    void lifecycleRequestHeadersAndFilesystemsAreStoredChangedRolledBackAndCleared() {
-        cloudFormation(SETTINGS_STACK, "CreateStack", settingsTemplate(settingProperties(3600)));
+    void lifecycleRequestHeadersFilesystemsPlatformVersionAndCapacityProviderAreStoredChangedRolledBackAndCleared() {
+        cloudFormation(SETTINGS_STACK, "CreateStack", settingsTemplate(settingProperties(3600, "V1", "pool-a1B2c3D4e5")));
         String runtimeId = outputs(SETTINGS_STACK, "CREATE_COMPLETE").get("RuntimeId");
         describeRuntime(runtimeId).statusCode(200)
                 .body("lifecycleConfiguration.idleRuntimeSessionTimeout", equalTo(900))
                 .body("lifecycleConfiguration.maxLifetime", equalTo(3600))
                 .body("requestHeaderConfiguration.requestHeaderAllowlist", contains("X-Tenant", "X-Trace"))
-                .body("filesystemConfigurations[0].sessionStorage.mountPath", equalTo("/mnt/work"));
+                .body("filesystemConfigurations[0].sessionStorage.mountPath", equalTo("/mnt/work"))
+                .body("platformVersion", equalTo("V1"))
+                .body("capacityProviderConfiguration.capacityProviderArn",
+                        equalTo(CAPACITY_PROVIDER_ARN_PREFIX + "pool-a1B2c3D4e5"));
 
         // A changed member updates the runtime in place and publishes a version; the first keeps its own.
-        cloudFormation(SETTINGS_STACK, "UpdateStack", settingsTemplate(settingProperties(7200)));
+        cloudFormation(SETTINGS_STACK, "UpdateStack", settingsTemplate(settingProperties(7200, "V2", "pool-z9Y8x7W6v5")));
         assertEquals(runtimeId, outputs(SETTINGS_STACK, "UPDATE_COMPLETE").get("RuntimeId"));
         describeRuntime(runtimeId).statusCode(200)
                 .body("agentRuntimeVersion", equalTo("2"))
-                .body("lifecycleConfiguration.maxLifetime", equalTo(7200));
+                .body("lifecycleConfiguration.maxLifetime", equalTo(7200))
+                .body("platformVersion", equalTo("V2"))
+                .body("capacityProviderConfiguration.capacityProviderArn",
+                        equalTo(CAPACITY_PROVIDER_ARN_PREFIX + "pool-z9Y8x7W6v5"));
         given().when().get("/runtimes/" + runtimeId + "/?version=1").then().statusCode(200)
-                .body("lifecycleConfiguration.maxLifetime", equalTo(3600));
+                .body("lifecycleConfiguration.maxLifetime", equalTo(3600))
+                .body("platformVersion", equalTo("V1"));
 
         // A value the API refuses fails the update, and the runtime keeps the settings it had.
-        cloudFormation(SETTINGS_STACK, "UpdateStack", settingsTemplate(settingProperties(59)));
+        cloudFormation(SETTINGS_STACK, "UpdateStack", settingsTemplate(settingProperties(59, "V3", "pool-q1W2e3R4t5")));
         outputs(SETTINGS_STACK, "UPDATE_ROLLBACK_COMPLETE");
         String reason = CfnStackWaits.failedResourceReason(SETTINGS_STACK, CFN_AUTH);
         assertTrue(reason.contains("lifecycleConfiguration.maxLifetime"), reason);
         describeRuntime(runtimeId).statusCode(200)
                 .body("lifecycleConfiguration.maxLifetime", equalTo(7200))
                 .body("requestHeaderConfiguration.requestHeaderAllowlist", contains("X-Tenant", "X-Trace"))
-                .body("filesystemConfigurations[0].sessionStorage.mountPath", equalTo("/mnt/work"));
+                .body("filesystemConfigurations[0].sessionStorage.mountPath", equalTo("/mnt/work"))
+                .body("platformVersion", equalTo("V2"))
+                .body("capacityProviderConfiguration.capacityProviderArn",
+                        equalTo(CAPACITY_PROVIDER_ARN_PREFIX + "pool-z9Y8x7W6v5"));
 
         // The template is the whole declared configuration, so dropping the properties clears them.
         cloudFormation(SETTINGS_STACK, "UpdateStack", settingsTemplate(""));
@@ -522,7 +537,9 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
         describeRuntime(runtimeId).statusCode(200)
                 .body("$", not(hasKey("lifecycleConfiguration")))
                 .body("$", not(hasKey("requestHeaderConfiguration")))
-                .body("$", not(hasKey("filesystemConfigurations")));
+                .body("$", not(hasKey("filesystemConfigurations")))
+                .body("$", not(hasKey("platformVersion")))
+                .body("$", not(hasKey("capacityProviderConfiguration")));
 
         cloudFormation(SETTINGS_STACK, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(SETTINGS_STACK);

@@ -41,6 +41,8 @@ public class AgentRuntime {
     private JsonNode lifecycleConfiguration;
     private JsonNode requestHeaderConfiguration;
     private JsonNode filesystemConfigurations;
+    private String platformVersion;
+    private JsonNode capacityProviderConfiguration;
     private Map<String, String> environmentVariables = new HashMap<>();
     private volatile Map<String, String> tags = new HashMap<>();
     private List<AgentRuntimeVersion> versions = new ArrayList<>();
@@ -196,6 +198,22 @@ public class AgentRuntime {
 
     public void setFilesystemConfigurations(JsonNode filesystemConfigurations) {
         this.filesystemConfigurations = filesystemConfigurations;
+    }
+
+    public String getPlatformVersion() {
+        return platformVersion;
+    }
+
+    public void setPlatformVersion(String platformVersion) {
+        this.platformVersion = platformVersion;
+    }
+
+    public JsonNode getCapacityProviderConfiguration() {
+        return capacityProviderConfiguration;
+    }
+
+    public void setCapacityProviderConfiguration(JsonNode capacityProviderConfiguration) {
+        this.capacityProviderConfiguration = capacityProviderConfiguration;
     }
 
     public Map<String, String> getEnvironmentVariables() {

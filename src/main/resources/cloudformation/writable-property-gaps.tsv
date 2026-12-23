@@ -5,10 +5,8 @@ AWS::AutoScaling::AutoScalingGroup	NotificationConfigurations	accepted and ignor
 AWS::AutoScaling::AutoScalingGroup	SkipZonalShiftValidation	accepted and ignored
 AWS::Batch::ComputeEnvironment	ReplaceComputeEnvironment	accepted and ignored
 AWS::BedrockAgentCore::Memory	MemoryStrategies	accepted and not stored, a warning is logged
-AWS::BedrockAgentCore::Runtime	CapacityProviderConfiguration	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	CpuConfigurations	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	HooksConfiguration	accepted and not stored, a warning is logged
-AWS::BedrockAgentCore::Runtime	PlatformVersion	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	ResourceConfigurations	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	WorkloadIdentityTemplateArn	accepted and not stored, a warning is logged
 AWS::CloudFormation::StackSet	CallAs	accepted and ignored; local StackSets do not model delegated administrator authorization

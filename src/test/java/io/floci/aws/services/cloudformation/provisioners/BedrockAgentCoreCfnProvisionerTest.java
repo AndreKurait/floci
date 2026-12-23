@@ -55,6 +55,10 @@ class BedrockAgentCoreCfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String RUNTIME_ID = "agent-abcdefghij";
     private static final String RUNTIME_ARN = "arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/" + RUNTIME_ID;
+    private static final String CAPACITY_PROVIDER_ARN =
+            "arn:aws:bedrock-agentcore:us-east-1:123456789012:capacity-provider/pool-a1B2c3D4e5";
+    private static final String OTHER_CAPACITY_PROVIDER_ARN =
+            "arn:aws:bedrock-agentcore:us-east-1:123456789012:capacity-provider/pool-z9Y8x7W6v5";
     private static final String MEMORY_ID = "mem-abcdefghij";
     private static final String MEMORY_ARN = "arn:aws:bedrock-agentcore:us-east-1:000000000000:memory/" + MEMORY_ID;
     private static final String ENDPOINT_ARN = RUNTIME_ARN + "/runtime-endpoint/prod";
@@ -326,12 +330,14 @@ class BedrockAgentCoreCfnProvisionerTest {
         assertEquals("1", r.getAttributes().get("AgentRuntimeVersion"));
     }
 
-    /** The runtime with the three stored settings, and the same three as a template writes them. */
+    /** The runtime with the five stored settings, and the same five as a template writes them. */
     private AgentRuntime runtimeWithSettings() {
         AgentRuntime prior = runtime("one", Map.of());
         prior.setLifecycleConfiguration(json("{\"idleRuntimeSessionTimeout\":900,\"maxLifetime\":3600}"));
         prior.setRequestHeaderConfiguration(json("{\"requestHeaderAllowlist\":[\"X-Tenant\"]}"));
         prior.setFilesystemConfigurations(json("[{\"sessionStorage\":{\"mountPath\":\"/mnt/work\"}}]"));
+        prior.setPlatformVersion("V1");
+        prior.setCapacityProviderConfiguration(json("{\"capacityProviderArn\":\"" + CAPACITY_PROVIDER_ARN + "\"}"));
         when(runtimes.getAgentRuntime(RUNTIME_ID, REGION)).thenReturn(prior);
         when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
         when(runtimes.getTagsByArn(REGION, RUNTIME_ARN)).thenReturn(new HashMap<>(Map.of("team", "agents")));
@@ -346,7 +352,63 @@ class BedrockAgentCoreCfnProvisionerTest {
                 + maxLifetime + "}"));
         props.set("RequestHeaderConfiguration", json("{\"RequestHeaderAllowlist\": [\"X-Tenant\"]}"));
         props.set("FilesystemConfigurations", json("[{\"SessionStorage\": {\"MountPath\": \"/mnt/work\"}}]"));
+        props.put("PlatformVersion", "V1");
+        props.set("CapacityProviderConfiguration", json("{\"CapacityProviderArn\": \"" + CAPACITY_PROVIDER_ARN + "\"}"));
         return props;
+    }
+
+    @Test
+    void aPlatformVersionAndCapacityProviderAreStoredAndTheOperatingSystemConfigurationIsWarnedAboutOnce() {
+        when(runtimes.createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any())).thenReturn(runtime(null, Map.of()));
+        when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
+        ObjectNode props = runtimeProps(mapper, null, "agents");
+        props.put("PlatformVersion", "V2");
+        props.set("CapacityProviderConfiguration", json("{\"CapacityProviderArn\": \"" + CAPACITY_PROVIDER_ARN
+                + "\", \"OperatingSystemConfiguration\": {\"Family\": \"must-not-be-logged\"}}"));
+
+        List<LogRecord> logs = LogCapture.capture(BedrockAgentCoreCfnProvisioner.class, () -> {
+            provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null));
+            provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null));
+        });
+
+        ArgumentCaptor<AgentRuntimeSettings> settings = ArgumentCaptor.forClass(AgentRuntimeSettings.class);
+        verify(runtimes, times(2)).createAgentRuntime(eq("agent"), any(), any(), eq(ROLE_ARN), isNull(), any(),
+                isNull(), isNull(), settings.capture(), isNull(), isNull(), eq(REGION));
+        assertEquals("V2", settings.getValue().platformVersion());
+        assertEquals(json("{\"capacityProviderArn\":\"" + CAPACITY_PROVIDER_ARN + "\"}"),
+                settings.getValue().capacityProviderConfiguration(), "only the member the API takes is stored");
+        assertEquals(1, logs.stream().filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue()
+                && LogCapture.formatted(record).contains("CapacityProviderConfiguration.OperatingSystemConfiguration"
+                + " is accepted but not stored")).count());
+        assertTrue(logs.stream().noneMatch(record -> LogCapture.formatted(record).contains("must-not-be-logged")));
+    }
+
+    @Test
+    void aChangedPlatformVersionOrCapacityProviderIsUpdatedInPlaceAndRollbackPutsThePriorOnesBack() {
+        AgentRuntime prior = runtimeWithSettings();
+        StackResource r = resource("AWS::BedrockAgentCore::Runtime");
+        r.setPhysicalId(RUNTIME_ID);
+        ObjectNode props = runtimePropsWithSettings(3600);
+        props.put("PlatformVersion", "V2");
+        props.set("CapacityProviderConfiguration", json("{\"CapacityProviderArn\": \"" + OTHER_CAPACITY_PROVIDER_ARN
+                + "\"}"));
+
+        provisioner.provision(r, props, ctx(RUNTIME_ID));
+
+        AgentRuntimeSettings changed = new AgentRuntimeSettings(prior.getLifecycleConfiguration(),
+                prior.getRequestHeaderConfiguration(), prior.getFilesystemConfigurations(), "V2",
+                json("{\"capacityProviderArn\":\"" + OTHER_CAPACITY_PROVIDER_ARN + "\"}"));
+        verify(runtimes).updateAgentRuntime(eq(RUNTIME_ID), any(), any(), eq(ROLE_ARN), eq("one"), any(), isNull(),
+                isNull(), eq(changed), eq(REGION));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        AgentRuntimeSettings restored = new AgentRuntimeSettings(prior.getLifecycleConfiguration(),
+                prior.getRequestHeaderConfiguration(), prior.getFilesystemConfigurations(), "V1",
+                json("{\"capacityProviderArn\":\"" + CAPACITY_PROVIDER_ARN + "\"}"));
+        verify(runtimes).updateAgentRuntime(eq(RUNTIME_ID), any(), any(), eq(ROLE_ARN), eq("one"), any(), isNull(),
+                isNull(), eq(restored), eq(REGION));
     }
 
     @Test
@@ -385,14 +447,16 @@ class BedrockAgentCoreCfnProvisionerTest {
 
         AgentRuntimeSettings changed = new AgentRuntimeSettings(
                 json("{\"idleRuntimeSessionTimeout\":900,\"maxLifetime\":7200}"),
-                prior.getRequestHeaderConfiguration(), prior.getFilesystemConfigurations());
+                prior.getRequestHeaderConfiguration(), prior.getFilesystemConfigurations(),
+                prior.getPlatformVersion(), prior.getCapacityProviderConfiguration());
         verify(runtimes).updateAgentRuntime(eq(RUNTIME_ID), any(), any(), eq(ROLE_ARN), eq("one"), any(), isNull(),
                 isNull(), eq(changed), eq(REGION));
 
         assertTrue(provisioner.rollbackUpdate(r));
 
         AgentRuntimeSettings restored = new AgentRuntimeSettings(prior.getLifecycleConfiguration(),
-                prior.getRequestHeaderConfiguration(), prior.getFilesystemConfigurations());
+                prior.getRequestHeaderConfiguration(), prior.getFilesystemConfigurations(),
+                prior.getPlatformVersion(), prior.getCapacityProviderConfiguration());
         verify(runtimes).updateAgentRuntime(eq(RUNTIME_ID), any(), any(), eq(ROLE_ARN), eq("one"), any(), isNull(),
                 isNull(), eq(restored), eq(REGION));
     }

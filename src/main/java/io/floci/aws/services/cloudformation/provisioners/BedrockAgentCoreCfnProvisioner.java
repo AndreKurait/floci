@@ -53,10 +53,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * commits. A runtime's name is always custom, so a replacement that keeps it fails the update, as on
  * AWS.
  *
- * <p>A runtime's {@code LifecycleConfiguration}, {@code RequestHeaderConfiguration} and
- * {@code FilesystemConfigurations} are converted to the API's camelCase shape and stored with the
- * runtime and each version, through the same service call as the API; a value the API refuses fails
- * the resource.
+ * <p>A runtime's {@code LifecycleConfiguration}, {@code RequestHeaderConfiguration},
+ * {@code FilesystemConfigurations}, {@code PlatformVersion} and {@code CapacityProviderConfiguration}
+ * are converted to the API's camelCase shape and stored with the runtime and each version, through
+ * the same service call as the API; a value the API refuses fails the resource. The capacity
+ * provider's operating system configuration is a template-only member the API has no field for, so
+ * it is warned about and not stored.
  *
  * <p>A memory's {@code IndexedKeys}, {@code NamespaceKeys} and {@code StreamDeliveryResources} are
  * stored the same way. The API never removes a declared indexed key, so an update that drops one
@@ -76,13 +78,14 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     private static final String MEMORY = "AWS::BedrockAgentCore::Memory";
 
     /**
-     * Template properties the backing service does not store. The runtime's capacity provider, CPU
-     * configurations, hooks, platform version, resource configurations and workload identity
-     * template, and the memory's strategies, have no representation in the emulated control plane.
+     * Template properties the backing service does not store. The runtime's CPU configurations,
+     * hooks, resource configurations and workload identity template, and the memory's strategies,
+     * have no representation in the emulated control plane.
      */
-    private static final Set<String> RUNTIME_NOT_STORED = Set.of("CapacityProviderConfiguration",
-            "CpuConfigurations", "HooksConfiguration", "PlatformVersion", "ResourceConfigurations",
-            "WorkloadIdentityTemplateArn");
+    private static final Set<String> RUNTIME_NOT_STORED = Set.of("CpuConfigurations", "HooksConfiguration",
+            "ResourceConfigurations", "WorkloadIdentityTemplateArn");
+    /** The only member of the template's capacity provider configuration the API accepts. */
+    private static final String CAPACITY_PROVIDER_ARN = "capacityProviderArn";
     /** The lifecycle timeouts are integers, which a template may write as text or resolve from a parameter. */
     private static final ApiShapeConverter.Rules LIFECYCLE_RULES = new ApiShapeConverter.Rules(Map.of(), Set.of(),
             Set.of("IdleRuntimeSessionTimeout", "MaxLifetime"), true);
@@ -157,7 +160,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         AgentRuntimeSettings settings = new AgentRuntimeSettings(
                 apiShape(props, "LifecycleConfiguration", ctx, LIFECYCLE_RULES),
                 apiShape(props, "RequestHeaderConfiguration", ctx, ApiShapeConverter.OMIT_NULL_PROPERTIES),
-                apiList(props, "FilesystemConfigurations", ctx));
+                apiList(props, "FilesystemConfigurations", ctx),
+                ctx.resolveOrDefault(props, "PlatformVersion", null),
+                capacityProvider(props, ctx));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         AgentRuntime prior = ctx.isUpdate() ? findRuntime(ctx.priorPhysicalId(), region) : null;
@@ -178,6 +183,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     && Objects.equals(settings.lifecycleConfiguration(), prior.getLifecycleConfiguration())
                     && Objects.equals(settings.requestHeaderConfiguration(), prior.getRequestHeaderConfiguration())
                     && Objects.equals(settings.filesystemConfigurations(), prior.getFilesystemConfigurations())
+                    && Objects.equals(settings.platformVersion(), prior.getPlatformVersion())
+                    && Objects.equals(settings.capacityProviderConfiguration(),
+                            prior.getCapacityProviderConfiguration())
                     && environment.equals(prior.getEnvironmentVariables()));
             String arn = runtimeService.arn(prior, region);
             Map<String, String> priorTags = runtimeService.getTagsByArn(region, arn);
@@ -194,6 +202,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     configuration.set("lifecycle", prior.getLifecycleConfiguration());
                     configuration.set("requestHeaders", prior.getRequestHeaderConfiguration());
                     configuration.set("filesystems", prior.getFilesystemConfigurations());
+                    configuration.put("platformVersion", prior.getPlatformVersion());
+                    configuration.set("capacityProvider", prior.getCapacityProviderConfiguration());
                     configuration.set("environment", MAPPER.valueToTree(prior.getEnvironmentVariables()));
                 }
                 snapshot.set("tags", MAPPER.valueToTree(priorTags));
@@ -539,7 +549,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                             text(configuration, "description"), stringMap(configuration.get("environment")),
                             node(configuration, "authorizer"), node(configuration, "protocol"),
                             new AgentRuntimeSettings(node(configuration, "lifecycle"),
-                                    node(configuration, "requestHeaders"), node(configuration, "filesystems")),
+                                    node(configuration, "requestHeaders"), node(configuration, "filesystems"),
+                                    text(configuration, "platformVersion"), node(configuration, "capacityProvider")),
                             region);
                 }
                 if (prior.has("tags")) {
@@ -645,6 +656,27 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
         return resolved == null || resolved.isNull() || !resolved.isObject() ? null
                 : ApiShapeConverter.convert(resolved, rules);
+    }
+
+    /**
+     * The template's capacity provider configuration reduced to what the API takes, or null when
+     * absent. Its operating system configuration is warned about once and left out.
+     */
+    private static JsonNode capacityProvider(JsonNode props, ProvisionContext ctx) {
+        JsonNode converted = apiShape(props, "CapacityProviderConfiguration", ctx, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+        if (converted == null) {
+            return null;
+        }
+        if (converted.has("operatingSystemConfiguration") && WARNED_NOT_STORED.add(RUNTIME
+                + ".CapacityProviderConfiguration.OperatingSystemConfiguration")) {
+            LOG.warnv("{0} CapacityProviderConfiguration.OperatingSystemConfiguration is accepted but not stored: "
+                    + "the emulated AgentCore control plane has no model for it.", RUNTIME);
+        }
+        ObjectNode kept = JsonNodeFactory.instance.objectNode();
+        if (converted.has(CAPACITY_PROVIDER_ARN)) {
+            kept.set(CAPACITY_PROVIDER_ARN, converted.get(CAPACITY_PROVIDER_ARN));
+        }
+        return kept;
     }
 
     /** A resolved list property in the API's camelCase, or null when absent. */

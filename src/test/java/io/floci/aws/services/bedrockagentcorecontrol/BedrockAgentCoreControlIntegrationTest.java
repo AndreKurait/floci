@@ -142,13 +142,16 @@ class BedrockAgentCoreControlIntegrationTest {
                   "roleArn": "arn:aws:iam::000000000000:role/agent",
                   "lifecycleConfiguration": {"idleRuntimeSessionTimeout": 900, "maxLifetime": %d},
                   "requestHeaderConfiguration": {"requestHeaderAllowlist": ["X-Tenant"]},
-                  "filesystemConfigurations": [{"sessionStorage": {"mountPath": "/mnt/work"}}]
+                  "filesystemConfigurations": [{"sessionStorage": {"mountPath": "/mnt/work"}}],
+                  "platformVersion": "V2",
+                  "capacityProviderConfiguration": {"capacityProviderArn":
+                    "arn:aws:bedrock-agentcore:us-east-1:000000000000:capacity-provider/pool-a1B2c3D4e5"}
                 }""".formatted(maxLifetime);
     }
 
     @Test
     @Order(10)
-    void lifecycleRequestHeadersAndFilesystemsAreReturnedAndClearedByAnUpdateThatOmitsThem() {
+    void lifecycleRequestHeadersFilesystemsPlatformVersionAndCapacityProviderAreReturnedAndClearedByAnUpdateThatOmitsThem() {
         String id = given().contentType("application/json").body(settingsBody(3600))
                 .when().put("/runtimes/")
                 .then().statusCode(202)
@@ -160,7 +163,10 @@ class BedrockAgentCoreControlIntegrationTest {
                 .body("lifecycleConfiguration.idleRuntimeSessionTimeout", equalTo(900))
                 .body("lifecycleConfiguration.maxLifetime", equalTo(3600))
                 .body("requestHeaderConfiguration.requestHeaderAllowlist", contains("X-Tenant"))
-                .body("filesystemConfigurations[0].sessionStorage.mountPath", equalTo("/mnt/work"));
+                .body("filesystemConfigurations[0].sessionStorage.mountPath", equalTo("/mnt/work"))
+                .body("platformVersion", equalTo("V2"))
+                .body("capacityProviderConfiguration.capacityProviderArn", equalTo(
+                        "arn:aws:bedrock-agentcore:us-east-1:000000000000:capacity-provider/pool-a1B2c3D4e5"));
 
         given().contentType("application/json").body(UPDATE_BODY)
                 .when().put("/runtimes/" + id + "/")
@@ -171,11 +177,14 @@ class BedrockAgentCoreControlIntegrationTest {
                 .then().statusCode(200)
                 .body("$", not(hasKey("lifecycleConfiguration")))
                 .body("$", not(hasKey("requestHeaderConfiguration")))
-                .body("$", not(hasKey("filesystemConfigurations")));
+                .body("$", not(hasKey("filesystemConfigurations")))
+                .body("$", not(hasKey("platformVersion")))
+                .body("$", not(hasKey("capacityProviderConfiguration")));
         given().contentType("application/json")
                 .when().get("/runtimes/" + id + "/?version=1")
                 .then().statusCode(200)
-                .body("lifecycleConfiguration.maxLifetime", equalTo(3600));
+                .body("lifecycleConfiguration.maxLifetime", equalTo(3600))
+                .body("platformVersion", equalTo("V2"));
     }
 
     @Test
@@ -186,5 +195,21 @@ class BedrockAgentCoreControlIntegrationTest {
                 .then().statusCode(400)
                 .header("X-Amzn-Errortype", containsString("ValidationException"))
                 .body("message", containsString("'lifecycleConfiguration.maxLifetime'"));
+    }
+
+    @Test
+    @Order(12)
+    void aPlatformVersionWithWhitespaceAndACapacityProviderArnOfTheWrongShapeAreRejected() {
+        given().contentType("application/json")
+                .body(settingsBody(3600).replace("\"V2\"", "\"V 2\""))
+                .when().put("/runtimes/")
+                .then().statusCode(400)
+                .header("X-Amzn-Errortype", containsString("ValidationException"))
+                .body("message", containsString("'platformVersion'"));
+        given().contentType("application/json")
+                .body(settingsBody(3600).replace("capacity-provider/pool-a1B2c3D4e5", "capacity-provider/pool"))
+                .when().put("/runtimes/")
+                .then().statusCode(400)
+                .body("message", containsString("'capacityProviderConfiguration.capacityProviderArn'"));
     }
 }

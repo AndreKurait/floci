@@ -152,6 +152,12 @@ public class BedrockAgentCoreControlController {
             if (snap.getFilesystemConfigurations() != null) {
                 out.set("filesystemConfigurations", snap.getFilesystemConfigurations());
             }
+            if (snap.getPlatformVersion() != null) {
+                out.put("platformVersion", snap.getPlatformVersion());
+            }
+            if (snap.getCapacityProviderConfiguration() != null) {
+                out.set("capacityProviderConfiguration", snap.getCapacityProviderConfiguration());
+            }
             if (snap.getRoleArn() != null) {
                 out.put("roleArn", snap.getRoleArn());
             }
@@ -423,7 +429,8 @@ public class BedrockAgentCoreControlController {
 
     private static AgentRuntimeSettings settings(JsonNode req) {
         return new AgentRuntimeSettings(obj(req, "lifecycleConfiguration"),
-                obj(req, "requestHeaderConfiguration"), obj(req, "filesystemConfigurations"));
+                obj(req, "requestHeaderConfiguration"), obj(req, "filesystemConfigurations"),
+                text(req, "platformVersion"), obj(req, "capacityProviderConfiguration"));
     }
 
     private static JsonNode obj(JsonNode node, String field) {

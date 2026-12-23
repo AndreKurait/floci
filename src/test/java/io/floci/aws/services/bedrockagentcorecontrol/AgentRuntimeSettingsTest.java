@@ -19,9 +19,17 @@ class AgentRuntimeSettingsTest {
         return mapper.readTree(text);
     }
 
+    private static final String PROVIDER_ARN =
+            "arn:aws:bedrock-agentcore:us-east-1:123456789012:capacity-provider/pool-a1B2c3D4e5";
+
     private String rejected(JsonNode lifecycle, JsonNode headers, JsonNode filesystems) {
-        AwsException e = assertThrows(AwsException.class,
-                () -> new AgentRuntimeSettings(lifecycle, headers, filesystems).validate());
+        return rejected(lifecycle, headers, filesystems, null, null);
+    }
+
+    private String rejected(JsonNode lifecycle, JsonNode headers, JsonNode filesystems, String platformVersion,
+                            JsonNode capacityProvider) {
+        AwsException e = assertThrows(AwsException.class, () -> new AgentRuntimeSettings(lifecycle, headers,
+                filesystems, platformVersion, capacityProvider).validate());
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
         return e.getMessage();
@@ -34,7 +42,29 @@ class AgentRuntimeSettingsTest {
                 json("{\"idleRuntimeSessionTimeout\":60,\"maxLifetime\":1209600}"),
                 json("{\"requestHeaderAllowlist\":[\"X-Custom_Header-1\"]}"),
                 json("[{\"sessionStorage\":{\"mountPath\":\"/mnt/a.b_c-d/\"}},"
-                        + "{\"efsAccessPoint\":{\"accessPointArn\":\"arn\",\"mountPath\":\"/mnt/efs\"}}]")).validate());
+                        + "{\"efsAccessPoint\":{\"accessPointArn\":\"arn\",\"mountPath\":\"/mnt/efs\"}}]"),
+                "V2", json("{\"capacityProviderArn\":\"" + PROVIDER_ARN + "\"}")).validate());
+    }
+
+    @Test
+    void aPlatformVersionIsOneToOneHundredTwentyEightCharactersWithoutWhitespace() {
+        assertDoesNotThrow(() -> new AgentRuntimeSettings(null, null, null, "x".repeat(128), null).validate());
+        assertTrue(rejected(null, null, null, "", null).contains("'platformVersion'"));
+        assertTrue(rejected(null, null, null, "x".repeat(129), null).contains("less than or equal to 128"));
+        assertTrue(rejected(null, null, null, "V 2", null).contains("failed to satisfy constraint"));
+    }
+
+    @Test
+    void aCapacityProviderNeedsAnArnOfTheDocumentedShape() {
+        assertTrue(rejected(null, null, null, null, json("{}")).contains("Member must not be null"));
+        assertTrue(rejected(null, null, null, null, json("{\"capacityProviderArn\":7}"))
+                .contains("must be a string"));
+        assertTrue(rejected(null, null, null, null, json("{\"capacityProviderArn\":\"not-an-arn\"}"))
+                .contains("'capacityProviderConfiguration.capacityProviderArn'"));
+        assertTrue(rejected(null, null, null, null, json("[]")).contains("must be a structure"));
+        assertDoesNotThrow(() -> new AgentRuntimeSettings(null, null, null, null, json(
+                "{\"capacityProviderArn\":\"arn:aws-us-gov:bedrock-agentcore:us-gov-west-1:123456789012:"
+                        + "capacity-provider/pool-a1B2c3D4e5\"}")).validate());
     }
 
     @Test
