@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -470,15 +471,7 @@ class CfnSchemaCoverageTest {
     /** An entry no provisioner contains credits nothing: a renamed helper must not leave it behind. */
     @Test
     void everyWholesaleCallAndHelperReadStillOccursInAProvisioner() {
-        List<String> sources = new ArrayList<>();
-        try (Stream<Path> files = Files.list(PROVISIONERS)) {
-            for (Path file : files.filter(f -> f.getFileName().toString().endsWith("CfnProvisioner.java"))
-                    .toList()) {
-                sources.add(withoutComments(Files.readString(file, StandardCharsets.UTF_8)));
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException("Cannot scan " + PROVISIONERS, e);
-        }
+        Collection<String> sources = provisionerSources().values();
         List<String> dead = Stream.concat(WHOLESALE_CALLS.stream(), HELPER_READS.keySet().stream())
                 .filter(entry -> sources.stream().noneMatch(source -> source.contains(entry)))
                 .sorted()
@@ -488,6 +481,32 @@ class CfnSchemaCoverageTest {
             throw new AssertionError("These WHOLESALE_CALLS / HELPER_READS entries occur in no "
                     + "provisioner source, so they credit nothing and should be updated or deleted: " + dead);
         }
+    }
+
+    /** Without it an update back to the earlier values writes nothing after a failed undo was skipped. */
+    @Test
+    void everyProvisionerThatRecordsSettledValuesCarriesAFailedUndo() {
+        List<String> without = provisionerSources().entrySet().stream()
+                .filter(entry -> entry.getValue().contains("SettledValues.record(")
+                        && !entry.getValue().contains("SettledValues.carryFailedUndo("))
+                .map(Map.Entry::getKey)
+                .toList();
+
+        assertEquals(List.of(), without, "mergeFailedUpdateResourceTracking has to call SettledValues.carryFailedUndo");
+    }
+
+    private static Map<String, String> provisionerSources() {
+        Map<String, String> sources = new TreeMap<>();
+        try (Stream<Path> files = Files.list(PROVISIONERS)) {
+            for (Path file : files.filter(f -> f.getFileName().toString().endsWith("CfnProvisioner.java"))
+                    .toList()) {
+                sources.put(file.getFileName().toString(),
+                        withoutComments(Files.readString(file, StandardCharsets.UTF_8)));
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot scan " + PROVISIONERS, e);
+        }
+        return sources;
     }
 
     @Test

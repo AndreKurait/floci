@@ -130,6 +130,11 @@ public class LogsQueryDefinitionCfnProvisioner implements CfnResourceProvisioner
     }
 
     @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        SettledValues.carryFailedUndo(previous, attempted, SNAPSHOT_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
