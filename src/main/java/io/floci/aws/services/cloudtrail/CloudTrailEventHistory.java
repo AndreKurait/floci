@@ -96,6 +96,12 @@ final class CloudTrailEventHistory {
         eventsByAccountAndRegion.clear();
     }
 
+    /** Forgets the account's events in every region, leaving other accounts' events as they are. */
+    void purgeAccount(String accountId) {
+        String accountPrefix = key(accountId, "");
+        eventsByAccountAndRegion.keySet().removeIf(key -> key.startsWith(accountPrefix));
+    }
+
     private static String key(String accountId, String region) {
         return accountId + "::" + region;
     }
