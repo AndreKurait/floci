@@ -6379,16 +6379,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private record ParsedOpenApi(OpenAPI openAPI, List<String> warnings) {}
 
     /**
-     * Refuses a requirement whose scopes are not an array of strings. The parser leaves such a requirement out of its
-     * operation without a message, and the method would then be created with no authorizer, so it is public. The HTTP
-     * API import refuses the same document before it changes anything.
+     * Refuses a document whose {@code security}, on the document or on an operation, is not an array of requirements,
+     * or whose requirements or scopes are not as OpenAPI gives them. The parser leaves such a member out of its
+     * operation without a message, and the method would then be created with no authorizer, so it is public. AWS's
+     * import page calls an invalid OpenAPI document an error, which discards the new definition; the HTTP API import
+     * refuses the same documents before it changes anything.
      */
     private static void requireReadableScopes(String specBody) {
         if (!(Json.mapper().convertValue(DeserializationUtils.deserializeIntoTree(specBody, null), Object.class)
                 instanceof Map<?, ?> root)) {
             return;
         }
-        requireReadableScopes("the document", root.get("security"));
+        requireReadableScopes("the document", root);
         if (root.get("paths") instanceof Map<?, ?> paths) {
             for (Map.Entry<?, ?> path : paths.entrySet()) {
                 if (!(path.getValue() instanceof Map<?, ?> items)) {
@@ -6398,17 +6400,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     String method = String.valueOf(item.getKey());
                     if (item.getValue() instanceof Map<?, ?> operation
                             && (!method.startsWith("x-") || "x-amazon-apigateway-any-method".equals(method))) {
-                        requireReadableScopes(method + " " + path.getKey(), operation.get("security"));
+                        requireReadableScopes(method + " " + path.getKey(), operation);
                     }
                 }
             }
         }
     }
 
-    private static void requireReadableScopes(String owner, Object security) {
-        // A security that is not an array is the parser's own warning, as it was before this check.
-        if (!(security instanceof List<?> requirements)) {
+    private static void requireReadableScopes(String owner, Map<?, ?> members) {
+        if (!members.containsKey("security")) {
             return;
+        }
+        if (!(members.get("security") instanceof List<?> requirements)) {
+            throw new AwsException("BadRequestException", "The security of " + owner + " must be an array of "
+                    + "objects that map the name of a security scheme to an array of strings", 400);
         }
         for (Object requirement : requirements) {
             if (!(requirement instanceof Map<?, ?> schemes) || schemes.values().stream()
