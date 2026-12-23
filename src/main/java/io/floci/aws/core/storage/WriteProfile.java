@@ -12,9 +12,10 @@ public enum WriteProfile {
      */
     DEFAULT,
     /**
-     * Append-heavy data such as log events. Under {@code persistent} mode the store is journaled:
+     * Append-heavy data such as log events, or entries written many times over such as the stack an operation is
+     * working on. Under {@code persistent} mode the store is journaled:
      * every mutation is appended to a {@code .wal} file next to the store, and the store file is
-     * rewritten only on the WAL compaction interval and at shutdown.
+     * rewritten only on the WAL compaction interval, when the {@code .wal} file is long for it, and at shutdown.
      */
     APPEND_HEAVY
 }

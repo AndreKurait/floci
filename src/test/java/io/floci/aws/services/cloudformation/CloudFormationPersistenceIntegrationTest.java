@@ -1,21 +1,26 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.PersistentStorageProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
-import io.floci.core.storage.PersistentStorage;
+import io.floci.aws.testing.StorageFactories;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -28,8 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * End-to-end check that a created stack is written to persistent storage so it survives a restart
- * (criteria #10, #11). Runs with the {@code persistent} storage mode; verifies the on-disk file
- * directly with a fresh {@link PersistentStorage} (what the service would read on the next boot).
+ * (criteria #10, #11). Runs with the {@code persistent} storage mode; verifies the on-disk files
+ * directly with a fresh {@link StorageFactory} (what the service would read on the next boot).
  *
  * <p>Persistent storage comes from {@link PersistentStorageProfile}, which this class shares with
  * other classes that each read their own service's file, so it deletes its stack, and with it the
@@ -40,6 +45,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFormationPersistenceIntegrationTest {
 
     private static final Path STACKS_FILE = Path.of(STORAGE_DIR, "cloudformation-stacks.json");
+
+    @TempDir
+    Path directory;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -97,18 +105,11 @@ class CloudFormationPersistenceIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>"));
 
-        // Read the on-disk file the way a fresh Floci process would on the next boot.
-        PersistentStorage<String, Stack> store = new PersistentStorage<>(
-                STACKS_FILE, new TypeReference<Map<String, Stack>>() {});
-        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .untilAsserted(() -> {
-            store.load();
-            assertEquals("CREATE_COMPLETE", store.get("000000000000/us-east-1:persist-it-stack")
-                    .map(Stack::getStatus).orElse(null));
-        });
+        // Read the files the way a fresh Floci process would on the next boot.
+        Optional<Stack> loaded = await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(10))
+                .until(this::storedStack, stack -> stack.map(Stack::getStatus).filter("CREATE_COMPLETE"::equals).isPresent());
 
-        // Account-prefixed key: <defaultAccount>/<region>:<stackName>
-        Optional<Stack> loaded = store.get("000000000000/us-east-1:persist-it-stack");
         assertTrue(loaded.isPresent(), "Stack must be written to persistent storage to survive a restart");
         assertEquals("CREATE_COMPLETE", loaded.get().getStatus());
         assertEquals("us-east-1", loaded.get().getRegion());
@@ -116,5 +117,24 @@ class CloudFormationPersistenceIntegrationTest {
                 "Persisted stack must retain its resources");
         assertEquals("cfn-persist-it-bucket",
                 loaded.get().getResources().get("PersistBucket").getPhysicalId());
+    }
+
+    /** The stack a start on the files as they are now would find: a copy, as a start opens the journal to write. */
+    private Optional<Stack> storedStack() throws IOException {
+        Path copy = Files.createTempDirectory(directory, "boot");
+        for (String file : List.of("cloudformation-stacks.json", "cloudformation-stacks.wal")) {
+            Path stored = Path.of(STORAGE_DIR, file);
+            if (Files.exists(stored)) {
+                Files.copy(stored, copy.resolve(file));
+            }
+        }
+        StorageFactory boot = StorageFactories.open(copy, "persistent", "000000000000");
+        try {
+            // Account-prefixed key: <defaultAccount>/<region>:<stackName>
+            return boot.create("cloudformation", "cloudformation-stacks.json", new TypeReference<Map<String, Stack>>() {},
+                    WriteProfile.APPEND_HEAVY).getForAccount("000000000000", "us-east-1:persist-it-stack");
+        } finally {
+            boot.shutdownAll();
+        }
     }
 }

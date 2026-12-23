@@ -34,15 +34,17 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
  * Write-Ahead Log storage: in-memory reads with append-only binary WAL for durability.
- * Periodic compaction writes a full snapshot and truncates the WAL, and is skipped while
- * nothing has changed since the last snapshot.
+ * Compaction writes a full snapshot and truncates the WAL. It runs periodically and as soon as the WAL
+ * is long for the store it holds, and is skipped while nothing has changed since the last snapshot.
  * On startup: load snapshot, then replay WAL entries after snapshot.
  *
  * Binary WAL entry format:
@@ -66,6 +68,11 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     static final byte OP_DELETE_BATCH = 0x04;
     static final byte OP_MIXED_BATCH = 0x05;
 
+    /** A shorter WAL is left to the compaction interval, whatever it holds. */
+    private static final long COMPACTION_FLOOR_BYTES = 64L << 20;
+    /** A WAL is long for its store at this many snapshots, so rewriting the snapshot costs less than what was logged. */
+    static final int COMPACTION_SNAPSHOTS = 4;
+
     private volatile ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
     private final Path snapshotPath;
     private final Path walPath;
@@ -75,6 +82,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     private final ReentrantReadWriteLock compactionLock = new ReentrantReadWriteLock();
     private final ScheduledExecutorService scheduler;
     private final ChannelSync channelSync;
+    private final long compactionFloorBytes;
     private volatile DataOutputStream walWriter;
     private volatile IOException walFailure;
     private volatile boolean stopped;
@@ -82,6 +90,9 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     private volatile boolean released;
     // Mutations and compaction hold the write lock; idle stores need no new snapshot.
     private volatile boolean dirty;
+    // A long WAL has asked for a compaction. Stays set when that fails, which leaves the next try to the interval
+    // rather than to every write; all access holds the write lock.
+    private boolean compactionRequested;
     // Retired in memory but not yet appended; all access holds the write lock.
     private final Set<K> unloggedRemovals = new LinkedHashSet<>();
 
@@ -97,7 +108,13 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
 
     WalStorage(Path snapshotPath, Path walPath, TypeReference<Map<K, V>> typeReference,
                long compactionIntervalMs, ChannelSync channelSync) {
+        this(snapshotPath, walPath, typeReference, compactionIntervalMs, channelSync, COMPACTION_FLOOR_BYTES);
+    }
+
+    WalStorage(Path snapshotPath, Path walPath, TypeReference<Map<K, V>> typeReference,
+               long compactionIntervalMs, ChannelSync channelSync, long compactionFloorBytes) {
         this.channelSync = channelSync;
+        this.compactionFloorBytes = compactionFloorBytes;
         this.snapshotPath = snapshotPath;
         this.walPath = walPath;
         this.typeReference = typeReference;
@@ -125,11 +142,16 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         }
     }
 
+    /**
+     * Encodes under the lock, as every write of values does: a value several threads change and store is then last
+     * logged as it is at its last write, not as an earlier one read it.
+     */
     @Override
     public void put(K key, V value) {
-        byte[] record = encodePuts(Map.of(key, value));
+        Map<K, V> entry = Map.of(key, value);
         compactionLock.writeLock().lock();
         try {
+            byte[] record = encodePuts(entry);
             appendUnloggedRemovals();
             commitBufferedRecord(record);
             store.put(key, value);
@@ -147,9 +169,9 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         if (replacements.isEmpty()) {
             return;
         }
-        byte[] records = encodePuts(replacements);
         compactionLock.writeLock().lock();
         try {
+            byte[] records = encodePuts(replacements);
             appendUnloggedRemovals();
             commitBufferedRecord(records);
             store.putAll(replacements);
@@ -166,13 +188,14 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         if (replacements.isEmpty()) {
             return;
         }
-        byte[] payload;
-        try {
-            payload = walMapper.writeValueAsBytes(replacements);
-        } catch (JacksonException exception) {
-            throw new UncheckedIOException("Failed to encode atomic WAL batch", JacksonExceptions.asIOException(exception));
-        }
-        commitBatch(OP_BATCH, payload, replacements, Set.of());
+        commitBatch(OP_BATCH, () -> {
+            try {
+                return walMapper.writeValueAsBytes(replacements);
+            } catch (JacksonException exception) {
+                throw new UncheckedIOException("Failed to encode atomic WAL batch",
+                        JacksonExceptions.asIOException(exception));
+            }
+        }, replacements, Set.of());
     }
 
     @Override
@@ -181,13 +204,14 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         if (deletions.isEmpty()) {
             return;
         }
-        byte[] payload;
-        try {
-            payload = walMapper.writeValueAsBytes(deletions);
-        } catch (JacksonException exception) {
-            throw new UncheckedIOException("Failed to encode atomic WAL deletions", JacksonExceptions.asIOException(exception));
-        }
-        commitBatch(OP_DELETE_BATCH, payload, Map.of(), deletions);
+        commitBatch(OP_DELETE_BATCH, () -> {
+            try {
+                return walMapper.writeValueAsBytes(deletions);
+            } catch (JacksonException exception) {
+                throw new UncheckedIOException("Failed to encode atomic WAL deletions",
+                        JacksonExceptions.asIOException(exception));
+            }
+        }, Map.of(), deletions);
     }
 
     @Override
@@ -197,21 +221,23 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         if (replacements.isEmpty() && deletions.isEmpty()) {
             return;
         }
-        byte[] payload;
-        try {
-            byte[] puts = walMapper.writeValueAsBytes(replacements);
-            byte[] removes = walMapper.writeValueAsBytes(deletions);
-            payload = ByteBuffer.allocate(2 * Integer.BYTES + puts.length + removes.length)
-                    .putInt(puts.length).put(puts).putInt(removes.length).put(removes).array();
-        } catch (JacksonException exception) {
-            throw new UncheckedIOException("Failed to encode mixed atomic WAL batch", JacksonExceptions.asIOException(exception));
-        }
-        commitBatch(OP_MIXED_BATCH, payload, replacements, deletions);
+        commitBatch(OP_MIXED_BATCH, () -> {
+            try {
+                byte[] puts = walMapper.writeValueAsBytes(replacements);
+                byte[] removes = walMapper.writeValueAsBytes(deletions);
+                return ByteBuffer.allocate(2 * Integer.BYTES + puts.length + removes.length)
+                        .putInt(puts.length).put(puts).putInt(removes.length).put(removes).array();
+            } catch (JacksonException exception) {
+                throw new UncheckedIOException("Failed to encode mixed atomic WAL batch",
+                        JacksonExceptions.asIOException(exception));
+            }
+        }, replacements, deletions);
     }
 
-    private void commitBatch(byte operation, byte[] payload, Map<K, V> replacements, Set<K> deletions) {
+    private void commitBatch(byte operation, Supplier<byte[]> encoder, Map<K, V> replacements, Set<K> deletions) {
         compactionLock.writeLock().lock();
         try {
+            byte[] payload = encoder.get();
             ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
             candidate.putAll(replacements);
             candidate.keySet().removeAll(deletions);
@@ -347,6 +373,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                 Files.deleteIfExists(walPath);
                 Files.deleteIfExists(snapshotPath);
                 unloggedRemovals.clear();
+                compactionRequested = false;
                 dirty = false;
                 walFailure = null;
             } catch (IOException e) {
@@ -451,6 +478,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
             try {
                 Files.deleteIfExists(walPath);
                 unloggedRemovals.clear();
+                compactionRequested = false;
             } finally {
                 // Reopen even when the delete failed, so later records are still appended.
                 openWalWriter();
@@ -487,6 +515,21 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         } catch (IOException exception) {
             rollbackBufferedRecord(writer, offset, exception);
             throw new UncheckedIOException("Failed to append WAL record to " + walPath, exception);
+        }
+        compactWhenLong(offset + record.length);
+    }
+
+    /** Has the compaction thread rewrite the snapshot once the WAL is long, without waiting for the interval. */
+    private void compactWhenLong(long walBytes) {
+        if (compactionRequested || walBytes <= compactionFloorBytes
+                || walBytes <= COMPACTION_SNAPSHOTS * snapshotPath.toFile().length()) {
+            return;
+        }
+        try {
+            scheduler.execute(this::compact);
+            compactionRequested = true;
+        } catch (RejectedExecutionException stopping) {
+            LOG.debugv("WAL {0} is left to the compaction at shutdown", walPath);
         }
     }
 
@@ -558,6 +601,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                         channel.write(record);
                     }
                     channelSync.force(channel);
+                    compactWhenLong(offset + record.limit());
                 } catch (IOException exception) {
                     try {
                         channel.truncate(offset);

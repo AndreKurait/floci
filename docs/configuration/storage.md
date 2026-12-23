@@ -47,14 +47,18 @@ Most stores under `persistent` mode are rewritten in full on every change, which
 current after every call but makes the cost of one write grow with the size of the store.
 Append-heavy stores are journaled instead: a change is appended to a `.wal` file next to the
 store, and the store's JSON file is rewritten from memory on the `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS`
-cadence and at shutdown, and only when something changed. Today this applies to CloudWatch Logs
+cadence, as soon as the journal is larger than both 64 MB and four times the JSON file, and at shutdown, and only
+when something changed. Today this applies to CloudWatch Logs
 events (`cwlogs-events.json` with `cwlogs-events.wal`), CloudWatch metric datapoints
-(`cwmetrics.json` with `cwmetrics.wal`), which services such as SQS publish every minute, and the
+(`cwmetrics.json` with `cwmetrics.wal`), which services such as SQS publish every minute, the
 S3 object index (`s3-objects.json` with `s3-objects.wal`), which holds the metadata of every
-object in every bucket. After a clean shutdown the JSON file holds every entry; while Floci runs it can be up to
-one compaction interval behind, and the journal is replayed on the next start. An existing
-`cwlogs-events.json`, `cwmetrics.json` or `s3-objects.json` from an older version is picked up as the first snapshot
-without any migration.
+object in every bucket, and CloudFormation stacks (`cloudformation-stacks.json` with
+`cloudformation-stacks.wal`), each written before and after every resource an operation makes. After a clean
+shutdown the JSON file holds every entry; while Floci runs it can be up to one compaction interval behind, and the
+journal is replayed on the next start. Stop Floci cleanly before you go back to a version that keeps one of these
+stores in its JSON file alone: that version does not read the journal a kill leaves behind. An existing
+`cwlogs-events.json`, `cwmetrics.json`, `s3-objects.json` or `cloudformation-stacks.json` from an older version is
+picked up as the first snapshot without any migration.
 
 ## WAL recovery archives
 

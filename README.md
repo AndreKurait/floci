@@ -482,7 +482,7 @@ Floci lets you balance performance and durability to suit your workflow. Configu
 | Mode | Behavior | Best for | Durability |
 |---|---|---|:---:|
 | `memory` | Entirely in RAM. Data is lost when the container stops. | CI and ephemeral tests | None |
-| `persistent` | Loaded at startup and written to disk on every change. Append-heavy stores (CloudWatch Logs events, metric datapoints, the S3 object index) are journaled and compacted instead. | Simple local state preservation with immediate persistence | Medium |
+| `persistent` | Loaded at startup and written to disk on every change. Append-heavy stores (CloudWatch Logs events, metric datapoints, the S3 object index, CloudFormation stacks) are journaled and compacted instead. | Simple local state preservation with immediate persistence | Medium |
 | `hybrid` | In-memory performance with periodic async flushing: every 5 seconds by default, 15 for CloudWatch Logs, configurable per service. | Local development | Good |
 | `wal` | Write-ahead log. Every mutation is appended to the log before responding, and the log is compacted every 30 seconds by default. | Maximum durability | Highest |
 
