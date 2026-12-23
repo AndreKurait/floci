@@ -319,7 +319,7 @@ AWS::Scheduler::ScheduleGroup	own
 AWS::SecretsManager::ResourcePolicy	own
 AWS::SecretsManager::RotationSchedule	own
 AWS::SecretsManager::Secret	none:the update cannot clear every property
-AWS::SecretsManager::SecretTargetAttachment	unchecked:replaying the previous properties is not checked yet
+AWS::SecretsManager::SecretTargetAttachment	replay
 AWS::ServiceDiscovery::HttpNamespace	own
 AWS::ServiceDiscovery::PrivateDnsNamespace	own
 AWS::ServiceDiscovery::PublicDnsNamespace	own
