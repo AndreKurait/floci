@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
@@ -150,11 +151,16 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                                 && !entry.getValue().textValue().contains("{{resolve:"));
     }
 
+    private static boolean topicNameChanged(JsonNode properties, ProvisionContext ctx) {
+        Kind kind = ctx.changes(TOPIC, properties).kindOf("TopicName");
+        return kind != null && kind != Kind.UNCHANGED;
+    }
+
     private void rememberDisplayName(StackResource resource, JsonNode properties, ProvisionContext ctx,
                                      SnsService.TopicCreation creation) {
         if (creation.created() || !ctx.priorPhysicalId().equals(creation.topic().getTopicArn())
                 || !literalTopicProperties(properties) || !literalTopicProperties(ctx.priorProperties())
-                || !Objects.equals(properties.get("TopicName"), ctx.priorProperties().get("TopicName"))) {
+                || topicNameChanged(properties, ctx)) {
             return;
         }
         SnsService.DriftTopic topic = snsService.readTopicForDrift(

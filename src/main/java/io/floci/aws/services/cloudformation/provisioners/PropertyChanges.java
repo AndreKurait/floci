@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * What an update did to each top-level property of one resource: added, changed, dropped or
@@ -24,8 +25,10 @@ import java.util.Set;
  * this type existed.
  *
  * <p>UNCHANGED means unchanged in the template. A property whose {@code Ref} or
- * {@code Fn::GetAtt} reads a resource this update replaces still reads UNCHANGED, so UNCHANGED
- * alone is no reason to skip a write.
+ * {@code Fn::GetAtt} reads a resource this update replaces still reads UNCHANGED as the template
+ * compares it, so the engine states it through {@link #withMoved} once it knows the resolved value
+ * may differ. A provisioner that skips a write on UNCHANGED then skips only what did not move, and
+ * does not compare the two templates itself.
  */
 public record PropertyChanges(Map<String, PropertyChange> byName, boolean requiresReplacement) {
 
@@ -113,6 +116,21 @@ public record PropertyChanges(Map<String, PropertyChange> byName, boolean requir
             });
         }
         return new PropertyChanges(changes, replaces);
+    }
+
+    /**
+     * The same changes with every UNCHANGED property that {@code moved} accepts read as CHANGED: its
+     * template text is the same but the value it resolves to may not be. Whether the update replaces
+     * the resource is kept; nothing else is touched.
+     */
+    public PropertyChanges withMoved(Predicate<PropertyChange> moved) {
+        Map<String, PropertyChange> answered = new LinkedHashMap<>();
+        for (PropertyChange found : byName.values()) {
+            answered.put(found.name(), found.kind() == Kind.UNCHANGED && moved.test(found)
+                    ? new PropertyChange(found.name(), Kind.CHANGED, found.prior(), found.current(), found.createOnly())
+                    : found);
+        }
+        return new PropertyChanges(answered, requiresReplacement);
     }
 
     private static PropertyChange change(String resourceType, String name, Kind kind,

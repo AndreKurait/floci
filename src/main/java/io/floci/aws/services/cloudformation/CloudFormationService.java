@@ -4659,6 +4659,10 @@ public class CloudFormationService implements ResourceProvider {
                                 comparedForms != null ? comparedForms[0] : null,
                                 comparedForms != null ? comparedForms[1] : null,
                                 updating ? replaces : null);
+                        if (updating) {
+                            changes = CfnResolvedChanges.withResolvedMoves(changes, logicalId, type,
+                                    previousEngine, engine);
+                        }
                         resource = dispatcher.provision(logicalId, type, provisionProps,
                                 engine, region, accountId, stack.getStackName(),
                                 resource.getPhysicalId(), resource.getAttributes(),
@@ -5712,7 +5716,7 @@ public class CloudFormationService implements ResourceProvider {
         if (!("UPDATE_COMPLETE".equals(resource.getStatus()) || retryingFailedResource)
                 || !resource.getResourceType().equals(previous.getResourceType()) || !dispatcher.rollsBackByPreviousProperties(previous)
                 || !ProvisionContext.isUpdate(previous.getPhysicalId()) || !previous.getPhysicalId().equals(resource.getPhysicalId())
-                || containsExternalLookup(previousProperties)
+                || CfnResolvedChanges.containsExternalLookup(previousProperties)
                 || findInMapReadsExternalLookup(previousProperties, deployment.previous().mappings())) {
             return false;
         }
@@ -5742,7 +5746,8 @@ public class CloudFormationService implements ResourceProvider {
             }
             boolean chained = !args.findValues("Fn::FindInMap").isEmpty()
                     || (scope != null && !scope.findValues("Fn::FindInMap").isEmpty());
-            if (chained ? containsExternalLookup(mappings) : scope != null && containsExternalLookup(scope)) {
+            if (chained ? CfnResolvedChanges.containsExternalLookup(mappings)
+                    : scope != null && CfnResolvedChanges.containsExternalLookup(scope)) {
                 return true;
             }
         }
@@ -5751,10 +5756,6 @@ public class CloudFormationService implements ResourceProvider {
 
     private Function<StackResource, String> replayFailureReason(String message) {
         return resource -> dispatcher.rollsBackByPreviousProperties(resource) ? message : unsupportedRollbackReason(resource);
-    }
-
-    private static boolean containsExternalLookup(JsonNode node) {
-        return CloudFormationTemplateEngine.containsGetStackOutput(node) || !node.findValues("Fn::ImportValue").isEmpty();
     }
 
     private boolean restoreByPreviousProperties(Stack stack, StackResource resource, StackResource previous,
@@ -5769,8 +5770,10 @@ public class CloudFormationService implements ResourceProvider {
         JsonNode attempted = deployment.retry() ? null
                 : deployment.attemptedEngine().omitNoValue(deployment.attemptedResources().path(id).path("Properties"));
         JsonNode[] compared = deployment.comparedProperties().get(id);
-        PropertyChanges changes = PropertyChanges.between(type, true, attempted, props,
-                compared == null ? null : compared[1], compared == null ? null : compared[0], false);
+        PropertyChanges changes = CfnResolvedChanges.withResolvedMoves(
+                PropertyChanges.between(type, true, attempted, props,
+                        compared == null ? null : compared[1], compared == null ? null : compared[0], false),
+                id, type, deployment.attemptedEngine(), prior.engine());
         StackResource result = dispatcher.provisionPreviousProperties(previous, props.isMissingNode() ? null : props,
                 prior.engine(), region, ownerAccount(stack), stack.getStackName(),
                 event -> addEvent(stack, id, event.getPhysicalResourceId(), type,

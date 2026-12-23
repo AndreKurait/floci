@@ -8,6 +8,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.NullNode;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -399,5 +400,62 @@ class PropertyChangesTest {
         assertEquals(Set.of("A"), changes.changed());
         assertEquals(Set.of("C"), changes.dropped());
         assertEquals(Set.of("B"), changes.unchanged());
+    }
+
+    // withMoved: the engine's way to say that an UNCHANGED property's value moved.
+
+    @Test
+    void withMovedReadsOnlyTheUnchangedPropertiesTheQuestionAcceptsAsChanged() {
+        PropertyChanges changes = PropertyChanges.between("AWS::SQS::Queue", true,
+                json("{\"A\": \"same\", \"B\": \"same\", \"C\": \"old\", \"D\": \"gone\"}"),
+                json("{\"A\": \"same\", \"B\": \"same\", \"C\": \"new\", \"E\": \"added\"}"));
+
+        PropertyChanges moved = changes.withMoved(change -> change.name().equals("A"));
+
+        assertEquals(Set.of("A", "C"), moved.changed());
+        assertEquals(Set.of("B"), moved.unchanged());
+        assertEquals(Set.of("D"), moved.dropped());
+        assertEquals(Set.of("E"), moved.added());
+        assertEquals(names(changes), names(moved));
+    }
+
+    @Test
+    void withMovedAsksTheQuestionOnlyForUnchangedProperties() {
+        PropertyChanges changes = PropertyChanges.between("AWS::SQS::Queue", true,
+                json("{\"A\": \"same\", \"C\": \"old\", \"D\": \"gone\"}"),
+                json("{\"A\": \"same\", \"C\": \"new\", \"E\": \"added\"}"));
+        List<String> asked = new ArrayList<>();
+
+        changes.withMoved(change -> asked.add(change.name()));
+
+        assertEquals(List.of("A"), asked);
+    }
+
+    @Test
+    void withMovedKeepsTheNodesTheCreateOnlyMarkAndTheReplacementDecision() {
+        PropertyChanges changes = PropertyChanges.between("AWS::SQS::Queue", true,
+                json("{\"QueueName\": \"q\"}"), json("{\"QueueName\": \"q\"}"),
+                null, null, true);
+
+        PropertyChange moved = changes.withMoved(change -> true).byName().get("QueueName");
+
+        assertEquals(Kind.CHANGED, moved.kind());
+        assertEquals(json("\"q\""), moved.prior());
+        assertEquals(json("\"q\""), moved.current());
+        assertTrue(moved.createOnly());
+        assertTrue(changes.withMoved(change -> false).requiresReplacement());
+        assertTrue(changes.withMoved(change -> true).requiresReplacement());
+    }
+
+    @Test
+    void withMovedLeavesTheOriginalAndACreateAlone() {
+        PropertyChanges changes = PropertyChanges.between("AWS::SQS::Queue", true,
+                json("{\"A\": \"same\"}"), json("{\"A\": \"same\"}"));
+        PropertyChanges created = PropertyChanges.between("AWS::SQS::Queue", false, null, json("{\"A\": 1}"));
+
+        changes.withMoved(change -> true);
+
+        assertEquals(Set.of("A"), changes.unchanged());
+        assertEquals(Set.of("A"), created.withMoved(change -> true).added());
     }
 }

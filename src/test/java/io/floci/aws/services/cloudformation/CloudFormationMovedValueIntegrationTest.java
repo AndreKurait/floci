@@ -1,0 +1,212 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
+import io.floci.aws.services.cloudformation.provisioners.SqsCfnProvisioner;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import tools.jackson.databind.JsonNode;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+
+/**
+ * A property whose template text does not change can still carry another value after an update: it
+ * names a resource the update replaced, or an export. The provisioner is told it changed, so the
+ * value that decides access (a key, a role) is written again instead of staying as it was.
+ */
+@QuarkusTest
+class CloudFormationMovedValueIntegrationTest {
+
+    private static final String KEY_ARN_PREFIX = "arn:aws:kms:us-east-1:000000000000:key/";
+
+    @InjectSpy
+    SqsCfnProvisioner sqsProvisioner;
+
+    private CloudFormationClient cfn;
+    private DynamoDbClient dynamoDb;
+    private String suffix;
+    private final List<String> stacks = new ArrayList<>();
+
+    /** What one SQS provision call saw: the resource and the engine's statement of its changes. */
+    private record Seen(String logicalId, boolean isUpdate, PropertyChanges changes) {
+    }
+
+    private final List<Seen> seen = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() {
+        cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        dynamoDb = AwsTestClients.create(DynamoDbClient.builder(), "test", Region.US_EAST_1);
+        suffix = Long.toString(System.nanoTime(), 36);
+    }
+
+    @AfterEach
+    void cleanUp() {
+        try {
+            for (String stack : stacks.reversed()) {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        } finally {
+            cfn.close();
+            dynamoDb.close();
+        }
+    }
+
+    private String stack(String name) {
+        String stack = name + "-" + suffix;
+        stacks.add(stack);
+        return stack;
+    }
+
+    private void record() {
+        doAnswer(invocation -> {
+            StackResource resource = invocation.getArgument(0);
+            ProvisionContext ctx = invocation.getArgument(2);
+            seen.add(new Seen(resource.getLogicalId() + "@" + ctx.stackName(), ctx.isUpdate(), ctx.changes()));
+            return invocation.callRealMethod();
+        }).when(sqsProvisioner).provision(any(StackResource.class), any(JsonNode.class), any(ProvisionContext.class));
+    }
+
+    private PropertyChanges lastUpdate(String logicalId, String stack) {
+        return seen.reversed().stream()
+                .filter(call -> call.isUpdate() && call.logicalId().equals(logicalId + "@" + stack))
+                .findFirst().orElseThrow().changes();
+    }
+
+    private String redriveTemplate(String deadLetterQueueName) {
+        return """
+                {
+                  "Resources": {
+                    "Dlq": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "%s"}},
+                    "Main": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {
+                        "QueueName": "main-%s",
+                        "VisibilityTimeout": "30",
+                        "RedrivePolicy": {
+                          "deadLetterTargetArn": {"Fn::GetAtt": ["Dlq", "Arn"]},
+                          "maxReceiveCount": 3
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(deadLetterQueueName, suffix);
+    }
+
+    @Test
+    void aDependentOfAReplacedResourceReadsItsMovedPropertyAsChanged() {
+        record();
+        String stack = stack("moved-getatt");
+        String queue = "dlq-" + suffix;
+        CfnStackWaits.createStack(cfn, stack, redriveTemplate(queue + "-v1"), "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(cfn, stack, redriveTemplate(queue + "-v2"), "UPDATE_COMPLETE");
+
+        PropertyChanges main = lastUpdate("Main", stack);
+        assertEquals(Kind.CHANGED, main.kindOf("RedrivePolicy"),
+                "the same text, but the Arn it reads is the replacement's");
+        assertEquals(Kind.UNCHANGED, main.kindOf("VisibilityTimeout"));
+        assertEquals(Kind.UNCHANGED, main.kindOf("QueueName"));
+    }
+
+    @Test
+    void anImportedValueReadsAsChangedWhenTheResourceIsUpdatedForAnotherReason() {
+        record();
+        String exporter = stack("moved-export");
+        String importer = stack("moved-import");
+        String export = "dlq-arn-" + suffix;
+        CfnStackWaits.createStack(cfn, exporter, """
+                {
+                  "Resources": {"Dlq": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "exp-%s"}}},
+                  "Outputs": {"DlqArn": {"Value": {"Fn::GetAtt": ["Dlq", "Arn"]}, "Export": {"Name": "%s"}}}
+                }
+                """.formatted(suffix, export), "CREATE_COMPLETE");
+        String template = """
+                {
+                  "Resources": {
+                    "Main": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {
+                        "QueueName": "imp-%s",
+                        "DelaySeconds": "%s",
+                        "RedrivePolicy": {
+                          "deadLetterTargetArn": {"Fn::ImportValue": "%s"},
+                          "maxReceiveCount": 3
+                        }
+                      }
+                    }
+                  }
+                }
+                """;
+        CfnStackWaits.createStack(cfn, importer, template.formatted(suffix, "0", export), "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(cfn, importer, template.formatted(suffix, "5", export), "UPDATE_COMPLETE");
+
+        PropertyChanges main = lastUpdate("Main", importer);
+        assertEquals(Kind.CHANGED, main.kindOf("DelaySeconds"));
+        assertEquals(Kind.CHANGED, main.kindOf("RedrivePolicy"),
+                "an export is read now, so nothing stored says it is the one the resource already has");
+        assertEquals(Kind.UNCHANGED, main.kindOf("QueueName"));
+    }
+
+    private static String tableTemplate(String keyParameterName) {
+        return """
+                {
+                  "Resources": {
+                    "KeyName": {
+                      "Type": "AWS::SSM::Parameter",
+                      "Properties": {"Name": "%s", "Type": "String", "Value": "x"}
+                    },
+                    "Orders": {
+                      "Type": "AWS::DynamoDB::Table",
+                      "Properties": {
+                        "BillingMode": "PAY_PER_REQUEST",
+                        "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                        "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                        "SSESpecification": {
+                          "SSEEnabled": true,
+                          "SSEType": "KMS",
+                          "KMSMasterKeyId": {"Fn::Sub": "%s${KeyName}"}
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(keyParameterName, KEY_ARN_PREFIX);
+    }
+
+    @Test
+    void aTableEncryptionKeyFollowsAReplacedResourceItsIdComesFrom() {
+        String stack = stack("moved-key");
+        String first = UUID.randomUUID().toString();
+        String second = UUID.randomUUID().toString();
+        CfnStackWaits.createStack(cfn, stack, tableTemplate(first), "CREATE_COMPLETE");
+        String table = CfnStackTestSupport.physicalId(cfn, stack, "Orders");
+        assertEquals(KEY_ARN_PREFIX + first,
+                dynamoDb.describeTable(r -> r.tableName(table)).table().sseDescription().kmsMasterKeyArn());
+
+        CfnStackWaits.updateStack(cfn, stack, tableTemplate(second), "UPDATE_COMPLETE");
+
+        String key = dynamoDb.describeTable(r -> r.tableName(table)).table().sseDescription().kmsMasterKeyArn();
+        assertNotEquals(KEY_ARN_PREFIX + first, key, "the table still encrypts with the key it was created with");
+        assertEquals(KEY_ARN_PREFIX + second, key);
+    }
+}
