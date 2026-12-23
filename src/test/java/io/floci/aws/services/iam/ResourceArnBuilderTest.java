@@ -531,24 +531,25 @@ class ResourceArnBuilderTest {
     }
 
     /**
-     * {@code SimulatePrincipalPolicy} is checked on each user, role or group its request names by ARN, as the table
-     * reads every member holding an ARN of a type the action acts on: its {@code PolicySourceArn}, and a
-     * {@code CallerArn} or {@code ResourceArns} entry naming one too. A resource of another service there names nothing
-     * of IAM's, so a simulation of S3 objects is checked on its source principal alone.
+     * {@code SimulatePrincipalPolicy} is checked on the principal whose policies it reads, its {@code PolicySourceArn},
+     * and on a {@code CallerArn}. The {@code ResourceArns} it evaluates and the policies it leaves out are no resources
+     * of the request: "to give a user named Bob permission to simulate a policy assigned to a user named Alice, give
+     * Bob access to the resource arn:aws:iam::777788889999:user/alice" (IAM User Guide, "Permissions for using the
+     * policy simulator").
      */
     @Test
-    void iamChecksASimulationOnEachPrincipalItsRequestNames() {
+    void iamChecksASimulationOnThePrincipalsItReadsAndNotOnWhatItEvaluates() {
         String alice = "arn:aws:iam::000000000000:user/alice";
         String bob = "arn:aws:iam::000000000000:user/bob";
-        setFormBody("Action=SimulatePrincipalPolicy&ActionNames.member.1=s3%3AGetObject"
-                + "&PolicySourceArn=" + URLEncoder.encode(alice, StandardCharsets.UTF_8)
-                + "&ResourceArns.member.1=" + URLEncoder.encode(bob, StandardCharsets.UTF_8)
-                + "&ResourceArns.member.2=arn%3Aaws%3As3%3A%3A%3Abucket%2Fkey");
-        assertEquals(List.of(alice, bob), iamResources(builder, "us-east-1", ACCOUNT));
-        setFormBody("Action=SimulatePrincipalPolicy&ActionNames.member.1=s3%3AGetObject"
-                + "&PolicySourceArn=" + URLEncoder.encode(alice, StandardCharsets.UTF_8)
-                + "&ResourceArns.member.1=arn%3Aaws%3As3%3A%3A%3Abucket%2Fkey");
+        String simulation = "Action=SimulatePrincipalPolicy&ActionNames.member.1=iam%3AGetUser"
+                + "&PolicySourceArn=" + URLEncoder.encode(alice, StandardCharsets.UTF_8);
+        setFormBody(simulation + "&ResourceArns.member.1=" + URLEncoder.encode(bob, StandardCharsets.UTF_8)
+                + "&ResourceArns.member.2=arn%3Aaws%3As3%3A%3A%3Abucket%2Fkey"
+                + "&PolicyExclusionList.member.1.PolicyArn="
+                + URLEncoder.encode("arn:aws:iam::aws:policy/ReadOnlyAccess", StandardCharsets.UTF_8));
         assertEquals(List.of(alice), iamResources(builder, "us-east-1", ACCOUNT));
+        setFormBody(simulation + "&CallerArn=" + URLEncoder.encode(bob, StandardCharsets.UTF_8));
+        assertEquals(List.of(bob, alice), iamResources(builder, "us-east-1", ACCOUNT));
     }
 
     /**

@@ -197,6 +197,8 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   id; a type whose one variable is `ResourceId`, in a REST request, is found by its path's labels and the member
   named after it (a QuickSight user);
 - an ARN member whose pattern takes another service's ARNs names none of the action's resources;
+- a member that says only what a simulation evaluates or leaves out names none either (SimulatePrincipalPolicy's
+  `ResourceArns` and `PolicyExclusionList`, beside the principal its `PolicySourceArn` names);
 - a required ARN form in a member's documentation, with explicit italic placeholders, can name a child of an
   acted-on type whose format ends in an id: the literal child segment after that id names no second parent
   (`GetCertificate`'s `CertificateArn` includes `/certificate/<serial>` after the authority id); examples alone,
@@ -8325,10 +8327,27 @@ def foreign_arn_members(models: dict[str, dict], operation: str, formats: dict[s
                    for pattern in patterns)}
 
 
+# What a simulation evaluates or leaves out: IAM's SimulatePrincipalPolicy `ResourceArns`, "A list of ARNs of Amazon Web
+# Services resources to include in the simulation", and `PolicyExclusionList`, "A list of policies to exclude from the
+# simulation". Its `PolicySourceArn`, whose policies it reads, is "a user, group, or role whose policies you want to
+# include in the simulation".
+SIMULATED_RE = re.compile(r"\b(?:resources to include in|policies to exclude from) the simulation$")
+
+
+def simulated_members(models: dict[str, dict], operation: str) -> set[str]:
+    """The top-level members of the operation's request that only say what it simulates (`SIMULATED_RE`), which its
+    policy never names: "to give a user named Bob permission to simulate a policy assigned to a user named Alice, give
+    Bob access to the resource arn:aws:iam::777788889999:user/alice" (IAM User Guide, "Permissions for using the policy
+    simulator")."""
+    return {member for member, lead in member_leads(models, operation).items() if SIMULATED_RE.search(lead)}
+
+
 def read_resources(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
     """The resources the rules read from the request of the clients given."""
     name = operation.split(":", 1)[1]
-    members = request_members(models, name)
+    simulated = simulated_members(models, name)
+    members = {member: path for member, path in request_members(models, name).items()
+               if re.split(r"[.\[]", path, maxsplit=1)[0] not in simulated}
     patterns = string_patterns(models, name)
     arn_members = pattern_arn_members(patterns, types)
     labels = path_labels(models, name)

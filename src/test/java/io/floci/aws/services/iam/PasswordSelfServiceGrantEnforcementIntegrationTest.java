@@ -280,7 +280,8 @@ class PasswordSelfServiceGrantEnforcementIntegrationTest {
      * The flag is the account's own, so it says nothing about a user of another account. Only a
      * {@code PolicySourceArn} can name one, and naming one together with a resource ARN minted in
      * this account would otherwise have the two halves meet: this account's grant resolving
-     * {@code ${aws:username}} to the other account's user.
+     * {@code ${aws:username}} to the other account's user. That account simulates it: no policy of its
+     * user's lets another account.
      */
     @Test
     void theFlagDoesNotReachAnotherAccountsUser() {
@@ -288,7 +289,7 @@ class PasswordSelfServiceGrantEnforcementIntegrationTest {
         String userName = "pw-elsewhere-" + suffix();
         otherAccountUser(userName);
 
-        simulateSource("arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + userName,
+        simulateSource(OTHER_ACCOUNT, "arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + userName,
                 "arn:aws:iam::" + ACCOUNT + ":user/" + userName)
                 .statusCode(200)
                 .body(decisionPath(), equalTo("implicitDeny"));
@@ -297,7 +298,7 @@ class PasswordSelfServiceGrantEnforcementIntegrationTest {
     /**
      * The other half of that: the flag that answers for a user is their own account's. The ARN
      * resolves them where it says they are, so the grant is that account's, naming that account's
-     * user ARNs, and a simulation run from this account reads it as that account would.
+     * user ARNs, whatever flag this account set.
      */
     @Test
     void anotherAccountsUserCarriesItsOwnAccountsFlag() {
@@ -306,11 +307,11 @@ class PasswordSelfServiceGrantEnforcementIntegrationTest {
         allowUsersToChangePassword(OTHER_ACCOUNT, true);
 
         String source = "arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + userName;
-        simulateSource(source, "arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + userName)
+        simulateSource(OTHER_ACCOUNT, source, "arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + userName)
                 .statusCode(200)
                 .body(decisionPath(), equalTo("allowed"));
         // Their grant names their own account's ARNs and nothing in this one, which set no flag.
-        simulateSource(source, "arn:aws:iam::" + ACCOUNT + ":user/" + userName)
+        simulateSource(OTHER_ACCOUNT, source, "arn:aws:iam::" + ACCOUNT + ":user/" + userName)
                 .statusCode(200)
                 .body(decisionPath(), equalTo("implicitDeny"));
     }
@@ -396,7 +397,11 @@ class PasswordSelfServiceGrantEnforcementIntegrationTest {
     }
 
     private ValidatableResponse simulateSource(String policySourceArn, String resourceArn) {
-        return admin("SimulatePrincipalPolicy", Map.of(
+        return simulateSource(ACCOUNT, policySourceArn, resourceArn);
+    }
+
+    private ValidatableResponse simulateSource(String account, String policySourceArn, String resourceArn) {
+        return iam(account, "SimulatePrincipalPolicy", Map.of(
                 "PolicySourceArn", policySourceArn,
                 "ActionNames.member.1", "iam:ChangePassword",
                 "ResourceArns.member.1", resourceArn));

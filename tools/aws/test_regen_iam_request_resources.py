@@ -1549,6 +1549,26 @@ def test_a_type_its_service_uses_is_read_no_other_way():
         assert r._resource_problems("ec2:RunInstances", bad, types, formats), bad
 
 
+def test_a_simulation_acts_on_the_principal_it_reads_and_not_on_what_it_simulates():
+    # IAM's SimulatePrincipalPolicy reads the policies of its PolicySourceArn. "You can simulate resources that don't
+    # exist in your account", so the ResourceArns it evaluates are no resources of the request.
+    service = model({"SimulateThing": {"PolicySourceArn": "String", "ResourceArns": "Strings", "Excluded": "Policies"}})
+    service["shapes"]["Policies"] = {"type": "list", "member": {"shape": "Policy"}}
+    service["shapes"]["Policy"] = {"type": "structure", "members": {"PolicyArn": {"shape": "String"}}}
+    members = service["shapes"]["SimulateThingIn"]["members"]
+    members["PolicySourceArn"]["documentation"] = (
+        "<p>The Amazon Resource Name (ARN) of a thing whose policies you want to include in the simulation. More.</p>")
+    members["ResourceArns"]["documentation"] = (
+        "<p>A list of ARNs of Amazon Web Services resources to include in the simulation. More.</p>")
+    members["Excluded"]["documentation"] = "<p>A list of policies to exclude from the simulation. More.</p>"
+    formats = {"thing": FORMATS["thing"]}
+    read = r.read_resources("svc:SimulateThing", ["thing"], formats, {"svc": service})
+    assert [row["arn"] for row in read] == ["PolicySourceArn"]
+    del members["ResourceArns"]["documentation"], members["Excluded"]["documentation"]
+    read = r.read_resources("svc:SimulateThing", ["thing"], formats, {"svc": service})
+    assert [row["arn"] for row in read] == ["Excluded[].PolicyArn", "PolicySourceArn", "ResourceArns[]"]
+
+
 def test_a_member_holding_another_services_arn_names_nothing_of_the_namespace(tmp_path):
     # Route 53 Resolver's CreateOutpostResolver names the Outpost it runs on in its OutpostArn, an outposts ARN, whose
     # name begins its own outpost resolver's.
