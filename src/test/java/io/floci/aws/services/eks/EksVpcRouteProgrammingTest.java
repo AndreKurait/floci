@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -109,6 +110,29 @@ class EksVpcRouteProgrammingTest {
         when(ec2.vpcPeeringRouterAddress("pcx-1", "123456789012", "us-east-1", "vpc-1")).thenReturn(Optional.empty());
 
         assertEquals(List.of(), EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(rt), ec2));
+    }
+
+    /** Kept as a blackhole also where a route to a gone instance is left out: it leads past no target Floci has. */
+    @Test
+    void aRouteInsideTheVpcToATargetFlociCarriesNoTrafficToIsABlackhole() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        Cluster cluster = new Cluster();
+        cluster.setName("test-cluster");
+        cluster.setAccountId("123456789012");
+        Route inside = new Route("10.0.2.0/24", "vpce-1", "CreateRoute");
+        Route outside = new Route("198.51.100.0/24", "vpce-1", "CreateRoute");
+        RouteTable table = new RouteTable();
+        table.setRouteTableId("rtb-firewall");
+        table.setVpcId("vpc-1");
+        table.setRoutes(List.of(new Route("10.0.0.0/16", "local", "CreateRouteTable"), inside, outside));
+        when(ec2.isInsideVpc(eq("123456789012"), eq("us-east-1"), eq("vpc-1"), startsWith("10.0."))).thenReturn(true);
+
+        List<EksVpcRouteProgramming.VpcRouteEntry> routes =
+                EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(table), ec2);
+
+        assertEquals(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.0.2.0/24", null)), routes);
+        assertTrue(EksVpcRouteProgramming.script(routes, List.of(), List.of())
+                .contains("ip route replace blackhole 10.0.2.0/24"));
     }
 
     @Test

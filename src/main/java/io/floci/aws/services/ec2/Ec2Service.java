@@ -748,6 +748,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         () -> vpcNetworkManager.ensureNetwork(callerAccountId(), region, vpcId)));
     }
 
+    /** The name of the VPC's Docker network, whether or not Docker has it yet; empty when the VPC has none. */
+    public Optional<String> vpcNetworkName(String accountId, String region, String vpcId) {
+        return vpcNetworkManager == null ? Optional.empty()
+                : vpcNetworkManager.networkNameFor(accountId, region, vpcId);
+    }
+
     /** Attaches a container to the VPC's Docker network at {@code address}; empty when it stays off it. */
     public Optional<String> attachContainerToVpc(String accountId, String region, String vpcId, String subnetId,
                                                  String containerId, String address) {
@@ -12352,19 +12358,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         rejectOutOfRangePrefix(cidrBlock, "InvalidVpc.Range");
         rejectReservedVpcRange(cidrBlock);
         ensureDefaultResources(region);
+        VpcCidrBlockAssociation assoc = new VpcCidrBlockAssociation("vpc-cidr-assoc-" + randomHex(8), cidrBlock);
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, vpcId))) {
                 Vpc vpc = getRequiredVpc(region, vpcId);
                 rejectRestrictedVpcCidrAssociation(vpc, cidrBlock);
-                VpcCidrBlockAssociation assoc = new VpcCidrBlockAssociation(
-                        "vpc-cidr-assoc-" + randomHex(8), cidrBlock);
                 List<VpcCidrBlockAssociation> next = new ArrayList<>(vpc.getCidrBlockAssociationSet());
                 next.add(assoc);
                 vpc.setCidrBlockAssociationSet(next);
                 vpcs.put(key(region, vpcId), vpc);
-                return assoc;
             }
         }
+        reprogramRoutesInside(region, vpcId, cidrBlock);
+        return assoc;
+    }
+
+    /**
+     * Tells the route table listeners (EC2 instances, EKS clusters) of {@code vpcId} that one of its tables with a route
+     * inside {@code cidrBlock} changed, as that block became the VPC's or is no longer: what such a route to a target
+     * Floci carries no traffic to becomes depends on it ({@link VpcRoutes#resolve}). Once, as they program a whole VPC.
+     */
+    private void reprogramRoutesInside(String region, String vpcId, String cidrBlock) {
+        describeRouteTables(region, List.of(), Map.of("vpc-id", List.of(vpcId))).stream()
+                .filter(table -> table.getRoutes().stream().anyMatch(route ->
+                        CidrCanonicalizer.containsBlock(cidrBlock, route.getDestinationCidrBlock())))
+                .findFirst()
+                .ifPresent(table -> notifyRouteTableUpdated(region, table));
     }
 
     /**
@@ -12518,10 +12537,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public void disassociateVpcCidrBlock(String region, String associationId) {
         ensureDefaultResources(region);
+        Map<String, String> released = new HashMap<>();
         synchronized (attachmentTopologyLock(region)) {
             for (Vpc vpc : vpcs.scan(k -> true)) {
                 if (vpc.getRegion().equals(region)) {
                     synchronized (lockFor(key(region, vpc.getVpcId()))) {
+                        vpc.getCidrBlockAssociationSet().stream()
+                                .filter(a -> a.getAssociationId().equals(associationId))
+                                .forEach(a -> released.put(vpc.getVpcId(), a.getCidrBlock()));
                         vpc.setCidrBlockAssociationSet(new ArrayList<>(vpc.getCidrBlockAssociationSet().stream()
                                 .filter(a -> !a.getAssociationId().equals(associationId)).toList()));
                         // The same operation disassociates either family; AWS takes one association id and
@@ -12534,6 +12557,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
+        released.forEach((vpcId, cidrBlock) -> reprogramRoutesInside(region, vpcId, cidrBlock));
     }
 
     // ─── VPC Endpoints ────────────────────────────────────────────────────────
@@ -22625,6 +22649,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Whether {@code accountId} itself holds the VPC {@code vpcId} in {@code region}. */
     boolean holdsVpc(String accountId, String region, String vpcId) {
         return AccountAwareStorageBackend.readInAccount(vpcs, accountId, key(region, vpcId)).isPresent();
+    }
+
+    /**
+     * Whether the IPv4 block {@code cidrBlock} lies in one of the blocks of the VPC {@code vpcId}, which
+     * {@code accountId} (null for the caller) owns: a block of the VPC itself counts.
+     */
+    public boolean isInsideVpc(String accountId, String region, String vpcId, String cidrBlock) {
+        return AccountAwareStorageBackend.readInAccount(vpcs, accountId, key(region, vpcId))
+                .filter(vpc -> vpcCidrBlocks(vpc).stream()
+                        .anyMatch(block -> CidrCanonicalizer.containsBlock(block, cidrBlock)))
+                .isPresent();
     }
 
     /** The route tables of {@code vpc} on file, their routes' states as {@link #describeRouteTables} gives them. */

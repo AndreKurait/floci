@@ -53,6 +53,7 @@ class EksClusterVpcRoutesTest {
     private Ec2Service ec2;
     private SecurityGroupFirewallManager firewall;
     private Cluster cluster;
+    private DockerHostResolver dockerHost;
     private EmulatorConfig.EksServiceConfig eks;
     private ContainerBuilder containerBuilder;
     private DockerClient dockerClient;
@@ -61,7 +62,7 @@ class EksClusterVpcRoutesTest {
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        DockerHostResolver dockerHost = Mockito.mock(DockerHostResolver.class);
+        dockerHost = Mockito.mock(DockerHostResolver.class);
         when(dockerHost.resolve()).thenReturn("172.17.0.1");
         EksClusterManagers.Mocked mocked = EksClusterManagers.mocked(CONTAINER_ID, dockerHost);
         manager = mocked.manager();
@@ -96,6 +97,24 @@ class EksClusterVpcRoutesTest {
 
         verify(firewall, never()).runInNamespace(anyString(), anyString(), anyInt());
         verify(manager, times(1)).execInContainerForResult(eq(CONTAINER_ID), any(), anyInt());
+    }
+
+    /** Floci answers at that address too, and dials the node's VPC address from it. */
+    @Test
+    void aBlackholeInsideTheVpcSparesFlocisOwnAddressOnTheVpcsNetwork() {
+        found("");
+        Route toNat = new Route("10.0.0.0/24", null, "CreateRoute");
+        toNat.setNatGatewayId("nat-1");
+        tables(toNat);
+        when(ec2.isInsideVpc(any(), any(), eq("vpc-1"), eq("10.0.0.0/24"))).thenReturn(true);
+        when(ec2.vpcNetworkName(any(), any(), eq("vpc-1"))).thenReturn(Optional.of("vpc-net"));
+        when(dockerHost.attachedAddressOn("vpc-net")).thenReturn(Optional.of("10.0.0.2"));
+
+        manager.configureVpcRoutes(cluster, CONTAINER_ID);
+
+        verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
+                List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.0.0.0/24", null)), List.of("10.0.0.0/24"),
+                FLOCI_HOSTS, IF_RESOLVABLE, List.of("10.0.0.2")), 30);
     }
 
     @Test

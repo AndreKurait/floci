@@ -53,12 +53,19 @@ public final class EksVpcRouteProgramming {
     /** As above; a name of {@code flociHostsIfResolvable} is guarded only when it resolves in the namespace. */
     public static String script(List<VpcRouteEntry> routes, Collection<String> legacyRoutes,
             Collection<String> flociHosts, Collection<String> flociHostsIfResolvable) {
+        return script(routes, legacyRoutes, flociHosts, flociHostsIfResolvable, List.of());
+    }
+
+    /** As above; the addresses {@code spared} are left out of blackholes only, as {@link VpcRoutes#script} does. */
+    public static String script(List<VpcRouteEntry> routes, Collection<String> legacyRoutes,
+            Collection<String> flociHosts, Collection<String> flociHostsIfResolvable, Collection<String> spared) {
         StringBuilder script = new StringBuilder();
         for (String destination : legacyRoutes) {
             Cidr4.parse(destination.trim()).ifPresent(cidr -> script.append("ip route del ").append(cidr)
                     .append(" proto boot 2>/dev/null || true\n"));
         }
-        return script.append(VpcRoutes.script(scriptEntries(routes), flociHosts, flociHostsIfResolvable)).toString();
+        return script.append(VpcRoutes.script(scriptEntries(routes), flociHosts, flociHostsIfResolvable,
+                spared)).toString();
     }
 
     /** {@code routes} as {@link VpcRoutes#script} takes them. */
