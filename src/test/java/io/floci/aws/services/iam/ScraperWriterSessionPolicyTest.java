@@ -30,7 +30,7 @@ import static org.mockito.Mockito.when;
  * An AMP scraper's writer session, issued and renewed by its collector's own code, decided by a real
  * {@link IamService} and {@link IamPolicyEvaluator}: the role may do anything in AMP, and the session only
  * {@code aps:RemoteWrite} on the scraper's workspace, or, for a scraper writing to a CloudWatch dataset, only
- * {@code cloudwatch:PutMetricData}.
+ * {@code cloudwatch:PutMetricData} on that dataset.
  */
 class ScraperWriterSessionPolicyTest {
 
@@ -106,15 +106,17 @@ class ScraperWriterSessionPolicyTest {
         for (SessionCredential writer : List.of(first, renewed)) {
             CallerContext caller = iamService.resolveCallerContext(writer.getAccessKeyId(), nearExpiry);
             // The CloudWatch OTLP endpoint's request, as Floci checks it, in the dataset's Region.
-            assertEquals(Decision.ALLOW, decide(caller, "cloudwatch:PutMetricData", "*", calledIn("us-west-2")));
-            assertEquals(Decision.DENY, decide(caller, "cloudwatch:GetMetricData", "*", calledIn("us-west-2")));
+            assertEquals(Decision.ALLOW, decide(caller, "cloudwatch:PutMetricData", DATASET, calledIn("us-west-2")));
+            // The classic PutMetricData, which is checked on every resource.
+            assertEquals(Decision.DENY, decide(caller, "cloudwatch:PutMetricData", "*", calledIn("us-west-2")));
+            assertEquals(Decision.DENY, decide(caller, "cloudwatch:GetMetricData", DATASET, calledIn("us-west-2")));
             assertEquals(Decision.DENY, decide(caller, "cloudwatch:DeleteAlarms", "*", calledIn("us-west-2")));
             assertEquals(Decision.DENY, decide(caller, "aps:RemoteWrite", WORKSPACE));
         }
     }
 
-    // Catches: a CloudWatch collector's writer session that may put metric data in any Region, as its policy names
-    // every resource, the OTLP endpoint's request naming none; or in the scraper's Region rather than its dataset's.
+    // Catches: a CloudWatch collector's writer session that may put metric data in any Region, or in the scraper's
+    // Region rather than its dataset's.
     @Test
     void aCloudWatchCollectorsWriterSessionPutsMetricDataOnlyInItsDatasetsRegion() {
         iamService.putRolePolicy("scraper-writer", "all-of-cloudwatch", """
@@ -123,10 +125,13 @@ class ScraperWriterSessionPolicyTest {
         Instant now = clock.instant();
         CallerContext caller = iamService.resolveCallerContext(writerSession(true, now).getAccessKeyId(), now);
 
-        assertEquals(Decision.ALLOW, decide(caller, "cloudwatch:PutMetricData", "*", calledIn("us-west-2")));
-        assertEquals(Decision.DENY, decide(caller, "cloudwatch:PutMetricData", "*", calledIn("us-east-1")));
-        assertEquals(Decision.DENY, decide(caller, "cloudwatch:PutMetricData", "*", calledIn("eu-west-1")));
-        assertEquals(Decision.DENY, decide(caller, "cloudwatch:PutMetricData", "*"));
+        assertEquals(Decision.ALLOW, decide(caller, "cloudwatch:PutMetricData", DATASET, calledIn("us-west-2")));
+        for (String region : List.of("us-east-1", "eu-west-1")) {
+            String other = "arn:aws:cloudwatch:" + region + ":" + ACCOUNT + ":dataset/default";
+            assertEquals(Decision.DENY, decide(caller, "cloudwatch:PutMetricData", other, calledIn(region)));
+            assertEquals(Decision.DENY, decide(caller, "cloudwatch:PutMetricData", DATASET, calledIn(region)));
+        }
+        assertEquals(Decision.DENY, decide(caller, "cloudwatch:PutMetricData", DATASET));
     }
 
     @Test

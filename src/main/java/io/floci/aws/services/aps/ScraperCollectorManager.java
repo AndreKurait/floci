@@ -2074,8 +2074,7 @@ public class ScraperCollectorManager
     /**
      * As {@link #writerSession(EcsTaskRoleCredentials, Scraper, String, String, String, Instant)}, for a collector
      * writing to a CloudWatch dataset ({@code cloudWatch}, {@code destinationArn} the dataset's) too: limited by
-     * {@link #putMetricDataOnly} in the dataset's Region then, the session a {@link CloudWatchCollector} is handed as
-     * keys.
+     * {@link #putMetricDataOnly} on the dataset then, the session a {@link CloudWatchCollector} is handed as keys.
      */
     public static Optional<SessionCredential> writerSession(EcsTaskRoleCredentials sessions, Scraper scraper,
                                                             String targetRoleArn, boolean cloudWatch,
@@ -2099,32 +2098,30 @@ public class ScraperCollectorManager
     }
 
     /**
-     * The session policy of a {@link CloudWatchCollector}'s writer session: {@code cloudwatch:PutMetricData}, which
-     * Floci's CloudWatch OTLP endpoint is authorized as, in {@code region}, the Region of the dataset it writes to,
-     * and nothing else, so the credential handed to the collector writes metrics only, and only there, whatever else
-     * the role it is minted from may do. It names {@code *}, where that endpoint's request is checked: the request
-     * resources table gives the action no resource a request names, so the Region is held by
-     * {@code aws:RequestedRegion}, the Region every request is decided in.
+     * The session policy of a {@link CloudWatchCollector}'s writer session: {@code cloudwatch:PutMetricData} on the
+     * dataset it writes to, which Floci's CloudWatch OTLP endpoint is authorized on, in the dataset's Region
+     * ({@code aws:RequestedRegion}, the Region every request is decided in), and nothing else, so the credential
+     * handed to the collector writes that dataset's metrics only, whatever else the role it is minted from may do.
      */
-    public static String putMetricDataOnly(String region) {
+    public static String putMetricDataOnly(String datasetArn) {
         ObjectNode policy = JSON.createObjectNode();
         policy.put("Version", "2012-10-17");
         ObjectNode statement = policy.putArray("Statement").addObject();
         statement.put("Effect", "Allow");
         statement.put("Action", "cloudwatch:PutMetricData");
-        statement.put("Resource", "*");
-        statement.putObject("Condition").putObject("StringEquals").put("aws:RequestedRegion", region);
+        statement.put("Resource", datasetArn);
+        statement.putObject("Condition").putObject("StringEquals")
+                .put("aws:RequestedRegion", AwsArnUtils.parse(datasetArn).region());
         return JSON.writeValueAsString(policy);
     }
 
     /**
-     * The writer session's policy: for a CloudWatch collector, {@link #putMetricDataOnly} in the Region of
-     * {@code destinationArn}, its dataset, the Region the collector signs for; else {@link #remoteWriteOnly} on
-     * {@code destinationArn}, its workspace.
+     * The writer session's policy: for a CloudWatch collector, {@link #putMetricDataOnly} on {@code destinationArn},
+     * its dataset, in whose Region the collector signs; else {@link #remoteWriteOnly} on {@code destinationArn}, its
+     * workspace.
      */
     static String writerPolicy(boolean cloudWatch, String destinationArn) {
-        return cloudWatch ? putMetricDataOnly(AwsArnUtils.parse(destinationArn).region())
-                : remoteWriteOnly(destinationArn);
+        return cloudWatch ? putMetricDataOnly(destinationArn) : remoteWriteOnly(destinationArn);
     }
 
     private static String token(Cluster cluster, String region, SessionCredential session, Instant now) {

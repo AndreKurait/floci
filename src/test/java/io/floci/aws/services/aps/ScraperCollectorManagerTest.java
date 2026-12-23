@@ -295,18 +295,19 @@ class ScraperCollectorManagerTest {
         assertEquals(3, statement.size(), statement::toString);
     }
 
-    // Catches: a CloudWatch writer session whose policy names no Region, so it may put metric data in any.
+    // Catches: a CloudWatch writer session whose policy names every resource, or no Region, so it may put metric data
+    // beside its dataset, or in any Region.
     @Test
-    void aCloudWatchWriterSessionMayOnlyPutMetricDataInItsDatasetsRegion() {
-        JsonNode policy = JSON.readTree(ScraperCollectorManager.writerPolicy(true,
-                "arn:aws:cloudwatch:ap-south-1:000000000000:dataset/default"));
+    void aCloudWatchWriterSessionMayOnlyPutMetricDataOnItsDatasetInThatRegion() {
+        String dataset = "arn:aws:cloudwatch:ap-south-1:000000000000:dataset/default";
+        JsonNode policy = JSON.readTree(ScraperCollectorManager.writerPolicy(true, dataset));
 
         assertEquals("2012-10-17", policy.path("Version").asString());
         assertEquals(1, policy.path("Statement").size());
         JsonNode statement = policy.path("Statement").get(0);
         assertEquals("Allow", statement.path("Effect").asString());
         assertEquals("cloudwatch:PutMetricData", statement.path("Action").asString());
-        assertEquals("*", statement.path("Resource").asString());
+        assertEquals(dataset, statement.path("Resource").asString());
         assertEquals(JSON.readTree("{\"StringEquals\": {\"aws:RequestedRegion\": \"ap-south-1\"}}"),
                 statement.path("Condition"));
         assertEquals(4, statement.size(), statement::toString);
@@ -731,7 +732,7 @@ class ScraperCollectorManagerTest {
         verify(start.spec, never()).withLinkLocalIp(anyString());
         verify(start.endpoint, never()).serve(any(), anyString());
         verify(start.sessions, atLeastOnce()).issue(endsWith("#writer#" + start.scraper.getRoleArn()), anyString(),
-                anyString(), anyString(), Mockito.eq(ScraperCollectorManager.putMetricDataOnly("eu-west-1")), any());
+                anyString(), anyString(), Mockito.eq(ScraperCollectorManager.putMetricDataOnly(DATASET)), any());
         // It exports to Floci's address on the VPC network, and is copied no credential file.
         assertEquals(Set.of(CloudWatchCollector.CONFIG_FILE, ScraperCollectorManager.SERVICE_ACCOUNT + "/ca.crt",
                 ScraperCollectorManager.SERVICE_ACCOUNT + "/token"), start.copied.keySet());
@@ -795,7 +796,7 @@ class ScraperCollectorManagerTest {
             String roleArn = start.scraper.getRoleArn();
             String policy = start == agent
                     ? ScraperCollectorManager.remoteWriteOnly(WORKSPACE)
-                    : ScraperCollectorManager.putMetricDataOnly("eu-west-1");
+                    : ScraperCollectorManager.putMetricDataOnly(DATASET);
             verify(start.sessions).issue(endsWith("#writer#" + roleArn), Mockito.eq(roleArn),
                     Mockito.eq("000000000000"), Mockito.eq("s-1"), Mockito.eq(policy), Mockito.eq(MINTED));
             verify(start.sessions).issue(endsWith("#source#" + roleArn), Mockito.eq(roleArn),
@@ -2320,7 +2321,7 @@ class ScraperCollectorManagerTest {
 
         verify(sessions).issue(endsWith("#writer#" + scraper.getRoleArn()), Mockito.eq(scraper.getRoleArn()),
                 Mockito.eq("000000000000"), Mockito.eq("s-1"),
-                Mockito.eq(ScraperCollectorManager.putMetricDataOnly("eu-west-1")), Mockito.eq(MINTED));
+                Mockito.eq(ScraperCollectorManager.putMetricDataOnly(DATASET)), Mockito.eq(MINTED));
     }
 
     // Catches: a collector with a Kafka exporter kept with an unlimited writer session, or a session issued for the

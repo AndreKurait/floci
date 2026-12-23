@@ -706,8 +706,10 @@ than 1 MB.
   minutes. It does not read the container credentials endpoint a CodeBuild build reads
   (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`): a container reaches that endpoint from a link-local
   address on the network it is created on, and the collector runs on its VPC's network alone. The
-  session may only `cloudwatch:PutMetricData`, and only in the dataset's Region
-  (`aws:RequestedRegion`), whatever else the writer's role may do.
+  session may only `cloudwatch:PutMetricData` on the scraper's dataset, and only in the dataset's
+  Region (`aws:RequestedRegion`), whatever else the writer's role may do. With IAM enforcement on, a
+  write is checked as `cloudwatch:PutMetricData` on the account's `dataset/default` in its Region,
+  which the scraper's service-linked role allows through `AmazonPrometheusScraperServiceRolePolicy`.
 - **Its own telemetry** is its log alone: the collector's internal metrics are off
   (`service.telemetry.metrics.level: none`), so it opens no metrics listener of its own.
 - **Not yet.** AWS documents that the collector also adds the EKS cluster's name and ARN, its
