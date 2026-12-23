@@ -178,9 +178,11 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
 
     /**
      * Creates an event bus, {@code ACTIVE} at once. A retry with the {@code ClientToken} of an earlier create
-     * returns that bus when it repeats the request, and fails when it changes it.
+     * returns that bus when it repeats the request, and fails when it changes it. {@code checks} decides the caller's
+     * own permissions on the bus's key before the bus is stored.
      */
-    public synchronized EventBusV2 createEventBus(JsonNode request, String region) {
+    public synchronized EventBusV2 createEventBus(JsonNode request, String region,
+                                                  EventBusV2KeyAuthorizer.Checks checks) {
         String name = requireName(request);
         String description = optionalDescription(request);
         String kmsKeyIdentifier = optionalKmsKeyIdentifier(request);
@@ -190,6 +192,9 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         String createRequest = withoutClientToken(request);
         refuseReservedTagKeys(tags.keySet());
         eventSources.requireBusKey(kmsKeyIdentifier, region);
+        String busArn = regionResolver.buildArn("events", region,
+                EventBridgeV2ResourceType.EVENT_BUS.prefix() + name + "/" + newId());
+        checks.create(kmsKeyIdentifier, busArn);
 
         List<EventBusV2> inRegion = clientToken == null ? List.of() : buses.scan(key -> key.startsWith(region + "::"));
         requireTagLimitBeforeMismatch(inRegion, clientToken, EventBusV2::getClientToken, EventBusV2::getName, name,
@@ -209,7 +214,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         Instant now = clock.instant();
         EventBusV2 bus = new EventBusV2();
         bus.setName(name);
-        bus.setArn(regionResolver.buildArn("events", region, EventBridgeV2ResourceType.EVENT_BUS.prefix() + name + "/" + newId()));
+        bus.setArn(busArn);
         bus.setDescription(description);
         bus.setKmsKeyIdentifier(kmsKeyIdentifier);
         bus.setRetentionPeriodInDays(retentionPeriodInDays);

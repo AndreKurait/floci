@@ -49,18 +49,20 @@ public class EventBridgeV2Handler {
     private final EventBridgeV2Service service;
     private final ObjectMapper objectMapper;
     private final OpenFormatDecoder openFormats;
+    private final EventBusV2KeyAuthorizer busKeys;
 
     @Inject
     public EventBridgeV2Handler(EventBridgeV2Service service, ObjectMapper objectMapper,
-                                OpenFormatDecoder openFormats) {
+                                OpenFormatDecoder openFormats, EventBusV2KeyAuthorizer busKeys) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.openFormats = openFormats;
+        this.busKeys = busKeys;
     }
 
     public Response handle(String operation, JsonNode request, String region, String authorization) {
         return switch (operation) {
-            case "CreateEventBus" -> handleCreateEventBus(request, region);
+            case "CreateEventBus" -> handleCreateEventBus(request, region, authorization);
             case "DescribeEventBus" -> handleDescribeEventBus(request, region);
             case "DeleteEventBus" -> handleDeleteEventBus(request, region);
             case "ListEventBuses" -> handleListEventBuses(request, region);
@@ -93,8 +95,9 @@ public class EventBridgeV2Handler {
         };
     }
 
-    private Response handleCreateEventBus(JsonNode request, String region) {
-        return Response.ok(eventBus(service.createEventBus(request, region))).build();
+    private Response handleCreateEventBus(JsonNode request, String region, String authorization) {
+        return Response.ok(eventBus(service.createEventBus(request, region,
+                busKeys.by(Caller.signer(authorization))))).build();
     }
 
     private Response handleDescribeEventBus(JsonNode request, String region) {

@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.List;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -43,7 +44,7 @@ class EventBridgeV2ResourcePolicyTest {
                 AccountAwareStorageBackend.<SubscriberV2>inMemory(ACCOUNT),
                 AccountAwareStorageBackend.<RetainedEventV2>inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
                 mock(EventBridgeV2Delivery.class), mock(EventBridgeV2EventSources.class), clock, true);
-        busArn = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        busArn = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
                 + "arn:aws:iam::" + ACCOUNT + ":user/a\"},\"Action\":\"events:PutEvents\",\"Resource\":\""
                 + busArn + "\"}]}";
@@ -254,7 +255,7 @@ class EventBridgeV2ResourcePolicyTest {
     void aDeletedBusTakesItsPolicyWithIt() {
         service.putResourcePolicy(put(busArn, "", ""), REGION);
         service.deleteEventBus(busArn, REGION);
-        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
 
         assertThrows(AwsException.class, () -> service.getResourcePolicy(request(recreated, ""), REGION));
         assertTrue(service.listResourcePolicies(request(recreated, ""), REGION).isEmpty());

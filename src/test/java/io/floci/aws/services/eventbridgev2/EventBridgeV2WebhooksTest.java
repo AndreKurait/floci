@@ -34,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -98,7 +99,7 @@ class EventBridgeV2WebhooksTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 regionResolver, delivery, sources, clock, true);
         webhooks = new EventBridgeV2Webhooks(service, sources, WebhookSourceFixture.unenforced(secrets), clock);
-        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         subscriber("meta", "{\"Type\":\"WITH_METADATA\"}", "RUNNING");
         subscriber("raw", "{\"Type\":\"RAW\"}", "RUNNING");
     }

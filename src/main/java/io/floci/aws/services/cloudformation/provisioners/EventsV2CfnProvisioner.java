@@ -4,8 +4,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
+import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -67,10 +69,15 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             "PointInTimeConfiguration", List.of("StartingPoint", "EndPoint"));
 
     private final EventBridgeV2Service service;
+    private final EventBusV2KeyAuthorizer busKeys;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public EventsV2CfnProvisioner(EventBridgeV2Service service) {
+    public EventsV2CfnProvisioner(EventBridgeV2Service service, EventBusV2KeyAuthorizer busKeys,
+                                  CfnOperationCaller operationCaller) {
         this.service = service;
+        this.busKeys = busKeys;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -109,7 +116,7 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
             bus = service.replaceEventBusSettings(ctx.priorPhysicalId(), request, ctx.region());
         } else {
-            bus = service.createEventBus(request, ctx.region());
+            bus = service.createEventBus(request, ctx.region(), busKeys.by(operationCaller.caller(ctx.region())));
         }
         publishBusAttributes(r, bus);
     }

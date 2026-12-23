@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -48,7 +49,7 @@ class EventBridgeV2ClassicBusTargetTest {
     void setUp() {
         service = EventBridgeV2DeliveryFixture.service(mock(EventBridgeV2Delivery.class),
                 Clock.fixed(Instant.parse("2026-12-11T10:00:00Z"), ZoneOffset.UTC));
-        ordersBus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        ordersBus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
     }
 
     @ParameterizedTest

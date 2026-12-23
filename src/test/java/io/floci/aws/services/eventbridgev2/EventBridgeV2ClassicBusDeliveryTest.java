@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -66,7 +67,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
                     return false;
                 }, () -> service, () -> classic);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
-        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         when(classic.putEventsFromRequest(any(), eq(REGION))).thenAnswer(call -> {
             List<Map<String, Object>> entries = call.getArgument(0);
             classicCalls.addAll(entries);

@@ -293,10 +293,12 @@ import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
 import io.floci.aws.services.emrserverless.EmrServerlessService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
+import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.glue.GlueJsonHandler;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.guardduty.GuardDutyService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.SAMLProviderService;
 import io.floci.aws.services.iot.IotAuthorizerService;
@@ -971,7 +973,9 @@ final class CfnProvisionerFixture {
                 discovered.add(new CloudMapCfnProvisioner(cloudMapService));
             }
             if (eventBridgeV2Service != null) {
-                discovered.add(new EventsV2CfnProvisioner(eventBridgeV2Service));
+                discovered.add(new EventsV2CfnProvisioner(eventBridgeV2Service,
+                        new EventBusV2KeyAuthorizer(mock(ForwardedRequestAuthorizer.class)),
+                        mock(CfnOperationCaller.class)));
                 discovered.add(new EventsV2ResourcePolicyCfnProvisioner(eventBridgeV2Service));
             }
             if (guardDutyService != null) {

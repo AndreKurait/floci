@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -584,7 +585,7 @@ class EventBridgeV2EventSourcesTest {
 
     @Test
     void listRefusesATokenOfAnotherListing() {
-        service.createEventBus(json("{\"Name\":\"extra\"}"), REGION);
+        service.createEventBus(json("{\"Name\":\"extra\"}"), REGION, UNCHECKED);
         String busToken = service.listEventBuses(json("{\"MaxResults\":1}"), REGION).nextToken();
         AwsException e = assertThrows(AwsException.class, () -> service.listEventSources(
                 json("{\"NextToken\":\"" + busToken + "\"}"), REGION));
@@ -1215,7 +1216,7 @@ class EventBridgeV2EventSourcesTest {
     // ──────────────────────────── Helpers ────────────────────────────
 
     private String bus(String name) {
-        EventBusV2 created = service.createEventBus(json("{\"Name\":\"" + name + "\"}"), REGION);
+        EventBusV2 created = service.createEventBus(json("{\"Name\":\"" + name + "\"}"), REGION, UNCHECKED);
         return created.getArn();
     }
 

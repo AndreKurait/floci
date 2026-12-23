@@ -21,6 +21,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -67,7 +68,7 @@ class EventBridgeV2UniversalTargetServiceTest {
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 regionResolver, mock(EventBridgeV2Delivery.class), eventSources, clock, true);
-        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
     }
 
     private static JsonNode json(String value) {

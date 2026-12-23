@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -84,7 +85,7 @@ class EventBridgeV2LambdaDeliveryTest {
                 JacksonConfig.jsonMapper()), mock(SnsService.class), lambdaService, config, clock,
                 new JsonataEvaluator(MAPPER), role, (duration, scope) -> false, () -> service);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
-        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(new InvokeResult(200, null, new byte[0], null, "request"));
     }

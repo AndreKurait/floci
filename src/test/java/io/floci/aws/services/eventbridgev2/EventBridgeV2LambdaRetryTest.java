@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static io.floci.aws.services.eventbridgev2.JsonataTransformers.jsonata;
 import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
@@ -133,7 +134,7 @@ class EventBridgeV2LambdaRetryTest {
                     return false;
                 }, () -> service);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
-        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         AtomicInteger attempts = new AtomicInteger();
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             String marker = marker(call.getArgument(3));
@@ -845,7 +846,7 @@ class EventBridgeV2LambdaRetryTest {
 
         assertTrue(before.isClosed());
         assertNull(service.waitingInvocations(subscriber.getArn()));
-        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         SubscriberV2 later = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", false, null);
         put(entry("two", null));
         await().atMost(10, TimeUnit.SECONDS).until(() -> invoked.size() == 2);

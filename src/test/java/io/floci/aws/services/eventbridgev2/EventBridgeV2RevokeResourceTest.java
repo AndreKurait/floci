@@ -11,6 +11,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Webhooks.Request;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ManualClock;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static io.floci.aws.services.eventbridgev2.WebhookSourceFixture.HMAC_AUTH;
 import static io.floci.aws.services.eventbridgev2.WebhookSourceFixture.MAPPER;
 import static io.floci.aws.services.eventbridgev2.WebhookSourceFixture.NOW;
@@ -91,7 +93,8 @@ class EventBridgeV2RevokeResourceTest {
         webhooks = fixture.webhooks;
         clock = fixture.clock;
         bus = fixture.bus;
-        handler = new EventBridgeV2Handler(service, MAPPER, mock(OpenFormatDecoder.class));
+        handler = new EventBridgeV2Handler(service, MAPPER, mock(OpenFormatDecoder.class),
+                new EventBusV2KeyAuthorizer(mock(ForwardedRequestAuthorizer.class)));
     }
 
     // ──────────────────────────── Order of checks ────────────────────────────
@@ -584,7 +587,7 @@ class EventBridgeV2RevokeResourceTest {
         revoke(subscriber.getArn());
         service.deleteEventBus(bus, REGION);
 
-        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
 
         assertTrue(!recreated.equals(bus));
         assertTrue(list("{\"EventBusArn\":\"" + recreated + "\"}").get("EventSources").isEmpty());
@@ -615,7 +618,7 @@ class EventBridgeV2RevokeResourceTest {
         SubscriberV2 orphan = subscriber("keep", bus);
         revoke(orphan.getArn());
         service.deleteEventBus(bus, REGION);
-        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
 
         SubscriberV2 fresh = subscriber("keep", recreated);
 
@@ -634,7 +637,7 @@ class EventBridgeV2RevokeResourceTest {
         SubscriberV2 orphan = subscriber("keep", bus);
         revoke(orphan.getArn());
         service.deleteEventBus(bus, REGION);
-        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         SubscriberV2 fresh = subscriber("keep", recreated);
 
         PaginatedResult<SubscriberV2> first = service.listSubscribers(json("{\"MaxResults\":1}"), REGION);
@@ -651,7 +654,7 @@ class EventBridgeV2RevokeResourceTest {
         EventSourceV2 orphan = fixture.source("hook", STATIC_AUTH);
         revoke(orphan.getArn());
         service.deleteEventBus(bus, REGION);
-        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
 
         AwsException e = assertThrows(AwsException.class, () -> service.createEventSource(json("{\"ClientToken\":"
                 + "\"fresh\",\"Name\":\"hook\",\"EventBusArn\":\"" + recreated + "\",\"Configuration\":"
@@ -668,7 +671,7 @@ class EventBridgeV2RevokeResourceTest {
         SubscriberV2 subscriber = subscriber("keep", bus);
         revoke(subscriber.getArn());
         service.deleteEventBus(bus, REGION);
-        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
 
         service.putEvents(json("{\"EventBusArn\":\"" + recreated + "\",\"Entries\":[{\"Source\":\"s\","
                 + "\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);

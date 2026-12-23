@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -94,7 +95,7 @@ class EventBridgeV2TaggingTest {
         service = new EventBridgeV2Service(buses, subscribers,
                 AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, mock(EventBridgeV2Delivery.class),
                 eventSources, clock, true);
-        busArn = service.createEventBus(json("{\"Name\":\"orders\",\"Tags\":{\"b\":\"2\",\"a\":\"1\"}}"), REGION)
+        busArn = service.createEventBus(json("{\"Name\":\"orders\",\"Tags\":{\"b\":\"2\",\"a\":\"1\"}}"), REGION, UNCHECKED)
                 .getArn();
         subscriberArn = service.createSubscriber(json("{\"Name\":\"sub\",\"EventBusArn\":\"" + busArn
                 + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + QUEUE + "\",\"RoleArn\":\"" + ROLE
@@ -413,45 +414,45 @@ class EventBridgeV2TaggingTest {
     @Test
     void createEventBusRefusesAReservedKeyInAnyCaseAndStoresNothing() {
         assertError("AccessDeniedException", 403, RESERVED,
-                () -> service.createEventBus(bus("new", "{\"aws:x\":\"v\"}", null), REGION));
+                () -> service.createEventBus(bus("new", "{\"aws:x\":\"v\"}", null), REGION, UNCHECKED));
         assertError("AccessDeniedException", 403, RESERVED,
-                () -> service.createEventBus(bus("new", "{\"AWS:y\":\"v\"}", null), REGION));
+                () -> service.createEventBus(bus("new", "{\"AWS:y\":\"v\"}", null), REGION, UNCHECKED));
 
         assertEquals(1, service.listEventBuses(json("{}"), REGION).items().size());
     }
 
     @Test
     void createEventBusAcceptsFiftyTagsAndRefusesFiftyOne() {
-        assertEquals(50, service.createEventBus(bus("fifty", tagsOf(50), null), REGION).getTags().size());
+        assertEquals(50, service.createEventBus(bus("fifty", tagsOf(50), null), REGION, UNCHECKED).getTags().size());
 
         assertError("LimitExceededException", 400, TAG_LIMIT,
-                () -> service.createEventBus(bus("fifty-one", tagsOf(51), null), REGION));
+                () -> service.createEventBus(bus("fifty-one", tagsOf(51), null), REGION, UNCHECKED));
         assertEquals(2, service.listEventBuses(json("{}"), REGION).items().size());
     }
 
     @Test
     void createEventBusAnswersAReservedKeyBeforeTheNameClashAndTheReplay() {
         assertError("AccessDeniedException", 403, RESERVED,
-                () -> service.createEventBus(bus("orders", "{\"aws:x\":\"v\"}", null), REGION));
-        service.createEventBus(bus("first", "{}", "t1"), REGION);
+                () -> service.createEventBus(bus("orders", "{\"aws:x\":\"v\"}", null), REGION, UNCHECKED));
+        service.createEventBus(bus("first", "{}", "t1"), REGION, UNCHECKED);
         assertError("AccessDeniedException", 403, RESERVED,
-                () -> service.createEventBus(bus("second", "{\"aws:x\":\"v\"}", "t1"), REGION));
+                () -> service.createEventBus(bus("second", "{\"aws:x\":\"v\"}", "t1"), REGION, UNCHECKED));
     }
 
     @Test
     void createEventBusAnswersTheNameClashBeforeTheLimit() {
         assertError("ResourceAlreadyExistsException", 409, "Resource already exists",
-                () -> service.createEventBus(bus("orders", tagsOf(51), "other"), REGION));
+                () -> service.createEventBus(bus("orders", tagsOf(51), "other"), REGION, UNCHECKED));
     }
 
     @Test
     void createEventBusAnswersTheLimitBeforeTheMismatchOfAnotherNameOnly() {
-        service.createEventBus(bus("first", "{}", "t1"), REGION);
+        service.createEventBus(bus("first", "{}", "t1"), REGION, UNCHECKED);
 
         assertError("LimitExceededException", 400, TAG_LIMIT,
-                () -> service.createEventBus(bus("second", tagsOf(51), "t1"), REGION));
+                () -> service.createEventBus(bus("second", tagsOf(51), "t1"), REGION, UNCHECKED));
         assertError("IdempotentParameterMismatchException", 409, "ClientToken t1 was used with a different request.",
-                () -> service.createEventBus(bus("first", tagsOf(51), "t1"), REGION));
+                () -> service.createEventBus(bus("first", tagsOf(51), "t1"), REGION, UNCHECKED));
     }
 
     @Test

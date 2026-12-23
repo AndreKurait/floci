@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.testing.ManualClock;
@@ -44,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -90,7 +92,7 @@ class EventBridgeV2ServiceTest {
     void createEventBusMintsAnActiveBusUnderAnEventBusV2Arn() {
         EventBusV2 bus = service.createEventBus(json("{\"Name\":\"orders\",\"Description\":\"Order events\","
                 + "\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"alias/orders\"},"
-                + "\"StorageConfiguration\":{\"RetentionPeriodInDays\":90},\"Tags\":{\"team\":\"orders\"}}"), REGION);
+                + "\"StorageConfiguration\":{\"RetentionPeriodInDays\":90},\"Tags\":{\"team\":\"orders\"}}"), REGION, UNCHECKED);
 
         assertTrue(bus.getArn().matches("arn:aws:events:us-east-1:000000000000:event-busv2/orders/[a-z0-9]{25}"),
                 bus.getArn());
@@ -109,14 +111,14 @@ class EventBridgeV2ServiceTest {
         keys.missingKey("alias/missing");
 
         assertKeyNotFound(assertThrows(AwsException.class, () -> service.createEventBus(
-                json(busWithKey("orders", "alias/missing")), REGION)));
+                json(busWithKey("orders", "alias/missing")), REGION, UNCHECKED)));
         assertTrue(service.listEventBuses(json("{}"), REGION).items().isEmpty());
     }
 
     @Test
     void createEventBus_keyArnOfAnotherAccountInTheRegion_accessDeniedKmsAccessDenied() {
         AwsException e = assertThrows(AwsException.class, () -> service.createEventBus(json(busWithKey("orders",
-                "arn:aws:kms:us-east-1:111111111111:alias/theirs")), REGION));
+                "arn:aws:kms:us-east-1:111111111111:alias/theirs")), REGION, UNCHECKED));
 
         assertKeyAccessDenied(e);
         verify(kms, never()).describeKey(any(), any());
@@ -128,7 +130,7 @@ class EventBridgeV2ServiceTest {
         keys.missingKey(arn);
 
         assertKeyNotFound(assertThrows(AwsException.class,
-                () -> service.createEventBus(json(busWithKey("orders", arn)), REGION)));
+                () -> service.createEventBus(json(busWithKey("orders", arn)), REGION, UNCHECKED)));
     }
 
     @Test
@@ -136,12 +138,12 @@ class EventBridgeV2ServiceTest {
         keys.stubKey("alias/aws/secretsmanager", "arn:aws:kms:us-east-1:000000000000:key/managed", true);
 
         assertKeyAccessDenied(assertThrows(AwsException.class, () -> service.createEventBus(
-                json(busWithKey("orders", "alias/aws/secretsmanager")), REGION)));
+                json(busWithKey("orders", "alias/aws/secretsmanager")), REGION, UNCHECKED)));
     }
 
     @Test
     void createEventBus_emptyKey_acceptedWithoutLookup() {
-        EventBusV2 bus = service.createEventBus(json(busWithKey("orders", "")), REGION);
+        EventBusV2 bus = service.createEventBus(json(busWithKey("orders", "")), REGION, UNCHECKED);
 
         assertEquals("", bus.getKmsKeyIdentifier());
         verify(kms, never()).describeKey(any(), any());
@@ -149,21 +151,21 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void createEventBus_existingNameAndMissingKey_keyNotFoundFirst() {
-        service.createEventBus(json("{\"Name\":\"orders\"}"), REGION);
+        service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED);
         keys.missingKey("alias/missing");
 
         assertKeyNotFound(assertThrows(AwsException.class,
-                () -> service.createEventBus(json(busWithKey("orders", "alias/missing")), REGION)));
+                () -> service.createEventBus(json(busWithKey("orders", "alias/missing")), REGION, UNCHECKED)));
     }
 
     @Test
     void createEventBus_changedRequestForAClientTokenAndMissingKey_keyNotFoundFirst() {
-        service.createEventBus(json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\"}"), REGION);
+        service.createEventBus(json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\"}"), REGION, UNCHECKED);
         keys.missingKey("alias/missing");
 
         assertKeyNotFound(assertThrows(AwsException.class, () -> service.createEventBus(json(
                 "{\"Name\":\"orders\",\"ClientToken\":\"token-1\",\"EncryptionConfiguration\":"
-                        + "{\"KmsKeyIdentifier\":\"alias/missing\"}}"), REGION)));
+                        + "{\"KmsKeyIdentifier\":\"alias/missing\"}}"), REGION, UNCHECKED)));
     }
 
     @Test
@@ -172,7 +174,7 @@ class EventBridgeV2ServiceTest {
 
         AwsException e = assertThrows(AwsException.class, () -> service.createEventBus(json(
                 "{\"Name\":\"orders\",\"Tags\":{\"aws:team\":\"x\"},\"EncryptionConfiguration\":"
-                        + "{\"KmsKeyIdentifier\":\"alias/missing\"}}"), REGION));
+                        + "{\"KmsKeyIdentifier\":\"alias/missing\"}}"), REGION, UNCHECKED));
 
         assertEquals("AccessDeniedException", e.getErrorCode());
         assertEquals("Not authorized to set or remove tag keys with the reserved 'aws:' prefix", e.getMessage());
@@ -181,7 +183,7 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void replaceEventBusSettings_missingKey_accessDeniedKmsKeyNotFound() {
-        String arn = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        String arn = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         keys.missingKey("alias/missing");
 
         assertKeyNotFound(assertThrows(AwsException.class, () -> service.replaceEventBusSettings(arn,
@@ -208,7 +210,7 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void createEventBusLeavesOptionalConfigurationUnset() {
-        EventBusV2 bus = service.createEventBus(json("{\"Name\":\"minimal\"}"), REGION);
+        EventBusV2 bus = service.createEventBus(json("{\"Name\":\"minimal\"}"), REGION, UNCHECKED);
         assertNull(bus.getDescription());
         assertNull(bus.getKmsKeyIdentifier());
         assertNull(bus.getRetentionPeriodInDays());
@@ -217,29 +219,29 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void createEventBus_existingName_resourceAlreadyExists() {
-        service.createEventBus(json("{\"Name\":\"orders\"}"), REGION);
+        service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED);
         AwsException e = assertThrows(AwsException.class,
-                () -> service.createEventBus(json("{\"Name\":\"orders\"}"), REGION));
+                () -> service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED));
         assertEquals("ResourceAlreadyExistsException", e.getErrorCode());
         assertEquals("Resource already exists", e.getMessage());
         assertEquals(409, e.getHttpStatus());
         // A bus name is unique per Region.
-        service.createEventBus(json("{\"Name\":\"orders\"}"), "eu-west-1");
+        service.createEventBus(json("{\"Name\":\"orders\"}"), "eu-west-1", UNCHECKED);
     }
 
     @Test
     void createEventBus_retryWithItsClientToken_returnsTheSameBus() {
         String request = "{\"Name\":\"orders\",\"ClientToken\":\"token-1\",\"Description\":\"d\"}";
-        EventBusV2 created = service.createEventBus(json(request), REGION);
-        EventBusV2 retried = service.createEventBus(json(request), REGION);
+        EventBusV2 created = service.createEventBus(json(request), REGION, UNCHECKED);
+        EventBusV2 retried = service.createEventBus(json(request), REGION, UNCHECKED);
         assertEquals(created.getArn(), retried.getArn());
     }
 
     @Test
     void createEventBus_clientTokenWithAnotherRequest_idempotentParameterMismatch() {
-        service.createEventBus(json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\"}"), REGION);
+        service.createEventBus(json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\"}"), REGION, UNCHECKED);
         AwsException e = assertThrows(AwsException.class, () -> service.createEventBus(
-                json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\",\"Description\":\"changed\"}"), REGION));
+                json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\",\"Description\":\"changed\"}"), REGION, UNCHECKED));
         assertEquals("IdempotentParameterMismatchException", e.getErrorCode());
         assertEquals(409, e.getHttpStatus());
     }
@@ -248,10 +250,10 @@ class EventBridgeV2ServiceTest {
     void createEventBus_retryWithItsFieldsAndTagsReordered_returnsTheSameBus() {
         EventBusV2 created = service.createEventBus(json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\","
                 + "\"Description\":\"d\",\"Tags\":{\"team\":\"orders\",\"env\":\"dev\"},"
-                + "\"StorageConfiguration\":{\"RetentionPeriodInDays\":7}}"), REGION);
+                + "\"StorageConfiguration\":{\"RetentionPeriodInDays\":7}}"), REGION, UNCHECKED);
         EventBusV2 retried = service.createEventBus(json("{\"StorageConfiguration\":{\"RetentionPeriodInDays\":7},"
                 + "\"Tags\":{\"env\":\"dev\",\"team\":\"orders\"},\"Description\":\"d\",\"ClientToken\":\"token-1\","
-                + "\"Name\":\"orders\"}"), REGION);
+                + "\"Name\":\"orders\"}"), REGION, UNCHECKED);
         assertEquals(created.getArn(), retried.getArn());
     }
 
@@ -269,17 +271,17 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void createEventBus_anotherClientToken_resourceAlreadyExists() {
-        service.createEventBus(json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\"}"), REGION);
+        service.createEventBus(json("{\"Name\":\"orders\",\"ClientToken\":\"token-1\"}"), REGION, UNCHECKED);
         AwsException e = assertThrows(AwsException.class, () -> service.createEventBus(
-                json("{\"Name\":\"orders\",\"ClientToken\":\"token-2\"}"), REGION));
+                json("{\"Name\":\"orders\",\"ClientToken\":\"token-2\"}"), REGION, UNCHECKED));
         assertEquals("ResourceAlreadyExistsException", e.getErrorCode());
         assertEquals("Resource already exists", e.getMessage());
     }
 
     @Test
     void eachBusGetsItsOwnId() {
-        String first = service.createEventBus(json("{\"Name\":\"a\"}"), REGION).getArn();
-        String second = service.createEventBus(json("{\"Name\":\"b\"}"), REGION).getArn();
+        String first = service.createEventBus(json("{\"Name\":\"a\"}"), REGION, UNCHECKED).getArn();
+        String second = service.createEventBus(json("{\"Name\":\"b\"}"), REGION, UNCHECKED).getArn();
         assertNotEquals(first.substring(first.lastIndexOf('/')), second.substring(second.lastIndexOf('/')));
     }
 
@@ -301,7 +303,7 @@ class EventBridgeV2ServiceTest {
             "{\"Name\":\"ok\",\"Tags\":[]}"
     })
     void createEventBus_invalidRequest_invalidInput(String request) {
-        AwsException e = assertThrows(AwsException.class, () -> service.createEventBus(json(request), REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.createEventBus(json(request), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
     }
@@ -310,16 +312,16 @@ class EventBridgeV2ServiceTest {
     void createEventBusAcceptsTheLongestNameAndDescription() {
         String name = "n" + "a".repeat(255);
         EventBusV2 bus = service.createEventBus(json("{\"Name\":\"" + name + "\",\"Description\":\""
-                + "d".repeat(512) + "\"}"), REGION);
+                + "d".repeat(512) + "\"}"), REGION, UNCHECKED);
         assertEquals(name, bus.getName());
-        assertThrows(AwsException.class, () -> service.createEventBus(json("{\"Name\":\"" + name + "b\"}"), REGION));
+        assertThrows(AwsException.class, () -> service.createEventBus(json("{\"Name\":\"" + name + "b\"}"), REGION, UNCHECKED));
     }
 
     @Test
     void clearRemovesEveryBus() {
-        service.createEventBus(json("{\"Name\":\"orders\"}"), REGION);
+        service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED);
         service.clear();
-        service.createEventBus(json("{\"Name\":\"orders\"}"), REGION);
+        service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED);
     }
 
     @Test
@@ -371,7 +373,7 @@ class EventBridgeV2ServiceTest {
         ManualClock clock = new ManualClock(NOW);
         service = serviceWith(clock);
         String arn = service.createEventBus(json("{\"Name\":\"orders\","
-                + "\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"alias/orders\"}}"), REGION).getArn();
+                + "\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"alias/orders\"}}"), REGION, UNCHECKED).getArn();
         clock.advance(Duration.ofMinutes(1));
 
         EventBusV2 updated = service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\","
@@ -386,7 +388,7 @@ class EventBridgeV2ServiceTest {
         for (String name : List.of("orders-b", "billing", "orders-a", "orders-c")) {
             bus(name);
         }
-        service.createEventBus(json("{\"Name\":\"orders-elsewhere\"}"), "eu-west-1");
+        service.createEventBus(json("{\"Name\":\"orders-elsewhere\"}"), "eu-west-1", UNCHECKED);
 
         PaginatedResult<EventBusV2> first = service.listEventBuses(json("{\"NamePrefix\":\"orders\",\"MaxResults\":2}"),
                 REGION);
@@ -881,7 +883,8 @@ class EventBridgeV2ServiceTest {
                 ",\"Transformer\":{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":"
                         + "\"{% $events.Data.detail %}\"}}")), REGION);
 
-        EventBridgeV2Handler handler = new EventBridgeV2Handler(service, MAPPER, mock(OpenFormatDecoder.class));
+        EventBridgeV2Handler handler = new EventBridgeV2Handler(service, MAPPER, mock(OpenFormatDecoder.class),
+                new EventBusV2KeyAuthorizer(mock(ForwardedRequestAuthorizer.class)));
         JsonNode described = (JsonNode) handler.handle("DescribeSubscriber",
                 json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION, null).getEntity();
 
@@ -945,7 +948,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void restoreEventBusPutsBackSettingsAnUpdateChangedInPlace() throws Exception {
         String bus = service.createEventBus(json("{\"Name\":\"orders\",\"Description\":\"old\","
-                + "\"Tags\":{\"team\":\"a\"}}"), REGION).getArn();
+                + "\"Tags\":{\"team\":\"a\"}}"), REGION, UNCHECKED).getArn();
         EventBusV2 before = snapshot(service.findEventBus(bus, REGION).orElseThrow(), EventBusV2.class);
         service.replaceEventBusSettings(bus, json("{\"Name\":\"orders\",\"Description\":\"new\"}"), REGION);
 
@@ -1078,7 +1081,7 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void replaceEventBusSettings_invalidSetting_leavesTheBusAsItWas() {
-        String arn = service.createEventBus(json("{\"Name\":\"orders\",\"Description\":\"d\"}"), REGION).getArn();
+        String arn = service.createEventBus(json("{\"Name\":\"orders\",\"Description\":\"d\"}"), REGION, UNCHECKED).getArn();
 
         AwsException e = assertThrows(AwsException.class, () -> service.replaceEventBusSettings(arn,
                 json("{\"Name\":\"orders\",\"Description\":\"changed\",\"StorageConfiguration\":"
@@ -2092,7 +2095,7 @@ class EventBridgeV2ServiceTest {
         // A region the partition tables do not list is minted in the deployment's partition, here aws-cn.
         EventBridgeV2Service china = serviceWith(Clock.fixed(NOW, ZoneOffset.UTC),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), new RegionResolver("cn-north-1", ACCOUNT, "aws-cn"));
-        String bus = china.createEventBus(json("{\"Name\":\"orders\"}"), "local-1").getArn();
+        String bus = china.createEventBus(json("{\"Name\":\"orders\"}"), "local-1", UNCHECKED).getArn();
 
         List<EventBridgeV2Service.PutEventsResult> put = china.putEvents(json("{\"EventBusArn\":\"" + bus
                 + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), "local-1");
@@ -2146,7 +2149,7 @@ class EventBridgeV2ServiceTest {
     }
 
     private List<PublishedEvent> putAndCapture(EventBridgeV2Service target, String extraEntryMembers) {
-        String bus = target.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        String bus = target.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         target.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
         target.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\","
                 + "\"DetailType\":\"t\",\"Detail\":\"{}\"" + extraEntryMembers + "}]}"), REGION);
@@ -2186,7 +2189,7 @@ class EventBridgeV2ServiceTest {
     }
 
     private String bus(String name) {
-        return service.createEventBus(json("{\"Name\":\"" + name + "\"}"), REGION).getArn();
+        return service.createEventBus(json("{\"Name\":\"" + name + "\"}"), REGION, UNCHECKED).getArn();
     }
 
     private static String subscriberRequest(String name, String bus, String extra) {

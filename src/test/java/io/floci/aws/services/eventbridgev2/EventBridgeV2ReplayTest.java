@@ -29,6 +29,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -266,7 +267,7 @@ class EventBridgeV2ReplayTest {
     @Test
     void longerRetention_keepsEventsPastADay() {
         String longBus = service.createEventBus(json("{\"Name\":\"long\",\"StorageConfiguration\":"
-                + "{\"RetentionPeriodInDays\":3}}"), REGION).getArn();
+                + "{\"RetentionPeriodInDays\":3}}"), REGION, UNCHECKED).getArn();
         put(longBus, "one");
         clock.advance(Duration.ofHours(25));
         put(longBus, "two");
@@ -903,7 +904,7 @@ class EventBridgeV2ReplayTest {
     }
 
     private String createBus(String name) {
-        return service.createEventBus(json("{\"Name\":\"" + name + "\"}"), REGION).getArn();
+        return service.createEventBus(json("{\"Name\":\"" + name + "\"}"), REGION, UNCHECKED).getArn();
     }
 
     private SubscriberV2 subscribe(String queue, String extra) {

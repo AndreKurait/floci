@@ -30,6 +30,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static io.floci.aws.services.eventbridgev2.JsonataTransformers.jsonata;
 import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
@@ -712,7 +713,7 @@ class EventBridgeV2BusDeliveryTest {
     }
 
     private String createBus(String name, String region) {
-        return service.createEventBus(json("{\"Name\":\"" + name + "\"}"), region).getArn();
+        return service.createEventBus(json("{\"Name\":\"" + name + "\"}"), region, UNCHECKED).getArn();
     }
 
     private SubscriberV2 forward(String fromBus, String toBus, String transformer, String busParameters) {

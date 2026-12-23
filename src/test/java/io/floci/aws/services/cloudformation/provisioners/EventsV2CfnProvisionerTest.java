@@ -3,11 +3,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
+import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -47,18 +50,19 @@ class EventsV2CfnProvisionerTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final EventBridgeV2Service service = mock(EventBridgeV2Service.class);
-    private final EventsV2CfnProvisioner provisioner = new EventsV2CfnProvisioner(service);
+    private final EventsV2CfnProvisioner provisioner = new EventsV2CfnProvisioner(service,
+            new EventBusV2KeyAuthorizer(mock(ForwardedRequestAuthorizer.class)), mock(CfnOperationCaller.class));
 
     @Test
     void aBusIsCreatedFromItsPropertiesAndSetsRefAndEveryAttribute() throws Exception {
-        when(service.createEventBus(any(), eq(REGION))).thenReturn(bus("orders"));
+        when(service.createEventBus(any(), eq(REGION), any())).thenReturn(bus("orders"));
         StackResource r = resource(EventsV2CfnProvisioner.EVENT_BUS);
 
         provisioner.provision(r, json("{\"Name\":\"orders\",\"StorageConfiguration\":{\"RetentionPeriodInDays\":\"30\"},"
                 + "\"Tags\":[{\"Key\":\"team\",\"Value\":\"orders\"}]}"), ctx(null));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).createEventBus(request.capture(), eq(REGION));
+        verify(service).createEventBus(request.capture(), eq(REGION), any());
         assertEquals(30, request.getValue().path("StorageConfiguration").path("RetentionPeriodInDays").intValue(),
                 "an integer given as a string is the integer the API takes");
         assertEquals("orders", request.getValue().path("Tags").path("team").asString(), "tags are the API's map");
@@ -78,7 +82,7 @@ class EventsV2CfnProvisionerTest {
                 json("{\"Name\":\"orders\",\"Description\":\"new\"}"), ctx(BUS));
 
         verify(service).replaceEventBusSettings(eq(BUS), any(), eq(REGION));
-        verify(service, never()).createEventBus(any(), anyString());
+        verify(service, never()).createEventBus(any(), anyString(), any());
     }
 
     @Test
