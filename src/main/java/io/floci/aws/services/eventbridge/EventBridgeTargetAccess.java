@@ -266,7 +266,9 @@ public class EventBridgeTargetAccess {
      * Refuses, under IAM enforcement, sending a rule's undelivered event to its target's dead-letter queue
      * {@code queueArn}, unless the queue's resource-based policy allows {@code events.amazonaws.com}
      * {@code sqs:SendMessage} for the rule {@code ruleArn} of {@code ruleAccount}, its {@code aws:SourceArn} and
-     * {@code aws:SourceAccount}, and the queue is of the rule's partition, or of {@code region}'s. The user guide says
+     * {@code aws:SourceAccount}, and the queue is of the rule's partition, or of {@code region}'s. An event bus's
+     * dead-letter queue is decided the same way with the bus's ARN and account in their place, as the guide's
+     * "Event bus dead-letter queue permissions example" has it. The user guide says
      * "To successfully deliver events to the queue, EventBridge must have permission to do so", and "If you specify a
      * DLQ using the API, or use a queue that is in a different AWS account, you must manually create a resource-based
      * policy that grants the required permissions".

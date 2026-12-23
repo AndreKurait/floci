@@ -38,6 +38,7 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2ResourceType;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
@@ -130,6 +131,21 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private final EventBridgeTargetLookup targetLookup;
     private final Clock clock;
     private final Instance<EventBridgeV2Service> v2Service;
+    private final Instance<KmsService> kmsService;
+
+    public EventBridgeService(StorageFactory storageFactory,
+                              EmulatorConfig config,
+                              RegionResolver regionResolver,
+                              ObjectMapper objectMapper,
+                              RuleScheduler ruleScheduler,
+                              TargetDispatcher dispatcher,
+                              ReplayDispatcher replayDispatcher,
+                              ResourceGroupsTaggingService resourceGroupsTaggingService,
+                              AppSyncTargetValidator appSyncTargetValidator,
+                              Instance<EventBridgeV2Service> v2Service) {
+        this(storageFactory, config, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, null);
+    }
 
     @Inject
     public EventBridgeService(StorageFactory storageFactory,
@@ -141,7 +157,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                               ReplayDispatcher replayDispatcher,
                               ResourceGroupsTaggingService resourceGroupsTaggingService,
                               AppSyncTargetValidator appSyncTargetValidator,
-                              Instance<EventBridgeV2Service> v2Service) {
+                              Instance<EventBridgeV2Service> v2Service,
+                              Instance<KmsService> kmsService) {
         this(
                 storageFactory.create("eventbridge", "eventbridge-buses.json",
                         new TypeReference<Map<String, EventBus>>() {}),
@@ -160,7 +177,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 storageFactory.create("eventbridge", "eventbridge-api-destinations.json",
                         new TypeReference<Map<String, ApiDestination>>() {}),
                 regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator, v2Service
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, kmsService, Clock.systemUTC()
         );
     }
 
@@ -243,6 +260,29 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                        AppSyncTargetValidator appSyncTargetValidator,
                        Instance<EventBridgeV2Service> v2Service,
                        Clock clock) {
+        this(busStore, ruleStore, targetStore, archiveStore, archivedEventStore, replayStore, connectionStore,
+                apiDestinationStore, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, null, clock);
+    }
+
+    EventBridgeService(StorageBackend<String, EventBus> busStore,
+                       StorageBackend<String, Rule> ruleStore,
+                       StorageBackend<String, List<Target>> targetStore,
+                       StorageBackend<String, Archive> archiveStore,
+                       StorageBackend<String, List<ArchivedEvent>> archivedEventStore,
+                       StorageBackend<String, Replay> replayStore,
+                       StorageBackend<String, Connection> connectionStore,
+                       StorageBackend<String, ApiDestination> apiDestinationStore,
+                       RegionResolver regionResolver,
+                       ObjectMapper objectMapper,
+                       RuleScheduler ruleScheduler,
+                       TargetDispatcher dispatcher,
+                       ReplayDispatcher replayDispatcher,
+                       ResourceGroupsTaggingService resourceGroupsTaggingService,
+                       AppSyncTargetValidator appSyncTargetValidator,
+                       Instance<EventBridgeV2Service> v2Service,
+                       Instance<KmsService> kmsService,
+                       Clock clock) {
         this.clock = clock;
         this.busStore = busStore;
         this.ruleStore = ruleStore;
@@ -261,6 +301,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         this.appSyncTargetValidator = appSyncTargetValidator;
         this.targetLookup = new EventBridgeTargetLookup(busStore, ruleStore, targetStore, regionResolver);
         this.v2Service = v2Service;
+        this.kmsService = kmsService;
     }
 
     /**
@@ -1628,6 +1669,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (!(entry.get("Time") instanceof Instant)) {
                 entry.put("Time", clock.instant().truncatedTo(ChronoUnit.SECONDS));
             }
+            EventBus targetBus = getInAccount(busStore, accountId, busStoreKey).orElse(null);
+            Optional<KmsService.KeyRefusal> keyRefusal = busKeyRefusal(targetBus, region);
+            if (keyRefusal.isPresent()) {
+                deadLetterForTheBusKey(targetBus, keyRefusal.get(), buildEventEnvelope(entry, eventId, region, accountId),
+                        region);
+                resultEntries.add(Map.of("EventId", eventId));
+                continue;
+            }
             String rulePrefix = ruleKeyPrefix(region, effectiveBus);
             List<Rule> candidateRules = scanInAccount(ruleStore, accountId, k -> isRuleKeyOfBus(k, rulePrefix));
             Rule firstMatchedRule = null;
@@ -1670,6 +1719,44 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
 
         return new PutEventsResult(failed, resultEntries);
+    }
+
+    /**
+     * Why an event put on {@code bus} cannot be processed, when the bus is encrypted with a customer managed key that
+     * is missing, disabled or pending deletion. The guide's "Dead-letter queue" page for such a bus says: "A
+     * non-retriable error is one where user action is required to resolve the underlying issue, such as the specified
+     * customer managed key being disabled or missing." and "If a non-retriable encryption or decryption error occurs
+     * while EventBridge is processing the event on the event bus, the event is sent to the DLQ for the event bus, if
+     * one is specified." A key refused for its kind, or by its policy, is not decided here: the page names neither.
+     * Empty for a bus with no key, or when no key service is there to ask.
+     */
+    private Optional<KmsService.KeyRefusal> busKeyRefusal(EventBus bus, String region) {
+        if (bus == null || bus.getKmsKeyIdentifier() == null || bus.getKmsKeyIdentifier().isBlank()
+                || kmsService == null || !kmsService.isResolvable()) {
+            return Optional.empty();
+        }
+        String busAccount = AwsArnUtils.parse(bus.getArn()).accountId();
+        return kmsService.get().dataKeyRefusal(bus.getKmsKeyIdentifier(), busAccount, region)
+                .filter(refusal -> refusal.keyState() != null || "NotFoundException".equals(refusal.error().getErrorCode()));
+    }
+
+    /**
+     * Sends an event {@code bus} could not process because of its key to the bus's dead-letter queue, if it has one,
+     * and drops it otherwise: the event is not matched against the bus's rules and not kept in its archives. The
+     * call that put it is answered as for an event it took, the page saying nothing of one that fails.
+     */
+    private void deadLetterForTheBusKey(EventBus bus, KmsService.KeyRefusal refusal, String eventJson, String region) {
+        String queueArn = null;
+        if (bus.getDeadLetterConfig() != null && !bus.getDeadLetterConfig().isBlank()) {
+            try {
+                queueArn = JsonNodes.asText(objectMapper.readTree(bus.getDeadLetterConfig()).path("Arn"), null);
+            } catch (JacksonException e) {
+                LOG.warnv("Event bus {0} has a dead-letter configuration that cannot be read: {1}",
+                        bus.getArn(), e.getMessage());
+            }
+        }
+        dispatcher.deadLetterBusEvent(bus.getArn(), AwsArnUtils.parse(bus.getArn()).accountId(), queueArn, eventJson,
+                region, "EVENT_ENCRYPTION_FAILURE", refusal.error().getMessage());
     }
 
     private boolean isValidDetailJson(Map<String, Object> detail) {

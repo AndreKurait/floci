@@ -49,6 +49,7 @@ class TargetDispatcherTest {
     private static final String RULE_ARN = "arn:aws:events:us-east-1:000000000000:rule/orders";
     private static final String TARGET_ARN = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String TARGET_URL = BASE_URL + "/000000000000/orders";
+    private static final String BUS_ARN = "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus";
     private static final String DLQ_ARN = "arn:aws:sqs:us-east-1:000000000000:orders-dlq";
     private static final String DLQ_URL = BASE_URL + "/000000000000/orders-dlq";
     private static final String EVENT = "{\"id\":\"e-1\",\"source\":\"orders\",\"detail\":{\"orderId\":\"o-1\"}}";
@@ -245,6 +246,47 @@ class TargetDispatcherTest {
         dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
 
         verifyNoDeadLetter();
+    }
+
+    @Test
+    void anEventABusCouldNotProcessGoesToTheBusDeadLetterQueueWithTheError() {
+        dispatcher.deadLetterBusEvent(BUS_ARN, "000000000000", DLQ_ARN, EVENT, REGION, "EVENT_ENCRYPTION_FAILURE",
+                "Key 'arn:aws:kms:us-east-1:000000000000:key/k' is disabled");
+
+        Map<String, MessageAttributeValue> attributes = deadLetterAttributes();
+        assertAttribute(attributes, "ERROR_CODE", "EVENT_ENCRYPTION_FAILURE");
+        assertAttribute(attributes, "ERROR_MESSAGE", "Key 'arn:aws:kms:us-east-1:000000000000:key/k' is disabled");
+    }
+
+    @Test
+    void anEventABusCouldNotProcessIsDroppedWhenTheBusHasNoDeadLetterQueue() {
+        assertDoesNotThrow(() -> dispatcher.deadLetterBusEvent(BUS_ARN, "000000000000", null, EVENT, REGION,
+                "EVENT_ENCRYPTION_FAILURE", "disabled"));
+
+        verifyNoDeadLetter();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:sqs:us-east-1:000000000000:orders-dlq.fifo",
+            "arn:aws:sns:us-east-1:000000000000:orders-dlq",
+            "arn:aws:sqs:eu-west-1:000000000000:orders-dlq"
+    })
+    void aBusDeadLetterQueueThatIsNotAStandardQueueOfTheBusRegionIsSkipped(String deadLetterArn) {
+        dispatcher.deadLetterBusEvent(BUS_ARN, "000000000000", deadLetterArn, EVENT, REGION,
+                "EVENT_ENCRYPTION_FAILURE", "disabled");
+
+        verifyNoDeadLetter();
+    }
+
+    @Test
+    void aFailedBusDeadLetterDeliveryDoesNotEscape() {
+        when(sqsService.sendMessage(eq(DLQ_URL), anyString(), isNull(), any(), any(), anyMap(), anyString()))
+                .thenThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400));
+
+        assertDoesNotThrow(() -> dispatcher.deadLetterBusEvent(BUS_ARN, "000000000000", DLQ_ARN, EVENT, REGION,
+                "EVENT_ENCRYPTION_FAILURE", "disabled"));
     }
 
     @Test
