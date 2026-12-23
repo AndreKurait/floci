@@ -727,6 +727,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             }
             JsonNode definition = scheme.path("x-amazon-apigateway-authorizer");
             if (!definition.isObject()) {
+                if ("awsSigv4".equalsIgnoreCase(textOrNull(scheme, ApiGatewayV2OpenApiImporter.EXT_AUTH_TYPE))) {
+                    bindings.put(schemeName, new OpenApiAuthorizerBinding("AWS_IAM", null));
+                }
                 continue;
             }
 

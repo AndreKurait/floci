@@ -564,6 +564,8 @@ This routing lookup does not add IAM identity or resource-policy evaluation.
 A method (v1) or route (v2) whose `authorizationType` is `AWS_IAM` requires a SigV4-signed caller.
 A WebSocket API's `$connect` route under `AWS_IAM` requires its client to sign the request that
 upgrades the connection, see [WebSocket APIs under IAM authorization](#websocket-apis-under-iam-authorization).
+An OpenAPI document asks for it with an `apiKey` security scheme that carries
+[`x-amazon-apigateway-authtype: awsSigv4`](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-swagger-extensions-authtype.html).
 
 REST invocation URLs identify the API owner independently of the caller's account.
 An unsigned request can therefore reach a public method, or receive the method's

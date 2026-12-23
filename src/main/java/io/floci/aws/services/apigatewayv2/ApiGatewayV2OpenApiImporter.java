@@ -55,6 +55,8 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     private static final String EXT_AUTHORIZER = "x-amazon-apigateway-authorizer";
     private static final String EXT_ANY_METHOD = "x-amazon-apigateway-any-method";
     private static final String EXT_CORS = "x-amazon-apigateway-cors";
+    /** Names the authorization of a security scheme without an authorizer: {@code awsSigv4} for IAM. */
+    public static final String EXT_AUTH_TYPE = "x-amazon-apigateway-authtype";
 
     private final ApiGatewayV2Service service;
 
@@ -586,7 +588,9 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             if (authDef == null) {
                 // A scheme with no AWS authorizer extension still selects an authorization type:
                 // sigv4 means IAM, everything else is unauthenticated as far as HTTP APIs go.
-                if ("awsSigv4".equalsIgnoreCase(scheme.getName())
+                if (scheme.getExtensions() != null
+                        && "awsSigv4".equalsIgnoreCase(stringValue(scheme.getExtensions().get(EXT_AUTH_TYPE)))
+                        || "awsSigv4".equalsIgnoreCase(scheme.getName())
                         || SecurityScheme.Type.HTTP.equals(scheme.getType())
                         && "aws.v4".equalsIgnoreCase(scheme.getScheme())) {
                     specs.add(new AuthorizerSpec(schemeName, "AWS_IAM", null));

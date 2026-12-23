@@ -616,6 +616,29 @@ class ApiGatewayV2OpenApiImportTest {
     }
 
     @Test
+    @Order(17)
+    void anIamSchemeDeclaredByItsAuthTypeImportsAsAwsIam() throws Exception {
+        String spec = """
+                {
+                  "openapi": "3.0.1",
+                  "info": {"title": "AuthTypeApi", "version": "1.0"},
+                  "components": {"securitySchemes": {"sigv4Reference": {
+                    "type": "apiKey", "name": "Authorization", "in": "header",
+                    "x-amazon-apigateway-authtype": "awsSigv4"
+                  }}},
+                  "paths": {"/signed": {"get": {"security": [{"sigv4Reference": []}]}}}
+                }
+                """;
+
+        String apiId = mapper.readTree(given().contentType(ContentType.JSON).body(envelope(spec))
+                .when().put("/v2/apis").then().statusCode(201).extract().asString()).get("apiId").asString();
+
+        JsonNode route = findRoute(get("/v2/apis/" + apiId + "/routes"), "GET /signed");
+        assertNotNull(route);
+        assertEquals("AWS_IAM", route.get("authorizationType").asString());
+    }
+
+    @Test
     @Order(18)
     void scalarJwtAudienceIsAcceptedAndDoesNotDestroyThePreviousDefinition() throws Exception {
         // audience is stored as a List<String> and cast as one, so a scalar has to be coerced
