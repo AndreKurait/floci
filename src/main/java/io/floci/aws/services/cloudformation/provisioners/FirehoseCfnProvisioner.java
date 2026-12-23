@@ -4,29 +4,43 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
+import io.floci.aws.services.firehose.FirehoseDestinations;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.S3DestinationValidator;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
+import io.floci.aws.services.firehose.model.HttpEndpointDestination;
+import io.floci.aws.services.firehose.model.RedshiftDestination;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.BooleanNode;
+import tools.jackson.databind.node.IntNode;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 /** Provisions {@code AWS::KinesisFirehose::DeliveryStream}. */
 @ApplicationScoped
 public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String TYPE = "AWS::KinesisFirehose::DeliveryStream";
     private static final int DELIVERY_STREAM_NAME_MAX_LENGTH = 64;
     private static final int DEFAULT_BUFFER_SIZE_MB = 5;
     private static final int DEFAULT_BUFFER_INTERVAL_SECONDS = 300;
+    private static final Set<String> NUMBER_MEMBERS = Set.of("SizeInMBs", "IntervalInSeconds", "DurationInSeconds");
 
     private final FirehoseService firehoseService;
 
@@ -36,13 +50,15 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::KinesisFirehose::DeliveryStream");
+        return Set.of(TYPE);
     }
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "DeliveryStreamName"),
-                r.getLogicalId(), DELIVERY_STREAM_NAME_MAX_LENGTH, false);
+        NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "DeliveryStreamName"),
+                r.getLogicalId(), DELIVERY_STREAM_NAME_MAX_LENGTH, false, UnaryOperator.identity());
+        String name = change.name();
+        boolean update = ctx.isUpdate() && !change.replaces();
 
         DeliveryStreamDescription.S3Destination s3 = null;
         boolean extended = props != null && props.has("ExtendedS3DestinationConfiguration");
@@ -61,6 +77,8 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
             s3.setErrorOutputPrefix(blankToNull(ctx.engine().resolve(s3Node.path("ErrorOutputPrefix"))));
             s3.setCloudWatchLoggingOptions(structured(s3Node, "CloudWatchLoggingOptions",
                     DeliveryStreamDescription.CloudWatchLoggingOptions.class, ctx));
+            s3.setEncryptionConfiguration(structured(s3Node, "EncryptionConfiguration",
+                    DeliveryStreamDescription.EncryptionConfiguration.class, ctx));
             // Only the extended shape models these, so the legacy one carries none, as on the API path.
             if (extended) {
                 s3.setProcessingConfiguration(structured(s3Node, "ProcessingConfiguration",
@@ -69,6 +87,8 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
                 s3.setCustomTimeZone(clearableText(s3Node, "CustomTimeZone", ctx));
                 s3.setDynamicPartitioningConfiguration(structured(s3Node, "DynamicPartitioningConfiguration",
                         DeliveryStreamDescription.DynamicPartitioningConfiguration.class, ctx));
+                s3.setDataFormatConversionConfiguration(structured(s3Node, "DataFormatConversionConfiguration",
+                        DeliveryStreamDescription.DataFormatConversionConfiguration.class, ctx));
             }
             if (s3Node.has("BufferingHints")) {
                 JsonNode hints = s3Node.get("BufferingHints");
@@ -80,6 +100,12 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
             }
             S3DestinationValidator.validateWireShape(s3,
                     extended ? "extendedS3DestinationConfiguration" : "s3DestinationConfiguration");
+        }
+        RedshiftDestination redshift = redshift(props, ctx, update);
+        HttpEndpointDestination http = httpEndpoint(props, ctx, update);
+        if (Stream.of(s3, redshift, http).filter(Objects::nonNull).count() > 1) {
+            throw new AwsException("InvalidArgumentException",
+                    "Only one destination configuration may be specified.", 400);
         }
 
         List<DeliveryStreamDescription.Tag> tags = new ArrayList<>();
@@ -93,6 +119,7 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
+        KinesisStreamSource source = update ? null : kinesisSource(props, ctx);
         if (ctx.checksPassedRoles()) {
             ObjectNode roles = props == null ? MAPPER.createObjectNode()
                     : (ObjectNode) ctx.engine().resolveNode(props);
@@ -102,26 +129,17 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
             ctx.passRoles(r, props, Map.of("firehose:CreateDeliveryStream", roles));
         }
 
-        // provision is also the update path. createDeliveryStream throws ResourceInUseException on
-        // an existing name, and stablePhysicalName now keeps that name steady across updates, so a
-        // second UpdateStack must reconcile the stream rather than recreate it. A replacing update
-        // derives a different name and still creates, hence reusesPriorEntity rather than isUpdate.
+        // provision is also the update path: createDeliveryStream refuses an existing name, so an update that keeps
+        // the stream reconciles it.
         String arn;
-        if (ctx.reusesPriorEntity(name)) {
+        if (update) {
             DeliveryStreamDescription existing = firehoseService.describeDeliveryStream(name);
             arn = existing.getDeliveryStreamARN();
-            // Only the destination is updatable here; a template that declares none leaves the
-            // stored one alone rather than clearing it.
-            if (s3 != null) {
-                String destinationId =
-                        existing.getDestinations() != null && !existing.getDestinations().isEmpty()
-                                ? existing.getDestinations().get(0).getDestinationId()
-                                : null;
-                firehoseService.updateDestination(name, existing.getVersionId(), destinationId, s3);
-            }
+            updateDestination(name, existing, s3, redshift, http);
+            reconcileEncryption(name, props, ctx);
             reconcileTags(name, existing, tags);
         } else {
-            arn = firehoseService.createDeliveryStream(name, s3, tags);
+            arn = create(name, s3, redshift, http, source, tags, props, ctx);
         }
         // Ref returns the delivery stream name; Fn::GetAtt Arn returns the stream ARN.
         r.setPhysicalId(name);
@@ -131,6 +149,129 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         firehoseService.deleteDeliveryStream(physicalId);
+    }
+
+    private String create(String name, DeliveryStreamDescription.S3Destination s3, RedshiftDestination redshift,
+                         HttpEndpointDestination http, KinesisStreamSource source,
+                         List<DeliveryStreamDescription.Tag> tags, JsonNode props, ProvisionContext ctx) {
+        String type = blankToNull(ctx.resolveOptional(props, "DeliveryStreamType"));
+        String arn = http != null
+                ? firehoseService.createHttpEndpointDeliveryStream(ctx.region(), name, http, tags, type, source)
+                : firehoseService.createDeliveryStream(ctx.region(), name, s3, redshift, tags, type, source);
+        try {
+            reconcileEncryption(name, props, ctx);
+        } catch (RuntimeException refused) {
+            // CreateDeliveryStream takes the encryption on AWS, so a refused one creates no stream.
+            firehoseService.deleteDeliveryStream(name);
+            throw refused;
+        }
+        return arn;
+    }
+
+    /** A template that declares no destination Floci has leaves the stored one alone. */
+    private void updateDestination(String name, DeliveryStreamDescription existing,
+                                   DeliveryStreamDescription.S3Destination s3, RedshiftDestination redshift,
+                                   HttpEndpointDestination http) {
+        String destinationId = existing.getDestinations() != null && !existing.getDestinations().isEmpty()
+                ? existing.getDestinations().getFirst().getDestinationId() : null;
+        if (http != null) {
+            firehoseService.updateHttpEndpointDestination(name, existing.getVersionId(), destinationId, http);
+        } else if (redshift != null) {
+            firehoseService.updateRedshiftDestination(name, existing.getVersionId(), destinationId, redshift);
+        } else if (s3 != null) {
+            firehoseService.updateDestination(name, existing.getVersionId(), destinationId, s3);
+        }
+    }
+
+    /**
+     * Starts the server-side encryption the template declares. One the template drops is stopped: the registry
+     * schema's update handler declares StopDeliveryStreamEncryption.
+     */
+    private void reconcileEncryption(String name, JsonNode props, ProvisionContext ctx) {
+        JsonNode input = resolved(props, "DeliveryStreamEncryptionConfigurationInput", ctx);
+        if (input != null) {
+            String keyType = ctx.resolveOptional(input, "KeyType");
+            if (keyType == null || keyType.isBlank()) {
+                throw new AwsException("InvalidArgumentException", "KeyType is required.", 400);
+            }
+            firehoseService.startDeliveryStreamEncryption(name, keyType, ctx.resolveOptional(input, "KeyARN"));
+        } else if (ctx.previouslyDeclared("DeliveryStreamEncryptionConfigurationInput")) {
+            firehoseService.stopDeliveryStreamEncryption(name);
+        }
+    }
+
+    private static KinesisStreamSource kinesisSource(JsonNode props, ProvisionContext ctx) {
+        KinesisStreamSource source = props == null ? null
+                : structured(props, "KinesisStreamSourceConfiguration", KinesisStreamSource.class, ctx);
+        if (source != null && (blankToNull(source.getKinesisStreamArn()) == null
+                || blankToNull(source.getRoleArn()) == null)) {
+            throw new AwsException("ValidationError",
+                    "KinesisStreamSourceConfiguration requires KinesisStreamARN and RoleARN.", 400);
+        }
+        return source;
+    }
+
+    private static RedshiftDestination redshift(JsonNode props, ProvisionContext ctx, boolean update) {
+        JsonNode node = resolved(props, "RedshiftDestinationConfiguration", ctx);
+        if (node == null) {
+            return null;
+        }
+        return update ? FirehoseDestinations.redshiftUpdate(MAPPER, node)
+                : FirehoseDestinations.redshiftConfiguration(MAPPER, node);
+    }
+
+    private static HttpEndpointDestination httpEndpoint(JsonNode props, ProvisionContext ctx, boolean update) {
+        JsonNode node = resolved(props, "HttpEndpointDestinationConfiguration", ctx);
+        if (node == null) {
+            return null;
+        }
+        if (!update) {
+            return FirehoseDestinations.httpEndpointConfiguration(MAPPER, node);
+        }
+        ObjectNode request = (ObjectNode) node;
+        JsonNode s3 = request.remove("S3Configuration");
+        if (s3 != null) {
+            request.set("S3Update", s3);
+        }
+        return FirehoseDestinations.httpEndpointUpdate(MAPPER, request);
+    }
+
+    /** The object a template declares, with its numbers and booleans typed, or null when it declares none. */
+    private static JsonNode resolved(JsonNode props, String name, ProvisionContext ctx) {
+        JsonNode value = props == null || !props.has(name) ? null
+                : ctx.engine().resolveNodeOmittingNoValue(props.get(name));
+        if (value == null || value.isNull() || value.isMissingNode()) {
+            return null;
+        }
+        if (!value.isObject()) {
+            throw new AwsException("ValidationError", TYPE + " has an invalid " + name + ": expected an object", 400);
+        }
+        return typed("", value);
+    }
+
+    /**
+     * CloudFormation takes a number or a boolean as text, as a parameter gives it, and text as a number; the request
+     * model does not. Every member of these objects that is not named here is text.
+     */
+    private static JsonNode typed(String name, JsonNode value) {
+        if (value.isObject()) {
+            ObjectNode typed = MAPPER.createObjectNode();
+            value.properties().forEach(member -> typed.set(member.getKey(), typed(member.getKey(), member.getValue())));
+            return typed;
+        }
+        if (value.isArray()) {
+            ArrayNode typed = MAPPER.createArrayNode();
+            value.forEach(item -> typed.add(typed("", item)));
+            return typed;
+        }
+        String text = JsonNodes.asText(value);
+        if (NUMBER_MEMBERS.contains(name)) {
+            return text.matches("\\d{1,9}") ? IntNode.valueOf(Integer.parseInt(text)) : value;
+        }
+        if ("Enabled".equals(name)) {
+            return text.matches("(?i)true|false") ? BooleanNode.valueOf(Boolean.parseBoolean(text)) : value;
+        }
+        return value.isNull() ? value : StringNode.valueOf(text);
     }
 
     /**

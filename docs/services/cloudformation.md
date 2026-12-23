@@ -327,9 +327,11 @@ A role the template gives to a resource of another service needs
 
 Not checked yet: the actions of every other type, so `cloudformation:CreateStack` alone is still enough to create a
 queue through a stack; `iam:PassRole` for the types not in the tables, such as `AWS::AutoScaling::LaunchConfiguration`
-or `AWS::Logs::SubscriptionFilter`; and the reads of IAM itself, such as whether a role the template names exists. The
-reads, passwords and code under [Stack Output References](#stack-output-references-fngetstackoutput) are checked
-whatever the type. With enforcement off nothing is checked.
+or `AWS::Logs::SubscriptionFilter`; the key of a delivery stream's `DeliveryStreamEncryptionConfigurationInput`, which
+Floci's `StartDeliveryStreamEncryption` does not check either; and the reads of IAM itself, such as whether a role the
+template names exists. The reads, passwords and code under
+[Stack Output References](#stack-output-references-fngetstackoutput) are checked whatever the type. With enforcement off
+nothing is checked.
 
 ## StackSets compatibility
 
@@ -562,7 +564,7 @@ cross-resource references.
 | GuardDuty | `MalwareProtectionPlan` (management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected) |
 | Pipes | `Pipe` |
 | Kinesis | `Stream` (an update that drops `RetentionPeriodHours` sets it back to the [default](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-stream.html) of 24, and one that drops `MaxRecordSizeInKiB` to the [default](https://docs.aws.amazon.com/streams/latest/dev/large-records.html) of 1 MiB; it turns off the `DesiredShardLevelMetrics` it drops; `RecordDistributionStrategy` and `WarmThroughputMiBps` are ignored) |
-| Kinesis Data Firehose | `DeliveryStream` (`DeliveryStreamName`, `Tags` and, from an S3 destination, `BucketARN`, `RoleARN`, `Prefix`, `ErrorOutputPrefix`, `CompressionFormat`, `BufferingHints`, `CloudWatchLoggingOptions` and, from an extended S3 destination, `ProcessingConfiguration`, `DynamicPartitioningConfiguration`, `FileExtension` and `CustomTimeZone` are applied; other properties are ignored, and a destination member the template drops on update keeps its stored value, as on AWS) |
+| Kinesis Data Firehose | `DeliveryStream` (`DeliveryStreamName`, `DeliveryStreamType`, `Tags`, `DeliveryStreamEncryptionConfigurationInput`, `KinesisStreamSourceConfiguration` and one S3, HTTP endpoint or Redshift destination are applied; the destinations and sources Floci does not have are ignored, and so are `S3BackupMode` and `S3BackupConfiguration` of an extended S3 destination. An update that changes the type or the Kinesis source replaces the stream, and a destination member the template drops keeps its stored value, both as on AWS; an update to another kind of destination fails, which AWS allows) |
 | IoT Core | `Authorizer`, `DomainConfiguration` (`ServerCertificates` resolves to a JSON string), `Policy` (deleted after detaching it from its principals; on AWS the delete fails with `DeleteConflictException` while the policy is attached), `Thing`, `TopicRule` |
 | CloudFront | `CachePolicy`, `ConnectionGroup`, `Distribution`, `DistributionTenant`, `Function` (`KeyValueStoreAssociations` is ignored), `KeyGroup`, `OriginAccessControl`, `OriginRequestPolicy`, `PublicKey`, `ResponseHeadersPolicy` |
 | CloudWatch | `Alarm`, `CompositeAlarm`, `Dashboard`, `InsightRule`, `OTelEnrichment` (one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters back), `ResourceMetricsConfiguration` (Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back). Composite alarms have backing definitions with name Ref and Arn GetAtt, rollback, and replacement cleanup. Composite actions are stored only; suppression properties are rejected. |

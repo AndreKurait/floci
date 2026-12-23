@@ -67,6 +67,18 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
                 "Provider":"Manual","Version":"1"}}]}]"""),
         STREAM("AWS::KinesisFirehose::DeliveryStream", "firehose", """
                 "ExtendedS3DestinationConfiguration":{"BucketARN":"arn:aws:s3:::delivered","RoleARN":"%3$s"}"""),
+        STREAM_OF_A_KINESIS_STREAM("AWS::KinesisFirehose::DeliveryStream", "firehose", """
+                "DeliveryStreamType":"KinesisStreamAsSource","KinesisStreamSourceConfiguration":{"RoleARN":"%3$s",
+                "KinesisStreamARN":"arn:aws:kinesis:us-east-1:%2$s:stream/source"},
+                "ExtendedS3DestinationConfiguration":{"BucketARN":"arn:aws:s3:::delivered"}"""),
+        HTTP_STREAM("AWS::KinesisFirehose::DeliveryStream", "firehose", """
+                "HttpEndpointDestinationConfiguration":{"EndpointConfiguration":{"Url":"https://one.example.com"},
+                "S3Configuration":{"BucketARN":"arn:aws:s3:::backup","RoleARN":"%3$s"}}"""),
+        REDSHIFT_STREAM("AWS::KinesisFirehose::DeliveryStream", "firehose", """
+                "RedshiftDestinationConfiguration":{"RoleARN":"%3$s","CopyCommand":{"DataTableName":"events"},
+                "ClusterJDBCURL":"jdbc:redshift://one.abc123.us-east-1.redshift.amazonaws.com:5439/dev",
+                "Username":"loader","Password":"Loader-Passw0rd",
+                "S3Configuration":{"BucketARN":"arn:aws:s3:::staging","RoleARN":"%3$s"}}"""),
         SCHEDULE("AWS::Scheduler::Schedule", "scheduler", """
                 "ScheduleExpression":"rate(1 day)","FlexibleTimeWindow":{"Mode":"OFF"},"Target":{"RoleArn":"%3$s",
                 "Arn":"arn:aws:sqs:us-east-1:%2$s:target"}"""),

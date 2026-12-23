@@ -10,6 +10,7 @@ import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.model.RepositoryCreationTemplate.ExclusionFilter;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.ssm.SsmService;
@@ -37,6 +38,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -759,7 +761,8 @@ class LeafCfnProvisionerTest {
 
         @Test
         void refIsTheStreamNameAndGetAttExposesArn() {
-            when(firehose.createDeliveryStream(eq("s"), any(), any())).thenReturn("arn:stream");
+            when(firehose.createDeliveryStream(eq(REGION), eq("s"), any(), nullable(RedshiftDestination.class),
+                    any(), any(), any())).thenReturn("arn:stream");
 
             StackResource r = resource("Stream", "AWS::KinesisFirehose::DeliveryStream");
             provisioner.provision(r, props("""
@@ -774,7 +777,8 @@ class LeafCfnProvisionerTest {
         void bufferingHintsFallBackToTheAwsDefaults() {
             ArgumentCaptor<DeliveryStreamDescription.S3Destination> s3 =
                     ArgumentCaptor.forClass(DeliveryStreamDescription.S3Destination.class);
-            when(firehose.createDeliveryStream(anyString(), s3.capture(), any())).thenReturn("arn");
+            when(firehose.createDeliveryStream(eq(REGION), anyString(), s3.capture(),
+                    nullable(RedshiftDestination.class), any(), any(), any())).thenReturn("arn");
 
             provisioner.provision(resource("Stream", "AWS::KinesisFirehose::DeliveryStream"), props("""
                     {
@@ -795,7 +799,8 @@ class LeafCfnProvisionerTest {
         void blankDestinationFieldsBecomeNullRatherThanEmptyStrings() {
             ArgumentCaptor<DeliveryStreamDescription.S3Destination> s3 =
                     ArgumentCaptor.forClass(DeliveryStreamDescription.S3Destination.class);
-            when(firehose.createDeliveryStream(anyString(), s3.capture(), any())).thenReturn("arn");
+            when(firehose.createDeliveryStream(eq(REGION), anyString(), s3.capture(),
+                    nullable(RedshiftDestination.class), any(), any(), any())).thenReturn("arn");
 
             provisioner.provision(resource("Stream", "AWS::KinesisFirehose::DeliveryStream"), props("""
                     {"DeliveryStreamName": "s", "S3DestinationConfiguration": {"Prefix": ""}}
@@ -808,7 +813,8 @@ class LeafCfnProvisionerTest {
         void processingLoggingRoleAndErrorPrefixReachTheStream() {
             ArgumentCaptor<DeliveryStreamDescription.S3Destination> s3 =
                     ArgumentCaptor.forClass(DeliveryStreamDescription.S3Destination.class);
-            when(firehose.createDeliveryStream(anyString(), s3.capture(), any())).thenReturn("arn");
+            when(firehose.createDeliveryStream(eq(REGION), anyString(), s3.capture(),
+                    nullable(RedshiftDestination.class), any(), any(), any())).thenReturn("arn");
 
             provisioner.provision(resource("Stream", "AWS::KinesisFirehose::DeliveryStream"), props("""
                     {
@@ -843,7 +849,8 @@ class LeafCfnProvisionerTest {
         void theLegacyDestinationCarriesLoggingButNoProcessor() {
             ArgumentCaptor<DeliveryStreamDescription.S3Destination> s3 =
                     ArgumentCaptor.forClass(DeliveryStreamDescription.S3Destination.class);
-            when(firehose.createDeliveryStream(anyString(), s3.capture(), any())).thenReturn("arn");
+            when(firehose.createDeliveryStream(eq(REGION), anyString(), s3.capture(),
+                    nullable(RedshiftDestination.class), any(), any(), any())).thenReturn("arn");
 
             provisioner.provision(resource("Stream", "AWS::KinesisFirehose::DeliveryStream"), props("""
                     {
@@ -909,7 +916,8 @@ class LeafCfnProvisionerTest {
                     }
                     """), ctx));
             assertEquals("ValidationException", error.getErrorCode());
-            verify(firehose, never()).createDeliveryStream(anyString(), any(), any());
+            verify(firehose, never()).createDeliveryStream(any(), any(), any(), nullable(RedshiftDestination.class), any(),
+                    any(), any());
         }
 
         @Test

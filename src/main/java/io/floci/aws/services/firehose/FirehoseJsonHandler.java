@@ -51,7 +51,7 @@ public class FirehoseJsonHandler {
                 S3Destination s3 = null;
                 if (request.has("S3DestinationConfiguration")) {
                     s3 = mapper.treeToValue(request.get("S3DestinationConfiguration"), S3Destination.class);
-                    dropExtendedOnlyMembersFromLegacyShape(s3);
+                    FirehoseDestinations.dropExtendedOnlyMembers(s3);
                     S3DestinationValidator.validateWireShape(s3, "s3DestinationConfiguration");
                 } else if (request.has("ExtendedS3DestinationConfiguration")) {
                     s3 = mapper.treeToValue(request.get("ExtendedS3DestinationConfiguration"), S3Destination.class);
@@ -63,11 +63,8 @@ public class FirehoseJsonHandler {
                         throw new AwsException("InvalidArgumentException",
                                 "Only one destination configuration may be specified.", 400);
                     }
-                    redshift = mapper.treeToValue(request.get("RedshiftDestinationConfiguration"),
-                            RedshiftDestination.class);
-                    dropExtendedOnlyMembersFromLegacyShape(redshift.getS3());
-                    dropExtendedOnlyMembersFromLegacyShape(redshift.getS3Backup());
-                    RedshiftDestinationValidator.validateConfiguration(redshift, "redshiftDestinationConfiguration");
+                    redshift = FirehoseDestinations.redshiftConfiguration(mapper,
+                            request.get("RedshiftDestinationConfiguration"));
                 }
                 HttpEndpointDestination httpEndpoint = null;
                 if (request.hasNonNull("HttpEndpointDestinationConfiguration")) {
@@ -75,12 +72,8 @@ public class FirehoseJsonHandler {
                         throw new AwsException("InvalidArgumentException",
                                 "Only one destination configuration may be specified.", 400);
                     }
-                    httpEndpoint = mapper.treeToValue(FirehoseRequestShapes.httpEndpointConfiguration(
-                            request.get("HttpEndpointDestinationConfiguration")), HttpEndpointDestination.class);
-                    dropExtendedOnlyMembersFromLegacyShape(httpEndpoint.getS3());
-                    FirehoseRequestShapes.checkSecrets(httpEndpoint, "httpEndpointDestinationConfiguration");
-                    S3DestinationValidator.validateWireShape(httpEndpoint.getS3(),
-                            "httpEndpointDestinationConfiguration.s3Configuration");
+                    httpEndpoint = FirehoseDestinations.httpEndpointConfiguration(mapper,
+                            request.get("HttpEndpointDestinationConfiguration"));
                 }
                 List<DeliveryStreamDescription.Tag> tags = new ArrayList<>();
                 if (request.has("Tags")) {
@@ -115,7 +108,7 @@ public class FirehoseJsonHandler {
                     S3DestinationValidator.validateWireShape(update, "extendedS3DestinationUpdate");
                 } else if (request.has("S3DestinationUpdate")) {
                     update = mapper.treeToValue(request.get("S3DestinationUpdate"), S3Destination.class);
-                    dropExtendedOnlyMembersFromLegacyShape(update);
+                    FirehoseDestinations.dropExtendedOnlyMembers(update);
                     S3DestinationValidator.validateWireShape(update, "s3DestinationUpdate");
                 }
                 if (request.hasNonNull("HttpEndpointDestinationUpdate")) {
@@ -123,23 +116,16 @@ public class FirehoseJsonHandler {
                         throw new AwsException("InvalidArgumentException",
                                 "Only one destination update may be specified.", 400);
                     }
-                    HttpEndpointDestination httpUpdate = mapper.treeToValue(FirehoseRequestShapes.httpEndpointUpdate(
-                            request.get("HttpEndpointDestinationUpdate")), HttpEndpointDestination.class);
-                    dropExtendedOnlyMembersFromLegacyShape(httpUpdate.getS3());
-                    FirehoseRequestShapes.checkSecrets(httpUpdate, "httpEndpointDestinationUpdate");
-                    S3DestinationValidator.validateWireShape(httpUpdate.getS3(),
-                            "httpEndpointDestinationUpdate.s3Update");
+                    HttpEndpointDestination httpUpdate = FirehoseDestinations.httpEndpointUpdate(mapper,
+                            request.get("HttpEndpointDestinationUpdate"));
                     firehoseService.updateHttpEndpointDestination(name, currentVersionId, destinationId, httpUpdate);
                 } else if (request.hasNonNull("RedshiftDestinationUpdate")) {
                     if (update != null) {
                         throw new AwsException("InvalidArgumentException",
                                 "Only one destination update may be specified.", 400);
                     }
-                    RedshiftDestination redshiftUpdate = mapper.treeToValue(request.get("RedshiftDestinationUpdate"),
-                            RedshiftDestination.class);
-                    dropExtendedOnlyMembersFromLegacyShape(redshiftUpdate.getS3());
-                    dropExtendedOnlyMembersFromLegacyShape(redshiftUpdate.getS3Backup());
-                    RedshiftDestinationValidator.validateUpdate(redshiftUpdate, "redshiftDestinationUpdate");
+                    RedshiftDestination redshiftUpdate = FirehoseDestinations.redshiftUpdate(mapper,
+                            request.get("RedshiftDestinationUpdate"));
                     firehoseService.updateRedshiftDestination(name, currentVersionId, destinationId, redshiftUpdate);
                 } else {
                     firehoseService.updateDestination(name, currentVersionId, destinationId, update);
@@ -296,33 +282,6 @@ public class FirehoseJsonHandler {
             }
         }
         return copy;
-    }
-
-    /**
-     * Clears {@code DataFormatConversionConfiguration},
-     * {@code ProcessingConfiguration} and {@code DynamicPartitioningConfiguration} from a legacy {@code S3DestinationConfiguration}
-     * or {@code S3DestinationUpdate}, which AWS models only on the extended shapes. The
-     * two share one class here, which would otherwise let a legacy request store members
-     * its contract does not define.
-     *
-     * Dropped rather than rejected: AWS's JSON protocol ignores a member the shape does
-     * not model, so a request carrying one succeeds with the member disregarded. The
-     * SDKs cannot even send them, since both are absent from the legacy shape's model.
-     * That was probed for the conversion member; the processing member is the same
-     * mechanism on the same shape.
-     *
-     * Only these two are cleared. {@code FileExtension}, {@code CustomTimeZone} and
-     * {@code S3BackupMode} are extended-only too and reach the legacy shapes the same
-     * way, a deviation that predates this change and is recorded in
-     * docs/services/firehose.md; widening the clearing would change behavior those
-     * members already have.
-     */
-    private static void dropExtendedOnlyMembersFromLegacyShape(S3Destination s3) {
-        if (s3 != null) {
-            s3.setDataFormatConversionConfiguration(null);
-            s3.setProcessingConfiguration(null);
-            s3.setDynamicPartitioningConfiguration(null);
-        }
     }
 
     private static Integer optionalLimit(JsonNode request, int max) {

@@ -10,6 +10,7 @@ import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.pipes.model.Pipe;
@@ -38,6 +39,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -79,7 +81,8 @@ class CfnStableNameUpdatePathTest {
     @Test
     void firehoseUpdateReconcilesTheExistingStreamInsteadOfRecreatingIt() {
         FirehoseService firehose = mock(FirehoseService.class);
-        when(firehose.createDeliveryStream(anyString(), any(), any()))
+        when(firehose.createDeliveryStream(anyString(), anyString(), any(), nullable(RedshiftDestination.class), any(),
+                any(), any()))
                 .thenReturn("arn:aws:firehose:us-east-1:000000000000:deliverystream/created");
         FirehoseCfnProvisioner provisioner = new FirehoseCfnProvisioner(firehose);
 
@@ -121,7 +124,9 @@ class CfnStableNameUpdatePathTest {
                         && "prod".equals(tags.get(0).getValue())));
         // The regression: exactly one create, from the first pass. A second one with the
         // now-stable name is what raises ResourceInUseException.
-        verify(firehose, times(1)).createDeliveryStream(eq(generatedName), any(), any());
+        verify(firehose, times(1)).createDeliveryStream(eq("us-east-1"), eq(generatedName), any(),
+                nullable(RedshiftDestination.class), any(),
+                any(), any());
     }
 
     @Test

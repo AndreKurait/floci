@@ -108,7 +108,6 @@ AWS::IAM::User	prior entity found by reusesPriorEntity; moves to the engine's de
 AWS::IoT::DomainConfiguration	wholesale request builder: the whole property node goes to the service
 AWS::KMS::Alias	update not yet on the engine's changes (#6606)
 AWS::Kinesis::Stream	update not yet on the engine's changes (#6606)
-AWS::KinesisFirehose::DeliveryStream	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Lambda::CodeSigningConfig	update not yet on the engine's changes (#6606)
 AWS::Lambda::EventInvokeConfig	update not yet on the engine's changes (#6606)
 AWS::Lambda::EventSourceMapping	update not yet on the engine's changes (#6606)
