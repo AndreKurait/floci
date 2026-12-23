@@ -163,6 +163,17 @@ AWS::Neptune::DBCluster	RestoreToTime	accepted and ignored: Floci does not resto
 AWS::Neptune::DBCluster	RestoreType	accepted and ignored: Floci does not restore Neptune clusters to a point in time
 AWS::Neptune::DBCluster	UseLatestRestorableTime	accepted and ignored: Floci does not restore Neptune clusters to a point in time
 AWS::Neptune::DBInstance	AllowMajorVersionUpgrade	accepted and ignored
+AWS::OpenSearchService::Domain	AIMLOptions	accepted and ignored
+AWS::OpenSearchService::Domain	AcceptedWarnings	accepted and ignored
+AWS::OpenSearchService::Domain	AutomatedSnapshotPauseOptions	accepted and ignored
+AWS::OpenSearchService::Domain	CognitoOptions	accepted and ignored
+AWS::OpenSearchService::Domain	DeploymentStrategyOptions	accepted and ignored
+AWS::OpenSearchService::Domain	EngineMode	accepted and ignored
+AWS::OpenSearchService::Domain	IdentityCenterOptions	accepted and ignored
+AWS::OpenSearchService::Domain	LogPublishingOptions	accepted and ignored
+AWS::OpenSearchService::Domain	SkipShardMigrationWait	accepted and ignored
+AWS::OpenSearchService::Domain	SnapshotOptions	accepted and ignored
+AWS::OpenSearchService::Domain	UseCase	accepted and ignored
 AWS::RDS::DBCluster	DBInstanceParameterGroupName	accepted and ignored
 AWS::RDS::DBCluster	Domain	accepted and ignored
 AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored

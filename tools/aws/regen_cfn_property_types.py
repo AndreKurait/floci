@@ -135,6 +135,7 @@ RESOURCE_TYPES = [
     'AWS::Neptune::DBParameterGroup',
     'AWS::Neptune::DBSubnetGroup',
     'AWS::ObservabilityAdmin::TelemetryEnrichment',
+    'AWS::OpenSearchService::Domain',
     'AWS::SES::ConfigurationSetEventDestination',
     'AWS::SQS::QueuePolicy',
     'AWS::SSM::PatchBaseline',

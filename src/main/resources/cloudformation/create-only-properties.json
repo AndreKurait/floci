@@ -1415,6 +1415,10 @@
   "AWS::ObservabilityAdmin::TelemetryEnrichment": [
     "Scope"
   ],
+  "AWS::OpenSearchService::Domain": [
+    "DomainName",
+    "EngineMode"
+  ],
   "AWS::Organizations::Account": [],
   "AWS::Organizations::Organization": [],
   "AWS::Organizations::OrganizationalUnit": [

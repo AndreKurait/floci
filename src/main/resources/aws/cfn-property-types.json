@@ -86,6 +86,7 @@
     "AWS::Neptune::DBParameterGroup": "AWS::Neptune::DBParameterGroup",
     "AWS::Neptune::DBSubnetGroup": "AWS::Neptune::DBSubnetGroup",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
+    "AWS::OpenSearchService::Domain": "AWS::OpenSearchService::Domain",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
@@ -10010,6 +10011,375 @@
     },
     "AWS::ObservabilityAdmin::TelemetryEnrichment/Status": {
       "type": "string"
+    },
+    "AWS::OpenSearchService::Domain": {
+      "type": "structure",
+      "members": {
+        "ClusterConfig": "AWS::OpenSearchService::Domain/ClusterConfig",
+        "DomainName": "String",
+        "AccessPolicies": "Json",
+        "IPAddressType": "String",
+        "EngineVersion": "String",
+        "AdvancedOptions": "AWS::OpenSearchService::Domain.AdvancedOptions",
+        "LogPublishingOptions": "AWS::OpenSearchService::Domain.LogPublishingOptions",
+        "SnapshotOptions": "AWS::OpenSearchService::Domain/SnapshotOptions",
+        "VPCOptions": "AWS::OpenSearchService::Domain/VPCOptions",
+        "NodeToNodeEncryptionOptions": "AWS::OpenSearchService::Domain/NodeToNodeEncryptionOptions",
+        "DomainEndpointOptions": "AWS::OpenSearchService::Domain/DomainEndpointOptions",
+        "CognitoOptions": "AWS::OpenSearchService::Domain/CognitoOptions",
+        "AdvancedSecurityOptions": "AWS::OpenSearchService::Domain/AdvancedSecurityOptionsInput",
+        "DomainEndpoint": "String",
+        "DomainEndpointV2": "String",
+        "DomainEndpoints": "AWS::OpenSearchService::Domain.DomainEndpoints",
+        "EBSOptions": "AWS::OpenSearchService::Domain/EBSOptions",
+        "Id": "String",
+        "Arn": "String",
+        "DomainArn": "String",
+        "EncryptionAtRestOptions": "AWS::OpenSearchService::Domain/EncryptionAtRestOptions",
+        "Tags": "AWS::OpenSearchService::Domain.Tags",
+        "ServiceSoftwareOptions": "AWS::OpenSearchService::Domain/ServiceSoftwareOptions",
+        "OffPeakWindowOptions": "AWS::OpenSearchService::Domain/OffPeakWindowOptions",
+        "SoftwareUpdateOptions": "AWS::OpenSearchService::Domain/SoftwareUpdateOptions",
+        "SkipShardMigrationWait": "Boolean",
+        "IdentityCenterOptions": "AWS::OpenSearchService::Domain/IdentityCenterOptions",
+        "AIMLOptions": "AWS::OpenSearchService::Domain/AIMLOptions",
+        "DeploymentStrategyOptions": "AWS::OpenSearchService::Domain/DeploymentStrategyOptions",
+        "AutomatedSnapshotPauseOptions": "AWS::OpenSearchService::Domain/AutomatedSnapshotPauseOptions",
+        "EngineMode": "String",
+        "UseCase": "String",
+        "AcceptedWarnings": "AWS::OpenSearchService::Domain.AcceptedWarnings"
+      }
+    },
+    "AWS::OpenSearchService::Domain.AcceptedWarnings": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::OpenSearchService::Domain.AdvancedOptions": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::OpenSearchService::Domain.DomainEndpoints": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::OpenSearchService::Domain.LogPublishingOptions": {
+      "type": "map",
+      "value": "AWS::OpenSearchService::Domain/LogPublishingOption"
+    },
+    "AWS::OpenSearchService::Domain.Tags": {
+      "type": "list",
+      "member": "AWS::OpenSearchService::Domain/Tag",
+      "uniqueItems": true
+    },
+    "AWS::OpenSearchService::Domain/AIMLOptions": {
+      "type": "structure",
+      "members": {
+        "S3VectorsEngine": "AWS::OpenSearchService::Domain/S3VectorsEngine",
+        "ServerlessVectorAcceleration": "AWS::OpenSearchService::Domain/ServerlessVectorAcceleration"
+      }
+    },
+    "AWS::OpenSearchService::Domain/AdvancedSecurityOptionsInput": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "MasterUserOptions": "AWS::OpenSearchService::Domain/MasterUserOptions",
+        "InternalUserDatabaseEnabled": "Boolean",
+        "AnonymousAuthEnabled": "Boolean",
+        "SAMLOptions": "AWS::OpenSearchService::Domain/SAMLOptions",
+        "JWTOptions": "AWS::OpenSearchService::Domain/JWTOptions",
+        "IAMFederationOptions": "AWS::OpenSearchService::Domain/IAMFederationOptions",
+        "AnonymousAuthDisableDate": "String"
+      }
+    },
+    "AWS::OpenSearchService::Domain/AutomatedSnapshotPauseOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "StartTime": "String",
+        "EndTime": "String"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::OpenSearchService::Domain/ClusterConfig": {
+      "type": "structure",
+      "members": {
+        "InstanceCount": "Integer",
+        "WarmEnabled": "Boolean",
+        "WarmCount": "Integer",
+        "DedicatedMasterEnabled": "Boolean",
+        "ZoneAwarenessConfig": "AWS::OpenSearchService::Domain/ZoneAwarenessConfig",
+        "DedicatedMasterCount": "Integer",
+        "InstanceType": "String",
+        "WarmType": "String",
+        "ZoneAwarenessEnabled": "Boolean",
+        "DedicatedMasterType": "String",
+        "MultiAZWithStandbyEnabled": "Boolean",
+        "ColdStorageOptions": "AWS::OpenSearchService::Domain/ColdStorageOptions",
+        "NodeOptions": "AWS::OpenSearchService::Domain/ClusterConfig.NodeOptions"
+      }
+    },
+    "AWS::OpenSearchService::Domain/ClusterConfig.NodeOptions": {
+      "type": "list",
+      "member": "AWS::OpenSearchService::Domain/NodeOption"
+    },
+    "AWS::OpenSearchService::Domain/CognitoOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "IdentityPoolId": "String",
+        "UserPoolId": "String",
+        "RoleArn": "String"
+      }
+    },
+    "AWS::OpenSearchService::Domain/ColdStorageOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      }
+    },
+    "AWS::OpenSearchService::Domain/DeploymentStrategyOptions": {
+      "type": "structure",
+      "members": {
+        "DeploymentStrategy": "String"
+      }
+    },
+    "AWS::OpenSearchService::Domain/DomainEndpointOptions": {
+      "type": "structure",
+      "members": {
+        "CustomEndpointCertificateArn": "String",
+        "CustomEndpointEnabled": "Boolean",
+        "EnforceHTTPS": "Boolean",
+        "CustomEndpoint": "String",
+        "TLSSecurityPolicy": "String"
+      }
+    },
+    "AWS::OpenSearchService::Domain/EBSOptions": {
+      "type": "structure",
+      "members": {
+        "EBSEnabled": "Boolean",
+        "VolumeType": "String",
+        "Iops": "Integer",
+        "VolumeSize": "Integer",
+        "Throughput": "Integer"
+      }
+    },
+    "AWS::OpenSearchService::Domain/EncryptionAtRestOptions": {
+      "type": "structure",
+      "members": {
+        "KmsKeyId": "String",
+        "Enabled": "Boolean",
+        "EncryptionMode": "String"
+      }
+    },
+    "AWS::OpenSearchService::Domain/IAMFederationOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "RolesKey": "String",
+        "SubjectKey": "String"
+      }
+    },
+    "AWS::OpenSearchService::Domain/IdentityCenterOptions": {
+      "type": "structure",
+      "members": {
+        "EnabledAPIAccess": "Boolean",
+        "IdentityCenterInstanceARN": "String",
+        "SubjectKey": "AWS::OpenSearchService::Domain/SubjectKeyIdcType",
+        "RolesKey": "AWS::OpenSearchService::Domain/RolesKeyIdcType",
+        "IdentityCenterApplicationARN": "String",
+        "IdentityStoreId": "String"
+      }
+    },
+    "AWS::OpenSearchService::Domain/Idp": {
+      "type": "structure",
+      "members": {
+        "MetadataContent": "AWS::OpenSearchService::Domain/Idp.MetadataContent",
+        "EntityId": "String"
+      },
+      "required": [
+        "MetadataContent",
+        "EntityId"
+      ]
+    },
+    "AWS::OpenSearchService::Domain/Idp.MetadataContent": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1048576
+    },
+    "AWS::OpenSearchService::Domain/JWTOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "PublicKey": "String",
+        "SubjectKey": "String",
+        "RolesKey": "String"
+      }
+    },
+    "AWS::OpenSearchService::Domain/LogPublishingOption": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsLogGroupArn": "String",
+        "Enabled": "Boolean"
+      }
+    },
+    "AWS::OpenSearchService::Domain/MasterUserOptions": {
+      "type": "structure",
+      "members": {
+        "MasterUserPassword": "String",
+        "MasterUserName": "String",
+        "MasterUserARN": "String"
+      }
+    },
+    "AWS::OpenSearchService::Domain/NodeConfig": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "Type": "String",
+        "Count": "Integer"
+      }
+    },
+    "AWS::OpenSearchService::Domain/NodeOption": {
+      "type": "structure",
+      "members": {
+        "NodeType": "String",
+        "NodeConfig": "AWS::OpenSearchService::Domain/NodeConfig"
+      }
+    },
+    "AWS::OpenSearchService::Domain/NodeToNodeEncryptionOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      }
+    },
+    "AWS::OpenSearchService::Domain/OffPeakWindow": {
+      "type": "structure",
+      "members": {
+        "WindowStartTime": "AWS::OpenSearchService::Domain/WindowStartTime"
+      }
+    },
+    "AWS::OpenSearchService::Domain/OffPeakWindowOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "OffPeakWindow": "AWS::OpenSearchService::Domain/OffPeakWindow"
+      }
+    },
+    "AWS::OpenSearchService::Domain/RolesKeyIdcType": {
+      "type": "string"
+    },
+    "AWS::OpenSearchService::Domain/S3VectorsEngine": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::OpenSearchService::Domain/SAMLOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "Idp": "AWS::OpenSearchService::Domain/Idp",
+        "MasterUserName": "String",
+        "MasterBackendRole": "String",
+        "SubjectKey": "String",
+        "RolesKey": "String",
+        "SessionTimeoutMinutes": "Integer"
+      }
+    },
+    "AWS::OpenSearchService::Domain/ServerlessVectorAcceleration": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      }
+    },
+    "AWS::OpenSearchService::Domain/ServiceSoftwareOptions": {
+      "type": "structure",
+      "members": {
+        "CurrentVersion": "String",
+        "NewVersion": "String",
+        "UpdateAvailable": "Boolean",
+        "Cancellable": "Boolean",
+        "UpdateStatus": "String",
+        "Description": "String",
+        "AutomatedUpdateDate": "String",
+        "OptionalDeployment": "Boolean"
+      }
+    },
+    "AWS::OpenSearchService::Domain/SnapshotOptions": {
+      "type": "structure",
+      "members": {
+        "AutomatedSnapshotStartHour": "Integer"
+      }
+    },
+    "AWS::OpenSearchService::Domain/SoftwareUpdateOptions": {
+      "type": "structure",
+      "members": {
+        "AutoSoftwareUpdateEnabled": "Boolean",
+        "UseLatestServiceSoftwareForBlueGreen": "Boolean"
+      }
+    },
+    "AWS::OpenSearchService::Domain/SubjectKeyIdcType": {
+      "type": "string"
+    },
+    "AWS::OpenSearchService::Domain/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::OpenSearchService::Domain/Tag.Value",
+        "Key": "AWS::OpenSearchService::Domain/Tag.Key"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::OpenSearchService::Domain/Tag.Key": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 128
+    },
+    "AWS::OpenSearchService::Domain/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::OpenSearchService::Domain/VPCOptions": {
+      "type": "structure",
+      "members": {
+        "SecurityGroupIds": "AWS::OpenSearchService::Domain/VPCOptions.SecurityGroupIds",
+        "SubnetIds": "AWS::OpenSearchService::Domain/VPCOptions.SubnetIds",
+        "EgressEnabled": "Boolean"
+      }
+    },
+    "AWS::OpenSearchService::Domain/VPCOptions.SecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::OpenSearchService::Domain/VPCOptions.SubnetIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::OpenSearchService::Domain/WindowStartTime": {
+      "type": "structure",
+      "members": {
+        "Hours": "Integer",
+        "Minutes": "Integer"
+      },
+      "required": [
+        "Hours",
+        "Minutes"
+      ]
+    },
+    "AWS::OpenSearchService::Domain/ZoneAwarenessConfig": {
+      "type": "structure",
+      "members": {
+        "AvailabilityZoneCount": "Integer"
+      }
     },
     "AWS::SES::ConfigurationSetEventDestination": {
       "type": "structure",

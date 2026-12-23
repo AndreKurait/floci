@@ -301,6 +301,7 @@ AWS::Neptune::DBInstance	Endpoint,Port	AllowMajorVersionUpgrade,AutoMinorVersion
 AWS::Neptune::DBParameterGroup		Description,Family,Name,Parameters,Tags
 AWS::Neptune::DBSubnetGroup		DBSubnetGroupDescription,DBSubnetGroupName,SubnetIds,Tags
 AWS::ObservabilityAdmin::TelemetryEnrichment	Status	Scope
+AWS::OpenSearchService::Domain	Arn,DomainArn,DomainEndpoint,DomainEndpointV2,DomainEndpoints,Id,ServiceSoftwareOptions	AIMLOptions,AcceptedWarnings,AccessPolicies,AdvancedOptions,AdvancedSecurityOptions,AutomatedSnapshotPauseOptions,ClusterConfig,CognitoOptions,DeploymentStrategyOptions,DomainEndpointOptions,DomainName,EBSOptions,EncryptionAtRestOptions,EngineMode,EngineVersion,IPAddressType,IdentityCenterOptions,LogPublishingOptions,NodeToNodeEncryptionOptions,OffPeakWindowOptions,SkipShardMigrationWait,SnapshotOptions,SoftwareUpdateOptions,Tags,UseCase,VPCOptions
 AWS::Organizations::Account	AccountId,Arn,JoinedMethod,JoinedTimestamp,Paths,State,Status	AccountName,Email,ParentIds,RoleName,Tags
 AWS::Organizations::Organization	Arn,Id,ManagementAccountArn,ManagementAccountEmail,ManagementAccountId,RootId	FeatureSet
 AWS::Organizations::OrganizationalUnit	Arn,Id,Path	Name,ParentId,Tags

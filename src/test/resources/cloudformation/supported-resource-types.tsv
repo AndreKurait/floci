@@ -302,6 +302,7 @@ AWS::Neptune::DBInstance	NeptuneCfnProvisioner
 AWS::Neptune::DBParameterGroup	RdsFamilyGroupCfnProvisioner
 AWS::Neptune::DBSubnetGroup	RdsFamilyGroupCfnProvisioner
 AWS::ObservabilityAdmin::TelemetryEnrichment	ObservabilityAdminTelemetryEnrichmentCfnProvisioner
+AWS::OpenSearchService::Domain	OpenSearchCfnProvisioner
 AWS::Organizations::Account	OrganizationsCfnProvisioner
 AWS::Organizations::Organization	OrganizationsCfnProvisioner
 AWS::Organizations::OrganizationalUnit	OrganizationsCfnProvisioner
