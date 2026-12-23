@@ -185,6 +185,21 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                         vpc.equals(attachment.getVpcId()) && "available".equals(attachment.getState())));
     }
 
+    /**
+     * Whether no protected namespace is in the VPC, so that its gateways and routes serve nobody yet. Read without the
+     * monitor, once a change to them is stored: a namespace that this misses reads them later, in its own pass, and
+     * finds the change.
+     */
+    public boolean isIdle(String vpc) {
+        // The arrivals first, as a namespace moves from there to the endpoints. The pass that moves it also routes it.
+        if (arrivals.stream().anyMatch(arrival -> vpc.equals(arrival.endpoint().identity.vpcId()))) {
+            return false;
+        }
+        synchronized (endpoints) {
+            return endpoints.values().stream().noneMatch(endpoint -> vpc.equals(endpoint.identity.vpcId()));
+        }
+    }
+
     /** A protected namespace to route: the endpoint it serves and its helper. */
     public record Namespace(SecurityGroupNftCompiler.Endpoint identity, String helper) {}
 
@@ -771,6 +786,32 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
+    /**
+     * {@link #createNat} for a gateway in a VPC that {@link #isIdle}: nobody waits for its namespace but the first
+     * protected namespace that arrives, which also makes it again when this attempt has failed ({@link #restoreNats}).
+     */
+    public void createNatAhead(String account, String region, NatGateway gateway) {
+        if (!enabled()) {
+            return;
+        }
+        String id = gateway.getNatGatewayId();
+        String vpc = gateway.getVpcId();
+        Thread.ofVirtual().name("vpc-nat-start-" + id).start(() -> {
+            try {
+                RequestScopes.runAs(account, region, () -> restoreNat(account, region, vpc, gateway));
+                if (!isIdle(vpc)) {
+                    // A namespace that arrived before the gateway was available did not wait for it.
+                    reconcile();
+                }
+            } catch (RuntimeException failure) {
+                if (!draining) {
+                    LOG.warnv(failure, "Could not prepare NAT gateway {0} yet; the first workload in its VPC tries again",
+                            id);
+                }
+            }
+        });
+    }
+
     /** The runtime of the gateway as it is declared now, not as the caller last saw it. */
     private NatRuntime declaredNat(String account, String region, NatGateway gateway) {
         if (!"public".equals(gateway.getConnectivityType()) || gateway.getNatGatewayAddresses().size() != 1) {
@@ -876,7 +917,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
 
     /**
      * Makes the VPC's gateways that have no runtime, side by side and without the monitor: a restart leaves them to the
-     * first namespace that arrives in their VPC. Returns once each is ready, also one that another call is making.
+     * first namespace that arrives in their VPC, and so does a failed {@link #createNatAhead}. Returns once each is
+     * ready, also one that another call is making.
      */
     private void restoreNats(String account, String region, String vpc) {
         PolicyApplyBatch.run(ec2.describeNatGateways(region, List.of(), Map.of()).stream()
