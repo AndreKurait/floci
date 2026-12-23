@@ -62,6 +62,22 @@ Not changed yet under enforcement, as follow-ups: an SSE-KMS destination's `kms:
 destination's role; a Kinesis data stream source is read without checking the role's `kinesis:GetRecords`; and the
 writes to non-S3 destinations (OpenSearch, an HTTP endpoint, Redshift's `COPY` itself) are not checked as a role.
 
+### Reading a Kinesis stream source
+
+A delivery stream whose source is a Kinesis data stream with a customer managed KMS key reads it as the source's
+`RoleARN`: each poll asks whether that role may use the stream's key for `kms:Decrypt`, on the role's own policies and
+the key's policy, as it does for any other consumer of an [encrypted stream](kinesis.md#the-streams-kms-key). A refused
+poll reads nothing and does not move the stream position, so the records wait in the stream and the next poll tries
+again. A key KMS cannot use (disabled, or pending deletion) refuses the poll with IAM enforcement off as well. A source
+whose stream has no customer managed key asks nothing of KMS.
+
+The Firehose pages name no KMS permission for the source role: the Kinesis-source role policy in [Controlling access
+with Amazon Data Firehose](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html) lists only
+`kinesis:DescribeStream`, `kinesis:GetShardIterator`, `kinesis:GetRecords` and `kinesis:ListShards`, and the
+[encryption](https://docs.aws.amazon.com/firehose/latest/dev/encryption.html) page says only that Kinesis Data Streams
+first decrypts the data and then sends it to Firehose. `kms:Decrypt` as the source role is inferred from the Kinesis
+developer guide, which says to add the `kms:Decrypt` permission to the roles that a stream's consumers use.
+
 ## Compression
 
 `CompressionFormat` is applied to the delivered object, adding the key extension and `Content-Encoding` AWS pairs with each format:

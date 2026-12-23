@@ -5,11 +5,13 @@ import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,9 +36,12 @@ class FirehoseDeliveryAccessTest {
     private static final String ACCOUNT = "111122223333";
     private static final String STREAM = "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/orders";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/firehose-delivery";
+    private static final String SOURCE_ROLE = "arn:aws:iam::" + ACCOUNT + ":role/firehose-source";
+    private static final String SOURCE_STREAM = "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/orders-in";
 
     private ServiceRoleCallAuthorizer roles;
     private IamEnforcementFilter enforcement;
+    private KinesisKeyAuthorizer streamKeys;
     private FirehoseDeliveryAccess access;
     private DeliveryStreamDescription stream;
 
@@ -45,7 +50,9 @@ class FirehoseDeliveryAccessTest {
         roles = mock(ServiceRoleCallAuthorizer.class);
         enforcement = mock(IamEnforcementFilter.class);
         when(enforcement.enforces()).thenReturn(true);
-        access = new FirehoseDeliveryAccess(roles, enforcement);
+        streamKeys = mock(KinesisKeyAuthorizer.class);
+        when(streamKeys.roleRefusal(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
+        access = new FirehoseDeliveryAccess(roles, enforcement, streamKeys);
         stream = new DeliveryStreamDescription();
         stream.setDeliveryStreamARN(STREAM);
         stream.setAccountId(ACCOUNT);
@@ -95,6 +102,42 @@ class FirehoseDeliveryAccessTest {
         verify(roles, never()).authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyString(), any());
         assertNull(access.stagingSession(stream, "floci-firehose-staging", "s/a.ndjson", "s/a.parquet"));
+    }
+
+    @Test
+    void aSourceStreamIsReadAsTheSourcesRoleOnTheStreamsKey() {
+        assertDoesNotThrow(() -> access.requireSourceKey(SOURCE_ROLE, SOURCE_STREAM));
+
+        verify(streamKeys).roleRefusal(SOURCE_ROLE, "GetRecords", SOURCE_STREAM);
+    }
+
+    @Test
+    void aSourceRoleThatMayNotUseTheStreamsKeyRefusesTheReadNamingStreamRoleAndReason() {
+        when(streamKeys.roleRefusal(SOURCE_ROLE, "GetRecords", SOURCE_STREAM))
+                .thenReturn(Optional.of("not allowed to perform kms:Decrypt"));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> access.requireSourceKey(SOURCE_ROLE, SOURCE_STREAM));
+
+        assertTrue(refused.getMessage().contains(SOURCE_STREAM), refused.getMessage());
+        assertTrue(refused.getMessage().contains(SOURCE_ROLE), refused.getMessage());
+        assertTrue(refused.getMessage().contains("kms:Decrypt"), refused.getMessage());
+    }
+
+    @Test
+    void aSourceWithNoRoleIsHandedToTheKeyCheckAsNoRoleRatherThanSkipped() {
+        when(streamKeys.roleRefusal(null, "GetRecords", SOURCE_STREAM)).thenReturn(Optional.of("no role"));
+
+        assertThrows(IllegalStateException.class, () -> access.requireSourceKey(null, SOURCE_STREAM));
+    }
+
+    @Test
+    void aSourceStreamsKeyIsCheckedWithEnforcementOffAsWellSoAKeyKmsCannotUseStillRefuses() {
+        when(enforcement.enforces()).thenReturn(false);
+        when(streamKeys.roleRefusal(SOURCE_ROLE, "GetRecords", SOURCE_STREAM))
+                .thenReturn(Optional.of("the key is disabled"));
+
+        assertThrows(IllegalStateException.class, () -> access.requireSourceKey(SOURCE_ROLE, SOURCE_STREAM));
     }
 
     @Test

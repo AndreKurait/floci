@@ -7,6 +7,7 @@ import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.s3.S3ResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -14,6 +15,8 @@ import jakarta.inject.Inject;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 
 /**
  * What Firehose's own writes need under IAM enforcement. A delivery stream writes to its S3 destination as the
@@ -23,7 +26,9 @@ import java.util.Map;
  * "Grant Firehose access to an Amazon S3 destination" conditions it; and the role's policies, its permissions boundary,
  * the account's service control policies and the bucket's policy have to allow {@code s3:PutObject} on the object.
  * floci-duck, which converts a batch in Floci's staging bucket, gets a session that reaches only that batch's staging
- * objects. With IAM enforcement off nothing is checked.
+ * objects. A delivery stream that reads a Kinesis stream reads it as the source's role, which has to be allowed to use
+ * the stream's KMS key when the stream is encrypted. With IAM enforcement off nothing but a key KMS cannot use is
+ * checked.
  */
 @ApplicationScoped
 public class FirehoseDeliveryAccess {
@@ -34,11 +39,14 @@ public class FirehoseDeliveryAccess {
 
     private final ServiceRoleCallAuthorizer roles;
     private final IamEnforcementFilter enforcement;
+    private final KinesisKeyAuthorizer streamKeys;
 
     @Inject
-    public FirehoseDeliveryAccess(ServiceRoleCallAuthorizer roles, IamEnforcementFilter enforcement) {
+    public FirehoseDeliveryAccess(ServiceRoleCallAuthorizer roles, IamEnforcementFilter enforcement,
+                                  KinesisKeyAuthorizer streamKeys) {
         this.roles = roles;
         this.enforcement = enforcement;
+        this.streamKeys = Objects.requireNonNull(streamKeys);
     }
 
     /** Whether IAM enforcement is on, so Firehose's writes are its roles'. */
@@ -66,6 +74,22 @@ public class FirehoseDeliveryAccess {
             throw new IllegalStateException("Firehose cannot write s3://" + bucket + "/" + key + ": the role "
                     + roleArn + " does not let " + ServicePrincipals.of(SERVICE) + " perform s3:PutObject on "
                     + objectArn);
+        }
+    }
+
+    /**
+     * Refuses a read of the Kinesis stream {@code streamArn} that {@code roleArn}, the role of the delivery stream's
+     * source, may not make: when the stream is encrypted the role has to be allowed {@code kms:Decrypt} on its key, as
+     * the consumers of the stream are. A stream with no key, or a key the role may use, is not refused.
+     *
+     * @throws IllegalStateException naming the stream and the reason, so nothing is read and the next poll tries again,
+     *                               as it does for a source stream that does not exist
+     */
+    public void requireSourceKey(String roleArn, String streamArn) {
+        Optional<String> refusal = streamKeys.roleRefusal(roleArn, "GetRecords", streamArn);
+        if (refusal.isPresent()) {
+            throw new IllegalStateException("Firehose cannot read " + streamArn + " as the role " + roleArn + ": "
+                    + refusal.get());
         }
     }
 

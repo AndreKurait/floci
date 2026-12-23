@@ -287,6 +287,7 @@ policy and the role's own, as the guide's consumers (Amazon Managed Service for 
 | Redshift streaming ingestion | the external schema's `IamRole` (`kms:Decrypt`, once per refresh, after the role's Kinesis actions) | [Getting started with streaming ingestion](https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html): the policy it gives for an encrypted stream allows `kms:Decrypt` on the key |
 | EventBridge rule targets | the target's `RoleArn` | the [EventBridge identity-based policies page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-identity-based.html) says nothing about KMS for Kinesis, so this is inferred from the guide above |
 | IoT rule `kinesis` action | the action's `roleArn` (`kms:GenerateDataKey`) | the [Kinesis rule action](https://docs.aws.amazon.com/iot/latest/developerguide/kinesis-rule-action.html) page: "the service must have permission to use the AWS KMS key on the caller's behalf", with no KMS action named and no word on whose permission it is, so the role the action names is inferred, as for the SQS and SNS actions, and the action is the one a producer needs |
+| Firehose delivery stream with a Kinesis source | the source's `RoleARN` (`kms:Decrypt`, once per poll) | the [Firehose encryption page](https://docs.aws.amazon.com/firehose/latest/dev/encryption.html) says only that "Kinesis Data Streams first decrypts the data and then sends it to Amazon Data Firehose", and the role policy in [Controlling access](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html) has no KMS statement, so this is inferred from the guide above |
 
 Not checked, because the AWS page for the caller does not say what it needs of the key, or the caller writes as the
 service:
@@ -294,7 +295,6 @@ service:
 | Caller | Page |
 |--------|------|
 | CloudWatch Logs subscription filters and destinations | [Subscription filters](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html): the role policy it gives has no KMS statement |
-| Firehose reading a stream | [Firehose encryption](https://docs.aws.amazon.com/firehose/latest/dev/encryption.html): "Kinesis Data Streams first decrypts the data and then sends it to Amazon Data Firehose", with no permission named for the delivery stream's role |
 | DynamoDB Kinesis streaming destinations | [Streaming to Kinesis](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds.html): writes as the service, and the page says only that the stream data is encrypted at rest |
 | `ReceiveQueueRecords`, `ReceiveDeadLetterQueueRecords` | the guide lists them for Kinesis queues, which Floci does not implement |
 

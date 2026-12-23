@@ -1268,6 +1268,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         String sourceAccountId = arn.accountId() == null || arn.accountId().isBlank()
                 ? accountId : arn.accountId();
         KinesisStream sourceStream = kinesisService.describeStreamForAccount(sourceAccountId, sourceName, region);
+        // Firehose reads the stream as the source's role, which an encrypted stream's key has to allow.
+        deliveryAccess.requireSourceKey(source.getRoleArn(), sourceStream.getStreamArn());
         for (KinesisShard shard : sourceStream.getShards()) {
             // Where to read from: the pending position if a flush still owes these
             // records to S3, otherwise the committed one. Reading pending is what stops
