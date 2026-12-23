@@ -23,6 +23,8 @@ public class AppConfigDeploymentCfnProvisioner implements CfnResourceProvisioner
     private static final Logger LOG = Logger.getLogger(AppConfigDeploymentCfnProvisioner.class);
     private static final String TYPE = "AWS::AppConfig::Deployment";
     private static final String PROPERTIES_ATTR = CfnRollback.USES_ATTR_PREFIX + "AppConfigDeploymentProperties";
+    /** The wait between two looks at a deployment doubles, so that a stack does not wait a second for a short one. */
+    private static final Duration FIRST_POLL_INTERVAL = Duration.ofMillis(50);
     private static final Duration POLL_INTERVAL = Duration.ofSeconds(1);
     private static final Duration TIMEOUT = Duration.ofHours(24);
 
@@ -117,6 +119,7 @@ public class AppConfigDeploymentCfnProvisioner implements CfnResourceProvisioner
 
     private void awaitComplete(StackResource resource, Deployment started, ProvisionContext ctx) {
         long began = nanoTime.getAsLong();
+        long interval = FIRST_POLL_INTERVAL.toNanos();
         String lastProgress = null;
         while (true) {
             Deployment deployment = service.getDeployment(started.getApplicationId(),
@@ -143,12 +146,13 @@ public class AppConfigDeploymentCfnProvisioner implements CfnResourceProvisioner
                         + TIMEOUT.toSeconds() + "s (state " + state + ").");
             }
             try {
-                sleeper.sleep(Duration.ofNanos(Math.min(remaining, POLL_INTERVAL.toNanos())));
+                sleeper.sleep(Duration.ofNanos(Math.min(remaining, interval)));
             } catch (InterruptedException failure) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted while waiting for AppConfig deployment "
                         + resource.getPhysicalId(), failure);
             }
+            interval = Math.min(2 * interval, POLL_INTERVAL.toNanos());
         }
     }
 
