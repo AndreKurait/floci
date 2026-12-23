@@ -107,6 +107,8 @@ public class RdsExportTaskService implements Resettable, AccountPurgeable {
             () -> new AwsException("Throttling",
                     "Export tasks are not accepted while the emulator is resetting.", 429),
                 RESET_DRAIN_TIMEOUT_MILLIS, resetWait::nanoTime, resetWait::timedWait);
+        // A task saved before stores kept accounts apart belongs to the account that started it.
+        AccountAwareStorageBackend.registerLegacyOwner(tasks, ExportTask::getAccountId);
         recoverInterruptedTasks();
     }
 
