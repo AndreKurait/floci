@@ -62,9 +62,10 @@ class CognitoIdentityCredentialsBoundaryTest {
                 () -> credentials.enhanced(IDENTITY, Map.of(), null, "us-east-1")).getErrorCode());
         String token = tokens.mint(pool, identity, 600);
         assertEquals("AccessDenied", assertThrows(AwsException.class,
-                () -> credentials.assumeRole(token, foreignArn, "classic", 3600, null, 200)).getErrorCode());
+                () -> credentials.assumeRole(token, foreignArn, "classic", 3600, null, 200, Map.of())).getErrorCode());
         role.setAssumeRolePolicyDocument(trust(true));
-        CognitoIdentityCredentials.Credentials session = credentials.assumeRole(token, foreignArn, "classic", 3600, null, 512);
+        CognitoIdentityCredentials.Credentials session = credentials.assumeRole(token, foreignArn, "classic", 3600,
+                null, 512, Map.of());
         assertEquals("arn:aws:sts::" + FOREIGN + ":assumed-role/foreign/classic", session.assumedRoleArn());
         assertEquals(512, session.sessionToken().length());
         verify(iam).registerCognitoIdentitySession(eq(ACCOUNT), eq(session.accessKeyId()), anyString(), anyString(),
@@ -88,11 +89,60 @@ class CognitoIdentityCredentialsBoundaryTest {
         String token = tokens.mint(pool, identity, 600);
 
         assertThrows(AwsException.class,
-                () -> credentials.assumeRole(token, otherPartition, "classic", 3600, null, 512));
+                () -> credentials.assumeRole(token, otherPartition, "classic", 3600, null, 512, Map.of()));
         verify(iam, never()).registerCognitoIdentitySession(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any());
         assertEquals("arn:aws:sts::" + ACCOUNT + ":assumed-role/pool-role/classic",
-                credentials.assumeRole(token, roleArn, "classic", 3600, null, 512).assumedRoleArn());
+                credentials.assumeRole(token, roleArn, "classic", 3600, null, 512, Map.of()).assumedRoleArn());
+    }
+
+    // Catches: a trust policy read without the keys of the request Cognito sends STS for the enhanced flow, or with
+    // keys of the client's own connection, which that request does not come from.
+    @Test
+    void theEnhancedFlowsTrustPolicyReadsTheRequestCognitoMakes() {
+        IdentityPool pool = pool();
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/pool-role";
+        pool.setRoles(Map.of("unauthenticated", roleArn));
+        IamRole role = new IamRole("AROAPOOL", "pool-role", "/", roleArn, trust(true));
+        when(iam.findRole(ACCOUNT, "pool-role")).thenReturn(Optional.of(role));
+        when(identities.publicIdentity(IDENTITY, "us-east-1")).thenReturn(identity());
+        when(identities.publicPool(POOL, "us-east-1")).thenReturn(pool);
+
+        for (String met : List.of("{\"Bool\":{\"aws:SecureTransport\":\"true\"}}",
+                "{\"StringEquals\":{\"aws:RequestedRegion\":\"us-east-1\"}}",
+                "{\"StringEquals\":{\"aws:ResourceAccount\":\"" + ACCOUNT + "\"}}",
+                "{\"DateGreaterThan\":{\"aws:CurrentTime\":\"2020-01-01T00:00:00Z\"}}",
+                "{\"NumericGreaterThan\":{\"aws:EpochTime\":\"1577836800\"}}",
+                "{\"Bool\":{\"aws:ViaAWSService\":\"false\"}}")) {
+            role.setAssumeRolePolicyDocument(trustDenying(met));
+            assertEquals("InvalidIdentityPoolConfigurationException", assertThrows(AwsException.class,
+                    () -> credentials.enhanced(IDENTITY, Map.of(), null, "us-east-1"), met).getErrorCode());
+        }
+        for (String notMet : List.of("{\"Bool\":{\"aws:SecureTransport\":\"false\"}}",
+                "{\"IpAddress\":{\"aws:SourceIp\":[\"0.0.0.0/0\",\"::/0\"]}}",
+                "{\"Null\":{\"aws:PrincipalIsAWSService\":\"false\"}}")) {
+            role.setAssumeRolePolicyDocument(trustDenying(notMet));
+            assertEquals("arn:aws:sts::" + ACCOUNT + ":assumed-role/pool-role/CognitoIdentityCredentials",
+                    credentials.enhanced(IDENTITY, Map.of(), null, "us-east-1").assumedRoleArn());
+        }
+    }
+
+    // Catches: the basic flow's trust policy read without the keys of the application's own request to STS.
+    @Test
+    void theBasicFlowsTrustPolicyReadsTheKeysOfTheApplicationsRequest() {
+        IdentityPool pool = pool();
+        CognitoIdentity identity = identity();
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/pool-role";
+        when(iam.findRole(ACCOUNT, "pool-role")).thenReturn(Optional.of(new IamRole("AROAPOOL", "pool-role", "/",
+                roleArn, trustDenying("{\"IpAddress\":{\"aws:SourceIp\":\"192.0.2.0/24\"}}"))));
+        when(identities.publicIdentity(IDENTITY, "us-east-1")).thenReturn(identity);
+        when(identities.publicPool(POOL, "us-east-1")).thenReturn(pool);
+        String token = tokens.mint(pool, identity, 600);
+
+        assertEquals("AccessDenied", assertThrows(AwsException.class, () -> credentials.assumeRole(token, roleArn,
+                "classic", 3600, null, 0, Map.of("aws:SourceIp", List.of("192.0.2.7")))).getErrorCode());
+        assertEquals("arn:aws:sts::" + ACCOUNT + ":assumed-role/pool-role/classic", credentials.assumeRole(token,
+                roleArn, "classic", 3600, null, 0, Map.of("aws:SourceIp", List.of("198.51.100.7"))).assumedRoleArn());
     }
 
     @Test
@@ -110,7 +160,7 @@ class CognitoIdentityCredentialsBoundaryTest {
                 + Base64Url.encode("{\"iss\":\"https://login.example.test\"}") + ".invalid";
         assertTrue(credentials.recognizes(damaged, roleArn, true));
         assertEquals("InvalidIdentityToken", assertThrows(AwsException.class,
-                () -> credentials.assumeRole(damaged, roleArn, "damaged", 3600, null, 0)).getErrorCode());
+                () -> credentials.assumeRole(damaged, roleArn, "damaged", 3600, null, 0, Map.of())).getErrorCode());
     }
 
     @Test
@@ -144,7 +194,7 @@ class CognitoIdentityCredentialsBoundaryTest {
             when(identities.publicPool(foreignPool, "us-east-1")).thenReturn(resolved);
 
             assertEquals("AccessDenied", assertThrows(AwsException.class,
-                    () -> credentials.assumeRole(token, roleArn, "classic", 3600, null, 0)).getErrorCode());
+                    () -> credentials.assumeRole(token, roleArn, "classic", 3600, null, 0, Map.of())).getErrorCode());
         }
         verifyNoInteractions(iam);
     }
@@ -173,6 +223,14 @@ class CognitoIdentityCredentialsBoundaryTest {
 
     private CognitoIdentity identity() {
         return new CognitoIdentity(IDENTITY, POOL, ACCOUNT, "us-east-1", Instant.now(), Instant.now(), false, true, List.of());
+    }
+
+    /** A trust policy allowing the pool's identities the role, but not where {@code condition} holds. */
+    private String trustDenying(String condition) {
+        String federated = "\"Principal\":{\"Federated\":\"" + PRINCIPAL
+                + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":";
+        return "{\"Statement\":[{\"Effect\":\"Allow\"," + federated + "{\"StringEquals\":{\"" + PRINCIPAL + ":aud\":\""
+                + POOL + "\"}}},{\"Effect\":\"Deny\"," + federated + condition + "}]}";
     }
 
     private String trust(boolean audience) {

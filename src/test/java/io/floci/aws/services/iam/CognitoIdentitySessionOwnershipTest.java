@@ -55,7 +55,7 @@ class CognitoIdentitySessionOwnershipTest {
                 new WebIdentityTrustPolicyEvaluator(mapper), mapper);
 
         CognitoIdentityCredentials.Credentials issuedSession = credentials.assumeRole(
-                issued.token(), roleArn, "tagged", 900, null, 0);
+                issued.token(), roleArn, "tagged", 900, null, 0, Map.of());
         List<SessionCredential> owned = sessions.scanForAccount(owner, value -> true);
         assertEquals(1, owned.size());
         SessionCredential stored = owned.getFirst();

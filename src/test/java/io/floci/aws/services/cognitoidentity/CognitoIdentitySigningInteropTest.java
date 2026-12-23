@@ -244,13 +244,15 @@ class CognitoIdentitySigningInteropTest {
                 new WebIdentityTrustPolicyEvaluator(mapper), mapper);
 
         assertEquals("AccessDenied", assertThrows(AwsException.class,
-                () -> credentials.assumeRole(issued.token(), roleArn, "tagged", 900, null, 0)).getErrorCode());
+                () -> credentials.assumeRole(issued.token(), roleArn, "tagged", 900, null, 0, Map.of()))
+                .getErrorCode());
         role.setAssumeRolePolicyDocument(tagTrust(true, "production"));
         assertEquals("AccessDenied", assertThrows(AwsException.class,
-                () -> credentials.assumeRole(issued.token(), roleArn, "tagged", 900, null, 0)).getErrorCode());
+                () -> credentials.assumeRole(issued.token(), roleArn, "tagged", 900, null, 0, Map.of()))
+                .getErrorCode());
         role.setAssumeRolePolicyDocument(tagTrust(true, "test"));
         CognitoIdentityCredentials.Credentials session = credentials.assumeRole(
-                issued.token(), roleArn, "tagged", 900, null, 0);
+                issued.token(), roleArn, "tagged", 900, null, 0, Map.of());
         verify(iam).registerCognitoIdentitySession(ACCOUNT, session.accessKeyId(), session.secretKey(),
                 session.sessionToken(), roleArn, session.expiration(), null, ACCOUNT, "tagged",
                 session.assumedRoleId(), tokens.verify(issued.token()).trustClaims(),

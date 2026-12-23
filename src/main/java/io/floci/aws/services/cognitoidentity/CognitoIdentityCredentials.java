@@ -3,6 +3,8 @@ package io.floci.aws.services.cognitoidentity;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StsResourceType;
@@ -154,7 +156,7 @@ public class CognitoIdentityCredentials {
                     "The enhanced-flow role must belong to the identity pool account and partition.", 400);
         }
         try {
-            requireTrust(role, verified, "CognitoIdentityCredentials");
+            requireTrust(role, verified, "CognitoIdentityCredentials", ownRequestKeys(role, region));
         } catch (AwsException e) {
             throw new AwsException("InvalidIdentityPoolConfigurationException",
                     "The configured role does not trust this identity pool and authentication type.", 400);
@@ -162,8 +164,12 @@ public class CognitoIdentityCredentials {
         return issue(role, verified, "CognitoIdentityCredentials", 3600, enhancedPolicy(identity.authenticated(), region), 200);
     }
 
+    /**
+     * The basic flow's AssumeRoleWithWebIdentity, which the application sends STS itself: {@code requestKeys} are that
+     * request's own global keys, which the role's trust policy reads.
+     */
     public Credentials assumeRole(String token, String roleArn, String sessionName, int duration, String policy,
-                                   int minimumSessionTokenSize) {
+                                   int minimumSessionTokenSize, Map<String, List<String>> requestKeys) {
         CognitoIdentityTokens.Verified verified = tokens.verify(token);
         CognitoIdentity identity = identities.publicIdentity(verified.identityId(), verified.region());
         IdentityPool pool = identities.publicPool(identity.identityPoolId(), verified.region());
@@ -191,7 +197,7 @@ public class CognitoIdentityCredentials {
                 throw new AwsException("MalformedPolicyDocument", "The session policy is invalid.", 400);
             }
         }
-        requireTrust(role, verified, sessionName);
+        requireTrust(role, verified, sessionName, requestKeys);
         return issue(role, verified, sessionName, duration, policy, minimumSessionTokenSize);
     }
 
@@ -209,23 +215,38 @@ public class CognitoIdentityCredentials {
                         "The configured IAM role was not found.", 400));
     }
 
-    private void requireTrust(IamRole role, CognitoIdentityTokens.Verified verified, String sessionName) {
+    /**
+     * The global keys of the AssumeRoleWithWebIdentity Cognito sends STS over TLS for the enhanced flow. None is of the
+     * client's own request: "because the enhanced flow generates the AssumeRoleWithWebIdentity request on behalf of
+     * your application, the source IP of the request will not be the IP of your application client"
+     * (https://docs.aws.amazon.com/cognito/latest/developerguide/role-trust-and-permissions.html).
+     */
+    private static Map<String, List<String>> ownRequestKeys(IamRole role, String region) {
+        Map<String, List<String>> keys = IamConditionContextResolver.federatedRequestContext(role.getArn(), region,
+                AwsArnUtils.parse(role.getArn()).accountId(), "sts:AssumeRoleWithWebIdentity");
+        IamGlobalConditionKeys.sentOverTlsKeys().forEach(key -> keys.put(key, List.of("true")));
+        return keys;
+    }
+
+    private void requireTrust(IamRole role, CognitoIdentityTokens.Verified verified, String sessionName,
+                              Map<String, List<String>> requestKeys) {
         if (!AwsRegions.partitionFor(verified.region()).equals(AwsArnUtils.parse(role.getArn()).partition())) {
             throw new AwsException("AccessDenied", "The role and identity must belong to the same partition.", 403);
         }
         String document = role.getAssumeRolePolicyDocument();
         Map<String, String> tags = validatedTags(verified);
-        Map<String, List<String>> tagContext = StsSessionTags.context(tags);
-        if (!trust.allows(document, PRINCIPAL, PRINCIPAL, verified.trustClaims(), sessionName, tagContext)) {
+        Map<String, List<String>> context = new LinkedHashMap<>(requestKeys);
+        context.putAll(StsSessionTags.context(tags));
+        if (!trust.allows(document, PRINCIPAL, PRINCIPAL, verified.trustClaims(), sessionName, context)) {
             throw new AwsException("AccessDenied", "The role does not trust this Cognito identity.", 403);
         }
         if (!AwsArnUtils.parse(role.getArn()).accountId().equals(verified.accountId())
                 && !trust.allows(audienceRestrictedPolicy(document), PRINCIPAL, PRINCIPAL, verified.trustClaims(),
-                        sessionName, tagContext)) {
+                        sessionName, context)) {
             throw new AwsException("AccessDenied", "Cross-account Cognito role trust must restrict the pool audience.", 403);
         }
         if (!tags.isEmpty() && !trust.allowsCompanion("sts:TagSession", document, PRINCIPAL, PRINCIPAL,
-                verified.trustClaims(), sessionName, tagContext)) {
+                verified.trustClaims(), sessionName, context)) {
             throw new AwsException("AccessDenied", "The role does not allow this Cognito identity to pass session tags.", 403);
         }
     }

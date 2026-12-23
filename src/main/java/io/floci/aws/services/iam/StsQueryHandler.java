@@ -17,6 +17,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestMfaClaim;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -32,6 +33,7 @@ import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.OutboundWebIdentityFederation;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -108,6 +110,9 @@ public class StsQueryHandler {
 
     @Inject
     RequestContext verifiedRequest;
+
+    @Inject
+    CurrentVertxRequest currentRequest;
 
     @Context
     HttpHeaders headers;
@@ -619,8 +624,8 @@ public class StsQueryHandler {
      * in the header or presigned in the query, which for an IAM user or a session is the account
      * that owns the key rather than the default one. A role session is matched as the role that
      * issued it, whose ARN keeps the path the session ARN drops. The trust policy's conditions see
-     * the request's keys: the global keys, {@code sts:RoleSessionName}, {@code sts:ExternalId}
-     * when the caller sends one, and the keys that say who is calling, which the resolved caller
+     * the request's keys: the global keys, those of the connection it was sent on, {@code sts:RoleSessionName},
+     * {@code sts:ExternalId} when the caller sends one, and the keys that say who is calling, which the resolved caller
      * writes itself so that a trust policy reads the same principal as any other policy. A
      * credential that resolves to no identity is the account root stand-in, carrying the account
      * id as its {@code aws:userid} and {@code Account} as its {@code aws:PrincipalType}, as that
@@ -660,7 +665,8 @@ public class StsQueryHandler {
         }
 
         Map<String, List<String>> trustContext = IamConditionContextResolver.withGlobalContext(
-                null, roleArn, regionResolver.getRegion(), callerAccount, roleAccountId);
+                null, roleArn, regionResolver.getRegion(), callerAccount, roleAccountId, "sts:AssumeRole");
+        putConnectionKeys(trustContext, "sts:AssumeRole");
         if (sourceIdentity != null) {
             trustContext.put("sts:SourceIdentity", List.of(sourceIdentity));
         }
@@ -752,6 +758,26 @@ public class StsQueryHandler {
             }
         }
         return null;
+    }
+
+    /**
+     * The keys of the request being served that the trust policy of {@code roleArn} reads where no AWS credentials sign
+     * it, for {@code action}, an assume a SAML assertion or a web identity token authenticates.
+     */
+    private Map<String, List<String>> federatedRequestKeys(String action, String roleArn, String roleAccountId) {
+        Map<String, List<String>> keys = IamConditionContextResolver.federatedRequestContext(roleArn,
+                regionResolver.getRegion(), roleAccountId, action);
+        putConnectionKeys(keys, action);
+        return keys;
+    }
+
+    /**
+     * Adds the keys the connection of the request being served gives it, {@code aws:SecureTransport},
+     * {@code aws:SourceIp} and the ones the client sends in a header, read as the enforcement filter reads them for the
+     * caller's own policies. AWS has no gateway endpoint for STS, so none is made through one.
+     */
+    private void putConnectionKeys(Map<String, List<String>> keys, String action) {
+        IamConditionContextResolver.putConnectionKeys(keys, RequestConnection.ofCurrent(currentRequest), action);
     }
 
     private String canonicalRoleArn(IamRole role, String accountId, String roleName) {
@@ -888,7 +914,8 @@ public class StsQueryHandler {
             try {
                 CognitoIdentityCredentials.Credentials issued = cognitoIdentities.get().assumeRole(
                         webIdentityToken, roleArn, sessionName, durationSeconds, getParam(params, "Policy"),
-                        getIntParam(params, "MinimumSessionTokenSize", 0));
+                        getIntParam(params, "MinimumSessionTokenSize", 0),
+                        federatedRequestKeys("sts:AssumeRoleWithWebIdentity", roleArn, accountId));
                 String result = new XmlBuilder()
                         .raw(credentialsXml(issued.accessKeyId(), issued.secretKey(), issued.sessionToken(), issued.expiration()))
                         .start("AssumedRoleUser").elem("Arn", issued.assumedRoleArn())
@@ -1198,18 +1225,20 @@ public class StsQueryHandler {
         // passing tags must have the sts:TagSession permission".
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
                 .orElse(null);
-        Map<String, List<String>> roleTags = new LinkedHashMap<>(withRequestTags(withSourceIdentity(
-                roleTagKeys(role.get()), sourceIdentityKey, sourceIdentity), claims.principalTags()));
-        roleTags.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
+        Map<String, List<String>> requestKeys = federatedRequestKeys("sts:AssumeRoleWithWebIdentity", roleArn,
+                roleAccountId);
+        requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role.get()), sourceIdentityKey,
+                sourceIdentity), claims.principalTags()));
+        requestKeys.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
         if (sourceIdentity != null && !webIdentityTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
-                sessionName, roleTags)) {
+                sessionName, requestKeys)) {
             LOG.debugv("Trust policy on role {0} does not permit setting the source identity of subject {1}",
                     roleArn, claims.subject());
             return WebIdentityOutcome.deny(accessDenied(sourceIdentityKey.action(), roleArn));
         }
         if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(),
-                oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, roleTags)) {
+                oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, requestKeys)) {
             LOG.debugv("Trust policy on role {0} denies web identity subject {1}",
                     roleArn, claims.subject());
             return WebIdentityOutcome.deny(accessDenied("sts:AssumeRoleWithWebIdentity", roleArn));
@@ -1217,7 +1246,7 @@ public class StsQueryHandler {
         if (!claims.principalTags().isEmpty() && taggingKey != null
                 && !webIdentityTrustEvaluator.allowsCompanion(taggingKey.action(),
                         role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
-                        sessionName, roleTags)) {
+                        sessionName, requestKeys)) {
             LOG.debugv("Trust policy on role {0} does not permit tagging the session of subject {1}",
                     roleArn, claims.subject());
             return WebIdentityOutcome.deny(accessDenied(taggingKey.action(), roleArn));
@@ -1462,21 +1491,22 @@ public class StsQueryHandler {
         // have the sts:TagSession permission".
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
                 .orElse(null);
-        Map<String, List<String>> roleTags = withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey,
-                sourceIdentity), verified.principalTags());
+        Map<String, List<String>> requestKeys = federatedRequestKeys("sts:AssumeRoleWithSAML", roleArn, accountId);
+        requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity),
+                verified.principalTags()));
         if (sourceIdentity != null && !samlTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.getAssumeRolePolicyDocument(), principalArn, assertionClaims, verified.roleSessionName(),
-                roleTags)) {
+                requestKeys)) {
             throw new AwsException("AccessDenied", "Not authorized to perform " + sourceIdentityKey.action()
                     + " on resource: " + roleArn, 403);
         }
         if (!samlTrustEvaluator.allows(role.getAssumeRolePolicyDocument(), principalArn, assertionClaims,
-                verified.roleSessionName(), roleTags)) {
+                verified.roleSessionName(), requestKeys)) {
             throw new AwsException("AccessDenied", "Not authorized to perform sts:AssumeRoleWithSAML on resource: " + roleArn, 403);
         }
         if (!verified.principalTags().isEmpty() && taggingKey != null
                 && !samlTrustEvaluator.allowsCompanion(taggingKey.action(), role.getAssumeRolePolicyDocument(),
-                        principalArn, assertionClaims, verified.roleSessionName(), roleTags)) {
+                        principalArn, assertionClaims, verified.roleSessionName(), requestKeys)) {
             throw new AwsException("AccessDenied", "Not authorized to perform " + taggingKey.action()
                     + " on resource: " + roleArn, 403);
         }
