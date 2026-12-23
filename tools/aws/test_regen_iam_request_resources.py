@@ -7018,6 +7018,26 @@ def test_an_operation_answering_the_arn_of_the_type_it_makes_with_its_tags_makes
                        models={"svc": tagged}) == []
 
 
+def test_an_operation_makes_the_resource_an_action_it_always_needs_acts_on():
+    # DynamoDB's StartBulkPutItems is checked as dynamodb:BulkPutItems on its table, needs dynamodb:StartBulkOperation
+    # on a bulk-operation, and answers the ARN of the one it starts.
+    formats = {"table": "arn:${Partition}:svc:${Region}:${Account}:table/${TableName}",
+               "bulk-operation": "arn:${Partition}:svc:${Region}:${Account}:bulk-operation/${BulkOperationId}"}
+    model = created_model("StartBulk", {"TableName": "String"}, "StartBulkOutput", {"Description": "Description"})
+    model["shapes"]["Description"] = {"type": "structure", "members": {"BulkOperationArn": {"shape": "String"}}}
+    needed = {"action": "svc:StartBulkOperation", "always": True, "types": ["bulk-operation"]}
+
+    def made(types: list[str], companion: dict) -> list[dict]:
+        return r.made_for_companions("svc:StartBulk", types, formats, {"svc": model}, [companion])
+
+    assert made(["table"], needed) == [{"type": "bulk-operation", "fill": {}}]
+    assert made(["bulk-operation"], needed) == []
+    assert made(["table"], {**needed, "types": ["table"]}) == []
+    assert made([], {**needed, "types": ["table"]}) == []
+    assert made(["table"], {"action": "svc:Other", "member": "Name", "types": ["bulk-operation"]}) == []
+
+
+
 def test_a_token_a_create_answers_names_the_types_of_its_action_through_the_service():
     # AppConfig Data's GetLatestConfiguration sends the `Token` its StartConfigurationSession answers.
     session = {"metadata": {"apiVersion": "2021-11-11", "protocol": "rest-json"}, "shapes": {

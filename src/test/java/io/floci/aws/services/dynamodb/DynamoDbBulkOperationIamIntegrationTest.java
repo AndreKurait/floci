@@ -14,6 +14,7 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.BulkOperationDescription;
 import software.amazon.awssdk.services.dynamodb.model.BulkOperationInputFormat;
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.OutputTypeEnum;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
@@ -31,6 +32,7 @@ import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * StartBulkPutItems reads its input and writes its output "with the credentials of the IAM principal that calls" it,
@@ -43,6 +45,8 @@ class DynamoDbBulkOperationIamIntegrationTest extends DynamoDbS3IamTestSupport {
     private static final List<String> ACTIONS =
             List.of("s3:ListBucket", "s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload");
     private static final String S3 = allow(ACTIONS);
+    private static final String OPERATIONS = "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":bulk-operation/*";
+    private static final String START = statement("Allow", "dynamodb:StartBulkOperation", OPERATIONS);
 
     private String table;
 
@@ -55,11 +59,45 @@ class DynamoDbBulkOperationIamIntegrationTest extends DynamoDbS3IamTestSupport {
         cleanup.register(() -> dynamoDb(root(ACCOUNT), db -> db.deleteTable(r -> r.tableName(table))));
     }
 
+    /**
+     * The policy of the guide: StartBulkOperation "on bulk-operation/*", BulkPutItems on "the target table" and the S3
+     * actions (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html).
+     */
     @Test
-    void aCallerWithTheS3PermissionsLoadsTheTable() {
+    void aCallerWithTheGuidesPolicyLoadsTheTable() {
         String output = emptyBucket(ACCOUNT);
-        assertLoaded(load(user(DYNAMODB, S3), input(ACCOUNT), null, output, null));
+        assertLoaded(load(user(START, putItems(), S3), input(ACCOUNT), null, output, null));
         assertEquals(1, keys(ACCOUNT, output).size());
+    }
+
+    @Test
+    void aCallerWithoutBothActionsStartsNoOperation() {
+        String start = "dynamodb:StartBulkOperation on resource: " + OPERATIONS;
+        String write = "dynamodb:BulkPutItems on resource: " + tableArn();
+        assertNotStarted(user(putItems(), S3), start);
+        assertNotStarted(user(putItems(), statement("Allow", "dynamodb:StartBulkOperation", tableArn()), S3), start);
+        assertNotStarted(user(START, S3), write);
+        assertNotStarted(user(START, statement("Allow", "dynamodb:BulkPutItems", tableArn() + "-other"), S3), write);
+        assertNotStarted(user(statement("Allow", "dynamodb:StartBulkPutItems", "*"), S3), "dynamodb:");
+    }
+
+    /** "The start call also evaluates the target table's tags and resource-based policy." */
+    @Test
+    void theTablesTagsAndPolicyDecideTheStart() {
+        String tagged = "{\"Effect\":\"Allow\",\"Action\":\"dynamodb:BulkPutItems\",\"Resource\":\"*\",\"Condition\":"
+                + "{\"StringEquals\":{\"aws:ResourceTag/team\":\"blue\"}}}";
+        String write = "dynamodb:BulkPutItems on resource: " + tableArn();
+        AwsCredentials byTag = user(START, tagged, S3);
+        assertNotStarted(byTag, write);
+        dynamoDb(root(ACCOUNT), db -> db.tagResource(r -> r.resourceArn(tableArn())
+                .tags(t -> t.key("team").value("blue"))));
+        assertLoaded(load(byTag, input(ACCOUNT), null, emptyBucket(ACCOUNT), null));
+
+        AwsCredentials byPolicy = user(START, S3);
+        tablePolicy(byPolicy, "Allow");
+        assertLoaded(load(byPolicy, input(ACCOUNT), null, emptyBucket(ACCOUNT), null));
+        tablePolicy(byTag, "Deny");
+        assertNotStarted(byTag, write);
     }
 
     @ParameterizedTest
@@ -123,13 +161,31 @@ class DynamoDbBulkOperationIamIntegrationTest extends DynamoDbS3IamTestSupport {
     @Test
     void aStateMachinesRoleNeedsTheBucketsToo() throws Exception {
         StepFunctionsTestClient states = new StepFunctionsTestClient(endpoint.getPort(), cleanup);
-        assertRefused(loadedBy(states, policy(DYNAMODB, statement("Allow", "s3:ListBucket", "*"))),
+        assertRefused(loadedBy(states, policy(START, putItems(), statement("Allow", "s3:ListBucket", "*"))),
                 "s3:GetObject on resource");
-        assertLoaded(loadedBy(states, policy(DYNAMODB, S3)));
+        assertLoaded(loadedBy(states, policy(START, putItems(), S3)));
+    }
+
+    @Test
+    void aStateMachinesRoleNeedsBothActions() throws Exception {
+        StepFunctionsTestClient states = new StepFunctionsTestClient(endpoint.getPort(), cleanup);
+        for (Map.Entry<String, String> missing : Map.of("dynamodb:StartBulkOperation", policy(putItems(), S3),
+                "dynamodb:BulkPutItems", policy(START, S3)).entrySet()) {
+            Response execution = startedBy(states, missing.getValue());
+            assertEquals("FAILED", execution.jsonPath().getString("status"), execution.asString());
+            assertThat(execution.jsonPath().getString("cause"), containsString(missing.getKey() + " on resource"));
+        }
     }
 
     /** The finished operation a state machine starts with a role of {@code policy}. */
     private BulkOperationDescription loadedBy(StepFunctionsTestClient states, String policy) throws Exception {
+        Response execution = startedBy(states, policy);
+        assertEquals("SUCCEEDED", execution.jsonPath().getString("status"), execution.asString());
+        return awaitDone(execution.jsonPath().getString("output").replace("\"", ""));
+    }
+
+    /** The ended execution of a state machine that starts an operation with a role of {@code policy}. */
+    private Response startedBy(StepFunctionsTestClient states, String policy) throws Exception {
         String role = states.role(ACCOUNT, "bulk-task-", STATES_TRUST, policy);
         String machine = states.machine(ACCOUNT, "bulk-", Map.of("Type", "Task", "Resource",
                 "arn:aws:states:::aws-sdk:dynamodb:startBulkPutItems", "Parameters", Map.of("TableName", table,
@@ -137,9 +193,30 @@ class DynamoDbBulkOperationIamIntegrationTest extends DynamoDbS3IamTestSupport {
                         "OutputS3Configuration", Map.of("S3Bucket", emptyBucket(ACCOUNT), "OutputType",
                                 List.of("ERROR"))),
                 "OutputPath", "$.BulkOperationDescription.BulkOperationArn", "End", true), role);
-        Response execution = states.terminal(ACCOUNT, states.start(ACCOUNT, machine, "{}"), 20);
-        assertEquals("SUCCEEDED", execution.jsonPath().getString("status"), execution.asString());
-        return awaitDone(execution.jsonPath().getString("output").replace("\"", ""));
+        return states.terminal(ACCOUNT, states.start(ACCOUNT, machine, "{}"), 20);
+    }
+
+    private String tableArn() {
+        return "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/" + table;
+    }
+
+    /** What the guide's policy grants on the target table. */
+    private String putItems() {
+        return statement("Allow", "dynamodb:BulkPutItems", tableArn());
+    }
+
+    private void tablePolicy(AwsCredentials caller, String effect) {
+        String policy = policy("{\"Effect\":\"" + effect + "\",\"Principal\":{\"AWS\":\"" + arn(caller)
+                + "\"},\"Action\":\"dynamodb:BulkPutItems\",\"Resource\":\"" + tableArn() + "\"}");
+        dynamoDb(root(ACCOUNT), db -> db.putResourcePolicy(r -> r.resourceArn(tableArn()).policy(policy)));
+    }
+
+    /** The start itself is refused, naming {@code message}. */
+    private void assertNotStarted(AwsCredentials caller, String message) {
+        DynamoDbException refusal = assertThrows(DynamoDbException.class,
+                () -> load(caller, "input", null, "output", null));
+        assertEquals("AccessDeniedException", refusal.awsErrorDetails().errorCode());
+        assertThat(refusal.getMessage(), containsString("is not authorized to perform: " + message));
     }
 
     private void assertLoaded(BulkOperationDescription done) {

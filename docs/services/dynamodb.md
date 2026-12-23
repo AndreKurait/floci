@@ -857,7 +857,13 @@ input object (`inputSourceArn`, `fileProcessingStatus`, `processedRanges` of rec
 gzipped JSON Lines under `<account>:<operation id>-0/output/errors/` and `.../condition-check-failures/`, written only
 when they hold a record.
 
-With IAM enforcement on, the operation uses S3
+With IAM enforcement on, `StartBulkPutItems` needs
+[two actions, neither named after it](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html):
+`dynamodb:StartBulkOperation` on `bulk-operation/*`, and `dynamodb:BulkPutItems` on the table, which the table's
+resource-based policy can grant. A policy that names `dynamodb:StartBulkPutItems` grants nothing. The caller is checked at
+the start; AWS checks `dynamodb:BulkPutItems` again while the operation runs, and Floci does not.
+
+The operation uses S3
 ["with the credentials of the IAM principal"](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Output.html)
 that started it, which needs [`s3:ListBucket` and `s3:GetObject`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
 on the input, `s3:PutObject` and `s3:AbortMultipartUpload` on the output, and the use of the KMS keys the objects are

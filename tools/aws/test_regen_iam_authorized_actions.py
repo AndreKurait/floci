@@ -328,6 +328,56 @@ def test_an_operation_named_for_no_action_is_the_one_of_its_actions_its_name_sta
     assert found == {"cloudfront": {"CreateDistributionWithTags": "cloudfront:CreateDistribution"}}
 
 
+def bulk_put_items(*actions: str, **types: list[str]) -> list[dict]:
+    """DynamoDB as the reference lists StartBulkPutItems, authorized as `actions`, each on its resource types."""
+    of = {"BulkPutItems": ["table"], "StartBulkOperation": ["bulk-operation"], **types}
+    return [{**service("dynamodb", {"StartBulkPutItems": [f"dynamodb:{action}" for action in actions]}),
+             "Actions": [{"Name": name, "Resources": [{"Name": kind} for kind in kinds]}
+                         for name, kinds in of.items()]}]
+
+
+def test_an_operation_named_for_no_action_is_the_one_of_its_actions_its_name_ends_with():
+    documents = bulk_put_items("BulkPutItems", "StartBulkOperation")
+    assert r.authorized_actions_from(documents) == {"dynamodb": {"StartBulkPutItems": "dynamodb:BulkPutItems"}}
+    assert r.authorized_actions_from([service("svc", {"Rebuild": ["svc:build", "svc:Other"]},
+                                              ["build", "Other"])]) == {}
+
+
+def test_starting_bulk_put_items_needs_what_the_guide_says_beside_the_action_it_is_checked_as():
+    documents = bulk_put_items("BulkPutItems", "StartBulkOperation")
+    source = r.load_required_permissions(r.DYNAMODB_REQUIRED_PERMISSIONS)
+    renamed = r.authorized_actions_from(documents)
+    needed = [{"action": "dynamodb:StartBulkOperation", "always": True, "types": ["bulk-operation"],
+               "callerPolicyWhenChained": False}]
+    assert r.bulk_companions(documents, source, renamed) == {"dynamodb": {"StartBulkPutItems": needed}}
+    assert r._companion_source_holds("dynamodb", needed[0])
+    assert not r._companion_source_holds("dynamodb", {**needed[0], "types": []})
+    assert r.bulk_companions([service("dynamodb", {})], source, {}) == {}
+    assert r.bulk_companions(documents, None, renamed) == {}
+
+
+@pytest.mark.parametrize("documents, message", [
+    (bulk_put_items("BulkPutItems", "StartBulkOperation", "PutItem", PutItem=["table"]), "but the reference lists"),
+    (bulk_put_items("BulkPutItems", "StartBulkOperation", StartBulkOperation=["table"]), "not on every resource")])
+def test_bulk_permissions_the_reference_does_not_bear_out_are_refused(documents, message):
+    source = r.load_required_permissions(r.DYNAMODB_REQUIRED_PERMISSIONS)
+    with pytest.raises(ValueError, match=message):
+        r.bulk_companions(documents, source, {"dynamodb": {"StartBulkPutItems": "dynamodb:BulkPutItems"}})
+
+
+def test_an_operation_the_reference_authorizes_as_others_and_nothing_maps_is_listed():
+    documents = [BILLING_CONSOLE, service("svc", {
+        "Mapped": ["svc:One"], "ByMethod": ["svc:POST"], "ByModel": ["svc:One"], "Versioned": ["svc:One", "svc:Two"],
+        "Own": ["svc:One"], "Unlisted": [], "Elsewhere": ["other:Elsewhere", "other:Two"],
+        "Tagged": ["svc:TagResource"], "Passed": ["iam:PassRole"], "Console": ["aws-portal:ViewBilling"],
+        "New": ["svc:Two", "iam:PassRole"]}, ["One", "Two", "POST", "own", "TagResource"])]
+    sections = {"authorizedActions": {"svc": {"Mapped": "svc:One"}}, "authorizedByMethod": {"svc": ["ByMethod"]},
+                "authorizedByModel": {"svc": {"client": {"ByModel": "svc:One"}}},
+                "versioned": {"svc": {"Versioned": {}}}, "perEntry": {}}
+    assert r.unmapped_operations(documents, sections) == {"svc": {"New": ["iam:PassRole", "svc:Two"]}}
+
+
+
 def test_an_action_matching_a_name_only_in_case_is_not_its_prefix():
     # API Gateway names its actions for HTTP verbs: PutIntegration lists apigateway:PUT beside others, which is no
     # prefix of its name.

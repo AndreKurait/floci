@@ -221,6 +221,7 @@
       "StartMetadataModelExportAsScript": "dms:StartMetadataModelExportAsScripts"
     },
     "dynamodb": {
+      "StartBulkPutItems": "dynamodb:BulkPutItems",
       "TransactGetItems": "dynamodb:GetItem"
     },
     "glue": {
@@ -3204,6 +3205,16 @@
         {
           "action": "dynamodb:PutResourcePolicy",
           "member": "ResourcePolicy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "StartBulkPutItems": [
+        {
+          "action": "dynamodb:StartBulkOperation",
+          "always": true,
+          "types": [
+            "bulk-operation"
+          ],
           "callerPolicyWhenChained": false
         }
       ]
@@ -8157,5 +8168,166 @@
     "voice-chime": "chime",
     "voice-id": "voiceid",
     "workspaces-thin-client": "thinclient"
+  },
+  "unmappedOperations": {
+    "cassandra": {
+      "DeleteKeyspace": [
+        "cassandra:Drop",
+        "cassandra:DropMultiRegionResource"
+      ],
+      "DeleteTable": [
+        "cassandra:Drop",
+        "cassandra:DropMultiRegionResource"
+      ],
+      "DeleteType": [
+        "cassandra:Drop",
+        "cassandra:DropMultiRegionResource"
+      ],
+      "GetTableAutoScalingSettings": [
+        "application-autoscaling:DescribeScalableTargets",
+        "application-autoscaling:DescribeScalingPolicies",
+        "cassandra:Select",
+        "cassandra:SelectMultiRegionResource"
+      ],
+      "UpdateKeyspace": [
+        "application-autoscaling:DescribeScalableTargets",
+        "application-autoscaling:DescribeScalingPolicies",
+        "application-autoscaling:PutScalingPolicy",
+        "application-autoscaling:RegisterScalableTarget",
+        "cassandra:Alter",
+        "cassandra:AlterMultiRegionResource",
+        "cassandra:Create",
+        "cassandra:CreateMultiRegionResource",
+        "cassandra:Modify",
+        "cassandra:ModifyMultiRegionResource",
+        "cassandra:Select",
+        "cassandra:SelectMultiRegionResource",
+        "cassandra:TagMultiRegionResource",
+        "cassandra:TagResource"
+      ],
+      "UpdateTable": [
+        "cassandra:Alter",
+        "cassandra:AlterMultiRegionResource"
+      ]
+    },
+    "cloudtrail": {
+      "ListInsightsMetricData": [
+        "cloudtrail:ListInsightsData",
+        "cloudtrail:LookupEvents"
+      ]
+    },
+    "dms": {
+      "ModifyDataProvider": [
+        "dms:UpdateDataProvider",
+        "iam:PassRole"
+      ],
+      "ModifyInstanceProfile": [
+        "dms:UpdateInstanceProfile",
+        "iam:PassRole"
+      ],
+      "ModifyMigrationProject": [
+        "dms:UpdateMigrationProject",
+        "iam:PassRole"
+      ]
+    },
+    "dynamodb": {
+      "BatchExecuteStatement": [
+        "dynamodb:PartiQLDelete",
+        "dynamodb:PartiQLInsert",
+        "dynamodb:PartiQLSelect",
+        "dynamodb:PartiQLUpdate"
+      ],
+      "ExecuteStatement": [
+        "dynamodb:PartiQLDelete",
+        "dynamodb:PartiQLInsert",
+        "dynamodb:PartiQLSelect",
+        "dynamodb:PartiQLUpdate"
+      ],
+      "ExecuteTransaction": [
+        "dynamodb:PartiQLDelete",
+        "dynamodb:PartiQLInsert",
+        "dynamodb:PartiQLSelect",
+        "dynamodb:PartiQLUpdate"
+      ],
+      "TransactWriteItems": [
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem"
+      ]
+    },
+    "ecr": {
+      "ListImageReferrers": [
+        "ecr:BatchGetImage",
+        "ecr:BatchImportUpstreamImage",
+        "ecr:CreateRepository"
+      ]
+    },
+    "iam": {
+      "AcquireRole": [
+        "iam:AttachRolePolicy",
+        "iam:CreateRole",
+        "iam:GetRole",
+        "iam:GetRoleTemplateVersion",
+        "iam:PutRolePermissionsBoundary",
+        "iam:PutRolePolicy",
+        "iam:TagRole"
+      ]
+    },
+    "kms": {
+      "ReEncrypt": [
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ]
+    },
+    "lightsail": {
+      "UpdateSubdomainAssociation": [
+        "lightsail:AttachCertificateToDistribution",
+        "lightsail:DetachCertificateFromDistribution"
+      ]
+    },
+    "route53": {
+      "ListResourceRecordSetChanges": [
+        "route53:GetHostedZoneChangeBatch",
+        "route53:ListResourceRecordSets"
+      ]
+    },
+    "sagemaker": {
+      "MoveClusterNodes": [
+        "sagemaker:BatchAddClusterNodes",
+        "sagemaker:BatchDeleteClusterNodes",
+        "sagemaker:MoveClusterNodesFrom",
+        "sagemaker:MoveClusterNodesTo"
+      ]
+    },
+    "support": {
+      "CompleteAttachmentUpload": [
+        "support:AddAttachmentsToSet",
+        "support:UploadAttachment"
+      ],
+      "DescribeAttachmentUploadStatus": [
+        "support:AddAttachmentsToSet",
+        "support:UploadAttachment"
+      ],
+      "GetAttachmentDownloadLink": [
+        "support:DescribeAttachment",
+        "support:DownloadAttachment"
+      ],
+      "GetAttachmentUploadLinks": [
+        "support:AddAttachmentsToSet",
+        "support:UploadAttachment"
+      ]
+    },
+    "timestream": {
+      "Query": [
+        "timestream:DescribeTable",
+        "timestream:ListDatabases",
+        "timestream:ListMeasures",
+        "timestream:ListTables",
+        "timestream:Select",
+        "timestream:SelectValues",
+        "timestream:Unload"
+      ]
+    }
   }
 }
