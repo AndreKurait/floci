@@ -34,7 +34,8 @@ public class EcsTask {
      */
     private List<ServiceConnectAlias> serviceConnectAliases;
     private LaunchType launchType;
-    private String lastStatus;
+    /** Volatile and, at a task's end, set last: who polls the task without its monitor sees the rest of the end with STOPPED. */
+    private volatile String lastStatus;
     private String desiredStatus;
     private String cpu;
     private String memory;

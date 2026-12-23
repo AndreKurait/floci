@@ -2302,16 +2302,16 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     private void landUnstartedTask(EcsTask task, String region) {
         Instant now = clock.instant();
-        task.setLastStatus(TaskStatus.STOPPED.name());
+        if (task.getContainers() != null) {
+            task.getContainers().forEach(container -> container.setLastStatus(TaskStatus.STOPPED.name()));
+        }
         task.setDesiredStatus(TaskStatus.STOPPED.name());
         if (task.getStoppingAt() == null) {
             task.setStoppingAt(now);
         }
         task.setStoppedAt(now);
         task.setExecutionStoppedAt(now);
-        if (task.getContainers() != null) {
-            task.getContainers().forEach(container -> container.setLastStatus(TaskStatus.STOPPED.name()));
-        }
+        task.setLastStatus(TaskStatus.STOPPED.name());
         task.bumpVersion();
         containerManager.releaseTaskNetwork(task, region);
         if (eventPublisher != null) {
@@ -3008,15 +3008,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /** The STOPPED half of a stop, with what Docker reported about each container. */
     private void markTaskStopped(EcsTask task, Map<String, Integer> exitCodes, Map<String, Instant> finishedAt,
                                  String region) {
-        task.setLastStatus(TaskStatus.STOPPED.name());
-        task.setStoppedAt(clock.instant());
-        task.setExecutionStoppedAt(clock.instant());
-        task.bumpVersion();
-        containerManager.releaseTaskNetwork(task, region);
-        lbRegistrar.releaseInstancePorts(task.getTaskArn());
         if (task.getContainers() != null) {
             task.getContainers().forEach(c -> {
-                c.setLastStatus("STOPPED");
                 Integer code = exitCodes.get(c.getName());
                 if (code != null) {
                     c.setExitCode(code);
@@ -3025,8 +3018,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 if (finished != null) {
                     c.setFinishedAt(finished);
                 }
+                c.setLastStatus("STOPPED");
             });
         }
+        task.setStoppedAt(clock.instant());
+        task.setExecutionStoppedAt(clock.instant());
+        task.setLastStatus(TaskStatus.STOPPED.name());
+        task.bumpVersion();
+        containerManager.releaseTaskNetwork(task, region);
+        lbRegistrar.releaseInstancePorts(task.getTaskArn());
 
         EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
         if (cluster != null && adjustRunningTasksCount(cluster, -1)) {
@@ -7215,13 +7215,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         containerManager.cleanupStoppedTask(claimed);
         retainPendingCleanupHandle(taskArn, claimed);
 
-        task.setLastStatus(TaskStatus.STOPPED.name());
         task.setDesiredStatus(TaskStatus.STOPPED.name());
         task.setStoppingAt(clock.instant());
         task.setStoppedAt(clock.instant());
         task.setExecutionStoppedAt(clock.instant());
         task.setStoppedReason("Essential container in task exited");
         task.setStopCode(STOP_CODE_ESSENTIAL_CONTAINER_EXITED);
+        task.setLastStatus(TaskStatus.STOPPED.name());
         task.bumpVersion();
 
         EcsCluster cluster = resolveClusterByArn(task.getClusterArn());

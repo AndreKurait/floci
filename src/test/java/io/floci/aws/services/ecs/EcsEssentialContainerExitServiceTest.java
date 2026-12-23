@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.ecs.EcsTestExecutors.queuedExecutor;
 import static org.awaitility.Awaitility.await;
@@ -336,6 +337,23 @@ class EcsEssentialContainerExitServiceTest {
         service.reconcile();
         service.reconcile();
         verify(manager, times(1)).stopTaskAndCollectExitCodes(handle);
+    }
+
+    /** Who polls DescribeTasks until STOPPED reads the containers' ends from the same answer. */
+    @Test
+    void aTaskSaysStoppedOnlyAfterItsContainersDo() {
+        EcsTask task = runningTask(true);
+        AtomicReference<String> seen = new AtomicReference<>();
+        doAnswer(invocation -> {
+            EcsTask ended = invocation.getArgument(0);
+            seen.set(ended.getLastStatus() + " " + ended.getContainers().stream().map(Container::getLastStatus).toList());
+            return null;
+        }).when(manager).releaseTaskNetwork(any(), anyString());
+
+        service.stopTask(CLUSTER, task.getTaskArn(), null, REGION);
+        stops.remove().run();
+
+        assertEquals("STOPPED [STOPPED, STOPPED]", seen.get());
     }
 
     /** The reconciler's next pass, which notices an ended process, can be seconds away: until then the service seemed deployed. */
