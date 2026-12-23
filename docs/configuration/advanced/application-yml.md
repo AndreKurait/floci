@@ -167,6 +167,7 @@ floci:
       lifecycle-sweep-interval-seconds: 60     # Seconds between lifecycle sweeps
       server-access-logs-enabled: true         # Deliver server access logs for buckets with logging configured
       server-access-logs-flush-interval-seconds: 60  # Seconds between server access log deliveries
+      cloudwatch-metrics-enabled: true         # Publish AWS/S3 request metrics for buckets with a metrics configuration
 
     dynamodb:
       enabled: true

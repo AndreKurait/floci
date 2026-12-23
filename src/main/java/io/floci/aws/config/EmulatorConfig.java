@@ -1962,6 +1962,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean serverAccessLogsEnabled();
 
         /**
+         * Publishes the AWS/S3 request metrics of the buckets that have a metrics configuration, to CloudWatch once a
+         * minute. When off, the configuration is stored and returned but no request is counted.
+         * Env: FLOCI_SERVICES_S3_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
+
+        /**
          * How often pending server access log records are delivered. S3 delivers them within a few hours, on a
          * best-effort basis; the default here keeps dev and CI feedback fast, as CloudTrail's flush interval does.
          * Env: FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS

@@ -329,6 +329,7 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | `FLOCI_SERVICES_S3_LIFECYCLE_SWEEP_INTERVAL_SECONDS` | `60` | How often the lifecycle sweep runs |
 | `FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_ENABLED` | `true` | Deliver server access logs for the buckets whose `PutBucketLogging` configuration enables them |
 | `FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often pending server access log records are delivered to their target buckets |
+| `FLOCI_SERVICES_S3_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the AWS/S3 request metrics of the buckets that have a metrics configuration to CloudWatch once a minute |
 
 ### DynamoDB
 

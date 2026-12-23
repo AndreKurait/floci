@@ -1211,7 +1211,7 @@ directly through S3. A failed stack update restores the previous logging configu
 `AWS::S3::Bucket.MetricsConfigurations` is stored as the request metrics configurations that S3
 `GetBucketMetricsConfiguration` and `ListBucketMetricsConfigurations` return. `Prefix`, `AccessPointArn`
 and `TagFilters` make the filter: one of them stands alone and two or more are an `And`. Floci publishes
-no metrics from them. An update removes a configuration the previous template declared by an id the
+the [request metrics](s3.md#request-metrics) of each, by its `Id`. An update removes a configuration the previous template declared by an id the
 new one drops, and leaves one put directly through S3 alone. A failed stack update restores the
 previous configurations.
 

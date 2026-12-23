@@ -1383,6 +1383,31 @@ public class S3Service implements Resettable, ResourceProvider {
         });
     }
 
+    /** A bucket's request metrics configurations, as stored, and what its metrics are published under. */
+    record RequestMetricsBucket(String accountId, String region, String arn, Map<String, String> tags,
+                                Map<String, String> configurations) { }
+
+    /**
+     * The bucket's request metrics configurations, in the account that owns it, which a request from another account
+     * reaches with {@code globalBucketNamespace} as it reaches the bucket; empty when the bucket has none, or there is
+     * no bucket.
+     */
+    Optional<RequestMetricsBucket> requestMetricsBucket(String bucketName) {
+        return resolveBucketEntry(bucketName).flatMap(owned -> {
+            Bucket bucket = owned.value();
+            Map<String, String> configurations = bucket.getMetricsConfigurations();
+            String region = bucket.getRegion() != null ? bucket.getRegion()
+                    : regionResolver != null ? regionResolver.getDefaultRegion() : null;
+            if (configurations == null || configurations.isEmpty() || region == null) {
+                return Optional.empty();
+            }
+            return Optional.of(new RequestMetricsBucket(owned.account(), region,
+                    S3ResourceArns.bucket(bucketPartition(bucketName), bucketName),
+                    bucket.getTags() != null ? Map.copyOf(bucket.getTags()) : Map.of(),
+                    Map.copyOf(configurations)));
+        });
+    }
+
     public S3Object putObject(String bucketName, String key, byte[] data,
                               String contentType, Map<String, String> metadata) {
         return putObject(bucketName, key, data, contentType, metadata, new PutObjectOptions());
