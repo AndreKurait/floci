@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.aws.services.docdb.model.DocDbCluster;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -117,8 +118,7 @@ public class DocDbContainerManager implements ShutdownHook {
         LOG.infov("Starting DocumentDB container for cluster: {0}", clusterId);
 
         String accountId = regionResolver.getAccountId();
-        String containerName = ContainerStorageHelper.resourceName(config, "docdb", null, clusterId,
-                accountId, region);
+        String containerName = containerName(accountId, region, clusterId);
         Optional<Integer> memoryMb = config.services().docdb().containerMemoryMb();
         Optional<Integer> cpuUnits = config.services().docdb().containerCpuUnits();
         ContainerStorageHelper.requirePositiveLimits("floci.services.docdb", memoryMb, cpuUnits);
@@ -214,6 +214,46 @@ public class DocDbContainerManager implements ShutdownHook {
     }
 
     /**
+     * Removes a stored cluster's container, and its volume as a delete does, or throws when one of them may still be
+     * there. The container is looked for under the cluster's name too: a restore that failed clears it from the
+     * record, and may have left one of an earlier run of Floci. A cluster with none on record where no Docker daemon
+     * answers was made without one, as {@link #tryStart} says.
+     */
+    public void removeCluster(String accountId, String region, DocDbCluster cluster) {
+        if (cluster.getContainerId() != null) {
+            removeContainerStrict(cluster.getContainerId());
+        } else if (!isDockerReachable()) {
+            return;
+        }
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager,
+                containerName(accountId, region, cluster.getDbClusterIdentifier()), true);
+        if (cluster.getVolumeId() != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager,
+                    volumeName(cluster.getVolumeId()));
+        }
+    }
+
+    /** As {@link #removeCluster}, unless a reset gives up the container of an earlier run of Floci. */
+    public void removeClusterForReset(String accountId, String region, DocDbCluster cluster) {
+        boolean held = cluster.getContainerId() != null && activeContainers.containsKey(cluster.getContainerId());
+        if (!lifecycleManager.givesUpForReset(containerName(accountId, region, cluster.getDbClusterIdentifier()),
+                held)) {
+            removeCluster(accountId, region, cluster);
+        }
+    }
+
+    /** Removes the containers this process still runs, for a reset, once those of the stored clusters are gone. */
+    public void removeContainersForReset() {
+        ContainerTeardowns.stopForReset(List.copyOf(activeContainers.keySet()), this::removeContainerStrict);
+    }
+
+    private void removeContainerStrict(String containerId) {
+        DocDbContainerHandle active = activeContainers.get(containerId);
+        lifecycleManager.stopAndRemoveStrict(containerId, active == null ? null : active.getLogStream(), 5, true);
+        activeContainers.remove(containerId);
+    }
+
+    /**
      * Removes a deleted cluster's data volume, unless the storage policy keeps volumes on delete.
      * A directory under the host persistent path is left in place.
      */
@@ -228,6 +268,10 @@ public class DocDbContainerManager implements ShutdownHook {
         if (volumeId != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
             lifecycleManager.removeOwnedVolume(volumeName(volumeId));
         }
+    }
+
+    private String containerName(String accountId, String region, String clusterId) {
+        return ContainerStorageHelper.resourceName(config, "docdb", null, clusterId, accountId, region);
     }
 
     private String volumeName(String volumeId) {

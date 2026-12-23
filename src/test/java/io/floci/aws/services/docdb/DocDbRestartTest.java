@@ -3,6 +3,7 @@ package io.floci.aws.services.docdb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.docdb.container.DocDbContainerHandle;
@@ -12,10 +13,12 @@ import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.testing.StateResets;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
@@ -37,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -52,7 +56,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** #5664: a DocumentDB cluster's container comes back when Floci restarts, on its volume and with its password. */
+/**
+ * #5664: a DocumentDB cluster's container comes back when Floci restarts, on its volume and with its password, and
+ * goes with its volume when the state is reset or its account closed.
+ */
 class DocDbRestartTest {
 
     private static final String DEFAULT_ACCOUNT = "000000000000";
@@ -674,6 +681,127 @@ class DocDbRestartTest {
         assertEquals("available", service.getDbCluster("good").getStatus());
         verify(containers).tryStart(eq("good"), anyString(), anyString(), anyString(), anyString(), any());
         assertEquals("deleting", service.getDbCluster("gone").getStatus());
+    }
+
+    // Catches: a reset that forgets the clusters and leaves their containers and volumes behind.
+    @Test
+    void aResetRemovesEveryAccountsClustersBeforeTheWipe() {
+        service.createDbCluster("orders", null, "admin", "secret", false);
+        service.createDbInstance("orders-1", "orders", null, null, false);
+        storeForAnotherAccount("other");
+
+        reset(() -> {
+            verify(containers).removeClusterForReset(eq(DEFAULT_ACCOUNT), eq("us-east-1"), cluster("orders"));
+            verify(containers).removeClusterForReset(eq("111111111111"), eq("eu-west-1"), cluster("other"));
+            verify(containers).removeContainersForReset();
+            assertTrue(service.listDbInstances(null).isEmpty());
+            for (Executable change : List.<Executable>of(
+                    () -> service.createDbCluster("late", null, "admin", "secret", false),
+                    () -> service.deleteDbCluster("orders"),
+                    () -> service.createDbClusterSnapshot("snap", "orders", null))) {
+                assertEquals("ServiceUnavailable", assertThrows(AwsException.class, change).getErrorCode());
+            }
+        });
+
+        assertFalse(service.hasCluster("orders"));
+        assertEquals("available", service.createDbCluster("orders", null, "admin", "secret", false).getStatus());
+    }
+
+    // Catches: a cluster forgotten although its container or its volume is still there.
+    @Test
+    void aClusterThatCannotBeRemovedFailsTheResetAndStaysForTheNextOne() {
+        service.createDbCluster("gone", null, "admin", "secret", false);
+        service.createDbCluster("stuck", null, "admin", "secret", false);
+        service.createDbInstance("stuck-1", "stuck", null, null, false);
+        doThrow(new IllegalStateException("volume in use")).doNothing()
+                .when(containers).removeClusterForReset(any(), any(), cluster("stuck"));
+
+        assertThrows(IllegalStateException.class, () -> reset(() -> fail("the storage is kept")));
+
+        assertFalse(service.hasCluster("gone"));
+        assertEquals(List.of("stuck-1"), service.getDbCluster("stuck").getDbClusterMembers());
+        assertTrue(service.hasInstance("stuck-1"));
+        reset(() -> { });
+        verify(containers, times(1)).removeClusterForReset(any(), any(), cluster("gone"));
+        verify(containers, times(2)).removeClusterForReset(any(), any(), cluster("stuck"));
+        assertFalse(service.hasCluster("stuck"));
+    }
+
+    // Catches: a cluster the restore brings up after the reset has looked for what there is to remove.
+    @Test
+    void aResetIsRefusedWhileClustersAreStillRestored() throws Exception {
+        service.gate = new ResetGate("DocumentDB", Duration.ofMillis(50));
+        service.createDbCluster("first", null, "admin", "secret", false);
+        service.createDbCluster("second", null, "admin", "secret", false);
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        blockStarts(starting, release);
+        CompletableFuture<Void> restore = service.restorePersistedRuntime();
+        assertTrue(starting.await(10, TimeUnit.SECONDS));
+
+        assertEquals("ServiceUnavailable", assertThrows(AwsException.class,
+                () -> reset(() -> fail("the storage is kept"))).getErrorCode());
+        verify(containers, never()).removeClusterForReset(any(), any(), any());
+        release.countDown();
+        restore.join();
+        reset(() -> { });
+
+        verify(containers, times(2)).removeClusterForReset(any(), any(), any());
+        assertFalse(service.hasCluster("first"));
+    }
+
+    @Test
+    void aResetLooksForNoContainersOfMockClusters() {
+        when(docdbConfig.mock()).thenReturn(true);
+        service.createDbCluster("c", null, "admin", "secret", false);
+
+        reset(() -> { });
+
+        verify(containers, never()).removeClusterForReset(any(), any(), any());
+        assertFalse(service.hasCluster("c"));
+    }
+
+    // Catches: a purge that takes another account's clusters, or a create of the closed account that comes after it.
+    @Test
+    void aPurgeRemovesTheAccountsClustersAndRefusesNewOnesUntilAReset() {
+        service.createDbCluster("first", null, "admin", "secret", false);
+        service.createDbCluster("second", null, "admin", "secret", false);
+        storeForAnotherAccount("other");
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(containers).removeCluster(any(), any(), cluster("first"));
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(DEFAULT_ACCOUNT));
+        assertTrue(service.hasCluster("first"), "the next purge finds it by its record");
+        service.purgeAccount(DEFAULT_ACCOUNT);
+
+        verify(containers, times(2)).removeCluster(DEFAULT_ACCOUNT, "us-east-1", service.getDbCluster("first"));
+        verify(containers, times(2)).removeCluster(DEFAULT_ACCOUNT, "us-east-1", service.getDbCluster("second"));
+        verify(containers, never()).removeCluster(any(), any(), cluster("other"));
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> service.createDbCluster("late", null, "admin", "secret", false)).getErrorCode());
+        reset(() -> { });
+        assertEquals("available", service.createDbCluster("late", null, "admin", "secret", false).getStatus());
+    }
+
+    private void storeForAnotherAccount(String id) {
+        DocDbCluster other = new DocDbCluster();
+        other.setDbClusterIdentifier(id);
+        AccountAwareStorageBackend.putInAccount(clusterStore, "111111111111", "eu-west-1::" + id, other);
+    }
+
+    private static DocDbCluster cluster(String id) {
+        return argThat(cluster -> cluster != null && id.equals(cluster.getDbClusterIdentifier()));
+    }
+
+    /** Resets the state, with {@code atTheWipe} run before the storage goes. */
+    private void reset(Runnable atTheWipe) {
+        StorageFactory factory = mock(StorageFactory.class);
+        doAnswer(wipe -> {
+            atTheWipe.run();
+            clusterStore.clear();
+            return null;
+        }).when(factory).clearAll();
+        StateResets.reset(factory, service);
     }
 
     /** Each start gives a container of its own, numbered in start order, its port after it. */

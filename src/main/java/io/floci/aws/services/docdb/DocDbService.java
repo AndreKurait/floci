@@ -1,12 +1,15 @@
 package io.floci.aws.services.docdb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
@@ -25,6 +28,7 @@ import io.floci.aws.services.rds.RdsSecurityGroups;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -47,9 +51,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 @ApplicationScoped
-public class DocDbService {
+public class DocDbService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(DocDbService.class);
     private static final String ENGINE_VERSION_DEFAULT = "5.0.0";
@@ -91,6 +97,8 @@ public class DocDbService {
     private final ConcurrentHashMap<String, Object> writeLocks = new ConcurrentHashMap<>();
     /** The clusters whose containers the startup restore is bringing back, by account and storage key. */
     private final Set<String> restoringClusters = ConcurrentHashMap.newKeySet();
+    // What starts, reads or removes a cluster's container is inside, so that a reset or a purge can wait for it.
+    ResetGate gate = new ResetGate("DocumentDB");
 
     /**
      * Storage key for a record: AWS scopes these identifiers per region, so the region is part of
@@ -224,6 +232,13 @@ public class DocDbService {
                                         String masterUsername, String masterPassword,
                                         boolean iamEnabled, DocDbClusterSettings settings,
                                         Map<String, String> tags) {
+        return whileNoReset(() -> provisionDbCluster(id, engineVersion, masterUsername, masterPassword, iamEnabled,
+                settings, tags));
+    }
+
+    private DocDbCluster provisionDbCluster(String id, String engineVersion, String masterUsername,
+                                            String masterPassword, boolean iamEnabled, DocDbClusterSettings settings,
+                                            Map<String, String> tags) {
         String region = regionResolver.getRegion();
         settings.validate();
         String effectiveEngineVersion = requireKnownEngineVersion(engineVersion);
@@ -700,6 +715,13 @@ public class DocDbService {
     }
 
     public void deleteDbCluster(String id) {
+        whileNoReset(() -> {
+            deleteDbClusterLocked(id);
+            return null;
+        });
+    }
+
+    private void deleteDbClusterLocked(String id) {
         String region = regionResolver.getRegion();
         synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             DocDbCluster cluster = findCluster(region, id).orElseThrow(() ->
@@ -778,13 +800,13 @@ public class DocDbService {
         }
         Map<String, RestoringCluster> stored = new LinkedHashMap<>();
         for (AccountEntry<DocDbCluster> entry : aware.scanAllAccountEntries(storedKey -> true)) {
-            String region = entry.key().contains("::")
-                    ? entry.key().substring(0, entry.key().indexOf("::")) : regionResolver.getDefaultRegion();
+            String region = regionOf(entry);
             String id = entry.value().getDbClusterIdentifier();
             stored.putIfAbsent(entry.accountId() + "/" + key(region, id),
                     new RestoringCluster(entry.accountId(), region, id, null, false));
         }
-        List<RestoringCluster> pending = new ArrayList<>();
+        // Each is let in at once, so that a reset waits for the clusters not reached yet too.
+        Map<RestoringCluster, ResetGate.Pass> pending = new LinkedHashMap<>();
         List<RuntimeException> prepareFailures = new ArrayList<>();
         // Marking is quick and calls no Docker, so it runs before startup goes on; Docker work is all in the background.
         for (RestoringCluster candidate : stored.values()) {
@@ -792,7 +814,7 @@ public class DocDbService {
                 RestoringCluster restoring = RequestScopes.callAs(candidate.accountId(), candidate.region(),
                         () -> prepareRestore(candidate));
                 if (restoring != null) {
-                    pending.add(restoring);
+                    pending.put(restoring, gate.enter(restoring.accountId()));
                 }
             } catch (RuntimeException e) {
                 prepareFailures.add(restoreFailure(candidate, e));
@@ -800,20 +822,24 @@ public class DocDbService {
         }
         return CompletableFuture.runAsync(() -> {
             List<RuntimeException> failures = new ArrayList<>(prepareFailures);
-            for (RestoringCluster restoring : pending) {
+            for (Map.Entry<RestoringCluster, ResetGate.Pass> entry : pending.entrySet()) {
+                RestoringCluster restoring = entry.getKey();
                 if (containerManager.isShuttingDown()) {
                     // Clusters not reached yet stay as they are, which the next start restores; a delete meanwhile
                     // removes one at once, as no container of it is starting.
-                    pending.forEach(left -> restoringClusters.remove(left.restoringKey()));
+                    pending.keySet().forEach(left -> restoringClusters.remove(left.restoringKey()));
                     break;
                 }
-                try {
-                    RequestScopes.runAs(restoring.accountId(), restoring.region(), () -> {
-                        if (restoring.deleting()) {
-                            finishDelete(restoring);
-                        } else {
-                            restoreCluster(restoring);
-                        }
+                try (ResetGate.Pass pass = entry.getValue()) {
+                    pass.call(() -> {
+                        RequestScopes.runAs(restoring.accountId(), restoring.region(), () -> {
+                            if (restoring.deleting()) {
+                                finishDelete(restoring);
+                            } else {
+                                restoreCluster(restoring);
+                            }
+                        });
+                        return null;
                     });
                 } catch (RuntimeException e) {
                     failures.add(restoreFailure(restoring, e));
@@ -1051,6 +1077,76 @@ public class DocDbService {
         }
     }
 
+    // ── Reset and account closing ─────────────────────────────────────────────
+
+    /** Does what a request changes on a cluster's container, which no request does during a reset. */
+    private <T> T whileNoReset(Supplier<T> change) {
+        return gate.call(regionResolver.getAccountId(), change);
+    }
+
+    @Override
+    public void checkReset() {
+        gate.close();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes every account's containers, and their volumes as a delete does, while the clusters still name them. A
+     * cluster one of them stays of is kept and fails the reset, which can then run again.
+     */
+    @Override
+    public void beforeReset() {
+        if (config.services().docdb().mock()) {
+            return;
+        }
+        ContainerTeardowns.stopForReset(storedClusters(accountId -> true), entry -> {
+            DocDbCluster cluster = entry.value();
+            String region = regionOf(entry);
+            containerManager.removeClusterForReset(entry.accountId(), region, cluster);
+            for (String member : cluster.getDbClusterMembers()) {
+                AccountAwareStorageBackend.deleteInRecordAccount(instances, entry.accountId(), key(region, member));
+            }
+            AccountAwareStorageBackend.deleteInRecordAccount(clusters, entry.accountId(), entry.key());
+        });
+        containerManager.removeContainersForReset();
+    }
+
+    @Override
+    public void clear() {
+        gate.openAccounts();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
+    }
+
+    /** Removes the containers of the account's clusters, and their volumes as a delete does. */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (config.services().docdb().mock()) {
+            return;
+        }
+        gate.closeAccount(accountId);
+        AccountPurgeable.purgeEach(storedClusters(accountId::equals),
+                entry -> containerManager.removeCluster(accountId, regionOf(entry), entry.value()));
+    }
+
+    private List<AccountEntry<DocDbCluster>> storedClusters(Predicate<String> ofAccount) {
+        return AccountAwareStorageBackend.entriesInEveryAccount(clusters, regionResolver.getDefaultAccountId(),
+                storedKey -> true).stream().filter(entry -> ofAccount.test(entry.accountId())).toList();
+    }
+
+    /** The Region a stored cluster is in: the default one for a record from before Regions were part of the key. */
+    private String regionOf(AccountEntry<DocDbCluster> entry) {
+        int end = entry.key().indexOf("::");
+        return end < 0 ? regionResolver.getDefaultRegion() : entry.key().substring(0, end);
+    }
+
     // ── Cluster snapshots ─────────────────────────────────────────────────────
 
     /** What a snapshot or a point-in-time restore takes from a cluster: its data and master password. */
@@ -1062,6 +1158,11 @@ public class DocDbService {
      */
     public DocDbClusterSnapshot createDbClusterSnapshot(String snapshotId, String clusterId,
                                                         Map<String, String> tags) {
+        return whileNoReset(() -> takeDbClusterSnapshot(snapshotId, clusterId, tags));
+    }
+
+    private DocDbClusterSnapshot takeDbClusterSnapshot(String snapshotId, String clusterId,
+                                                       Map<String, String> tags) {
         String region = regionResolver.getRegion();
         requireIdentifier(snapshotId, "DBClusterSnapshotIdentifier");
         DocDbCluster cluster = getDbCluster(clusterId, region);
@@ -1212,6 +1313,11 @@ public class DocDbService {
      */
     public DocDbCluster restoreDbClusterFromSnapshot(String clusterId, String snapshotIdOrArn, String engineVersion,
                                                      DocDbClusterSettings settings, Map<String, String> tags) {
+        return whileNoReset(() -> restoreFromSnapshot(clusterId, snapshotIdOrArn, engineVersion, settings, tags));
+    }
+
+    private DocDbCluster restoreFromSnapshot(String clusterId, String snapshotIdOrArn, String engineVersion,
+                                             DocDbClusterSettings settings, Map<String, String> tags) {
         String region = regionResolver.getRegion();
         String snapshotId = getDbClusterSnapshot(snapshotIdOrArn).getDbClusterSnapshotIdentifier();
         DocDbClusterSnapshot snapshot;
@@ -1246,6 +1352,11 @@ public class DocDbService {
      */
     public DocDbCluster restoreDbClusterToPointInTime(String clusterId, String sourceClusterId,
                                                       DocDbClusterSettings settings, Map<String, String> tags) {
+        return whileNoReset(() -> restoreToPointInTime(clusterId, sourceClusterId, settings, tags));
+    }
+
+    private DocDbCluster restoreToPointInTime(String clusterId, String sourceClusterId,
+                                              DocDbClusterSettings settings, Map<String, String> tags) {
         DocDbCluster source = getDbCluster(sourceClusterId);
         ClusterArchive archive = archiveOf(source);
         String password = archive.masterPassword() != null ? archive.masterPassword()

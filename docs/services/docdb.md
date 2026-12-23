@@ -115,6 +115,17 @@ left, if one is still there. With none left there is no password to start a cont
 cluster comes back without one, its instances `failed`: delete it and create it again. A cluster
 whose data was not kept in a volume gets a new, empty one.
 
+### State reset
+
+`POST /_floci/state/reset` removes the containers of every account's clusters, and their volumes as a
+delete does, before the clusters go. While it runs, requests that create, restore, snapshot or delete
+a cluster answer `ServiceUnavailable` (503). It waits up to 15 seconds for those under way, and for
+clusters coming back after a restart, and answers 503 when they take longer. When a container or
+volume cannot be removed the reset fails, keeps that cluster and the rest of the state, and can be
+sent again. The container and volume of an earlier run of Floci are left behind, with a warning in
+the log, when no Docker daemon answers. Closing an account with Organizations removes its clusters'
+containers and volumes the same way.
+
 ### Docker Compose
 
 DocumentDB needs the Docker socket so it can launch MongoDB containers. Each cluster's container is published on a dynamically assigned host port, returned by `DescribeDBClusters`.

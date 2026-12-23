@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.docdb.model.DocDbCluster;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
@@ -424,6 +425,94 @@ class DocDbContainerManagerTest {
 
         verify(lifecycle).removeOwnedVolume("floci-aws-docdb-vol-1");
         verify(lifecycle, times(1)).removeOwnedVolume(anyString());
+    }
+
+    // Catches: a cluster taken for removed while its container or its volume is still there.
+    @Test
+    void removingAClusterThrowsWhileItsContainerOrVolumeStays() throws IOException {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            ContainerLifecycleManager lifecycle = backedBy(backend);
+            DocDbContainerManager manager = newManager(lifecycle,
+                    mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF), storage("persistent", null, true));
+            manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", "vol-1");
+            Mockito.clearInvocations(lifecycle);
+            doThrow(new IllegalStateException("daemon busy")).doNothing()
+                    .when(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(5), eq(true));
+            doThrow(new IllegalStateException("volume in use")).doNothing()
+                    .when(lifecycle).removeOwnedVolumeStrict("floci-aws-docdb-vol-1");
+            DocDbCluster cluster = cluster("container-id", "vol-1");
+
+            assertThrows(IllegalStateException.class,
+                    () -> manager.removeCluster("000000000000", "us-east-1", cluster));
+            verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
+            assertThrows(IllegalStateException.class,
+                    () -> manager.removeCluster("000000000000", "us-east-1", cluster));
+            manager.removeCluster("000000000000", "us-east-1", cluster);
+
+            verify(lifecycle, times(2)).removeOwnedVolumeStrict("floci-aws-docdb-vol-1");
+            verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-docdb-000000000000-us-east-1-cluster1"), eq(true), any());
+        }
+    }
+
+    // Catches: a container of this process given up for want of Docker, or a reset that fails for one that is not.
+    @Test
+    void aResetGivesUpOnlyWhatThisProcessDoesNotRun() throws IOException {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            ContainerLifecycleManager lifecycle = backedBy(backend);
+            DocDbContainerManager manager = newManager(lifecycle,
+                    mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF), storage("persistent", null, true));
+            manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", null);
+            when(lifecycle.givesUpForReset(anyString(), eq(false))).thenReturn(true);
+
+            manager.removeClusterForReset("000000000000", "us-east-1", cluster("of-an-earlier-run", "vol-1"));
+            verify(lifecycle, never()).stopAndRemoveStrict(anyString(), any(), anyInt(), anyBoolean());
+            verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
+
+            manager.removeClusterForReset("000000000000", "us-east-1", cluster("container-id", "vol-1"));
+            verify(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(5), eq(true));
+        }
+    }
+
+    @Test
+    void aResetRemovesTheContainersNoClusterIsStoredFor() throws IOException {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            ContainerLifecycleManager lifecycle = backedBy(backend);
+            DocDbContainerManager manager = newManager(lifecycle,
+                    mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF), storage("memory", null, false));
+            manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", null);
+            doThrow(new IllegalStateException("daemon busy")).doNothing()
+                    .when(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(5), eq(true));
+
+            assertThrows(IllegalStateException.class, manager::removeContainersForReset);
+            manager.removeContainersForReset();
+            manager.removeContainersForReset();
+
+            verify(lifecycle, times(2)).stopAndRemoveStrict(eq("container-id"), any(), eq(5), eq(true));
+        }
+    }
+
+    // Catches: a purge that never finishes for a cluster made without a container where there is no Docker.
+    @Test
+    void aClusterMadeWithoutDockerAsksNothingOfItWhenRemoved() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        DocDbContainerManager manager = newManager(lifecycle, mock(ContainerBuilder.Builder.class),
+                storage("persistent", null, true));
+
+        manager.removeCluster("000000000000", "us-east-1", cluster(null, "vol-1"));
+        verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
+
+        when(lifecycle.isDockerReachable()).thenReturn(true);
+        manager.removeCluster("000000000000", "us-east-1", cluster(null, "vol-1"));
+        verify(lifecycle).removeOwnedVolumeStrict("floci-aws-docdb-vol-1");
+    }
+
+    private static DocDbCluster cluster(String containerId, String volumeId) {
+        DocDbCluster cluster = new DocDbCluster();
+        cluster.setDbClusterIdentifier("cluster1");
+        cluster.setContainerId(containerId);
+        cluster.setVolumeId(volumeId);
+        return cluster;
     }
 
     private static ContainerLifecycleManager backedBy(ServerSocket backend) {
