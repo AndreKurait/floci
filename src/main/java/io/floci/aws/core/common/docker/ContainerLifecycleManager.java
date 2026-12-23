@@ -57,6 +57,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -1093,6 +1094,10 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                 if (original == null) {
                     continue;
                 }
+                if (endsWith(original, content)) {
+                    installed++; // in a volume that a container before this one shares
+                    continue;
+                }
                 byte[] combined = appendBundle(original, content);
                 RetryingTarCopier.copyBytes(dockerClient, containerId, file.get(0), file.get(1), combined, 0644, 1, 0);
                 installed++;
@@ -1102,6 +1107,11 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             }
         }
         return installed;
+    }
+
+    private static boolean endsWith(byte[] file, byte[] end) {
+        return file.length >= end.length
+                && Arrays.equals(file, file.length - end.length, file.length, end, 0, end.length);
     }
 
     /** The image's own file followed by Floci's bundle, so what the image trusted it still trusts. */

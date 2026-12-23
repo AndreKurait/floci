@@ -182,6 +182,20 @@ class ContainerLifecycleManagerCaBundleTest {
         assertTrue(system.endsWith(BUNDLE_PEM), "and Floci's follow: " + system);
     }
 
+    /** Containers can share the file in a volume, and it must not grow with each of them. */
+    @Test
+    void aSystemCaFileThatHasFlociCasAlreadyIsLeftAlone() throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        CopyArchiveFromContainerCmd read = mock(CopyArchiveFromContainerCmd.class);
+        when(dockerClient.copyArchiveFromContainerCmd(anyString(), anyString())).thenReturn(read);
+        when(read.exec()).thenAnswer(invocation -> tarOf("tls-ca-bundle.pem", "ORIGINAL\n" + BUNDLE_PEM));
+
+        assertEquals(2, manager().installSystemTrust("container-id"));
+
+        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+    }
+
     @Test
     void anImageWithoutTheSystemCaFileIsLeftAlone() throws Exception {
         when(tlsConfig.enabled()).thenReturn(true);

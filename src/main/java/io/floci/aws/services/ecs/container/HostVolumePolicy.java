@@ -72,6 +72,49 @@ public class HostVolumePolicy {
 
     /** As {@link #validate(String)}, for the host path {@code field} names in its refusals. */
     public void validate(String sourcePath, String field) {
+        Path canonical = validateForm(sourcePath, field);
+        if (config.services().ecs().allowUnsafeHostVolumes() || isBelowRoot(canonical)) {
+            return;
+        }
+        if (roots().isEmpty()) {
+            throw new AwsException("InvalidParameterException",
+                    field + " is rejected by default: " + sourcePath
+                            + ". Configure floci.services.ecs.host-volume-roots"
+                            + " (FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS) with approved parent"
+                            + " directories, or set floci.services.ecs.allow-unsafe-host-volumes"
+                            + " (FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES) to true to allow"
+                            + " any host path.", 400);
+        }
+        throw new AwsException("InvalidParameterException",
+                field + " is not within an approved host-volume root: " + sourcePath, 400);
+    }
+
+    /**
+     * Whether the operator approved this path of the Docker host by naming it or a directory above it in
+     * {@code host-volume-roots}. A symlink counts as what it points to. {@code allow-unsafe-host-volumes} names no path,
+     * so it approves none here.
+     *
+     * @throws AwsException for a path that {@link #validate(String)} refuses whatever the settings allow
+     */
+    public boolean isApproved(String sourcePath) {
+        return isBelowRoot(validateForm(sourcePath, VOLUME_SOURCE_PATH));
+    }
+
+    private List<String> roots() {
+        return config.services().ecs().hostVolumeRoots().orElse(List.of());
+    }
+
+    private boolean isBelowRoot(Path canonical) {
+        return roots().stream().map(root -> canonicalizeForContainment(Path.of(root).normalize()))
+                .anyMatch(canonical::startsWith);
+    }
+
+    /** Refuses what {@link #validate(String)} refuses whatever the settings allow: no legitimate definition needs it. */
+    public void validateForm(String sourcePath) {
+        validateForm(sourcePath, VOLUME_SOURCE_PATH);
+    }
+
+    private Path validateForm(String sourcePath, String field) {
         Path rawPath;
         try {
             rawPath = Path.of(sourcePath);
@@ -101,29 +144,7 @@ public class HostVolumePolicy {
                     field + " must not target or contain the Docker socket: "
                             + sourcePath, 400);
         }
-
-        EmulatorConfig.EcsServiceConfig ecsConfig = config.services().ecs();
-        if (ecsConfig.allowUnsafeHostVolumes()) {
-            return;
-        }
-        List<String> roots = ecsConfig.hostVolumeRoots().orElse(List.of());
-        if (roots.isEmpty()) {
-            throw new AwsException("InvalidParameterException",
-                    field + " is rejected by default: " + sourcePath
-                            + ". Configure floci.services.ecs.host-volume-roots"
-                            + " (FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS) with approved parent"
-                            + " directories, or set floci.services.ecs.allow-unsafe-host-volumes"
-                            + " (FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES) to true to allow"
-                            + " any host path.", 400);
-        }
-        for (String root : roots) {
-            Path rootCanonical = canonicalizeForContainment(Path.of(root).normalize());
-            if (canonical.equals(rootCanonical) || canonical.startsWith(rootCanonical)) {
-                return;
-            }
-        }
-        throw new AwsException("InvalidParameterException",
-                field + " is not within an approved host-volume root: " + sourcePath, 400);
+        return canonical;
     }
 
     /**

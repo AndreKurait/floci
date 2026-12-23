@@ -2,10 +2,12 @@ package io.floci.aws.services.ecs.container;
 
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.util.regex.Pattern;
 
 /**
  * The commands that, inside a task's own network namespace, send the credentials endpoint
- * (169.254.170.2:80) to the credentials proxy at that proxy's address on the task's Docker network.
+ * (169.254.170.2:80) to the credentials proxy at that proxy's address on the task's Docker network. In the namespace of
+ * an EC2 instance, which its {@code host} tasks share, they send it to Floci's credentials server.
  *
  * <p>The task still dials 169.254.170.2, as on AWS. Without this, that traffic is a link-local peer
  * on the same bridge, and Docker's isolation rules for an {@code --internal} network drop any packet
@@ -16,6 +18,8 @@ import java.net.InetAddress;
  */
 final class EcsCredentialsEndpointRouting {
     private EcsCredentialsEndpointRouting() {}
+
+    private static final Pattern HOST_NAME = Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?");
 
     /** The in-namespace script for the proxy at {@code proxyAddress}, an IPv4 literal. */
     static String commands(String proxyAddress) {
@@ -33,12 +37,27 @@ final class EcsCredentialsEndpointRouting {
                 || "255.255.255.255".equals(address.getHostAddress())) {
             throw new IllegalArgumentException("The credentials proxy requires a unicast, non-link-local IPv4 address");
         }
-        String target = address.getHostAddress();
+        return script("target='" + address.getHostAddress() + "'", 80);
+    }
+
+    /**
+     * The script for a server at {@code host}, an IPv4 address or a name the namespace resolves, on {@code port}.
+     */
+    static String serverCommands(String host, int port) {
+        if (host == null || !HOST_NAME.matcher(host).matches() || port < 1 || port > 65535) {
+            throw new IllegalArgumentException("The credentials server requires an IPv4 address or name, and a port");
+        }
+        // A name can be one that only the namespace's hosts file holds, as host.docker.internal.
+        return script(host.matches("[0-9.]+") ? "target='" + host + "'"
+                : "target=$(getent ahostsv4 '" + host + "' | awk 'NR == 1 {print $1; exit}')", port);
+    }
+
+    private static String script(String setTarget, int port) {
         // Linux selects a source before OUTPUT DNAT. The host route pins the source to the task's
         // address on the proxy's network, so the rewritten packet is in-subnet at both ends.
         return """
                 set -eu
-                target='%1$s'
+                %1$s
                 route=$(ip -4 route get "$target")
                 device=; source=
                 set -- $route
@@ -55,8 +74,8 @@ final class EcsCredentialsEndpointRouting {
                 add table ip floci_ecs_credentials
                 add chain ip floci_ecs_credentials output { type nat hook output priority dstnat; }
                 flush chain ip floci_ecs_credentials output
-                add rule ip floci_ecs_credentials output ip daddr 169.254.170.2 tcp dport 80 dnat to $target:80
+                add rule ip floci_ecs_credentials output ip daddr 169.254.170.2 tcp dport 80 dnat to $target:%2$d
                 FLOCI_ECS_CREDENTIALS
-                """.formatted(target);
+                """.formatted(setTarget, port);
     }
 }
