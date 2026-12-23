@@ -115,6 +115,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -4950,4 +4951,132 @@ class EmrClusterStorageTest {
         verify(lifecycle).removeNetwork("labelled-net");
     }
 
+
+    // Catches: a closed account's cluster, or one of which only the kept history is left, keeps its containers,
+    // volumes or network; or another account's cluster loses any.
+    @Test
+    void aPurgeRemovesTheStorageAndTheKeptHistoriesOfTheAccountsClustersOnly() {
+        when(config.services().emr().runnerMode()).thenReturn("docker");
+        when(lifecycle.removeNetwork(anyString())).thenReturn(true);
+        String endedHistory = ContainerStorageHelper.dockerName(config, "emr-j-2-history");
+        Container own = owned(hdfsName, "j-1", "123456789012", "emr-hdfs");
+        Container other = owned("emr-j-3-hdfs", "j-3", "222222222222", "emr-hdfs");
+        InspectVolumeResponse history = ownedVolume(endedHistory, "j-2", "123456789012", "emr-history");
+        InspectVolumeResponse others = ownedVolume("emr-j-3-history", "j-3", "222222222222", "emr-history");
+        dockerHas(List.of(own, other), List.of(history, others));
+
+        storage.purgeAccount("123456789012");
+
+        verify(lifecycle).removeIfExistsStrict(hdfsName);
+        verify(lifecycle).removeOwnedVolumeOutcome(hdfsName);
+        verify(lifecycle).removeNetwork(hdfsName);
+        verify(lifecycle).removeIfExistsStrict(ContainerStorageHelper.dockerName(config, "emr-j-2-history-ui"));
+        verify(lifecycle).removeOwnedVolumeOutcome(endedHistory);
+        verify(lifecycle).removeNetwork(endedHistory);
+        verify(lifecycle, never()).removeIfExistsStrict(contains("j-3"));
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(contains("j-3"));
+        verify(lifecycle, never()).removeNetwork(contains("j-3"));
+    }
+
+    // Catches: a volume a stopping step still holds is taken for removed, so nothing removes it later.
+    @Test
+    void aPurgeFailsWhileDockerKeepsAVolumeAndTheNextOneRemovesIt() {
+        when(config.services().emr().runnerMode()).thenReturn("docker");
+        when(lifecycle.removeNetwork(anyString())).thenReturn(true);
+        dockerHas(List.of(owned(hdfsName, "j-1", "123456789012", "emr-hdfs")), List.of());
+        when(lifecycle.removeOwnedVolumeOutcome(hdfsName)).thenReturn(FAILED, REMOVED);
+
+        assertThrows(IllegalStateException.class, () -> storage.purgeAccount("123456789012"));
+        storage.purgeAccount("123456789012");
+
+        verify(lifecycle, times(2)).removeOwnedVolumeOutcome(hdfsName);
+    }
+
+    // Catches: a history that was starting as its account was purged starts after it, on a volume Docker makes again.
+    @Test
+    void aHistoryThatIsStartingAsItsAccountIsPurgedStartsNoContainerAndGoesWithTheNextPurge() {
+        when(config.services().emr().runnerMode()).thenReturn("docker");
+        when(lifecycle.removeNetwork(anyString())).thenReturn(true);
+        when(lifecycle.probeContainer(ContainerStorageHelper.dockerName(config, "emr-j-1-history-ui")))
+                .thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(docker.inspectVolumeCmd(historyName)).thenReturn(mock(InspectVolumeCmd.class));
+        dockerHas(List.of(), List.of(ownedVolume(historyName, "j-1", "123456789012", "emr-history")));
+        List<Runnable> queued = new ArrayList<>();
+        EmrClusterStorage starting = queuingDecommissions(queued);
+        starting.historyInterface("j-1", "123456789012", "us-east-1", () -> IMAGE, image -> { }, HOST,
+                new ClusterStorage.Yarn(4096, 4).withSparkHistory(true),
+                EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT);
+
+        assertThrows(IllegalStateException.class, () -> starting.purgeAccount("123456789012"));
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(historyName);
+        queued.removeFirst().run();
+        verify(lifecycle, never()).createAndStart(any());
+
+        starting.purgeAccount("123456789012");
+        verify(lifecycle).removeOwnedVolumeOutcome(historyName);
+    }
+
+    // Catches: a purge on a Floci that runs no EMR containers fails for want of Docker, so it never ends.
+    @Test
+    void aPurgeAsksDockerNothingWhereNoClusterRunsInContainers() {
+        when(config.services().emr().runnerMode()).thenReturn("immediate");
+        when(docker.listContainersCmd()).thenThrow(new IllegalStateException("no Docker here"));
+
+        assertDoesNotThrow(() -> storage.purgeAccount("123456789012"));
+    }
+
+    // What Docker lists, each list as its label filter has it, with no network.
+    private void dockerHas(List<Container> containers, List<InspectVolumeResponse> volumes) {
+        AtomicReference<Map<String, String>> wanted = new AtomicReference<>(Map.of());
+        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(docker.listContainersCmd()).thenReturn(list);
+        when(list.withLabelFilter(any(Map.class))).thenAnswer(asked -> {
+            wanted.set(asked.getArgument(0));
+            return list;
+        });
+        when(list.exec()).thenAnswer(reading -> containers.stream().filter(container ->
+                container.getLabels().entrySet().containsAll(wanted.get().entrySet())).toList());
+        AtomicReference<List<String>> filters = new AtomicReference<>(List.of());
+        ListVolumesCmd listVolumes = mock(ListVolumesCmd.class, RETURNS_SELF);
+        when(docker.listVolumesCmd()).thenReturn(listVolumes);
+        when(listVolumes.withFilter(eq("label"), any())).thenAnswer(asked -> {
+            filters.set(List.copyOf(asked.getArgument(1)));
+            return listVolumes;
+        });
+        when(listVolumes.exec()).thenAnswer(reading -> {
+            List<InspectVolumeResponse> found = volumes.stream().filter(volume -> volume.getLabels().entrySet()
+                    .stream().map(label -> label.getKey() + "=" + label.getValue()).toList()
+                    .containsAll(filters.get())).toList();
+            ListVolumesResponse response = mock(ListVolumesResponse.class);
+            when(response.getVolumes()).thenReturn(found);
+            return response;
+        });
+        ListNetworksCmd networks = mock(ListNetworksCmd.class, RETURNS_SELF);
+        when(docker.listNetworksCmd()).thenReturn(networks);
+        when(networks.exec()).thenReturn(List.of());
+    }
+
+    private Container owned(String name, String clusterId, String accountId, String component) {
+        Map<String, String> labels = ownedLabels(clusterId, accountId, component);
+        Container container = mock(Container.class);
+        when(container.getId()).thenReturn("c-" + name);
+        when(container.getNames()).thenReturn(new String[]{"/" + name});
+        when(container.getLabels()).thenReturn(labels);
+        return container;
+    }
+
+    private InspectVolumeResponse ownedVolume(String name, String clusterId, String accountId, String component) {
+        Map<String, String> labels = ownedLabels(clusterId, accountId, component);
+        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+        when(volume.getName()).thenReturn(name);
+        when(volume.getLabels()).thenReturn(labels);
+        return volume;
+    }
+
+    private Map<String, String> ownedLabels(String clusterId, String accountId, String component) {
+        return Map.of(ContainerStorageHelper.SERVICE_LABEL, "emr",
+                ContainerStorageHelper.RESOURCE_ID_LABEL, clusterId, ContainerStorageHelper.ACCOUNT_LABEL, accountId,
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
+                ContainerStorageHelper.COMPONENT_LABEL, component);
+    }
 }

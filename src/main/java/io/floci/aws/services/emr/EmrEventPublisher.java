@@ -212,6 +212,11 @@ public class EmrEventPublisher {
         queued.add(new Queued(event, region, regionResolver.getAccountId()));
     }
 
+    /** Drops the account's events not yet published: a purge removes its clusters. */
+    void discardQueued(String accountId) {
+        queued.removeIf(event -> event.accountId().equals(accountId));
+    }
+
     /**
      * Publishes the queued events in order, naming no resources, as the examples do; called once the
      * caller no longer holds the cluster. One call publishes at a time: a call made while an event is

@@ -3,13 +3,17 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -94,6 +98,31 @@ class AccountContainersTest {
         verify(lifecycle).removeOwnedVolumeStrict("own");
         verify(lifecycle, never()).removeOwnedVolumeStrict("other-account");
         verify(lifecycle, never()).removeVolume(anyString());
+    }
+
+    // Catches: a resource left with a network alone is missed, or one of another account or component is found.
+    @Test
+    void aResourceIsFoundByAContainerAVolumeOrANetworkOfItsOwn() {
+        listed(container("node", withId("j-1", labels("emr", ACCOUNT, "emr-hdfs"))),
+                container("step", withId("s-1", labels("emr", ACCOUNT, null))));
+        InspectVolumeResponse home = volume("home", withId("j-2", labels("emr", ACCOUNT, "emr-storage")));
+        InspectVolumeResponse other = volume("other", withId("j-9", labels("emr", "222222222222", "emr-storage")));
+        when(docker.listVolumesCmd().withFilter(eq("label"), anyList()).exec().getVolumes())
+                .thenReturn(List.of(home, other));
+        Map<String, String> labels = withId("j-3", labels("emr", ACCOUNT, "emr-hdfs"));
+        Network network = mock(Network.class);
+        when(network.getId()).thenReturn("n-3");
+        when(network.getName()).thenReturn("network");
+        when(network.getLabels()).thenReturn(labels);
+        when(docker.listNetworksCmd().withFilter(eq("label"), anyList()).exec()).thenReturn(List.of(network));
+
+        assertEquals(Set.of("j-1", "j-2", "j-3"), own.resourceIds(component -> component != null));
+    }
+
+    private static Map<String, String> withId(String id, Map<String, String> labels) {
+        Map<String, String> identified = new HashMap<>(labels);
+        identified.put(ContainerStorageHelper.RESOURCE_ID_LABEL, id);
+        return identified;
     }
 
     private void listed(Container... containers) {

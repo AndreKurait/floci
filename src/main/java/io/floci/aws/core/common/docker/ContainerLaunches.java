@@ -29,6 +29,11 @@ public final class ContainerLaunches {
         return launches.get(id);
     }
 
+    /** Whether a run whose id {@code ids} takes is in progress, its container not there yet or already claimed. */
+    public boolean inProgress(Predicate<String> ids) {
+        return launches.keySet().stream().anyMatch(ids);
+    }
+
     /** The run is over: its container, for the caller to remove, unless someone has claimed it already. */
     public String end(String id, Launch launch) {
         launches.remove(id, launch);
