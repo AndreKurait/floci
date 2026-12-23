@@ -42,7 +42,7 @@ AWS::AutoScaling::AutoScalingGroup	own
 AWS::AutoScaling::LaunchConfiguration	own
 AWS::AutoScaling::LifecycleHook	none:the update cannot clear every property
 AWS::AutoScaling::ScalingPolicy	replay
-AWS::Backup::BackupVault	unchecked:replaying the previous properties is not checked yet
+AWS::Backup::BackupVault	own
 AWS::Batch::ComputeEnvironment	own
 AWS::Batch::JobDefinition	own
 AWS::Batch::JobQueue	own

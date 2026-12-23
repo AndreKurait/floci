@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.backup.model.BackupVault;
+import io.floci.aws.services.backup.model.BackupVaultNotifications;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,6 +33,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -460,5 +463,181 @@ class BackupVaultCfnProvisionerTest {
         provisioner.provision(resource(null), props, ctx());
 
         verify(backup).putBackupVaultNotifications("my-vault", REGION, TOPIC, null);
+    }
+
+    private static final String OLD_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":\"*\",\"Action\":\"backup:DescribeBackupVault\",\"Resource\":\"*\"}]}";
+    private static final String OLD_TOPIC = "arn:aws:sns:us-east-1:000000000000:before";
+
+    private void vaultHolding(Map<String, String> tags, String policy, BackupVaultNotifications notifications) {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, tags));
+        if (policy == null) {
+            when(backup.getBackupVaultAccessPolicy("my-vault", REGION)).thenThrow(NOT_FOUND);
+        } else {
+            when(backup.getBackupVaultAccessPolicy("my-vault", REGION)).thenReturn(policy);
+        }
+        if (notifications == null) {
+            when(backup.getBackupVaultNotifications("my-vault", REGION)).thenThrow(NOT_FOUND);
+        } else {
+            when(backup.getBackupVaultNotifications("my-vault", REGION)).thenReturn(notifications);
+        }
+    }
+
+    @Test
+    void aFailedUpdatePutsBackThePolicyTheNotificationsAndTheTagsInThatOrder() {
+        vaultHolding(Map.of("env", "prod", "stale", "x"), OLD_POLICY,
+                new BackupVaultNotifications(OLD_TOPIC, List.of("BACKUP_JOB_COMPLETED")));
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, withSettings(props("my-vault", null, Map.of("env", "dev", "team", "core"))),
+                ctx("my-vault"));
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        clearInvocations(backup);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(backup);
+        order.verify(backup).putBackupVaultAccessPolicy("my-vault", REGION, OLD_POLICY);
+        order.verify(backup).putBackupVaultNotifications("my-vault", REGION, OLD_TOPIC, List.of("BACKUP_JOB_COMPLETED"));
+        order.verify(backup).untagResource(ARN, List.of("team"));
+        order.verify(backup).tagResource(ARN, Map.of("env", "prod", "stale", "x"));
+        verify(backup, never()).putBackupVaultLockConfiguration(any(), any(), any(), any(), any());
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void aFailedUpdateRemovesAPolicyAndNotificationsTheVaultDidNotHave() {
+        vaultHolding(Map.of(), null, null);
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, withSettings(props("my-vault", null, null)), ctx("my-vault"));
+        clearInvocations(backup);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(backup).deleteBackupVaultAccessPolicy("my-vault", REGION);
+        verify(backup).deleteBackupVaultNotifications("my-vault", REGION);
+        verify(backup, never()).putBackupVaultAccessPolicy(any(), any(), any());
+        verify(backup, never()).putBackupVaultNotifications(any(), any(), any(), any());
+    }
+
+    @Test
+    void anUpdateThatWritesNeitherSettingPutsBackTheTagsOnly() {
+        vaultHolding(Map.of("env", "prod"), OLD_POLICY,
+                new BackupVaultNotifications(OLD_TOPIC, List.of("BACKUP_JOB_COMPLETED")));
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, props("my-vault", null, Map.of("env", "dev")), ctx("my-vault"));
+        clearInvocations(backup);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(backup).tagResource(ARN, Map.of("env", "prod"));
+        verify(backup, never()).getBackupVaultAccessPolicy(any(), any());
+        verify(backup, never()).getBackupVaultNotifications(any(), any());
+        verify(backup, never()).putBackupVaultAccessPolicy(any(), any(), any());
+        verify(backup, never()).deleteBackupVaultAccessPolicy(any(), any());
+        verify(backup, never()).putBackupVaultNotifications(any(), any(), any(), any());
+        verify(backup, never()).deleteBackupVaultNotifications(any(), any());
+    }
+
+    @Test
+    void aRefusedLockKeepsTheSnapshotSoTheEarlierSettingsAreStillPutBack() {
+        vaultHolding(Map.of(), OLD_POLICY, new BackupVaultNotifications(OLD_TOPIC, List.of("BACKUP_JOB_COMPLETED")));
+        doThrow(new AwsException("InvalidParameterValueException", "bad lock", 400))
+                .when(backup).putBackupVaultLockConfiguration(eq("my-vault"), eq(REGION), anyLong(), anyLong(), isNull());
+        StackResource r = resource("my-vault");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r,
+                withSettings(props("my-vault", null, null)), ctx("my-vault")));
+
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        clearInvocations(backup);
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(backup).putBackupVaultNotifications("my-vault", REGION, OLD_TOPIC, List.of("BACKUP_JOB_COMPLETED"));
+        verify(backup).putBackupVaultAccessPolicy("my-vault", REGION, OLD_POLICY);
+    }
+
+    @Test
+    void aRefusedUpdateBeforeAnyChangeLeavesNothingToPutBack() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", KMS, Map.of()));
+        StackResource r = resource("my-vault");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r,
+                withSettings(props("my-vault", "arn:aws:kms:us-east-1:000000000000:key/other", null)),
+                ctx("my-vault")));
+
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(backup, never()).putBackupVaultAccessPolicy(any(), any(), any());
+        verify(backup, never()).deleteBackupVaultAccessPolicy(any(), any());
+    }
+
+    @Test
+    void aPolicyTheUpdateRemovesIsPutBackByTheRollback() {
+        vaultHolding(Map.of(), OLD_POLICY, null);
+        ObjectNode previous = props("my-vault", null, null);
+        previous.set("AccessPolicy", mapper.readTree(OLD_POLICY));
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, props("my-vault", null, null), ctx("my-vault", previous));
+        clearInvocations(backup);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(backup).putBackupVaultAccessPolicy("my-vault", REGION, OLD_POLICY);
+        verify(backup, never()).getBackupVaultNotifications(any(), any());
+    }
+
+    @Test
+    void aFinishedUpdateSpendsTheSnapshot() {
+        vaultHolding(Map.of(), OLD_POLICY, null);
+        StackResource completed = resource("my-vault");
+        provisioner.provision(completed, withSettings(props("my-vault", null, null)), ctx("my-vault"));
+        StackResource cleared = resource("my-vault");
+        provisioner.provision(cleared, withSettings(props("my-vault", null, null)), ctx("my-vault"));
+        assertTrue(provisioner.retainsFailedUpdateState(completed));
+        assertTrue(provisioner.retainsFailedUpdateState(cleared));
+
+        provisioner.completeUpdate(completed);
+        provisioner.clearUpdate(cleared);
+
+        assertFalse(provisioner.retainsFailedUpdateState(completed));
+        assertFalse(provisioner.retainsFailedUpdateState(cleared));
+    }
+
+    @Test
+    void aRollbackWithNoSnapshotTouchesNothing() {
+        StackResource r = resource("my-vault");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(backup, never()).putBackupVaultAccessPolicy(any(), any(), any());
+        verify(backup, never()).tagResource(any(), anyMap());
+        verify(backup, never()).untagResource(any(), anyList());
+    }
+
+    @Test
+    void aRestoreStepThatFailsKeepsTheSnapshotForARetry() {
+        vaultHolding(Map.of("env", "prod"), OLD_POLICY, null);
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, withSettings(props("my-vault", null, Map.of("env", "dev"))), ctx("my-vault"));
+        doThrow(new AwsException("InvalidParameterValueException", "no", 400))
+                .when(backup).putBackupVaultAccessPolicy("my-vault", REGION, OLD_POLICY);
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        verify(backup, never()).tagResource(ARN, Map.of("env", "prod"));
+    }
+
+    @Test
+    void aSecondProvisionOfTheSameResourceStartsWithoutTheEarlierSnapshot() {
+        vaultHolding(Map.of(), OLD_POLICY, null);
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, withSettings(props("my-vault", null, null)), ctx("my-vault"));
+        when(backup.describeBackupVault("my-vault", REGION)).thenThrow(NOT_FOUND);
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+                .thenReturn(vault("my-vault", null, Map.of()));
+
+        provisioner.provision(r, props("my-vault", null, null), ctx("my-vault"));
+
+        assertFalse(provisioner.retainsFailedUpdateState(r));
     }
 }

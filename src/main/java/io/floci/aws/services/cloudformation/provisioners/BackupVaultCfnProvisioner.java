@@ -1,15 +1,23 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.backup.model.BackupVault;
+import io.floci.aws.services.backup.model.BackupVaultNotifications;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,6 +46,10 @@ import java.util.UUID;
  * in force. A lock the vault already carries with the same retention bounds and mode is left alone,
  * since a second put would only move a compliance lock's date and, once that date has passed, the
  * service refuses it and every later update of the stack would fail.
+ *
+ * <p>An in-place update records the tags, and the policy and notification target it is about to write,
+ * before it changes anything, so a failed stack update puts them back, the policy first. A lock is not
+ * undone: a compliance lock cannot be removed once its grace period has passed.
  */
 @ApplicationScoped
 public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
@@ -47,6 +59,9 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::Backup::BackupVault";
     private static final String NOT_FOUND = "ResourceNotFoundException";
     private static final String ACCESS_POLICY = "AccessPolicy";
+    private static final String NOTIFICATIONS = "Notifications";
+    private static final String SNAPSHOT = CfnRollback.BACKUP_VAULT_UPDATE_SNAPSHOT_ATTR;
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The Backup API's limit on a vault name. */
     private static final int VAULT_NAME_MAX = 50;
 
@@ -64,6 +79,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(SNAPSHOT);
         String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "BackupVaultName"),
                 r.getLogicalId(), VAULT_NAME_MAX, false);
         String encryptionKeyArn = blankToNull(ctx.resolveOptional(props, "EncryptionKeyArn"));
@@ -77,8 +93,10 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             BackupVault existing = findVault(name, ctx.region());
             if (existing != null) {
                 rejectIfChanged("EncryptionKeyArn", existing.getEncryptionKeyArn(), encryptionKeyArn);
-                reconcileTags(existing, tags);
                 boolean policyRemoved = ctx.changes(TYPE, props).dropped().contains(ACCESS_POLICY);
+                r.getAttributes().put(SNAPSHOT,
+                        snapshot(existing, settings, tags, policyRemoved, ctx.region()).toString());
+                reconcileTags(existing, tags);
                 applySettings(existing, settings, ctx.region(), true, policyRemoved);
                 record(r, existing);
                 return;
@@ -118,6 +136,65 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * What an in-place update is about to change: every tag key it manages with the value the vault holds,
+     * and, only when the update writes them, the access policy and the notification target the vault holds
+     * (JSON null for none), so a setting the update never touches is not put back.
+     */
+    private ObjectNode snapshot(BackupVault vault, Settings settings, Map<String, String> desired,
+                                boolean policyRemoved, String region) {
+        String name = vault.getBackupVaultName();
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("vaultName", name)
+                .put("vaultArn", vault.getBackupVaultArn());
+        Map<String, String> current = vault.getTags() == null ? Map.of() : new LinkedHashMap<>(vault.getTags());
+        Set<String> managed = new HashSet<>(current.keySet());
+        managed.addAll(desired.keySet());
+        CfnRollback.putTagSnapshot(snapshot, managed, current);
+        if (settings.accessPolicy() != null || policyRemoved) {
+            String policy = heldPolicy(name, region);
+            if (policy == null) {
+                snapshot.putNull(ACCESS_POLICY);
+            } else {
+                snapshot.put(ACCESS_POLICY, policy);
+            }
+        }
+        if (settings.notified()) {
+            BackupVaultNotifications held = heldNotifications(name, region);
+            if (held == null) {
+                snapshot.putNull(NOTIFICATIONS);
+            } else {
+                ObjectNode target = snapshot.putObject(NOTIFICATIONS).put("SNSTopicArn", held.getSnsTopicArn());
+                ArrayNode events = target.putArray("BackupVaultEvents");
+                held.getBackupVaultEvents().forEach(events::add);
+            }
+        }
+        return snapshot;
+    }
+
+    /** The access policy the vault holds, or null when it has none. */
+    private String heldPolicy(String name, String region) {
+        try {
+            return backupService.getBackupVaultAccessPolicy(name, region);
+        } catch (AwsException e) {
+            if (!NOT_FOUND.equals(e.getErrorCode())) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
+    /** The notification target the vault holds, or null when it has none. */
+    private BackupVaultNotifications heldNotifications(String name, String region) {
+        try {
+            return backupService.getBackupVaultNotifications(name, region);
+        } catch (AwsException e) {
+            if (!NOT_FOUND.equals(e.getErrorCode())) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
     /** Whether the vault is already locked with these bounds and in the mode the template asks for. */
     private static boolean carriesLock(BackupVault vault, Settings settings) {
         return vault.isLocked()
@@ -137,7 +214,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
 
         static Settings read(JsonNode props, ProvisionContext ctx) {
             String policy = declaredAccessPolicy(props, ctx);
-            JsonNode notifications = settingNode(props, "Notifications", ctx);
+            JsonNode notifications = settingNode(props, NOTIFICATIONS, ctx);
             JsonNode lock = settingNode(props, "LockConfiguration", ctx);
             List<String> events = notifications != null && notifications.has("BackupVaultEvents")
                     ? ctx.resolveStringList(notifications, "BackupVaultEvents") : null;
@@ -258,6 +335,66 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
 
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
+    }
+
+    /**
+     * An update that failed after its snapshot may already have changed the vault, so the engine keeps
+     * that attempt for {@link #rollbackUpdate} instead of putting the previous resource back over it.
+     */
+    @Override
+    public boolean retainsFailedUpdateState(StackResource resource) {
+        return resource.getAttributes().containsKey(SNAPSHOT);
+    }
+
+    /**
+     * Puts back what the update's snapshot holds: the policy first, since it decides who may act on the
+     * vault, then the notification target and the tags. An update that recorded nothing changed nothing
+     * in place. The vault's lock is left as the update set it.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
+        if (snapshot == null) {
+            return true;
+        }
+        String name = CfnRollback.snapshotText(snapshot, "vaultName");
+        String arn = CfnRollback.snapshotText(snapshot, "vaultArn");
+        String region = CfnRollback.snapshotText(snapshot, "region");
+        if (snapshot.has(ACCESS_POLICY)) {
+            String policy = CfnRollback.snapshotText(snapshot, ACCESS_POLICY);
+            if (policy == null) {
+                backupService.deleteBackupVaultAccessPolicy(name, region);
+            } else {
+                backupService.putBackupVaultAccessPolicy(name, region, policy);
+            }
+        }
+        if (snapshot.has(NOTIFICATIONS)) {
+            JsonNode held = snapshot.get(NOTIFICATIONS);
+            if (held.isObject()) {
+                List<String> events = new ArrayList<>();
+                held.path("BackupVaultEvents").forEach(event -> events.add(JsonNodes.asText(event)));
+                backupService.putBackupVaultNotifications(name, region, CfnRollback.snapshotText(held, "SNSTopicArn"),
+                        events);
+            } else {
+                backupService.deleteBackupVaultNotifications(name, region);
+            }
+        }
+        CfnRollback.reconcileTags(CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot),
+                keys -> backupService.untagResource(arn, keys), tags -> backupService.tagResource(arn, tags));
+        resource.getAttributes().remove(SNAPSHOT);
+        return true;
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        ReplacementCleanup.clear(resource);
     }
 
     /**

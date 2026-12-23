@@ -41,6 +41,8 @@ class BackupVaultCfnIntegrationTest {
     private static final String DROP_VAULT = "backup-vault-drop-cfn-it-vault";
     private static final String KEPT_STACK = "backup-vault-kept-cfn-it";
     private static final String KEPT_VAULT = "backup-vault-kept-cfn-it-vault";
+    private static final String ROLLBACK_STACK = "backup-vault-rollback-cfn-it";
+    private static final String ROLLBACK_VAULT = "backup-vault-rollback-cfn-it-vault";
     private static final String KMS = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
 
     private static final String TEMPLATE = """
@@ -161,6 +163,24 @@ class BackupVaultCfnIntegrationTest {
     }
 
     @Test
+    void aFailedUpdatePutsBackTheVaultsPolicyAndTags() {
+        cloudFormation(ROLLBACK_STACK, rollbackTemplate("Before", ""), "CreateStack", Map.of("Tag", "one"));
+        describeStack(ROLLBACK_STACK, "CREATE_COMPLETE");
+
+        cloudFormation(ROLLBACK_STACK, rollbackTemplate("After", CfnStackWaits.failingResourceAfter("Vault")),
+            "UpdateStack", Map.of("Tag", "two"));
+        describeStack(ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        vaultSetting(ROLLBACK_VAULT, "access-policy").statusCode(200)
+            .body("Policy", containsString("Before"))
+            .body("Policy", not(containsString("After")));
+        describeVault(ROLLBACK_VAULT).statusCode(200).body("Tags.version", equalTo("one"));
+
+        cloudFormation(ROLLBACK_STACK, rollbackTemplate("Before", ""), "DeleteStack", Map.of());
+        CfnStackWaits.awaitStackDeleted(ROLLBACK_STACK);
+    }
+
+    @Test
     void createUpdateAndDeleteBackupVaults() {
         cloudFormation("CreateStack", Map.of("TagValue", "v1"));
         String created = describeStacks("CREATE_COMPLETE");
@@ -199,6 +219,26 @@ class BackupVaultCfnIntegrationTest {
 
         describeVault(NAMED).statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
         describeVault(unnamed).statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    /** One vault with a tag and an access policy named {@code sid}, and the resources in {@code later}. */
+    private static String rollbackTemplate(String sid, String later) {
+        return """
+            {
+              "Parameters": {"Tag": {"Type": "String"}},
+              "Resources": {
+                "Vault": {
+                  "Type": "AWS::Backup::BackupVault",
+                  "Properties": {
+                    "BackupVaultName": "%s",
+                    "BackupVaultTags": {"version": {"Ref": "Tag"}},
+                    "AccessPolicy": {"Version": "2012-10-17", "Statement": [{"Sid": "%s", "Effect": "Deny",
+                      "Principal": "*", "Action": "backup:DeleteRecoveryPoint", "Resource": "*"}]}
+                  }
+                }%s
+              }
+            }
+            """.formatted(ROLLBACK_VAULT, sid, later);
     }
 
     /** One vault tagged from the {@code Tag} parameter, so an update always changes something, plus extra properties. */
