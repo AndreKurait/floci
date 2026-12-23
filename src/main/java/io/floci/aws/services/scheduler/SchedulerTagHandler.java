@@ -54,20 +54,21 @@ public class SchedulerTagHandler implements TagHandler {
 
     @Override
     public Map<String, String> listTags(String region, String arn) {
-        return service.getScheduleGroupTags(groupNameFromArn(arn), region);
+        return service.getScheduleGroupTags(groupNameFromArn(arn, region), region);
     }
 
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
-        service.tagScheduleGroup(groupNameFromArn(arn), region, tags);
+        service.tagScheduleGroup(groupNameFromArn(arn, region), region, tags);
     }
 
     @Override
     public void untagResource(String region, String arn, List<String> tagKeys) {
-        service.untagScheduleGroup(groupNameFromArn(arn), region, tagKeys);
+        service.untagScheduleGroup(groupNameFromArn(arn, region), region, tagKeys);
     }
 
-    private static String groupNameFromArn(String arn) {
+    /** The name of the group {@code arn} names, which must be the one the caller's account holds in {@code region}. */
+    private String groupNameFromArn(String arn, String region) {
         String resource;
         try {
             resource = AwsArnUtils.parse(arn).resource();
@@ -82,6 +83,9 @@ public class SchedulerTagHandler implements TagHandler {
         String name = resource.substring(prefix.length());
         if (name.isBlank() || name.contains("/")) {
             throw new AwsException("ValidationException", "Invalid resource ARN: " + arn, 400);
+        }
+        if (!arn.equals(service.getScheduleGroup(name, region).getArn())) {
+            throw new AwsException("ResourceNotFoundException", "ScheduleGroup not found: " + arn, 404);
         }
         return name;
     }

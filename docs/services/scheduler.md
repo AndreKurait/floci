@@ -20,6 +20,8 @@
 | `UntagResource` | `DELETE` | `/tags/{ResourceArn}?TagKeys=...` | Remove tags from a schedule group |
 | `ListTagsForResource` | `GET` | `/tags/{ResourceArn}` | List tags on a schedule group |
 
+The ARN of a tag call has to name a schedule group of the request's own account and Region; any other finds no group.
+
 ## Schedule Invocation
 
 When `floci.services.scheduler.invocation-enabled` is `true` (the default), a
