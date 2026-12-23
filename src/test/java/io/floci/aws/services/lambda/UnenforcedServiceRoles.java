@@ -3,7 +3,9 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import tools.jackson.databind.ObjectMapper;
 
@@ -18,8 +20,15 @@ final class UnenforcedServiceRoles extends ServiceRoleCallAuthorizer {
 
     static StreamBatchFailures batchFailures(SqsService sqs, SnsService sns, S3Service s3, ObjectMapper mapper,
                                              EmulatorConfig config) {
-        return new StreamBatchFailures(sqs, sns, s3, mapper, config, mock(LambdaTargetResolver.class),
-                new UnenforcedServiceRoles());
+        return batchFailures(sqs, sns, s3, mapper, config, mock(LambdaTargetResolver.class),
+                mock(SqsKeyAuthorizer.class), mock(SnsKeyAuthorizer.class));
+    }
+
+    static StreamBatchFailures batchFailures(SqsService sqs, SnsService sns, S3Service s3, ObjectMapper mapper,
+                                             EmulatorConfig config, LambdaTargetResolver functions,
+                                             SqsKeyAuthorizer sqsKeys, SnsKeyAuthorizer snsKeys) {
+        return new StreamBatchFailures(sqs, sns, s3, mapper, config, functions, new UnenforcedServiceRoles(),
+                sqsKeys, snsKeys);
     }
 
     @Override
