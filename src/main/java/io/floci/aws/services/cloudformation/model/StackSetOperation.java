@@ -15,6 +15,8 @@ public class StackSetOperation {
     private String status = "SUCCEEDED";
     private Instant creationTimestamp = Instant.now();
     private Instant endTimestamp;
+    /** What the request or the stack set resource asked for; null when it set no preferences. */
+    private StackSetOperationPreferences operationPreferences;
 
     public StackSetOperation() {}
 
@@ -36,4 +38,8 @@ public class StackSetOperation {
     public void setCreationTimestamp(Instant creationTimestamp) { this.creationTimestamp = creationTimestamp; }
     public Instant getEndTimestamp() { return endTimestamp; }
     public void setEndTimestamp(Instant endTimestamp) { this.endTimestamp = endTimestamp; }
+    public StackSetOperationPreferences getOperationPreferences() { return operationPreferences; }
+    public void setOperationPreferences(StackSetOperationPreferences operationPreferences) {
+        this.operationPreferences = operationPreferences;
+    }
 }

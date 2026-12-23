@@ -17,6 +17,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1238,7 +1239,8 @@ public class CloudFormationQueryHandler {
                     params.containsKey("ManagedExecution.Active")
                             ? Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")) : null,
                     params.getFirst("AdministrationRoleARN"),
-                    params.getFirst("ExecutionRoleName"));
+                    params.getFirst("ExecutionRoleName"),
+                    operationPreferences(params));
             return operationResponse("UpdateStackSet", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
@@ -1261,7 +1263,8 @@ public class CloudFormationQueryHandler {
                     extractList(params, "Accounts.member."),
                     resolveRegions(params, region),
                     extractList(params, "DeploymentTargets.OrganizationalUnitIds.member."),
-                    params.getFirst("OperationId"));
+                    params.getFirst("OperationId"),
+                    operationPreferences(params));
             return operationResponse("CreateStackInstances", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
@@ -1338,7 +1341,8 @@ public class CloudFormationQueryHandler {
                     extractList(params, "Accounts.member."),
                     extractList(params, "Regions.member."),
                     extractList(params, "DeploymentTargets.OrganizationalUnitIds.member."),
-                    Boolean.parseBoolean(params.getFirst("RetainStacks")));
+                    Boolean.parseBoolean(params.getFirst("RetainStacks")),
+                    operationPreferences(params));
             return operationResponse("DeleteStackInstances", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
@@ -1387,12 +1391,69 @@ public class CloudFormationQueryHandler {
             if (op.getEndTimestamp() != null) {
                 xml.elem("EndTimestamp", ISO.format(op.getEndTimestamp()));
             }
+            appendOperationPreferences(xml, op.getOperationPreferences());
             xml.end("StackSetOperation").end("DescribeStackSetOperationResult")
                .raw(AwsQueryResponse.responseMetadata())
                .end("DescribeStackSetOperationResponse");
             return Response.ok(xml.build()).type("text/xml").build();
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
+    /** The {@code OperationPreferences} a stack set request carries, or null when it sets none of its members. */
+    private StackSetOperationPreferences operationPreferences(MultivaluedMap<String, String> params) {
+        StackSetOperationPreferences preferences = new StackSetOperationPreferences();
+        preferences.setRegionConcurrencyType(params.getFirst("OperationPreferences.RegionConcurrencyType"));
+        preferences.setRegionOrder(extractList(params, "OperationPreferences.RegionOrder.member."));
+        preferences.setFailureToleranceCount(preferenceInteger(params, "FailureToleranceCount"));
+        preferences.setFailureTolerancePercentage(preferenceInteger(params, "FailureTolerancePercentage"));
+        preferences.setMaxConcurrentCount(preferenceInteger(params, "MaxConcurrentCount"));
+        preferences.setMaxConcurrentPercentage(preferenceInteger(params, "MaxConcurrentPercentage"));
+        preferences.setConcurrencyMode(params.getFirst("OperationPreferences.ConcurrencyMode"));
+        return preferences.setsNothing() ? null : preferences;
+    }
+
+    private static Integer preferenceInteger(MultivaluedMap<String, String> params, String member) {
+        String value = params.getFirst("OperationPreferences." + member);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(value.trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", "OperationPreferences." + member + " must be an integer.", 400);
+        }
+    }
+
+    private static void appendOperationPreferences(XmlBuilder xml, StackSetOperationPreferences preferences) {
+        if (preferences == null) {
+            return;
+        }
+        xml.start("OperationPreferences");
+        if (preferences.getRegionConcurrencyType() != null) {
+            xml.elem("RegionConcurrencyType", preferences.getRegionConcurrencyType());
+        }
+        if (!preferences.getRegionOrder().isEmpty()) {
+            xml.start("RegionOrder");
+            for (String region : preferences.getRegionOrder()) {
+                xml.elem("member", region);
+            }
+            xml.end("RegionOrder");
+        }
+        appendPreferenceInteger(xml, "FailureToleranceCount", preferences.getFailureToleranceCount());
+        appendPreferenceInteger(xml, "FailureTolerancePercentage", preferences.getFailureTolerancePercentage());
+        appendPreferenceInteger(xml, "MaxConcurrentCount", preferences.getMaxConcurrentCount());
+        appendPreferenceInteger(xml, "MaxConcurrentPercentage", preferences.getMaxConcurrentPercentage());
+        if (preferences.getConcurrencyMode() != null) {
+            xml.elem("ConcurrencyMode", preferences.getConcurrencyMode());
+        }
+        xml.end("OperationPreferences");
+    }
+
+    private static void appendPreferenceInteger(XmlBuilder xml, String name, Integer value) {
+        if (value != null) {
+            xml.elem(name, value.longValue());
         }
     }
 

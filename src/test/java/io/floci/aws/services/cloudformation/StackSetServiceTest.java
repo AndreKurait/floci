@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
@@ -12,6 +13,9 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -20,6 +24,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -149,5 +154,99 @@ class StackSetServiceTest {
         // Newest first, by the timeline the operations were stamped on.
         assertThat(service.listStackSetOperations(SET).stream().map(StackSetOperation::getAction).toList(),
                 contains("DELETE", "UPDATE", "CREATE"));
+    }
+
+    private static StackSetOperationPreferences preferences() {
+        StackSetOperationPreferences preferences = new StackSetOperationPreferences();
+        preferences.setRegionConcurrencyType("SEQUENTIAL");
+        preferences.setRegionOrder(List.of("us-west-2", "us-east-1"));
+        preferences.setFailureToleranceCount(1);
+        preferences.setMaxConcurrentPercentage(50);
+        preferences.setConcurrencyMode("STRICT_FAILURE_TOLERANCE");
+        return preferences;
+    }
+
+    private void assertKept(StackSetOperation started) {
+        StackSetOperation described = service.describeStackSetOperation(SET, started.getOperationId());
+        StackSetOperationPreferences kept = described.getOperationPreferences();
+        assertEquals("SEQUENTIAL", kept.getRegionConcurrencyType());
+        assertThat(kept.getRegionOrder(), contains("us-west-2", "us-east-1"));
+        assertEquals(1, kept.getFailureToleranceCount());
+        assertNull(kept.getFailureTolerancePercentage());
+        assertNull(kept.getMaxConcurrentCount());
+        assertEquals(50, kept.getMaxConcurrentPercentage());
+        assertEquals("STRICT_FAILURE_TOLERANCE", kept.getConcurrencyMode());
+    }
+
+    @Test
+    void everyKindOfOperationKeepsTheOperationPreferencesItWasStartedWith() {
+        StackSetOperationPreferences given = preferences();
+
+        StackSetOperation create = service.createStackInstances(SET, List.of(ACCOUNT), List.of(REGION), List.of(), null,
+                given);
+        StackSetOperation update = service.updateStackSet(SET, null, null, null, null, "described", null, null, null,
+                null, null, null, given);
+        StackSetOperation delete = service.deleteStackInstances(SET, List.of(ACCOUNT), List.of(REGION), List.of(),
+                false, given);
+
+        assertKept(create);
+        assertKept(update);
+        assertKept(delete);
+        assertNotSame(given, create.getOperationPreferences());
+        given.setFailureToleranceCount(9);
+        assertEquals(1, service.describeStackSetOperation(SET, create.getOperationId())
+                .getOperationPreferences().getFailureToleranceCount());
+    }
+
+    @Test
+    void anOperationStartedWithoutPreferencesOrWithNoneSetReturnsNone() {
+        StackSetOperation without = service.createStackInstances(SET, List.of(ACCOUNT), List.of(REGION));
+        StackSetOperation empty = service.deleteStackInstances(SET, List.of(ACCOUNT), List.of(REGION), List.of(),
+                false, new StackSetOperationPreferences());
+
+        assertNull(service.describeStackSetOperation(SET, without.getOperationId()).getOperationPreferences());
+        assertNull(service.describeStackSetOperation(SET, empty.getOperationId()).getOperationPreferences());
+    }
+
+    @Test
+    void operationPreferencesOutsideTheApiAreRefusedBeforeAnOperationIsRecorded() {
+        List<StackSetOperationPreferences> refused = new ArrayList<>();
+        for (int which = 0; which < 12; which++) {
+            StackSetOperationPreferences bad = new StackSetOperationPreferences();
+            switch (which) {
+                case 0 -> bad.setRegionConcurrencyType("SERIAL");
+                case 1 -> bad.setConcurrencyMode("LENIENT");
+                case 2 -> {
+                    bad.setFailureToleranceCount(1);
+                    bad.setFailureTolerancePercentage(10);
+                }
+                case 3 -> {
+                    bad.setMaxConcurrentCount(1);
+                    bad.setMaxConcurrentPercentage(10);
+                }
+                case 4 -> bad.setFailureToleranceCount(-1);
+                case 5 -> bad.setFailureTolerancePercentage(101);
+                case 6 -> bad.setMaxConcurrentCount(0);
+                case 7 -> bad.setMaxConcurrentPercentage(0);
+                case 8 -> bad.setMaxConcurrentPercentage(101);
+                case 9 -> bad.setRegionOrder(List.of("us-east-1", "Not A Region"));
+                case 10 -> bad.setRegionOrder(Collections.nCopies(129, REGION));
+                default -> bad.setRegionOrder(Arrays.asList(REGION, null));
+            }
+            refused.add(bad);
+        }
+        for (StackSetOperationPreferences bad : refused) {
+            for (AwsException error : List.of(
+                    assertThrows(AwsException.class, () -> service.createStackInstances(SET, List.of(ACCOUNT),
+                            List.of(REGION), List.of(), null, bad)),
+                    assertThrows(AwsException.class, () -> service.updateStackSet(SET, null, null, null, null,
+                            "changed", null, null, null, null, null, null, bad)),
+                    assertThrows(AwsException.class, () -> service.deleteStackInstances(SET, List.of(ACCOUNT),
+                            List.of(REGION), List.of(), false, bad)))) {
+                assertEquals("ValidationError", error.getErrorCode());
+            }
+        }
+        assertEquals("original", service.describeStackSet(SET).getDescription());
+        assertThat(service.listStackSetOperations(SET), is(empty()));
     }
 }

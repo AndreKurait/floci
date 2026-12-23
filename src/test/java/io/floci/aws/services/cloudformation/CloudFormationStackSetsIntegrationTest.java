@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.StackSetErrors.assertNotFound;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 
@@ -1156,5 +1157,145 @@ class CloudFormationStackSetsIntegrationTest {
 
         // AWS validates every account before deploying any instance in the request.
         assertQueueAbsent(ACCOUNT_B, queue);
+    }
+
+    private String describeOperation(String setName, String operationId) {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackSetOperation")
+            .formParam("StackSetName", setName)
+            .formParam("OperationId", operationId)
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().asString();
+    }
+
+    @Test
+    void operationPreferencesAreKeptOnEachOperationAndReturnedByDescribeStackSetOperation() {
+        String setName = "prefs-op-" + UUID.randomUUID().toString().substring(0, 8);
+        String queue = "prefs-q-" + UUID.randomUUID().toString().substring(0, 8);
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStackSet")
+            .formParam("StackSetName", setName)
+            .formParam("TemplateBody", queueTemplate(queue))
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200);
+
+        String plain = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStackInstances")
+            .formParam("StackSetName", setName)
+            .formParam("Accounts.member.1", ACCOUNT_B)
+            .formParam("Regions.member.1", REGION)
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().path("CreateStackInstancesResponse.CreateStackInstancesResult.OperationId");
+        String plainBody = describeOperation(setName, plain);
+        assertThat(plainBody, containsString("<Status>SUCCEEDED</Status>"));
+        assertThat(plainBody, not(containsString("OperationPreferences")));
+
+        String update = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "UpdateStackSet")
+            .formParam("StackSetName", setName)
+            .formParam("TemplateBody", queueTemplate(queue))
+            .formParam("Description", "tuned")
+            .formParam("OperationPreferences.RegionConcurrencyType", "PARALLEL")
+            .formParam("OperationPreferences.FailureTolerancePercentage", "25")
+            .formParam("OperationPreferences.MaxConcurrentCount", "2")
+            .formParam("OperationPreferences.ConcurrencyMode", "SOFT_FAILURE_TOLERANCE")
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().path("UpdateStackSetResponse.UpdateStackSetResult.OperationId");
+        String updateBody = describeOperation(setName, update);
+        assertThat(updateBody, containsString("<RegionConcurrencyType>PARALLEL</RegionConcurrencyType>"));
+        assertThat(updateBody, containsString("<FailureTolerancePercentage>25</FailureTolerancePercentage>"));
+        assertThat(updateBody, containsString("<MaxConcurrentCount>2</MaxConcurrentCount>"));
+        assertThat(updateBody, containsString("<ConcurrencyMode>SOFT_FAILURE_TOLERANCE</ConcurrencyMode>"));
+        assertThat(updateBody, not(containsString("FailureToleranceCount")));
+        assertThat(updateBody, not(containsString("<RegionOrder>")));
+
+        String delete = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DeleteStackInstances")
+            .formParam("StackSetName", setName)
+            .formParam("Accounts.member.1", ACCOUNT_B)
+            .formParam("Regions.member.1", REGION)
+            .formParam("RetainStacks", "false")
+            .formParam("OperationPreferences.RegionOrder.member.1", REGION)
+            .formParam("OperationPreferences.FailureToleranceCount", "0")
+            .formParam("OperationPreferences.MaxConcurrentPercentage", "100")
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().path("DeleteStackInstancesResponse.DeleteStackInstancesResult.OperationId");
+        String deleteBody = describeOperation(setName, delete);
+        assertThat(deleteBody, containsString("<RegionOrder><member>" + REGION + "</member></RegionOrder>"));
+        assertThat(deleteBody, containsString("<FailureToleranceCount>0</FailureToleranceCount>"));
+        assertThat(deleteBody, containsString("<MaxConcurrentPercentage>100</MaxConcurrentPercentage>"));
+        assertThat(deleteBody, not(containsString("<ConcurrencyMode>")));
+    }
+
+    @Test
+    void operationPreferencesOutsideTheApiAreRefusedWithoutStartingAnOperation() {
+        String setName = "prefs-bad-" + UUID.randomUUID().toString().substring(0, 8);
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStackSet")
+            .formParam("StackSetName", setName)
+            .formParam("TemplateBody", queueTemplate("prefs-bad-q-" + UUID.randomUUID().toString().substring(0, 8)))
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200);
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStackInstances")
+            .formParam("StackSetName", setName)
+            .formParam("Accounts.member.1", ACCOUNT_B)
+            .formParam("Regions.member.1", REGION)
+            .formParam("OperationPreferences.FailureToleranceCount", "1")
+            .formParam("OperationPreferences.FailureTolerancePercentage", "10")
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(400)
+            .body(containsString("ValidationError"))
+            .body(containsString("FailureToleranceCount"));
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "UpdateStackSet")
+            .formParam("StackSetName", setName)
+            .formParam("Description", "refused")
+            .formParam("OperationPreferences.MaxConcurrentPercentage", "101")
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(400)
+            .body(containsString("ValidationError"));
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DeleteStackInstances")
+            .formParam("StackSetName", setName)
+            .formParam("Accounts.member.1", ACCOUNT_B)
+            .formParam("Regions.member.1", REGION)
+            .formParam("RetainStacks", "false")
+            .formParam("OperationPreferences.FailureToleranceCount", "many")
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(400)
+            .body(containsString("ValidationError"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "ListStackSetOperations")
+            .formParam("StackSetName", setName)
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .body(not(containsString("<OperationId>")));
     }
 }

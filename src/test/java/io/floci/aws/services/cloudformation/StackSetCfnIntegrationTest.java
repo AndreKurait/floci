@@ -16,6 +16,7 @@ import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -568,6 +569,53 @@ class StackSetCfnIntegrationTest {
                         + ":role/SecondAdministrator</AdministrationRoleARN>"))
                 .body(containsString("<ExecutionRoleName>SecondExecutor</ExecutionRoleName>"));
         CfnStackWaits.deleteStack(stack, auth(MANAGEMENT, "cloudformation"));
+    }
+
+    @Test
+    void anUpdateRecordsTheOperationPreferencesTheTemplateDeclaresOnItsOperation() {
+        String stack = "prefs-" + UUID.randomUUID().toString().substring(0, 8);
+        String name = "set-" + stack;
+        ObjectNode body = simpleStackSetTemplate(name);
+        ObjectNode properties = (ObjectNode) body.path("Resources").path("Set").path("Properties");
+        properties.set("OperationPreferences", JacksonConfig.jsonMapper().createObjectNode()
+                .put("RegionConcurrencyType", "SEQUENTIAL").put("FailureToleranceCount", 1));
+        cloudFormation("CreateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", auth(MANAGEMENT, "cloudformation"));
+
+        ObjectNode preferences = JacksonConfig.jsonMapper().createObjectNode()
+                .put("RegionConcurrencyType", "PARALLEL").put("MaxConcurrentPercentage", "40")
+                .put("ConcurrencyMode", "SOFT_FAILURE_TOLERANCE");
+        preferences.putArray("RegionOrder").add(REGION);
+        properties.set("OperationPreferences", preferences);
+        properties.put("Description", "second");
+        cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", auth(MANAGEMENT, "cloudformation"));
+
+        List<String> operations = cloudFormation("ListStackSetOperations", "StackSetName", name)
+                .then().statusCode(200).extract().xmlPath()
+                .getList("ListStackSetOperationsResponse.ListStackSetOperationsResult.Summaries.member.OperationId");
+        cloudFormation("DescribeStackSetOperation", "StackSetName", name, "OperationId", operations.getFirst())
+                .then().statusCode(200)
+                .body(containsString("<Action>UPDATE</Action>"))
+                .body(containsString("<RegionConcurrencyType>PARALLEL</RegionConcurrencyType>"))
+                .body(containsString("<RegionOrder><member>" + REGION + "</member></RegionOrder>"))
+                .body(containsString("<MaxConcurrentPercentage>40</MaxConcurrentPercentage>"))
+                .body(containsString("<ConcurrencyMode>SOFT_FAILURE_TOLERANCE</ConcurrencyMode>"))
+                .body(not(containsString("FailureToleranceCount")));
+        CfnStackWaits.deleteStack(stack, auth(MANAGEMENT, "cloudformation"));
+    }
+
+    @Test
+    void operationPreferencesOutsideTheApiFailTheStackWithoutCreatingTheStackSet() {
+        String stack = "prefs-bad-" + UUID.randomUUID().toString().substring(0, 8);
+        String name = "set-" + stack;
+        ObjectNode body = simpleStackSetTemplate(name);
+        ObjectNode properties = (ObjectNode) body.path("Resources").path("Set").path("Properties");
+        properties.set("OperationPreferences", JacksonConfig.jsonMapper().createObjectNode()
+                .put("FailureToleranceCount", 1).put("FailureTolerancePercentage", 10));
+        cloudFormation("CreateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "ROLLBACK_COMPLETE", auth(MANAGEMENT, "cloudformation"));
+        cloudFormation("DescribeStackSet", "StackSetName", name).then().statusCode(404);
     }
 
     @Test

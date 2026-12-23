@@ -11,6 +11,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -80,6 +81,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         String executionRoleName = ctx.resolveOptionalWritten(props, "ExecutionRoleName");
         JsonNode autoDeployment = props.path("AutoDeployment");
         List<InstanceGroup> groups = resolveGroups(props, ctx);
+        StackSetOperationPreferences preferences = resolvePreferences(props, ctx);
 
         if (ctx.isUpdate()) {
             if (requiresUpdateRecovery(r)) {
@@ -101,7 +103,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
             CREATE_ONLY_INPUTS.record(r, ctx, attributesBefore, inputs);
             ReplacementCleanup.record(r, ctx, attributesBefore);
             CfnRollback.guarded(r, ctx, true, () -> delete(STACK_SET, stackSet.getStackSetId(), ctx.region()), () -> { },
-                    () -> createInstances(stackSets, name, groups));
+                    () -> createInstances(stackSets, name, groups, preferences));
         };
         boolean updating = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
         if (updating) {
@@ -136,9 +138,9 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                         optionalBoolean(autoDeployment, "Enabled", ctx),
                         optionalBoolean(autoDeployment, "RetainStacksOnAccountRemoval", ctx),
                         optionalBoolean(props.path("ManagedExecution"), "Active", ctx),
-                        administrationRoleArn, executionRoleName));
-                createInstances(stackSets, name, groups);
-                removeDroppedTargets(stackSets, name, serviceManaged, deployed, groups);
+                        administrationRoleArn, executionRoleName, preferences));
+                createInstances(stackSets, name, groups, preferences);
+                removeDroppedTargets(stackSets, name, serviceManaged, deployed, groups, preferences);
                 setIdentity(r, stackSet);
                 CREATE_ONLY_INPUTS.record(r, ctx, attributesBefore, inputs);
                 ReplacementCleanup.record(r, ctx, attributesBefore);
@@ -231,13 +233,13 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                     return stackSets.mutateStackSetResource(prior.getStackSetId(), current -> {
                         String name = prior.getStackSetName();
                         removeDroppedTargets(stackSets, name, serviceManaged,
-                                deployedTargets(stackSets, name, serviceManaged), groups);
+                                deployedTargets(stackSets, name, serviceManaged), groups, null);
                         requireSuccess(stackSets.updateStackSetResource(name, prior.getTemplateBody(),
                                 prior.getParameters(), prior.getCapabilities(), prior.getTags(), prior.getDescription(),
                                 serviceManaged ? prior.isAutoDeploymentEnabled() : null,
                                 prior.isRetainStacksOnAccountRemoval(), prior.isManagedExecutionActive()));
                         stackSets.restoreRoles(name, prior.getAdministrationRoleArn(), prior.getExecutionRoleName());
-                        createInstances(stackSets, name, groups);
+                        createInstances(stackSets, name, groups, null);
                     });
                 });
         if (!restored) {
@@ -261,10 +263,11 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("StackSetId", stackSet.getStackSetId());
     }
 
-    private static void createInstances(StackSetService stackSets, String name, List<InstanceGroup> groups) {
+    private static void createInstances(StackSetService stackSets, String name, List<InstanceGroup> groups,
+                                        StackSetOperationPreferences preferences) {
         for (InstanceGroup group : groups) {
             requireSuccess(stackSets.createStackInstances(name, group.accounts(), group.regions(),
-                    group.organizationalUnits(), null));
+                    group.organizationalUnits(), null, preferences));
         }
     }
 
@@ -294,7 +297,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
      * Region it dropped from a target it kept.
      */
     private static void removeDroppedTargets(StackSetService stackSets, String name, boolean serviceManaged,
-                                             Map<String, Set<String>> deployed, List<InstanceGroup> groups) {
+                                             Map<String, Set<String>> deployed, List<InstanceGroup> groups,
+                                             StackSetOperationPreferences preferences) {
         Map<String, Set<String>> wanted = new LinkedHashMap<>();
         for (InstanceGroup group : groups) {
             for (String target : serviceManaged ? group.organizationalUnits() : group.accounts()) {
@@ -308,8 +312,10 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                 return;
             }
             requireSuccess(serviceManaged
-                    ? stackSets.deleteStackInstances(name, List.of(), List.copyOf(dropped), List.of(target), false)
-                    : stackSets.deleteStackInstances(name, List.of(target), List.copyOf(dropped), List.of(), false));
+                    ? stackSets.deleteStackInstances(name, List.of(), List.copyOf(dropped), List.of(target), false,
+                            preferences)
+                    : stackSets.deleteStackInstances(name, List.of(target), List.copyOf(dropped), List.of(), false,
+                            preferences));
         });
     }
 
@@ -334,6 +340,28 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                     ctx.resolveStringList(entry, "Regions")));
         }
         return groups;
+    }
+
+    /** The {@code OperationPreferences} the resource declares, which every operation it starts is recorded with. */
+    private static StackSetOperationPreferences resolvePreferences(JsonNode props, ProvisionContext ctx) {
+        JsonNode declared = props.path("OperationPreferences");
+        JsonNode node = declared.isMissingNode() || declared.isNull() ? null : ctx.engine().resolveNode(declared);
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        StackSetOperationPreferences preferences = new StackSetOperationPreferences();
+        preferences.setRegionConcurrencyType(ctx.resolveOptionalWritten(node, "RegionConcurrencyType"));
+        preferences.setRegionOrder(ctx.resolveStringList(node, "RegionOrder"));
+        preferences.setFailureToleranceCount(ctx.resolveOptionalInt(node, "FailureToleranceCount"));
+        preferences.setFailureTolerancePercentage(ctx.resolveOptionalInt(node, "FailureTolerancePercentage"));
+        preferences.setMaxConcurrentCount(ctx.resolveOptionalInt(node, "MaxConcurrentCount"));
+        preferences.setMaxConcurrentPercentage(ctx.resolveOptionalInt(node, "MaxConcurrentPercentage"));
+        preferences.setConcurrencyMode(ctx.resolveOptionalWritten(node, "ConcurrencyMode"));
+        if (preferences.setsNothing()) {
+            return null;
+        }
+        StackSetService.requireValidPreferences(preferences);
+        return preferences;
     }
 
     private static Map<String, String> resolveParameters(JsonNode props, ProvisionContext ctx) {

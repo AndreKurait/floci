@@ -14,6 +14,7 @@ import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.organizations.AccountPlacementListener;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -330,7 +331,22 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                          String administrationRoleArn, String executionRoleName) {
         return updateStackSet(name, templateBody, parameters, capabilities, tags, description, requestedOperationId,
                 autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
-                executionRoleName, false);
+                executionRoleName, false, null);
+    }
+
+    /** As above, recording the {@code OperationPreferences} the request gave on the operation it starts. */
+    public synchronized StackSetOperation updateStackSet(String name, String templateBody,
+                                                         Map<String, String> parameters,
+                                                         List<String> capabilities, Map<String, String> tags,
+                                                         String description, String requestedOperationId,
+                                                         Boolean autoDeploymentEnabled,
+                                                         Boolean retainStacksOnAccountRemoval,
+                                                         Boolean managedExecutionActive,
+                                                         String administrationRoleArn, String executionRoleName,
+                                                         StackSetOperationPreferences preferences) {
+        return updateStackSet(name, templateBody, parameters, capabilities, tags, description, requestedOperationId,
+                autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
+                executionRoleName, false, preferences);
     }
 
     public StackSetOperation updateStackSetResource(String name, String templateBody,
@@ -351,9 +367,24 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                                  Boolean managedExecutionActive,
                                                                  String administrationRoleArn,
                                                                  String executionRoleName) {
+        return updateStackSetResource(name, templateBody, parameters, capabilities, tags, description,
+                autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
+                executionRoleName, null);
+    }
+
+    /** As above, recording the {@code OperationPreferences} the resource gave on the operation it starts. */
+    public synchronized StackSetOperation updateStackSetResource(String name, String templateBody,
+                                                                 Map<String, String> parameters,
+                                                                 List<String> capabilities, Map<String, String> tags,
+                                                                 String description, Boolean autoDeploymentEnabled,
+                                                                 Boolean retainStacksOnAccountRemoval,
+                                                                 Boolean managedExecutionActive,
+                                                                 String administrationRoleArn,
+                                                                 String executionRoleName,
+                                                                 StackSetOperationPreferences preferences) {
         return updateStackSet(name, templateBody, parameters, capabilities, tags, description, null,
                 autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
-                executionRoleName, true);
+                executionRoleName, true, preferences);
     }
 
     /**
@@ -386,9 +417,10 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                              String requestedOperationId, Boolean autoDeploymentEnabled,
                                              Boolean retainStacksOnAccountRemoval, Boolean managedExecutionActive,
                                              String administrationRoleArn, String executionRoleName,
-                                             boolean replaceSettings) {
+                                             boolean replaceSettings, StackSetOperationPreferences preferences) {
         StackSet ss = getStackSetOrThrow(name);
         requireValidRoles(administrationRoleArn, executionRoleName);
+        requireValidPreferences(preferences);
         if (replaceSettings) {
             if ("SERVICE_MANAGED".equals(ss.getPermissionModel())) {
                 autoDeploymentEnabled = Boolean.TRUE.equals(autoDeploymentEnabled);
@@ -408,7 +440,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 ? (parameters == null ? Map.of() : parameters)
                 : (parameters != null && !parameters.isEmpty() ? parameters : ss.getParameters());
         cfnService.requireParameterValues(keptTemplate, updatedParameters);
-        String operationId = reserveOperation(name, "UPDATE", requestedOperationId).getOperationId();
+        String operationId = reserveOperation(name, "UPDATE", requestedOperationId, preferences).getOperationId();
         if (templateBody != null && !templateBody.isBlank()) {
             ss.setTemplateBody(templateBody);
         }
@@ -540,9 +572,18 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         return createStackInstances(name, accounts, regions, organizationalUnits, null);
     }
 
+    public StackSetOperation createStackInstances(String name, List<String> accounts, List<String> regions,
+                                                  List<String> organizationalUnits, String requestedOperationId) {
+        return createStackInstances(name, accounts, regions, organizationalUnits, requestedOperationId, null);
+    }
+
+    /** As above, recording the {@code OperationPreferences} the request gave on the operation it starts. */
     public synchronized StackSetOperation createStackInstances(String name, List<String> accounts, List<String> regions,
-                                                               List<String> organizationalUnits, String requestedOperationId) {
+                                                               List<String> organizationalUnits,
+                                                               String requestedOperationId,
+                                                               StackSetOperationPreferences preferences) {
         StackSet ss = getStackSetOrThrow(name);
+        requireValidPreferences(preferences);
         validateRegions(regions);
         requireKnownRegions(regions);
         List<String> directAccounts = accounts == null ? List.of() : accounts;
@@ -572,7 +613,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
         for (String ou : targetOus) validateOuOrRoot(ou);
 
-        String operationId = reserveOperation(name, "CREATE", requestedOperationId).getOperationId();
+        String operationId = reserveOperation(name, "CREATE", requestedOperationId, preferences).getOperationId();
         List<StackInstance> deployed = new ArrayList<>();
         try {
             List<TargetAccount> targets = !directAccounts.isEmpty()
@@ -748,7 +789,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     }
 
     private void runAutomaticOperation(String name, String action, Supplier<List<StackInstance>> deployment) {
-        String operationId = reserveOperation(name, action, null).getOperationId();
+        String operationId = reserveOperation(name, action, null, null).getOperationId();
         try {
             completeOperation(name, operationId, deriveOperationStatus(deployment.get()));
         } catch (RuntimeException e) {
@@ -810,7 +851,15 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
 
     public StackSetOperation deleteStackInstances(String name, List<String> accounts, List<String> regions,
                                                   List<String> organizationalUnits, boolean retainStacks) {
+        return deleteStackInstances(name, accounts, regions, organizationalUnits, retainStacks, null);
+    }
+
+    /** As above, recording the {@code OperationPreferences} the request gave on the operation it records. */
+    public StackSetOperation deleteStackInstances(String name, List<String> accounts, List<String> regions,
+                                                  List<String> organizationalUnits, boolean retainStacks,
+                                                  StackSetOperationPreferences preferences) {
         StackSet stackSet = getStackSetOrThrow(name);
+        requireValidPreferences(preferences);
         validateRegions(regions);
         requireKnownRegions(regions);
         List<String> directAccounts = accounts == null ? List.of() : accounts;
@@ -871,7 +920,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             results.add(inst);
         }
         return finishDeleteStackInstances(stackSet, requestedDeploymentTargets, requestedRegions,
-                deriveOperationStatus(results));
+                deriveOperationStatus(results), preferences);
     }
 
     /**
@@ -882,19 +931,20 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
      * the delete started on is gone, so nothing outlives it or reaches a stack set created again under the name.
      */
     private synchronized StackSetOperation finishDeleteStackInstances(StackSet stackSet, Set<String> deploymentTargets,
-                                                                      Set<String> regions, String status) {
+                                                                      Set<String> regions, String status,
+                                                                      StackSetOperationPreferences preferences) {
         String name = stackSet.getStackSetName();
         boolean stackSetRemains = stackSets.get(name)
                 .map(StackSet::getStackSetId)
                 .filter(stackSetId -> stackSetId.equals(stackSet.getStackSetId()))
                 .isPresent();
         if (!stackSetRemains) {
-            return newOperation(name, "DELETE", status);
+            return newOperation(name, "DELETE", status, preferences);
         }
         if ("SUCCEEDED".equals(status) && !deploymentTargets.isEmpty()) {
             removeDeploymentTargetRegions(name, deploymentTargets, regions);
         }
-        return recordOperation(name, "DELETE", status);
+        return recordOperation(name, "DELETE", status, preferences);
     }
 
     public List<StackSetOperation> listStackSetOperations(String name) {
@@ -986,7 +1036,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
     }
 
-    private StackSetOperation reserveOperation(String stackSetName, String action, String requestedOperationId) {
+    private StackSetOperation reserveOperation(String stackSetName, String action, String requestedOperationId,
+                                               StackSetOperationPreferences preferences) {
         String operationId = requestedOperationId == null || requestedOperationId.isBlank()
                 ? UUID.randomUUID().toString() : requestedOperationId;
         if (!OPERATION_ID.matcher(operationId).matches()) {
@@ -1006,6 +1057,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         operation.setCreationTimestamp(clock.instant());
         operation.setStatus("RUNNING");
         operation.setEndTimestamp(null);
+        operation.setOperationPreferences(storedPreferences(preferences));
         operations.put(stackSetName + ":" + operationId, operation);
         return operation;
     }
@@ -1140,19 +1192,85 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         return AwsArnUtils.Arn.of("cloudformation", region, account, CloudFormationResourceType.STACK.prefix() + stackName).toString();
     }
 
-    private StackSetOperation recordOperation(String stackSetName, String action, String status) {
-        StackSetOperation op = newOperation(stackSetName, action, status);
+    private StackSetOperation recordOperation(String stackSetName, String action, String status,
+                                              StackSetOperationPreferences preferences) {
+        StackSetOperation op = newOperation(stackSetName, action, status, preferences);
         operations.put(stackSetName + ":" + op.getOperationId(), op);
         return op;
     }
 
-    private StackSetOperation newOperation(String stackSetName, String action, String status) {
+    private StackSetOperation newOperation(String stackSetName, String action, String status,
+                                           StackSetOperationPreferences preferences) {
         StackSetOperation op = new StackSetOperation(UUID.randomUUID().toString(), stackSetName, action);
         Instant now = clock.instant();
         op.setCreationTimestamp(now);
         op.setStatus(status);
         op.setEndTimestamp(now);
+        op.setOperationPreferences(storedPreferences(preferences));
         return op;
+    }
+
+    /** The preferences an operation keeps: a copy, and none when the request set no member. */
+    private static StackSetOperationPreferences storedPreferences(StackSetOperationPreferences preferences) {
+        if (preferences == null || preferences.setsNothing()) {
+            return null;
+        }
+        StackSetOperationPreferences copy = new StackSetOperationPreferences();
+        copy.setRegionConcurrencyType(preferences.getRegionConcurrencyType());
+        copy.setRegionOrder(preferences.getRegionOrder());
+        copy.setFailureToleranceCount(preferences.getFailureToleranceCount());
+        copy.setFailureTolerancePercentage(preferences.getFailureTolerancePercentage());
+        copy.setMaxConcurrentCount(preferences.getMaxConcurrentCount());
+        copy.setMaxConcurrentPercentage(preferences.getMaxConcurrentPercentage());
+        copy.setConcurrencyMode(preferences.getConcurrencyMode());
+        return copy;
+    }
+
+    /**
+     * Refuses preferences StackSets would, before an operation is recorded: each of the two tolerance members and the
+     * two concurrency members is given as a count or a percentage but not both, the values stay in their ranges and
+     * the Regions in the order are Region names.
+     */
+    public static void requireValidPreferences(StackSetOperationPreferences preferences) {
+        if (preferences == null) {
+            return;
+        }
+        String concurrencyType = preferences.getRegionConcurrencyType();
+        if (concurrencyType != null && !"SEQUENTIAL".equals(concurrencyType) && !"PARALLEL".equals(concurrencyType)) {
+            throw preferenceError("RegionConcurrencyType must be SEQUENTIAL or PARALLEL.");
+        }
+        String mode = preferences.getConcurrencyMode();
+        if (mode != null && !"STRICT_FAILURE_TOLERANCE".equals(mode) && !"SOFT_FAILURE_TOLERANCE".equals(mode)) {
+            throw preferenceError("ConcurrencyMode must be STRICT_FAILURE_TOLERANCE or SOFT_FAILURE_TOLERANCE.");
+        }
+        if (preferences.getFailureToleranceCount() != null && preferences.getFailureTolerancePercentage() != null) {
+            throw preferenceError("Specify either FailureToleranceCount or FailureTolerancePercentage, but not both.");
+        }
+        if (preferences.getMaxConcurrentCount() != null && preferences.getMaxConcurrentPercentage() != null) {
+            throw preferenceError("Specify either MaxConcurrentCount or MaxConcurrentPercentage, but not both.");
+        }
+        requireWithin("FailureToleranceCount", preferences.getFailureToleranceCount(), 0, Integer.MAX_VALUE);
+        requireWithin("FailureTolerancePercentage", preferences.getFailureTolerancePercentage(), 0, 100);
+        requireWithin("MaxConcurrentCount", preferences.getMaxConcurrentCount(), 1, Integer.MAX_VALUE);
+        requireWithin("MaxConcurrentPercentage", preferences.getMaxConcurrentPercentage(), 1, 100);
+        if (preferences.getRegionOrder().size() > 128) {
+            throw preferenceError("RegionOrder must contain at most 128 Regions.");
+        }
+        for (String region : preferences.getRegionOrder()) {
+            if (region == null || !REGION_PATTERN.matcher(region).matches()) {
+                throw preferenceError("RegionOrder must contain Region names.");
+            }
+        }
+    }
+
+    private static void requireWithin(String member, Integer value, int minimum, int maximum) {
+        if (value != null && (value < minimum || value > maximum)) {
+            throw preferenceError(member + " must be between " + minimum + " and " + maximum + ".");
+        }
+    }
+
+    private static AwsException preferenceError(String message) {
+        return new AwsException("ValidationError", message, 400);
     }
 
     /**

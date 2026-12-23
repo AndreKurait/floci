@@ -10,7 +10,6 @@ AWS::BedrockAgentCore::Runtime	HooksConfiguration	accepted and not stored, a war
 AWS::BedrockAgentCore::Runtime	ResourceConfigurations	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	WorkloadIdentityTemplateArn	accepted and not stored, a warning is logged
 AWS::CloudFormation::StackSet	CallAs	accepted and ignored; local StackSets do not model delegated administrator authorization
-AWS::CloudFormation::StackSet	OperationPreferences	accepted and ignored; explicit StackSet deployments execute locally without scheduling preferences
 AWS::CloudFront::DistributionTenant	DomainMappings	accepted and ignored: Floci serves every domain the same way
 AWS::CloudFront::DistributionTenant	OnDomainTakeover	accepted and ignored: Floci has no domain takeover to allow or reject
 AWS::CloudFront::Function	FunctionMetadata	accepted and ignored

@@ -7,14 +7,18 @@ import io.floci.aws.services.cloudformation.StackSetService;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -81,7 +85,7 @@ class StackSetCfnProvisionerTest {
             return true;
         });
         when(stackSets.updateStackSetResource(anyString(), anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any())).thenReturn(new StackSetOperation("op", "set", "UPDATE"));
+                any(), any(), any())).thenReturn(new StackSetOperation("op", "set", "UPDATE"));
         return r;
     }
 
@@ -122,13 +126,13 @@ class StackSetCfnProvisionerTest {
                 .put("ExecutionRoleName", "Executor"), ctx(SET_ID));
 
         verify(stackSets).updateStackSetResource(eq("set"), eq(TEMPLATE), any(), any(), any(), any(), any(), any(),
-                any(), eq(ADMINISTRATOR), eq("Executor"));
+                any(), eq(ADMINISTRATOR), eq("Executor"), isNull());
 
         StackResource leavingOut = provisioned();
         provisioner.provision(leavingOut, properties().put("ExecutionRoleName", "Other"), ctx(SET_ID));
 
         verify(stackSets).updateStackSetResource(eq("set"), eq(TEMPLATE), any(), any(), any(), any(), any(), any(),
-                any(), isNull(), eq("Other"));
+                any(), isNull(), eq("Other"), isNull());
     }
 
     @Test
@@ -140,6 +144,54 @@ class StackSetCfnProvisionerTest {
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> provisioner.provision(resource(), properties().put("ExecutionRoleName", ""), ctx(null)));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+    }
+
+    @Test
+    void anUpdatePassesTheOperationPreferencesItDeclares() {
+        when(cfn.resolveTemplateBody(any(), any())).thenReturn(TEMPLATE);
+        StackResource declaring = provisioned();
+        ObjectNode props = properties();
+        props.putObject("OperationPreferences").put("RegionConcurrencyType", "PARALLEL")
+                .put("FailureTolerancePercentage", 20).put("MaxConcurrentCount", 3)
+                .put("ConcurrencyMode", "SOFT_FAILURE_TOLERANCE");
+
+        provisioner.provision(declaring, props, ctx(SET_ID));
+
+        ArgumentCaptor<StackSetOperationPreferences> passed = ArgumentCaptor.forClass(StackSetOperationPreferences.class);
+        verify(stackSets).updateStackSetResource(eq("set"), eq(TEMPLATE), any(), any(), any(), any(), any(), any(),
+                any(), isNull(), isNull(), passed.capture());
+        StackSetOperationPreferences preferences = passed.getValue();
+        assertNotNull(preferences);
+        assertEquals("PARALLEL", preferences.getRegionConcurrencyType());
+        assertEquals(20, preferences.getFailureTolerancePercentage());
+        assertEquals(3, preferences.getMaxConcurrentCount());
+        assertEquals("SOFT_FAILURE_TOLERANCE", preferences.getConcurrencyMode());
+        assertNull(preferences.getFailureToleranceCount());
+        assertNull(preferences.getMaxConcurrentPercentage());
+    }
+
+    @Test
+    void emptyOperationPreferencesAreLeftOutOfTheOperation() {
+        when(cfn.resolveTemplateBody(any(), any())).thenReturn(TEMPLATE);
+        ObjectNode props = properties();
+        props.putObject("OperationPreferences");
+
+        provisioner.provision(provisioned(), props, ctx(SET_ID));
+
+        verify(stackSets).updateStackSetResource(eq("set"), eq(TEMPLATE), any(), any(), any(), any(), any(), any(),
+                any(), isNull(), isNull(), isNull());
+    }
+
+    @Test
+    void aFailureToleranceThatIsNotAnIntegerIsRefused() {
+        when(cfn.resolveTemplateBody(any(), any())).thenReturn(TEMPLATE);
+        ObjectNode props = properties();
+        props.putObject("OperationPreferences").put("FailureToleranceCount", "many");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(provisioned(), props, ctx(SET_ID)));
 
         assertEquals("ValidationError", refused.getErrorCode());
     }
