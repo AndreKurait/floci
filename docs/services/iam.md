@@ -5036,8 +5036,14 @@ A `Condition` operator can only match a key floci actually places in the request
 floci populates:
 
 - `aws:SecureTransport`: whether the incoming connection uses TLS, for both the
-  primary operation and its additional resource checks. Client-supplied forwarding
-  headers do not set this key. Signed S3 bucket-policy checks receive the same TLS
+  primary operation and its additional resource checks. By default no forwarding header sets this
+  key. Behind a
+  [reverse proxy](cloudfront.md#behind-a-reverse-proxy) that ends TLS, the scheme it names in
+  `Forwarded` or `X-Forwarded-Proto` does, once `QUARKUS_HTTP_PROXY_PROXY_ADDRESS_FORWARDING` and
+  the setting that allows that header are on. Name the proxy's address in
+  `QUARKUS_HTTP_PROXY_TRUSTED_PROXIES` then: without it Floci takes the header from every client,
+  so any client can set this key, and Floci logs a warning about that when it starts.
+  Signed S3 bucket-policy checks receive the same TLS
   state, including copy sources and browser POST uploads. Internal service calls
   retain their own condition context rather than inheriting the outer connection's TLS state.
 - The `iam:` keys an IAM request carries in its own parameters, from
