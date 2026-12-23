@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2instanceconnect;
 
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.core.lifecycle.Resettable;
@@ -69,9 +70,13 @@ import java.util.function.Supplier;
  * each guest's trust store. On AWS the chain ends at a public root the AMI already trusts.
  * Signing material lives in memory: a restart issues a new intermediate and signers under the
  * same persistent root, so guests keep verifying.
+ *
+ * <p>The signing material belongs to no account: one root, one intermediate and a signer per Region
+ * serve every account. Only the pushed keys are an account's, each stamped with the account of the
+ * instance it was pushed to.
  */
 @ApplicationScoped
-public class InstanceConnectKeys implements Resettable {
+public class InstanceConnectKeys implements Resettable, AccountPurgeable {
 
     /** AWS keeps a pushed key for 60 seconds. */
     public static final Duration KEY_LIFETIME = Duration.ofSeconds(60);
@@ -83,7 +88,7 @@ public class InstanceConnectKeys implements Resettable {
     private static final Duration STAPLE_VALIDITY = Duration.ofDays(7);
 
     public record ActiveKey(String instanceId, String osUser, String publicKey, Instant expiresAt,
-                            String caller, String requestId) {}
+                            String caller, String requestId, String accountId) {}
 
     private record Issued(X509Certificate certificate, PrivateKey key) {}
 
@@ -138,6 +143,17 @@ public class InstanceConnectKeys implements Resettable {
             document.append(signed).append(sign(signingKey, signed)).append("\n\n");
         }
         return Optional.of(document.toString());
+    }
+
+    /** Drops the keys pushed to the closed account's instances; another account's keys stay. */
+    @Override
+    public void purgeAccount(String accountId) {
+        for (String instanceId : List.copyOf(keysByInstance.keySet())) {
+            keysByInstance.computeIfPresent(instanceId, (id, held) -> {
+                List<ActiveKey> kept = held.stream().filter(key -> !accountId.equals(key.accountId())).toList();
+                return kept.isEmpty() ? null : kept;
+            });
+        }
     }
 
     int trackedInstanceCount() {

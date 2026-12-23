@@ -74,6 +74,26 @@ class InstanceConnectJsonHandlerTest {
         assertEquals(CALLER, stored.getValue().caller());
     }
 
+    @Test
+    void stampsTheKeyWithTheAccountOfTheInstanceItWasPushedTo() {
+        instance.setOwnerId("111111111111");
+
+        handler.handle("SendSSHPublicKey", request(INSTANCE, "admin", ED25519), REGION);
+
+        ArgumentCaptor<InstanceConnectKeys.ActiveKey> stored = ArgumentCaptor.forClass(InstanceConnectKeys.ActiveKey.class);
+        verify(keys).add(stored.capture());
+        assertEquals("111111111111", stored.getValue().accountId());
+    }
+
+    @Test
+    void stampsTheKeyWithTheCallersAccountWhenTheInstanceNamesNoOwner() {
+        handler.handle("SendSSHPublicKey", request(INSTANCE, "admin", ED25519), REGION);
+
+        ArgumentCaptor<InstanceConnectKeys.ActiveKey> stored = ArgumentCaptor.forClass(InstanceConnectKeys.ActiveKey.class);
+        verify(keys).add(stored.capture());
+        assertEquals("000000000000", stored.getValue().accountId());
+    }
+
     /** A handler whose requests are signed by the {@link #CALLER} role session. */
     private InstanceConnectJsonHandler handler() {
         RequestCallerResolver callers = mock(RequestCallerResolver.class);
