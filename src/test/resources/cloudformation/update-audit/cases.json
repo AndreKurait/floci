@@ -726,7 +726,7 @@
     "type": "AWS::Cognito::UserPoolClient",
     "fixed": {"UserPoolId": "@{Users}"},
     "a": {"ClientName": "one"},
-    "b": {"ClientName": "two", "AccessTokenValidity": 2, "CallbackURLs": ["https://example.com"], "ExplicitAuthFlows": ["ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_SRP_AUTH"], "RefreshTokenValidity": 7, "EnableTokenRevocation": false, "PreventUserExistenceErrors": "ENABLED", "ReadAttributes": ["email"], "SupportedIdentityProviders": ["COGNITO"], "AllowedOAuthFlows": ["code"], "AllowedOAuthFlowsUserPoolClient": true, "AllowedOAuthScopes": ["openid"]}
+    "b": {"ClientName": "two", "AccessTokenValidity": 2, "CallbackURLs": ["https://example.com"], "ExplicitAuthFlows": ["ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_SRP_AUTH"], "RefreshTokenValidity": 7, "EnableTokenRevocation": false, "AuthSessionValidity": 7, "PreventUserExistenceErrors": "ENABLED", "ReadAttributes": ["email"], "SupportedIdentityProviders": ["COGNITO"], "AllowedOAuthFlows": ["code"], "AllowedOAuthFlowsUserPoolClient": true, "AllowedOAuthScopes": ["openid"]}
   },
   "CapacityProviders": {
     "type": "AWS::ECS::ClusterCapacityProviderAssociations",

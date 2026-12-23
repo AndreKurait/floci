@@ -35,6 +35,7 @@ public class UserPoolClient {
     private List<String> writeAttributes = new ArrayList<>();
     private Map<String, Object> refreshTokenRotation;
     private Boolean enableTokenRevocation;
+    private boolean enablePropagateAdditionalUserContextData;
     private long creationDate;
     private long lastModifiedDate;
 
@@ -136,6 +137,11 @@ public class UserPoolClient {
     public Boolean getEnableTokenRevocation() { return enableTokenRevocation; }
     public void setEnableTokenRevocation(Boolean enableTokenRevocation) {
         this.enableTokenRevocation = enableTokenRevocation;
+    }
+
+    public boolean isEnablePropagateAdditionalUserContextData() { return enablePropagateAdditionalUserContextData; }
+    public void setEnablePropagateAdditionalUserContextData(boolean enablePropagateAdditionalUserContextData) {
+        this.enablePropagateAdditionalUserContextData = enablePropagateAdditionalUserContextData;
     }
 
     public long getCreationDate() { return creationDate; }

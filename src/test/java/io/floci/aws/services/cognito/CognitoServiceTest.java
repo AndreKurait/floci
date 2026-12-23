@@ -1785,8 +1785,9 @@ class CognitoServiceTest {
                 "https://example.com", List.of("ALLOW_USER_AUTH"), 15, 20, List.of("https://example.com/logout"),
                 "ENABLED", List.of("email"), 7, List.of("COGNITO", "Google"),
                 Map.of("AccessToken", "minutes", "IdToken", "minutes", "RefreshToken", "days"),
-                List.of("family_name"), Map.of("Feature", "ENABLED"), false, 10);
+                List.of("family_name"), Map.of("Feature", "ENABLED"), false, 10, true);
         String secret = client.getClientSecret();
+        assertTrue(client.isEnablePropagateAdditionalUserContextData());
 
         UserPoolClient updated = service.updateUserPoolClient(pool.getId(), client.getClientId(), null, null,
                 null, null, null, null, null, null, 2, null, null, null, null, null, null, null, null, null, null);
@@ -1804,6 +1805,7 @@ class CognitoServiceTest {
         assertEquals(List.of(), updated.getExplicitAuthFlows());
         assertNull(updated.getIdTokenValidity());
         assertEquals(3, updated.getAuthSessionValidity());
+        assertFalse(updated.isEnablePropagateAdditionalUserContextData());
         assertEquals(List.of(), updated.getLogoutURLs());
         assertNull(updated.getPreventUserExistenceErrors());
         assertEquals(List.of(), updated.getReadAttributes());
@@ -1813,6 +1815,36 @@ class CognitoServiceTest {
         assertEquals(List.of(), updated.getWriteAttributes());
         assertNull(updated.getRefreshTokenRotation());
         assertTrue(updated.getEnableTokenRevocation());
+    }
+
+    /**
+     * AWS: "You can only activate EnablePropagateAdditionalUserContextData in an app client that has a client
+     * secret." The setting is refused on create and on update for a client without one, and kept for one with.
+     */
+    @Test
+    void propagatingAdditionalUserContextDataNeedsAClientSecret() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1");
+
+        AwsException onCreate = assertThrows(AwsException.class, () -> service.createUserPoolClient(
+                pool.getId(), "no-secret", false, false, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, true));
+        assertEquals("InvalidParameterException", onCreate.getErrorCode());
+
+        UserPoolClient withoutSecret = service.createUserPoolClient(pool.getId(), "no-secret", false, false, null,
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                false);
+        AwsException onUpdate = assertThrows(AwsException.class, () -> service.updateUserPoolClient(
+                pool.getId(), withoutSecret.getClientId(), null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null, true));
+        assertEquals("InvalidParameterException", onUpdate.getErrorCode());
+        assertFalse(service.describeUserPoolClient(pool.getId(), withoutSecret.getClientId())
+                .isEnablePropagateAdditionalUserContextData());
+
+        UserPoolClient withSecret = service.createUserPoolClient(pool.getId(), "secret", true, false, null,
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                true);
+        assertTrue(service.describeUserPoolClient(pool.getId(), withSecret.getClientId())
+                .isEnablePropagateAdditionalUserContextData());
     }
 
     /**
