@@ -767,6 +767,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
         return initialized(allocation) >= allocation.configuration.requested();
     }
 
+    /** How many environments of the allocation calls can use, or do. */
     private long initialized(Allocation allocation) {
         return allocation.idle.size() + leases.values().stream().filter(leased -> leased == allocation).count();
     }
