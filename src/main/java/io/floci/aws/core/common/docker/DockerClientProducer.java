@@ -688,8 +688,9 @@ public class DockerClientProducer {
         }
         Duration launchWait = Duration.ofSeconds(config.docker().connectionRequestTimeoutSeconds());
         usePingTransport(clientConfig);
-        return newDockerClient(clientConfig,
-                wrapForRole(transport, role, apiTimeout, breaker, launchSlots, launchWait));
+        DockerHttpClient wrapped = wrapForRole(transport, role, apiTimeout, breaker, launchSlots, launchWait);
+        return newDockerClient(clientConfig, "control-plane".equals(role)
+                ? new LaunchTrackingDockerHttpClient(wrapped, LaunchActivity.PROCESS) : wrapped);
     }
 
     /**

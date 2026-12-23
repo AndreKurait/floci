@@ -35,8 +35,10 @@ import java.util.Map;
  *   {@code LambdaExternalLayerArnAcceptedIntegrationTest}, {@code LambdaHotReloadAllowListIntegrationTest},
  *   {@code CloudFormationLambdaHotReloadIntegrationTest} and {@code LambdaAsyncReactiveSyncIntegrationTest}
  *   each rely on one of them.</li>
- *   <li>{@code floci.services.lambda.max-provisioned-environments=0} starts no environment for provisioned
- *   concurrency. {@code CloudFormationProvisionedEnvironmentLimitIntegrationTest} relies on it.</li>
+ *   <li>{@code floci.services.lambda.max-provisioned-environments=1} and
+ *   {@code floci.services.lambda.provisioned-concurrency-in-background=true} start one environment for a function's
+ *   provisioned concurrency, and no stack waits for it. {@code CloudFormationProvisionedEnvironmentsIntegrationTest}
+ *   relies on them.</li>
  *   <li>{@code floci.services.sqs.endpoint-strategy=aws} gives queue URLs the AWS form.
  *   {@code SqsAwsEndpointStrategyIntegrationTest} relies on it.</li>
  * </ul>
@@ -62,7 +64,8 @@ public class ContainerBackedEc2Profile implements QuarkusTestProfile {
     @Override
     public Map<String, String> getConfigOverrides() {
         Map<String, String> overrides = new HashMap<>(Map.of(
-                "floci.services.lambda.max-provisioned-environments", "0",
+                "floci.services.lambda.max-provisioned-environments", "1",
+                "floci.services.lambda.provisioned-concurrency-in-background", "true",
                 "floci.services.ec2.mock", "false",
                 "floci.services.ec2.gpu.enabled", "true",
                 "floci.security.extra-cors-allowed-origins", EXTRA_CORS_ORIGIN,
