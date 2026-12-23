@@ -592,6 +592,9 @@ services:
     `EndpointNetworkType` and `TargetConnectionNetworkType` need a new proxy: a changed name makes one and
     removes the old one, and a change to one of the others under the same name is refused, as
     CloudFormation refuses it for any custom-named resource. A failed update puts the proxy back.
+    An `AWS::RDS::DBProxyTargetGroup` follows its proxy: when `DBProxyName` names another one, the
+    targets, pool settings and tags go on that proxy's `default` group and the old group is emptied. A failed
+    update puts the old group back as it was.
 
 ## Aurora Serverless v2 scaling
 

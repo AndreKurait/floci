@@ -17,8 +17,6 @@ import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
-import io.floci.aws.services.rds.model.DbProxy;
-import io.floci.aws.services.rds.model.DbProxyTargetGroup;
 import io.floci.aws.services.rds.model.DbRoleAssociation;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.services.rds.model.LogExportChanges;
@@ -52,11 +50,11 @@ import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for RDS: the two parameter-group types, {@code DBSubnetGroup},
- * {@code DBInstance}, {@code DBCluster} and {@code DBProxyTargetGroup}.
+ * {@code DBInstance} and {@code DBCluster}.
  * Extracted from the former CloudFormation monolith.
  *
  * <p>Every type here deletes by physical id alone, so the id-only
- * {@link #delete(String, String, String)} serves all six. {@code DBCluster} and {@code DBInstance}
+ * {@link #delete(String, String, String)} serves all five. {@code DBCluster} and {@code DBInstance}
  * are the types that replace through {@link ReplacementCleanup}; see {@code provisionDbCluster} and
  * {@code provisionDbInstance}.
  *
@@ -221,8 +219,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "AWS::RDS::DBParameterGroup",
                 "AWS::RDS::DBClusterParameterGroup",
                 "AWS::RDS::DBInstance",
-                "AWS::RDS::DBCluster",
-                "AWS::RDS::DBProxyTargetGroup");
+                "AWS::RDS::DBCluster");
     }
 
     @Override
@@ -236,7 +233,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     provisionDbClusterParameterGroup(r, props, engine, ctx, region);
             case "AWS::RDS::DBInstance" -> provisionDbInstance(r, props, engine, ctx, region);
             case "AWS::RDS::DBCluster" -> provisionDbCluster(r, props, engine, ctx, region);
-            case "AWS::RDS::DBProxyTargetGroup" -> provisionDbProxyTargetGroup(r, props, engine, ctx, region);
             default -> throw new IllegalStateException(
                     "RdsCfnProvisioner received an unsupported type: " + r.getResourceType());
         }
@@ -249,7 +245,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     () -> rdsService.deleteDbInstance(physicalId, region), "DBInstanceNotFound");
             case "AWS::RDS::DBCluster" -> CfnDeletes.safeDelete("DB cluster", physicalId,
                     () -> rdsService.deleteDbCluster(physicalId, region), "DBClusterNotFoundFault");
-            case "AWS::RDS::DBProxyTargetGroup" -> clearDbProxyTargetGroupSafe(physicalId, region);
             case "AWS::RDS::DBSubnetGroup" -> rdsService.deleteDbSubnetGroup(physicalId, region);
             case "AWS::RDS::DBParameterGroup" -> rdsService.deleteDbParameterGroup(physicalId, region);
             case "AWS::RDS::DBClusterParameterGroup" ->
@@ -513,7 +508,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String arnAttribute = switch (resource.getResourceType()) {
             case "AWS::RDS::DBCluster" -> "DBClusterArn";
             case "AWS::RDS::DBSubnetGroup" -> "DBSubnetGroupArn";
-            case "AWS::RDS::DBProxyTargetGroup" -> "TargetGroupArn";
             default -> "DBInstanceArn";
         };
         String arn = attributes.get(arnAttribute);
@@ -2276,72 +2270,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } catch (NumberFormatException e) {
             throw new AwsException("ValidationError",
                     "ServerlessV2ScalingConfiguration SecondsUntilAutoPause must be an integer.", 400);
-        }
-    }
-
-    private void provisionDbProxyTargetGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
-                                             ProvisionContext ctx, String region) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
-        Map<String, String> tags = declaredTags(props, engine);
-        String dbProxyName = resolveOptional(props, "DBProxyName", engine);
-        String targetGroupName = resolveOptional(props, "TargetGroupName", engine);
-        if (!"default".equals(targetGroupName)) {
-            throw new AwsException("InvalidParameterValue",
-                    "AWS::RDS::DBProxyTargetGroup TargetGroupName must be default.", 400);
-        }
-        List<String> clusterIds = resolveStringList(props, "DBClusterIdentifiers", engine);
-        List<String> instanceIds = resolveStringList(props, "DBInstanceIdentifiers", engine);
-        Integer maxConn = null;
-        Integer maxIdle = null;
-        Integer connectionBorrowTimeout = null;
-        String initQuery = null;
-        List<String> sessionPinningFilters = List.of();
-        if (props != null && props.has("ConnectionPoolConfigurationInfo")) {
-            JsonNode cpc = props.get("ConnectionPoolConfigurationInfo");
-            maxConn = parseOptionalIntProp(cpc, "MaxConnectionsPercent", engine);
-            maxIdle = parseOptionalIntProp(cpc, "MaxIdleConnectionsPercent", engine);
-            connectionBorrowTimeout = parseOptionalIntProp(cpc, "ConnectionBorrowTimeout", engine);
-            initQuery = resolveOptional(cpc, "InitQuery", engine);
-            sessionPinningFilters = resolveStringList(cpc, "SessionPinningFilters", engine);
-        }
-        if (maxIdle != null && maxConn == null) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxConnectionsPercent is required when MaxIdleConnectionsPercent is specified.",
-                    400);
-        }
-        if (r.getPhysicalId() != null) {
-            DbProxyTargetGroup existing = rdsService.getDbProxyTargetGroupByArn(r.getPhysicalId(), region);
-            if (!Objects.equals(existing.getDbProxyName(), dbProxyName)
-                    || !Objects.equals(existing.getTargetGroupName(), targetGroupName)) {
-                throw new AwsException("UnsupportedOperation",
-                        "Changing DBProxyName or TargetGroupName requires CloudFormation replacement.",
-                        400);
-            }
-        }
-        DbProxy proxy = rdsService.getDbProxy(dbProxyName, region);
-        int effectiveMaxConnections = maxConn != null ? maxConn
-                : ("SQLSERVER".equals(proxy.getEngineFamily()) ? 10 : 100);
-        int effectiveMaxIdle = maxIdle != null ? maxIdle : effectiveMaxConnections / 2;
-        int effectiveBorrowTimeout = connectionBorrowTimeout != null ? connectionBorrowTimeout : 120;
-        DbProxyTargetGroup tg = rdsService.reconcileDbProxyTargetGroup(
-                dbProxyName, targetGroupName, clusterIds, instanceIds,
-                effectiveMaxConnections, effectiveMaxIdle, effectiveBorrowTimeout,
-                initQuery, sessionPinningFilters, region);
-        r.setPhysicalId(tg.getTargetGroupArn());              // Ref -> TargetGroupArn
-        r.getAttributes().put("TargetGroupArn", tg.getTargetGroupArn());
-        r.getAttributes().put("DBProxyName", tg.getDbProxyName());
-        // The proxy's creation made the group, so its tags are always set in a call of their own.
-        recordTags(r, ctx, attributesBefore, tags, retag(tg.getTargetGroupArn(), attributesBefore, tags));
-    }
-
-    private void clearDbProxyTargetGroupSafe(String targetGroupArn, String region) {
-        try {
-            rdsService.clearDbProxyTargetGroupByArn(targetGroupArn, region);
-        } catch (AwsException e) {
-            if (!"DBProxyTargetGroupNotFoundFault".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("DB proxy target group already gone, treating as deleted: {0}", targetGroupArn);
         }
     }
 
