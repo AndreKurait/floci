@@ -2825,15 +2825,24 @@ public class CloudFormationService implements ResourceProvider {
      * refuses one that is already executing or has already executed.
      */
     public Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId) {
-        return executeChangeSet(stackName, changeSetName, region, accountId, false);
+        return executeChangeSet(stackName, changeSetName, region, accountId, false, OnFailure.ROLLBACK);
     }
 
-    /** As above, for an instance of a StackSet with service-managed permissions where {@code serviceManaged}. */
+    /**
+     * As above, for an instance of a StackSet, one with service-managed permissions where {@code serviceManaged}. A
+     * stack that fails to create is deleted: for a stack instance "the CreateStack call overrides the default setting
+     * and sets the value of OnFailure to DELETE" (CreateStack in the API reference).
+     */
     public Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId,
                                       boolean serviceManaged) {
+        return executeChangeSet(stackName, changeSetName, region, accountId, serviceManaged, OnFailure.DELETE);
+    }
+
+    private Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId,
+                                       boolean serviceManaged, OnFailure onCreateFailure) {
         return asStackSetInstance(accountId, region, serviceManaged,
                 () -> claimAndSubmitExecution(stackName, changeSetName, region, accountId, false,
-                        OnFailure.ROLLBACK, null));
+                        onCreateFailure, null));
     }
 
     private record ClaimedExecution(ChangeSet changeSet, boolean isCreate, ExecutionIdentity identity,
@@ -5242,8 +5251,9 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * The stack's reason, or, while that is still the rollback summary, the own message of the resource that failed
-     * first, which is what a stack set instance reports as the cause, rather than one its failure cancelled.
+     * The stack's reason, or, while that is still the summary its rollback or delete began with, the own message of the
+     * resource that failed first, which is what a stack set instance reports as the cause, rather than one its failure
+     * cancelled.
      */
     static String failureCause(Stack stack) {
         String reason = stack.getStatusReason();
@@ -7517,7 +7527,8 @@ public class CloudFormationService implements ResourceProvider {
                 && normalizedHost.endsWith("." + normalizedSuffix);
     }
 
-    private static final Set<String> ROLLBACK_STARTS = Set.of("ROLLBACK_IN_PROGRESS", "UPDATE_ROLLBACK_IN_PROGRESS");
+    private static final Set<String> ROLLBACK_STARTS = Set.of("ROLLBACK_IN_PROGRESS", "UPDATE_ROLLBACK_IN_PROGRESS",
+            "DELETE_IN_PROGRESS");
 
     private static final Set<String> OPERATION_STARTS = Set.of("CREATE_IN_PROGRESS", "UPDATE_IN_PROGRESS");
 
