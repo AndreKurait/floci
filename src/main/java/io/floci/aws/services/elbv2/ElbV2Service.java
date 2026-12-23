@@ -73,8 +73,8 @@ import java.util.stream.Collectors;
 public class ElbV2Service implements ResourceProvider, ServerCertificateReferenceProvider, VpcDependencyProvider,
         EmulatorOriginSource {
 
-    private static final List<String> CONDITION_FIELDS = List.of("path-pattern", "host-header", "http-header",
-            "http-request-method", "query-string", "source-ip");
+    private static final List<String> CONDITION_FIELDS = List.of("http-header", "http-request-method",
+            "host-header", "query-string", "path-pattern", "source-ip");
     private static final Logger LOG = Logger.getLogger(ElbV2Service.class);
     private static final String ONE_CERTIFICATE_REQUIRED = "You must provide exactly one certificate.";
     private static final String DEFAULT_SSL_POLICY = "ELBSecurityPolicy-2016-08";
@@ -2235,8 +2235,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 throw new AwsException("ValidationError", "A condition field must be specified", 400);
             }
             if (!CONDITION_FIELDS.contains(field)) {
-                throw new AwsException("ValidationError", "Condition field '" + field + "' must be one of '["
-                        + String.join(",", CONDITION_FIELDS) + "]'", 400);
+                throw new AwsException("ValidationError", "Condition field '" + field + "' must be one of '"
+                        + String.join(",", CONDITION_FIELDS) + "'", 400);
             }
         }
     }

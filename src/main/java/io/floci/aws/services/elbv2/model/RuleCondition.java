@@ -5,6 +5,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -26,7 +27,10 @@ public class RuleCondition {
     public RuleCondition() {}
 
     public String getField() { return field; }
-    public void setField(String field) { this.field = field; }
+    /** In lower case, as Elastic Load Balancing takes a field's name in any. */
+    public void setField(String field) {
+        this.field = field == null ? null : field.toLowerCase(Locale.ROOT);
+    }
 
     public List<String> getValues() { return values; }
     public void setValues(List<String> values) { this.values = values; }

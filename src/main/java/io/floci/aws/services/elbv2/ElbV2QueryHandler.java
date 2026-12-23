@@ -1462,9 +1462,8 @@ public class ElbV2QueryHandler {
             if (p.keySet().stream().noneMatch(name -> name.startsWith(member))) {
                 break;
             }
-            String field = p.getFirst(member + "Field");
             RuleCondition c = new RuleCondition();
-            c.setField(field);
+            c.setField(p.getFirst(member + "Field"));
 
             // legacy flat values
             List<String> legacyValues = new ArrayList<>();
@@ -1479,7 +1478,7 @@ public class ElbV2QueryHandler {
             String pathConfig = "Conditions.member." + i + ".PathPatternConfig.";
             c.setPathPatternRegexValues(readMembers(p, pathConfig + "RegexValues.member."));
 
-            switch (field) {
+            switch (c.getField()) {
                 case "host-header" -> {
                     List<String> vals = new ArrayList<>();
                     int j = 1;
