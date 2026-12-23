@@ -4,10 +4,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -104,6 +107,36 @@ class SamRestApiResourcePolicyTest {
         assertEquals("execute-api:/${__Stage__}/*/files/*/", policy.at("/Statement/Resource/1/Fn::Sub/0").asText());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "\"IpRangeWhitelist\":[\"192.0.2.0/24\"] | {\"NotIpAddress\":{\"aws:SourceIp\":[\"192.0.2.0/24\"]}}",
+        "\"IpRangeBlacklist\":{\"Ref\":\"Ips\"} | {\"IpAddress\":{\"aws:SourceIp\":{\"Ref\":\"Ips\"}}}",
+        "\"SourceVpcWhitelist\":[\"vpc-1\",\"vpce-2\"],\"IntrinsicVpcWhitelist\":[{\"Ref\":\"Vpc\"}] "
+                + "| {\"StringNotEquals\":{\"aws:SourceVpc\":[\"vpc-1\",{\"Ref\":\"Vpc\"}],"
+                + "\"aws:SourceVpce\":[\"vpce-2\"]}}",
+        "\"IntrinsicVpceBlacklist\":[{\"Ref\":\"Endpoint\"}] "
+                + "| {\"StringEquals\":{\"aws:SourceVpce\":[{\"Ref\":\"Endpoint\"}]}}",
+    })
+    void aListOfSourcesAllowsEveryoneAndDeniesByCondition(String lists, String condition) throws Exception {
+        JsonNode statements = expandBody(template("{" + lists + "}")).at("/x-amazon-apigateway-policy/Statement");
+        String statement = """
+                {"Effect":"%s","Action":"execute-api:Invoke","Principal":"*","Resource":[
+                  {"Fn::Sub":["execute-api:/${__Stage__}/GET/items/*",{"__Stage__":{"Ref":"Stage"}}]},
+                  {"Fn::Sub":["execute-api:/${__Stage__}/*/items/*",{"__Stage__":{"Ref":"Stage"}}]}]%s}""";
+        assertEquals(mapper.readTree("[" + statement.formatted("Allow", "") + ","
+                + statement.formatted("Deny", ",\"Condition\":" + condition) + "]"), statements);
+    }
+
+    @Test
+    void theListsOfSourcesShareOneStatementThatAllowsEveryone() throws Exception {
+        JsonNode statements = expandBody(template("""
+                {"IpRangeBlacklist":["192.0.2.1"],"IpRangeWhitelist":["192.0.2.0/24"],"SourceVpcBlacklist":["vpc-1"],
+                 "IntrinsicVpcWhitelist":[],"AwsAccountBlacklist":["111111111111"]}
+                """)).at("/x-amazon-apigateway-policy/Statement");
+        assertEquals(List.of("Deny", "Allow", "Deny", "Deny", "Deny"),
+                statements.valueStream().map(statement -> statement.path("Effect").asString()).toList());
+    }
+
     @Test
     void customStatementsCanSupplyThePolicyWithoutAnyPaths() throws Exception {
         ObjectNode template = template("""
@@ -153,7 +186,9 @@ class SamRestApiResourcePolicyTest {
     @ValueSource(strings = {
             "\"111111111111\"", "{\"AwsAccountWhitelist\":\"111111111111\"}",
             "{\"AwsAccountBlacklist\":42}", "{\"CustomStatements\":\"Allow\"}",
-            "{\"IpRangeWhitelist\":[\"192.0.2.0/24\"]}", "{\"UnknownPolicy\":true}"
+            "{\"UnknownPolicy\":true}", "{\"SourceVpcWhitelist\":[\"subnet-1\"]}",
+            "{\"SourceVpcBlacklist\":[{\"Ref\":\"Vpc\"}]}", "{\"SourceVpcBlacklist\":\"vpc-1\"}",
+            "{\"IntrinsicVpceBlacklist\":{\"Ref\":\"Endpoint\"}}"
     })
     void refusesMalformedAndUnsupportedPoliciesWithoutChangingTheTemplate(String policy) throws Exception {
         ObjectNode template = template(policy);

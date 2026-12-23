@@ -123,6 +123,32 @@ class SamRestApiResourcePolicyIntegrationTest {
         }
     }
 
+    @Test
+    void blockedAccountsAndAddressesAreRefused() throws Exception {
+        try (CloudFormationClient cfn = cfn()) {
+            ObjectNode template = (ObjectNode) JSON.readTree(template(false, false));
+            ObjectNode parameters = (ObjectNode) template.get("Parameters");
+            parameters.set("Blocked", JSON.readTree("""
+                    {"Type":"CommaDelimitedList","Default":"%s,777788889999"}""".formatted(FIRST_ACCOUNT)));
+            ObjectNode range = parameters.putObject("BlockedRange").put("Type", "String").put("Default", "10.0.0.0/8");
+            ((ObjectNode) template.at("/Resources/Api/Properties/Auth")).set("ResourcePolicy", JSON.readTree("""
+                    {"AwsAccountBlacklist":{"Ref":"Blocked"},"IpRangeBlacklist":[{"Ref":"BlockedRange"}]}"""));
+            String stack = createStack(cfn, template.toString(), OWNER, "lists");
+            String id = apiId(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE"));
+            Caller blocked = caller(FIRST_ACCOUNT, id);
+            Caller other = caller(SECOND_ACCOUNT, id);
+            invoke(id, "lists", "GET", blocked.access(), 403);
+            invoke(id, "lists", "GET", other.access(), 200);
+            invoke(id, "lists", "DELETE", other.access(), 403);
+
+            range.put("Default", "127.0.0.0/8");
+            cfn.updateStack(request -> request.stackName(stack).templateBody(template.toString())
+                    .capabilities(Capability.CAPABILITY_AUTO_EXPAND).parameters(parameters(OWNER, "lists")));
+            CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
+            invoke(id, "lists", "GET", other.access(), 403);
+        }
+    }
+
     private static void assertPolicyAndMethods(ApiGatewayClient api, String id, String account, String stage)
             throws Exception {
         String document = decodedPolicy(api, id);

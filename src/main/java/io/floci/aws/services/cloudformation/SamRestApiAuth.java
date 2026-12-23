@@ -35,7 +35,11 @@ final class SamRestApiAuth {
     private static final String NO_AUTHORIZER = "NONE";
     private static final String NO_API_KEY = "api_key_false";
     private static final Set<String> RESOURCE_POLICY_PROPERTIES = Set.of(
-            "AwsAccountWhitelist", "AwsAccountBlacklist", "CustomStatements");
+            "AwsAccountWhitelist", "AwsAccountBlacklist", "CustomStatements", "IntrinsicVpcBlacklist",
+            "IntrinsicVpcWhitelist", "IntrinsicVpceBlacklist", "IntrinsicVpceWhitelist", "IpRangeBlacklist",
+            "IpRangeWhitelist", "SourceVpcBlacklist", "SourceVpcWhitelist");
+    private static final String SOURCE_VPC = "aws:SourceVpc";
+    private static final String SOURCE_VPCE = "aws:SourceVpce";
     private static final Pattern OPENAPI_3 = Pattern.compile("3(\\.\\d)(\\.\\d)?");
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{[a-zA-Z0-9._-]+\\+?}");
 
@@ -238,6 +242,10 @@ final class SamRestApiAuth {
             ArrayNode resources = policyResources(path, document.path("paths").path(path), stage);
             addAccountPolicy(policy, settings.path("AwsAccountWhitelist"), "Allow", resources);
             addAccountPolicy(policy, settings.path("AwsAccountBlacklist"), "Deny", resources);
+            addIpPolicy(policy, settings.path("IpRangeWhitelist"), "NotIpAddress", resources);
+            addIpPolicy(policy, settings.path("IpRangeBlacklist"), "IpAddress", resources);
+            addVpcPolicy(policy, settings, "Blacklist", "StringEquals", resources);
+            addVpcPolicy(policy, settings, "Whitelist", "StringNotEquals", resources);
             document.set("x-amazon-apigateway-policy", policy);
         }
         JsonNode custom = settings.path("CustomStatements");
@@ -280,6 +288,57 @@ final class SamRestApiAuth {
         // An intrinsic function may give a list, which would name nobody inside another list.
         statement.set("Principal", mapper.createObjectNode().set("AWS", accounts.deepCopy()));
         appendPolicyStatements(policy, statement, false);
+    }
+
+    private void addIpPolicy(ObjectNode policy, JsonNode ranges, String operator, ArrayNode resources) {
+        if (SamTransformProcessor.isTruthy(ranges)) {
+            addConditionalDenial(policy, operator, mapper.createObjectNode().set("aws:SourceIp", ranges.deepCopy()),
+                    resources);
+        }
+    }
+
+    /** The lists whose names end in {@code kind}: VPCs and endpoints by their IDs, or as intrinsic functions. */
+    private void addVpcPolicy(ObjectNode policy, JsonNode settings, String kind, String operator,
+                              ArrayNode resources) {
+        ObjectNode sources = mapper.createObjectNode();
+        for (JsonNode source : list(settings, "SourceVpc" + kind)) {
+            String id = JsonNodes.asText(source, "");
+            if (!id.startsWith("vpc-") && !id.startsWith("vpce-")) {
+                throw invalid("ResourcePolicy SourceVpc" + kind + " must be a list of strings that start with vpc- or "
+                        + "vpce-. Use IntrinsicVpc" + kind + " or IntrinsicVpce" + kind
+                        + " for values that use intrinsic functions.");
+            }
+            sources.withArray(id.startsWith("vpc-") ? SOURCE_VPC : SOURCE_VPCE).add(id);
+        }
+        list(settings, "IntrinsicVpc" + kind).forEach(vpc -> sources.withArray(SOURCE_VPC).add(vpc.deepCopy()));
+        list(settings, "IntrinsicVpce" + kind)
+                .forEach(endpoint -> sources.withArray(SOURCE_VPCE).add(endpoint.deepCopy()));
+        if (!sources.isEmpty()) {
+            addConditionalDenial(policy, operator, sources, resources);
+        }
+    }
+
+    private JsonNode list(JsonNode settings, String property) {
+        JsonNode list = settings.path(property);
+        if (list.isMissingNode() || list.isNull()) {
+            return mapper.createArrayNode();
+        }
+        if (!list.isArray()) {
+            throw invalid("ResourcePolicy " + property + " must be a list.");
+        }
+        return list;
+    }
+
+    /** Allows everyone, except for a call that meets the condition. */
+    private void addConditionalDenial(ObjectNode policy, String operator, JsonNode keys, ArrayNode resources) {
+        ArrayNode statements = mapper.createArrayNode();
+        for (String effect : List.of("Allow", "Deny")) {
+            ObjectNode statement = statements.addObject().put("Effect", effect).put("Action", "execute-api:Invoke");
+            statement.set("Resource", resources.deepCopy());
+            statement.put("Principal", "*");
+        }
+        ((ObjectNode) statements.get(1)).putObject("Condition").set(operator, keys);
+        appendPolicyStatements(policy, statements, true);
     }
 
     private void appendPolicyStatements(ObjectNode policy, JsonNode additions, boolean unique) {
