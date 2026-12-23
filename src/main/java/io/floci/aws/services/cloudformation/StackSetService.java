@@ -498,7 +498,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         List<StackInstance> deployed = new ArrayList<>();
         try {
             for (StackInstance inst : listStackInstances(name, null, null)) {
-                // An instance whose stack is terminal - a failed create that rolled back, or a phase
+                // An instance whose stack is terminal - a delete that failed, or a phase
                 // some earlier operation abandoned - is one the single-stack engine refuses to update.
                 // That is one instance failing, not a malformed request: AWS leaves such an instance
                 // INOPERABLE, updates the rest, and reports the operation FAILED. Deploying into it
@@ -515,8 +515,10 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                     deployed.add(inst);
                     continue;
                 }
-                StackInstance updated =
-                        deployInstance(ss, inst.getAccount(), inst.getRegion(), UPDATE_CHANGE_SET, "UPDATE");
+                // An instance whose stack failed to create has none: that stack was deleted.
+                StackInstance updated = stackStatus == null
+                        ? deployInstance(ss, inst.getAccount(), inst.getRegion(), INSTANCE_CHANGE_SET, "CREATE")
+                        : deployInstance(ss, inst.getAccount(), inst.getRegion(), UPDATE_CHANGE_SET, "UPDATE");
                 applyDeploymentTargets(updated, deploymentTargetsFor(inst));
                 instances.put(instanceKey(name, updated.getAccount(), updated.getRegion()), updated);
                 deployed.add(updated);
@@ -1185,12 +1187,18 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         inst.setAccount(account);
         inst.setRegion(region);
         inst.setStackName(stackName);
-        inst.setStackId(resolveStackId(stackName, region, account));
-        List<Stack> stacks = cfnService.describeStacks(stackName, region, account);
-        String stackStatus = stacks.isEmpty() ? null : stacks.get(0).getStatus();
-        // Only a clean create/update is a success. A failed resource rolls the stack back, so its
-        // terminal status is ROLLBACK_COMPLETE (not *_FAILED) — treat anything that is not COMPLETE
-        // as a failed instance so the operation status reflects it. A stack with nothing to change
+        // A stack that failed to create is deleted, and only its id still names it.
+        String stackId = changeSet != null ? changeSet.getStackId() : null;
+        Stack stack = deployedStack(stackId != null ? stackId : stackName, region, account);
+        if (stack != null && stack.getStackId() != null) {
+            stackId = stack.getStackId();
+        }
+        inst.setStackId(stackId != null ? stackId : AwsArnUtils.Arn.of("cloudformation", region, account,
+                CloudFormationResourceType.STACK.prefix() + stackName).toString());
+        String stackStatus = stack == null ? null : stack.getStatus();
+        // Only a clean create/update is a success. A failed resource deletes the stack or rolls it back, so
+        // its terminal status is DELETE_COMPLETE or UPDATE_ROLLBACK_COMPLETE (not *_FAILED) — treat anything
+        // else as a failed instance so the operation status reflects it. A stack with nothing to change
         // accepted the preflight and already has what the stack set describes, whatever status an
         // earlier rolled-back update left it in.
         if (nothingToChange) {
@@ -1198,7 +1206,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         } else if (!"CREATE_COMPLETE".equals(stackStatus) && !"UPDATE_COMPLETE".equals(stackStatus)) {
             inst.setStatus("INOPERABLE");
             inst.setDetailedStatus("FAILED");
-            inst.setStatusReason(stacks.isEmpty() ? null : CloudFormationService.failureCause(stacks.get(0)));
+            inst.setStatusReason(stack == null ? null : CloudFormationService.failureCause(stack));
         } else {
             inst.setDetailedStatus("SUCCEEDED");
         }
@@ -1209,12 +1217,17 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         return "SERVICE_MANAGED".equals(stackSet.getPermissionModel());
     }
 
-    private String resolveStackId(String stackName, String region, String account) {
-        List<Stack> stacks = cfnService.describeStacks(stackName, region, account);
-        if (!stacks.isEmpty() && stacks.get(0).getStackId() != null) {
-            return stacks.get(0).getStackId();
+    /** The stack an instance was deployed to, or null for a deleted one that Floci no longer keeps. */
+    private Stack deployedStack(String stackNameOrId, String region, String account) {
+        try {
+            List<Stack> stacks = cfnService.describeStacks(stackNameOrId, region, account);
+            return stacks.isEmpty() ? null : stacks.getFirst();
+        } catch (AwsException e) {
+            if ("ValidationError".equals(e.getErrorCode())) {
+                return null;
+            }
+            throw e;
         }
-        return AwsArnUtils.Arn.of("cloudformation", region, account, CloudFormationResourceType.STACK.prefix() + stackName).toString();
     }
 
     private StackSetOperation recordOperation(String stackSetName, String action, String status,
