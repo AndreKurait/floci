@@ -88,6 +88,7 @@ RESOURCE_TYPES = [
     'AWS::Lambda::Function',
     'AWS::Lambda::LayerVersion',
     'AWS::Lambda::ResourcePolicy',
+    'AWS::MWAA::Environment',
     'AWS::ObservabilityAdmin::TelemetryEnrichment',
     'AWS::SES::ConfigurationSetEventDestination',
     'AWS::SQS::QueuePolicy',

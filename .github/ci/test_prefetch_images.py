@@ -220,7 +220,10 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
     helper_checks = (
         "Ec2GuestShutdownDockerNightlyIntegrationTest", "EksNodeRestartDockerNightlyIntegrationTest",
         "EksAutoModeBlockStorageDockerNightlyIntegrationTest", "Ec2VolumeBlockDeviceDockerNightlyIntegrationTest",
-        "Ec2RetainedVolumeDockerIntegrationTest", "AutoScalingExitedGuestDockerIntegrationTest",
+        "Ec2RetainedVolumeDockerIntegrationTest")
+    debian_guest_checks = (
+        "Ec2VolumeBlockDeviceDockerNightlyIntegrationTest", "Ec2RetainedVolumeDockerIntegrationTest",
+        "AutoScalingExitedGuestDockerIntegrationTest", "AutoScalingForceDeleteDockerIntegrationTest",
         "SsmExecutableScriptDockerIntegrationTest")
 
     def shard(self, class_name, *, with_test_images=False):
@@ -256,15 +259,24 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
         registries = [image for image in self.pulled(calls) if image.startswith("registry:")]
         self.assertEqual([yaml_setting("registry-image")], registries)
 
-    def test_volume_helper_checks_pull_the_pinned_helper_and_not_the_alpine_it_replaced(self):
-        helper = yaml_setting("volume-helper-image")
-        self.assertIn("@sha256:", helper)
+    def test_volume_helper_checks_pull_the_base_the_helper_is_built_from(self):
+        dockerfile = (ROOT / "src/main/resources/docker/ec2-volume-helper.Dockerfile").read_text()
+        base = dockerfile.splitlines()[0].removeprefix("FROM docker.io/library/")
         for class_name in self.helper_checks:
             with self.subTest(class_name):
-                calls, log = self.shard(class_name)
-                self.assertIn(helper, self.pulled(calls))
-                self.assertNotIn("alpine:3.21", self.pulled(calls))
-                self.assertNotIn("prefetch skipped: ec2.volume-helper-image", log)
+                calls, _ = self.shard(class_name)
+                self.assertIn(base, self.pulled(calls))
+                self.assertFalse([image for image in self.pulled(calls) if "volume-helper" in image])
+
+    def test_debian_guest_checks_pull_the_pinned_image_the_tests_name(self):
+        images = next(path for path in (ROOT / "src/test/java").rglob("TestImages.java")
+                      if path.parent.name == "testing").read_text()
+        debian = re.search(r'String DEBIAN = "([^"]+)"', images)[1]
+        self.assertIn("@sha256:", debian)
+        for class_name in self.debian_guest_checks:
+            with self.subTest(class_name):
+                calls, _ = self.shard(class_name, with_test_images=True)
+                self.assertIn(debian, self.pulled(calls))
 
     def test_published_connection_check_pulls_the_socat_reference_floci_starts(self):
         calls, log = self.shard("Ec2PublishedConnectionNightlyIntegrationTest")

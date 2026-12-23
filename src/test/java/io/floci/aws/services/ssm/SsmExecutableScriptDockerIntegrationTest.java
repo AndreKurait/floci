@@ -1,9 +1,9 @@
 package io.floci.aws.services.ssm;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.AmiImageResolver;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
+import io.floci.aws.testing.TestImages;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -50,9 +50,6 @@ class SsmExecutableScriptDockerIntegrationTest {
     @Inject
     DockerClient docker;
 
-    @Inject
-    EmulatorConfig config;
-
     @InjectMock
     AmiImageResolver images;
 
@@ -69,7 +66,7 @@ class SsmExecutableScriptDockerIntegrationTest {
         Files.writeString(directory.resolve("Dockerfile"), """
                 FROM %s
                 ENTRYPOINT ["sh", "-c", "trap 'exit 0' TERM; sleep 2147483647 & wait"]
-                """.formatted(config.services().ec2().volumeHelperImage()));
+                """.formatted(TestImages.DEBIAN));
         String image = docker.buildImageCmd(directory.toFile()).start().awaitImageId();
         when(images.resolveImage("ami-ssm-script")).thenReturn(
                 new ResolvedAmiImage(image, "image", false, null));

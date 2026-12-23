@@ -192,6 +192,16 @@ and deletion events produced by the operation.
 `ClientRequestToken` remains absent, including on legacy stored events. This
 support does not add token generation, request deduplication, or token expiry.
 
+## IAM managed policy updates
+
+`AWS::IAM::ManagedPolicy` applies a change to `PolicyDocument`, `Roles`, `Users` or `Groups` in place,
+so `Ref` keeps returning the same ARN, also when the template sets no `ManagedPolicyName`. A change
+to `Path`, `Description` or `ManagedPolicyName` replaces the policy. The old policy is detached and
+deleted once the update commits, unless `UpdateReplacePolicy` is `Retain`, and a failed update
+deletes the new policy instead. A principal attached to the old policy outside the stack makes that
+delete fail with `DeleteConflict`, which leaves the old policy in place. With a `ManagedPolicyName`,
+a change to `Path` or `Description` is refused until the name changes too.
+
 ## IAM role tags
 
 `AWS::IAM::Role` attaches the template's `Tags` to the role on creation and
@@ -332,6 +342,7 @@ A role the template gives to a resource of another service needs
 | `AWS::EKS::Nodegroup` | `NodeRole` | `eks.amazonaws.com` |
 | `AWS::EKS::PodIdentityAssociation` | `RoleArn` | `pods.eks.amazonaws.com` |
 | `AWS::EFS::FileSystem` | `RoleArn` of the destination in its `ReplicationConfiguration` | `elasticfilesystem.amazonaws.com` |
+| `AWS::MWAA::Environment` | `ExecutionRoleArn` | `airflow.amazonaws.com` |
 
 - It is needed to create the resource and to update it when one of its properties changed, the role itself or not: new
   code or a new image runs as the role too. An instance needs it only for another profile or when it is replaced.
@@ -573,6 +584,7 @@ cross-resource references.
 | EventBridge | `Rule`, `EventBus`, `EventBusPolicy`, `ApiDestination`, `Archive` (`KmsKeyIdentifier` is stored and returned by DescribeArchive, and the archived events are not encrypted with it), `Connection` (Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied) |
 | EventBridge V2 | `EventBus`, `ResourcePolicy` (Ref returns the bus ARN), `Subscriber` (delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions; `Transformer` RAW or WITH_METADATA; a target parameter takes a literal or a `$events` path) |
 | EventBridge Scheduler | `Schedule`, `ScheduleGroup` |
+| Managed Workflows for Apache Airflow (MWAA) | `Environment` (created and updated through the Amazon MWAA API, each step waiting for the environment to be `AVAILABLE`, and deleted once it is gone; a new `Name` replaces it; an update changing `AirflowVersion`, `AirflowConfigurationOptions`, `RequirementsS3Path` or `StartupScriptS3Path` fails, as Floci's `UpdateEnvironment` does not take them) |
 | Transfer Family | `Server` (management plane only; Ref returns the server ARN; Arn, ServerId and State attributes supported; AS2 managed egress IPs are not modeled; Domain replacement and IdentityProviderType changes are not supported), `User` (management plane only; Ref returns the user ARN; Arn attribute supported; a ServerId or UserName change replaces the user) |
 | Backup | `BackupVault` |
 | GuardDuty | `MalwareProtectionPlan` (management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected) |
@@ -1062,6 +1074,21 @@ Creating a function under a name that already exists fails the resource. Rollbac
 that holds the URI. It becomes the function's `Code`, so the stack needs the same permissions on the
 object ([Lambda](lambda.md)). A location without a bucket and key fails the template. A local path, which
 SAM CLI has not packaged, deploys a placeholder.
+
+## SAM Web Functions
+
+`AWS::Serverless::WebFunction` with logical ID `App` creates the Lambda Web
+Function `App`, revision `AppRevision` and endpoint `AppEndpoint`. Use
+`!GetAtt AppEndpoint.DomainName` for the domain name. The endpoint defaults
+to `prod` in the home Region and routes all traffic to the new revision.
+If you omit `ExecutionRoleArn`, SAM creates `AppRole` with the
+`AWSLambdaBasicExecutionRole` managed policy.
+
+Use a packaged `CodeUri` such as `s3://bucket/app.zip` or a map with
+`Bucket`, `Key` and optional `Version`. As in SAM, a parameter reference can
+supply a map value but not the whole `CodeUri`. Floci does not package local paths
+or expand replica Region groups. The transform uses the existing Lambda Web
+resources and does not implement all SAM property validation.
 
 ## SAM layers
 
@@ -2029,7 +2056,9 @@ an `AWS::Include` snippet. A parameter with the same name does not satisfy the d
 
 A base path mapping can set its `Stage` property to `!Ref MyApi.Stage` for an
 explicit `AWS::Serverless::Api` named `MyApi`. This returns the stage name and
-lets CloudFormation create the stage before the mapping.
+lets CloudFormation create the stage before the mapping. `!Ref MyApi.Deployment`
+returns the id of the deployment SAM generates for `MyApi`, so another
+`AWS::ApiGateway::Stage` can be created on it.
 
 For an `AWS::Serverless::Api` with an alphanumeric literal `StageName`, use
 `<ApiLogicalId><StageName>Stage` in `DependsOn`. For example, a base path mapping

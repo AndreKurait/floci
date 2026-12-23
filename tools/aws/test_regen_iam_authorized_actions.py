@@ -197,7 +197,7 @@ ANCHOR_SERVICES = [
                                      "GetQueueAttributes"]),
                             "SendMessage", "queue", "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"),
               QUEUE_READS, "queue"),
-    with_resource(service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish"]),
+    with_resource(service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish", "GetTopicAttributes"]),
                   "Publish", "topic", "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"),
     service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem"]),
     service("budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"],
@@ -2842,6 +2842,95 @@ def test_a_load_balancer_log_delivery_the_tables_cannot_read_is_refused():
                                      LOG_DELIVERY_PARTITIONS)
 
 
+def cognito_statement(principal: str) -> dict:
+    return {"principals": [principal], "actions": ["SES:SendEmail", "SES:SendRawEmail"],
+            "resources": ["arn:aws:ses:us-east-1:111122223333:identity/support@example.com"],
+            "sourceArns": ["arn:aws:cognito-idp:us-east-1:111122223333:userpool/us-east-1_EXAMPLE"],
+            "sourceAccounts": ["111122223333"]}
+
+
+COGNITO_SENDERS_SOURCE = {
+    "_source": {"page": "https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-email.html"},
+    "when": {"member": "EmailSendingAccount", "value": "COGNITO_DEFAULT", "sentence": "Complete this step only if ..."},
+    "global": {"pool": "User pool Region", "ses": "Amazon SES Region", "sentence": "If your User pool Region ...",
+               "statement": cognito_statement("email.cognito-idp")},
+    "regional": {"option": "Alternate Region", "example": "me-central-1", "sentence": "If your Region is marked ...",
+                 "exampleSentence": "Replace the example Region identifier ...",
+                 "statement": cognito_statement("cognito-idp.me-central-1")},
+    "other": {"value": "DEVELOPER", "sentence": "With the Amazon SES email configuration of DEVELOPER ...",
+              "example": {"pool": "Middle East (UAE)", "ses": "Europe (Frankfurt)",
+                          "principal": "cognito-idp.me-central-1", "sentence": "For example, ..."}},
+    "regions": [
+        {"region": "US East (N. Virginia)", "option": "Backwards compatible",
+         "ses": ["US East (N. Virginia)", "Europe (Ireland)"], "marked": []},
+        {"region": "South America (São Paulo)", "option": "In-Region only", "ses": ["South America (São Paulo)"],
+         "marked": []},
+        {"region": "Middle East (UAE)", "option": "Alternate Region", "ses": ["Europe (Frankfurt)", "Europe (Ireland)"],
+         "marked": ["Europe (Ireland)"]},
+        {"region": "Europe (Zurich)", "option": "Alternate Region", "ses": ["Europe (Ireland)", "Europe (Frankfurt)"],
+         "marked": []},
+    ],
+    "footnote": {"sentence": "Used in user pools with the default email configuration.",
+                 "configuration": "EmailConfiguration", "member": "SourceArn",
+                 "format": "arn:${Partition}:ses:*:${Account}:identity/${IdentityName}", "formatSentence": "..."}}
+COGNITO_SENDERS_PARTITIONS = {"partitions": [{"regions": [
+    {"id": "us-east-1", "description": "US East (N. Virginia)"}, {"id": "eu-west-1", "description": "Europe (Ireland)"},
+    {"id": "sa-east-1", "description": "South America (Sao Paulo)"},
+    {"id": "me-central-1", "description": "Middle East (UAE)"},
+    {"id": "eu-central-1", "description": "Europe (Frankfurt)"},
+    {"id": "eu-central-2", "description": "Europe (Zurich)"}]}]}
+COGNITO_SENDERS_DOCUMENTS = [{"Name": "ses", "Actions": [{"Name": "SendEmail"}, {"Name": "SendRawEmail"}]}]
+
+
+def test_each_user_pool_region_gets_the_cognito_principal_its_row_of_the_regions_table_reads():
+    senders = r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, COGNITO_SENDERS_SOURCE, COGNITO_SENDERS_PARTITIONS)
+    actions = ["ses:SendEmail", "ses:SendRawEmail"]
+    assert senders["member"] == "EmailSendingAccount"
+    assert senders["value"] == "COGNITO_DEFAULT"
+    assert (senders["configuration"], senders["sourceArn"]) == ("EmailConfiguration", "SourceArn")
+    # A Region among its own SES Regions gets the global principal; one marked Alternate Region its Regional one,
+    # the example Region of the statement replaced with its own.
+    assert senders["regions"] == {
+        "eu-central-2": {"principal": "cognito-idp.eu-central-2", "actions": actions,
+                         "ses": ["eu-west-1", "eu-central-1"]},
+        # A row marking one of its SES Regions with the footnote takes a SourceArn in the footnote's format.
+        "me-central-1": {"principal": "cognito-idp.me-central-1", "actions": actions,
+                         "ses": ["eu-central-1", "eu-west-1"], "anyRegion": "*"},
+        "sa-east-1": {"principal": "email.cognito-idp", "actions": actions, "ses": ["sa-east-1"]},
+        "us-east-1": {"principal": "email.cognito-idp", "actions": actions, "ses": ["us-east-1", "eu-west-1"]}}
+    # Sending with its own SES configuration, each Region marked as the example's is uses the identity at the place
+    # the example's is in its row: the first.
+    assert senders["other"] == {"value": "DEVELOPER", "regions": {
+        "eu-central-2": {"principal": "cognito-idp.eu-central-2", "actions": actions, "ses": ["eu-west-1"]},
+        "me-central-1": {"principal": "cognito-idp.me-central-1", "actions": actions, "ses": ["eu-central-1"]}}}
+    document = anchored()
+    document["cognitoSesSenders"] = senders
+    assert r.validate(document, []) == []
+    document["cognitoSesSenders"] = {**senders, "regions": {"Middle East (UAE)": senders["regions"]["me-central-1"]}}
+    assert any("cognitoSesSenders" in problem for problem in r.validate(document, []))
+    assert r.cognito_ses_senders([], COGNITO_SENDERS_SOURCE, COGNITO_SENDERS_PARTITIONS) == {}
+
+
+def test_cognito_senders_the_tables_cannot_read_are_refused():
+    with pytest.raises(ValueError, match="which partitions.json does not"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, COGNITO_SENDERS_SOURCE, {"partitions": [{"regions": []}]})
+    with pytest.raises(ValueError, match="no service principal"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, {**COGNITO_SENDERS_SOURCE, "regions": [
+            {"region": "US East (N. Virginia)", "option": "In-Region only", "ses": ["Europe (Ireland)"]},
+            *COGNITO_SENDERS_SOURCE["regions"][2:]]}, COGNITO_SENDERS_PARTITIONS)
+    with pytest.raises(ValueError, match="not the Regional principal of its Region"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, {**COGNITO_SENDERS_SOURCE, "other": {
+            **COGNITO_SENDERS_SOURCE["other"], "example": {
+                **COGNITO_SENDERS_SOURCE["other"]["example"], "principal": "email.cognito-idp"}}},
+                              COGNITO_SENDERS_PARTITIONS)
+    with pytest.raises(ValueError, match="which the reference does not list"):
+        r.cognito_ses_senders([{"Name": "ses", "Actions": [{"Name": "SendEmail"}]}], COGNITO_SENDERS_SOURCE,
+                              COGNITO_SENDERS_PARTITIONS)
+    with pytest.raises(ValueError, match="which is no ARN"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, {**COGNITO_SENDERS_SOURCE, "footnote": {
+            **COGNITO_SENDERS_SOURCE["footnote"], "format": "ses:*"}}, COGNITO_SENDERS_PARTITIONS)
+
+
 MISSING_OBJECT_PERMISSIONS = {"missingObjectPermissions": [
     {"operation": "GetObject", "sentence": "If the object that you request doesn't exist, ...",
      "resourceSentence": "If you have the s3:ListBucket permission on the bucket, ...", "action": "s3:ListBucket",
@@ -3082,14 +3171,86 @@ def test_a_browser_post_is_served_as_the_operation_its_form_fields_are_the_heade
         r.post_object_fields(documents, POST_OBJECT_SOURCE)
 
 
+def test_a_browser_post_gives_the_objects_tags_in_the_form_field_the_source_names():
+    source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"],
+                                                   "tagging": {"field": "tagging", "document": "Tagging"}}}
+    found = r.post_object_tagging_field(source)
+    assert found == "tagging"
+    assert r.post_object_tagging_field(POST_OBJECT_SOURCE) is None
+    assert r.post_object_tagging_field(None) is None
+    document = anchored()
+    document["postObjectTaggingField"] = found
+    assert r.validate(document, []) == []
+    document["postObjectTaggingField"] = "not a field"
+    assert any("postObjectTaggingField" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_post_object_source_gives_the_tagging_field():
+    assert r.post_object_tagging_field(r.load_s3_post_object_permissions()) == "tagging"
+
+
+def test_a_browser_posts_tags_stand_for_the_header_the_source_names():
+    source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"],
+                                                   "tagging": {"field": "tagging", "document": "Tagging",
+                                                               "header": "x-amz-tagging"}}}
+    found = r.post_object_tagging_header(source)
+    assert found == "x-amz-tagging"
+    assert r.post_object_tagging_header(POST_OBJECT_SOURCE) is None
+    assert r.post_object_tagging_header(None) is None
+    document = anchored()
+    document["postObjectTaggingHeader"] = found
+    assert r.validate(document, []) == []
+    document["postObjectTaggingHeader"] = "not a header"
+    assert any("postObjectTaggingHeader" in problem for problem in r.validate(document, []))
+    assert r.post_object_tagging_header(r.load_s3_post_object_permissions()) == "x-amz-tagging"
+
+
 def test_the_vendored_post_object_source_serves_a_post_as_put_object():
     source = r.load_s3_post_object_permissions()
     documents = [{**POST_OBJECT_DOCUMENTS[0], "Operations": [{"Name": "PutObject"}]}]
     assert r.post_object_fields(documents, source) == "s3:PutObject"
 
 
+ACL_GRANTS_SOURCE = {**POST_OBJECT_SOURCE, "newObjectsOnly": {"permission": "WRITE", "on": "bucket",
+                                                               "sentence": "Allows grantee to create new objects"}}
+ACL_GRANTS_DOCUMENTS = [{"Name": "s3", "Actions": [{"Name": "PutObject"}, {"Name": "ListBucket"},
+                                                   {"Name": "GetObject"}], "Operations": []}]
+
+
+def test_an_acl_grant_admits_the_actions_its_permission_maps_to_and_writes_new_objects_only():
+    found = r.acl_grants(ACL_GRANTS_DOCUMENTS, ACL_GRANTS_SOURCE)
+    assert found == {"permissions": {"READ": {"bucket": ["s3:ListBucket"], "object": ["s3:GetObject"]},
+                                     "WRITE": {"bucket": ["s3:PutObject"], "object": []}},
+                     "newObjectsOnly": ["s3:PutObject"]}
+    document = anchored()
+    document["aclGrants"] = found
+    assert r.validate(document, []) == []
+    document["aclGrants"] = {**found, "newObjectsOnly": ["s3:DeleteObject"]}
+    assert any("aclGrants" in problem for problem in r.validate(document, []))
+    assert r.acl_grants([{"Name": "sqs", "Actions": [], "Operations": []}], ACL_GRANTS_SOURCE) == {}
+
+
+def test_an_acl_grant_naming_an_unlisted_action_or_a_create_only_grant_mapped_to_nothing_is_refused():
+    with pytest.raises(ValueError, match="does not list"):
+        r.acl_grants([{"Name": "s3", "Actions": [{"Name": "PutObject"}], "Operations": []}], ACL_GRANTS_SOURCE)
+    source = {**ACL_GRANTS_SOURCE, "newObjectsOnly": {"permission": "WRITE", "on": "object", "sentence": "x"}}
+    with pytest.raises(ValueError, match="maps to no action"):
+        r.acl_grants(ACL_GRANTS_DOCUMENTS, source)
+
+
+def test_the_vendored_acl_grants_admit_a_public_bucket_listing_and_a_new_object():
+    grants = r.load_s3_post_object_permissions()
+    names = sorted({action.split(":")[1] for columns in grants["aclPermissions"].values()
+                    for actions in columns.values() for action in actions})
+    documents = [{"Name": "s3", "Actions": [{"Name": name} for name in names], "Operations": []}]
+    found = r.acl_grants(documents, grants)
+    assert "s3:ListBucketVersions" in found["permissions"]["READ"]["bucket"]
+    assert found["newObjectsOnly"] == ["s3:PutObject"]
+
+
 GRANT_DOCUMENTS = [
-    {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}], "Operations": []},
+    {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}, {"Name": "GetTopicAttributes"}],
+     "Operations": []},
     {"Name": "kms", "Actions": [{"Name": "Decrypt"}, {"Name": "DescribeKey"}, {"Name": "GenerateDataKey"},
                                 {"Name": "GenerateDataKeyPair"}, {"Name": "Encrypt"}], "Operations": []}]
 GRANTS = {"grants": [
@@ -3107,7 +3268,11 @@ def test_the_actions_a_resource_policy_allows_a_service_are_spelled_as_the_refer
     document = anchored()
     document["serviceGrants"] = found
     assert r.validate(document, []) == []
+    document["serviceGrants"] = {"scraper.aps": {"sns": ["sns:Publish"]}}
+    assert r.validate(document, []) == []
     document["serviceGrants"] = {"ses": {"sns": ["kms:Decrypt"]}}
+    assert any("serviceGrants" in problem for problem in r.validate(document, []))
+    document["serviceGrants"] = {"scraper.aps.amazonaws.com/": {"sns": ["sns:Publish"]}}
     assert any("serviceGrants" in problem for problem in r.validate(document, []))
 
 
@@ -3117,10 +3282,66 @@ def test_a_granted_action_the_reference_does_not_list_is_refused():
         r.service_grants(GRANT_DOCUMENTS, grants)
 
 
-def test_the_vendored_grants_let_ses_and_iam_publish_to_a_topic():
+def test_the_vendored_grants_let_ses_iam_and_aps_publish_to_a_topic():
     found = r.service_grants(GRANT_DOCUMENTS, r.load_service_principal_grants())
     assert found["iam"] == {"sns": ["sns:Publish"]}
     assert found["ses"]["sns"] == ["sns:Publish"]
+    assert found["aps"]["sns"] == ["sns:GetTopicAttributes", "sns:Publish"]
+
+
+SCRAPER = "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"
+REQUEST_DOCUMENTS = [
+    {"Name": "sts", "Operations": [], "Actions": [
+        {"Name": "AssumeRole", "Resources": [{"Name": "role"}],
+         "ActionConditionKeys": ["sts:ExternalId", "sts:RoleSessionName"]}]},
+    {"Name": "aps", "Operations": [], "Actions": [],
+     "Resources": [{"Name": "scraper", "ARNFormats": ["arn:${Partition}:aps:${Region}:${Account}:scraper/${ScraperId}"]},
+                   {"Name": "workspace",
+                    "ARNFormats": ["arn:${Partition}:aps:${Region}:${Account}:workspace/${WorkspaceId}"]}]},
+    {"Name": "ses", "Operations": [], "Actions": [{"Name": "SendEmail", "ActionConditionKeys": ["ses:FromAddress"]}]}]
+
+
+def target_trust(page: str, external_id: str, **changes) -> dict:
+    return {"page": page, "principals": ["arn:aws:iam::111122223333:role/Source"], "actions": ["sts:AssumeRole"],
+            "resources": [], "conditions": {"StringEquals": {"sts:ExternalId": external_id}}, **changes}
+
+
+def test_a_role_trusting_another_for_a_resource_gives_the_request_made_for_that_resource():
+    source = {"awsPrincipalGrants": [
+        target_trust("eks", "scraper_ARN"),
+        target_trust("msk", SCRAPER),
+        target_trust("opensearch", SCRAPER),
+        {"page": "ses", "principals": ["123456789012"], "actions": ["ses:SendEmail"], "resources": [],
+         "conditions": {"StringEquals": {"ses:FromAddress": "sender@example.com"}}},
+        {"page": "vpc", "principals": ["arn:aws:iam::111122223333:role/PromUser"], "actions": ["sts:AssumeRole"],
+         "resources": [], "conditions": {}}]}
+
+    found = r.resource_requests(REQUEST_DOCUMENTS, source)
+
+    assert found == {"aps": {"scraper": {"action": "sts:AssumeRole",
+                                         "keys": {"sts:ExternalId": {"namespace": "aps", "type": "scraper"}}}}}
+    document = anchored()
+    document["resourceRequests"] = found
+    assert r.validate(document, []) == []
+    document["resourceRequests"] = {"aps": {"scraper": {
+        "action": "sts:AssumeRole", "keys": {"sts:ExternalId": {"namespace": "aps", "type": "workspace"}}}}}
+    assert any("resourceRequests" in problem for problem in r.validate(document, []))
+
+
+def test_two_pages_giving_one_resources_request_differently_fail():
+    like = target_trust("like", SCRAPER, conditions={"StringLike": {"sts:ExternalId": SCRAPER}})
+    assert r.resource_requests(REQUEST_DOCUMENTS, {"awsPrincipalGrants": [target_trust("msk", SCRAPER), like]}) \
+        == r.resource_requests(REQUEST_DOCUMENTS, {"awsPrincipalGrants": [target_trust("msk", SCRAPER)]})
+    named = target_trust("named", SCRAPER, conditions={
+        "StringEquals": {"sts:ExternalId": SCRAPER, "sts:RoleSessionName": SCRAPER}})
+    with pytest.raises(ValueError, match="named gives the request for a aps scraper"):
+        r.resource_requests(REQUEST_DOCUMENTS, {"awsPrincipalGrants": [target_trust("msk", SCRAPER), named]})
+
+
+def test_the_vendored_trusts_give_a_scrapers_request_for_its_target_role():
+    found = r.resource_requests(REQUEST_DOCUMENTS, r.load_service_principal_grants())
+    assert found["aps"]["scraper"] == {"action": "sts:AssumeRole",
+                                       "keys": {"sts:ExternalId": {"namespace": "aps", "type": "scraper"}}}
 
 
 RECEIVING = "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html"
@@ -5934,3 +6155,194 @@ def test_a_kinesis_guide_whose_condition_key_or_policies_changed_is_refused() ->
     producer = {**source["producer"], "example": {**source["producer"]["example"], "alsoAllows": ["kinesis:PutRecord"]}}
     with pytest.raises(ValueError, match="no longer give"):
         r.kinesis_forwarded(kinesis_documents(), {**source, "producer": producer}, via)
+
+
+# --------------------------------------------------------------------------- #
+# companions: the action an SES send carrying a configuration override needs
+# --------------------------------------------------------------------------- #
+
+SES_SENDS = {"Name": "ses", "Operations": [
+    {"Name": "SendEmail", "AuthorizedActions": [{"Service": "ses", "Name": "SendEmail"},
+                                                {"Service": "ses", "Name": "SendRawEmail"}],
+     "SDK": [{"Name": "ses"}, {"Name": "sesv2"}]},
+    {"Name": "SendBulkEmail", "AuthorizedActions": [{"Service": "ses", "Name": "SendBulkEmail"}],
+     "SDK": [{"Name": "sesv2"}]}], "Actions": [
+    {"Name": "SendEmail", "Resources": [{"Name": "identity"}]},
+    {"Name": "SendRawEmail", "Resources": [{"Name": "identity"}]},
+    {"Name": "SendBulkEmail", "Resources": [{"Name": "identity"}]},
+    {"Name": "ApplyTrackingConfigurationOverrides",
+     "ActionConditionKeys": ["ses:ClickTrackingEnabled", "ses:OpenTrackingEnabled"]}]}
+
+
+def ses_override_models(tracking: dict | None = None) -> dict:
+    """botocore's v1 SendEmail, with no overrides, and v2's SendEmail and SendBulkEmail carrying them."""
+    v2 = {"FeatureStatus": {"type": "string", "enum": ["ENABLED", "DISABLED"]},
+          "TrackingConfigurationOverrides": tracking or {"type": "structure", "members": {
+              "OpenTrackingEnabled": {"shape": "FeatureStatus"}, "ClickTrackingEnabled": {"shape": "FeatureStatus"}}},
+          "ConfigurationOverrides": {"type": "structure", "members": {
+              "Tracking": {"shape": "TrackingConfigurationOverrides"}}}}
+    for operation in ("SendEmail", "SendBulkEmail"):
+        v2[f"{operation}Request"] = {"type": "structure", "members": {
+            "ConfigurationOverrides": {"shape": "ConfigurationOverrides"}}}
+    return {"ses": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}}},
+                    "shapes": {"SendEmailRequest": {"type": "structure", "members": {"Source": {"shape": "S"}}},
+                               "S": {"type": "string"}}},
+            "sesv2": {"operations": {"SendEmail": {"input": {"shape": "SendEmailRequest"}},
+                                     "SendBulkEmail": {"input": {"shape": "SendBulkEmailRequest"}}},
+                      "shapes": v2}}
+
+
+def ses_override_source(**changed) -> dict:
+    """The page's sentences as tools/aws/fetch_ses_override_permissions.py copies them."""
+    source = {
+        "parameter": {"parameter": "ConfigurationOverrides", "operations": ["SendEmail", "SendBulkEmail"]},
+        "members": {"parameter": "ConfigurationOverrides"},
+        "categories": [{"category": "Tracking", "settings": ["OpenTrackingEnabled", "ClickTrackingEnabled"]}],
+        "requirements": [{"category": "Tracking", "own": ["ses:SendEmail", "ses:SendBulkEmail"],
+                          "action": "ses:ApplyTrackingConfigurationOverrides"}],
+        "conditionKeys": [{"action": "ses:ApplyTrackingConfigurationOverrides",
+                           "keys": ["ses:OpenTrackingEnabled", "ses:ClickTrackingEnabled"]}]}
+    source.update(changed)
+    return source
+
+
+def test_a_send_carrying_a_tracking_override_needs_the_overrides_action_on_any_resource_with_its_settings():
+    tracking = {"action": "ses:ApplyTrackingConfigurationOverrides", "member": "ConfigurationOverrides.Tracking.*",
+                "anyResource": True, "keys": {
+                    "ses:OpenTrackingEnabled": {"member": "ConfigurationOverrides.Tracking.OpenTrackingEnabled"},
+                    "ses:ClickTrackingEnabled": {"member": "ConfigurationOverrides.Tracking.ClickTrackingEnabled"}},
+                "callerPolicyWhenChained": False}
+    assert r.ses_override_companions([SES_SENDS], ses_override_source(), ses_override_models()) == {
+        "ses": {"SendBulkEmail": [tracking], "SendEmail": [tracking]}}
+    assert r.ses_override_companions([SES_SENDS], None) == {}
+    # A reference of other namespaces only gives the action's none.
+    assert r.ses_override_companions([RDS_DATA], ses_override_source(), ses_override_models()) == {}
+
+
+def test_the_vendored_page_and_botocore_give_a_tracking_override_its_action():
+    tracking = r.ses_override_companions([SES_SENDS], r.load_ses_override_permissions())
+    assert tracking == r.ses_override_companions([SES_SENDS], ses_override_source(), ses_override_models())
+    companions = json.loads(r.OUTPUT.read_text())["companions"]["ses"]
+    for operation in ("SendEmail", "SendBulkEmail"):
+        assert [each for each in companions[operation]
+                if each["action"] == "ses:ApplyTrackingConfigurationOverrides"] == tracking["ses"][operation]
+
+
+@pytest.mark.parametrize("documents, source, models, message", [
+    ([SES_SENDS], ses_override_source(members={"parameter": "Overrides"}), None, "what each member of Overrides is"),
+    ([SES_SENDS], ses_override_source(categories=[]), None, "gives no Tracking row"),
+    ([{**SES_SENDS, "Actions": SES_SENDS["Actions"][:3]}], ses_override_source(), None, "does not list"),
+    ([{**SES_SENDS, "Actions": SES_SENDS["Actions"][:3] + [{**SES_SENDS["Actions"][3],
+                                                            "Resources": [{"Name": "identity"}]}]}],
+     ses_override_source(), None, "gives it a resource type"),
+    ([SES_SENDS], ses_override_source(conditionKeys=[]), None, "but the reference gives it"),
+    ([SES_SENDS], ses_override_source(categories=[{"category": "Tracking", "settings": ["OpenTrackingEnabled"]}]),
+     None, "name no setting of its Tracking category"),
+    ([SES_SENDS], ses_override_source(parameter={"parameter": "ConfigurationOverrides",
+                                                 "operations": ["SendEmail", "SendTemplatedEmail"]}),
+     None, "no ses operation SendTemplatedEmail"),
+    ([SES_SENDS], ses_override_source(requirements=[{"category": "Tracking", "own": ["ses:SendRawEmail"],
+                                                     "action": "ses:ApplyTrackingConfigurationOverrides"}]),
+     None, "no ses operation SendBulkEmail authorized as one of"),
+    ([SES_SENDS], ses_override_source(), ses_override_models({"type": "structure", "members": {
+        "OpenTrackingEnabled": {"shape": "FeatureStatus"}}}), "holding"),
+])
+def test_a_page_the_reference_or_botocore_no_longer_agrees_with_fails_the_generation(documents, source, models,
+                                                                                    message):
+    with pytest.raises(ValueError, match=message):
+        r.ses_override_companions(documents, source, models or ses_override_models())
+
+
+SES_IDENTITIES = {"Name": "ses", "Operations": [
+    {"Name": "CreateEmailIdentity", "AuthorizedActions": [{"Service": "ses", "Name": "CreateEmailIdentity"}],
+     "SDK": [{"Name": "pinpoint-email"}, {"Name": "sesv2"}]}], "Actions": [
+    {"Name": "CreateEmailIdentity", "Resources": [{"Name": "identity"}]},
+    {"Name": "ReplicateEmailIdentityDkimSigningKey", "Resources": [{"Name": "identity"}],
+     "ActionConditionKeys": ["ses:ReplicaRegion"]}], "Resources": [
+    {"Name": "identity", "ARNFormats": ["arn:${Partition}:ses:${Region}:${Account}:identity/${IdentityName}"]}]}
+DEED_PARTITIONS = {"partitions": [{"regions": [{"id": "us-east-1"}, {"id": "us-west-2"}]}]}
+# botocore's documentation of DomainSigningAttributesOrigin, its dash the one botocore writes.
+DEED_DOCUMENTATION = (
+    f"<ul><li><p><code>AWS_SES</code> {chr(0x2013)} Configure DKIM for the identity by using Easy DKIM.</p></li>"
+    f"<li><p><code>AWS_SES_&lt;REGION&gt;</code> {chr(0x2013)} Configure DKIM for the identity by replicating the "
+    f"signing attributes of a parent identity in another Amazon Web Services Region, using <a>Deterministic "
+    f"Easy-DKIM (DEED)</a>. Replace <code>&lt;REGION&gt;</code> with the Amazon Web Services Region of the parent "
+    f"identity, in uppercase with each hyphen replaced by an underscore.</p></li></ul>")
+
+
+def deed_models(enum: list[str] | None = None, documentation: str = DEED_DOCUMENTATION) -> dict:
+    """botocore's sesv2 CreateEmailIdentity, naming its identity and the origin of its DKIM signing attributes."""
+    return {"sesv2": {"operations": {"CreateEmailIdentity": {"input": {"shape": "CreateEmailIdentityRequest"}}},
+                      "shapes": {"CreateEmailIdentityRequest": {"type": "structure", "members": {
+                          "EmailIdentity": {"shape": "Identity"},
+                          "DkimSigningAttributes": {"shape": "DkimSigningAttributes"}}},
+                          "Identity": {"type": "string"},
+                          "DkimSigningAttributes": {"type": "structure", "members": {"DomainSigningAttributesOrigin": {
+                              "shape": "DkimSigningAttributesOrigin", "documentation": documentation}}},
+                          "DkimSigningAttributesOrigin": {"type": "string", "enum": enum or [
+                              "AWS_SES", "EXTERNAL", "AWS_SES_US_EAST_1", "AWS_SES_US_WEST_2"]}}}}
+
+
+def deed_source(**changed) -> dict:
+    """The page's sentences as tools/aws/fetch_ses_deed_permissions.py copies them, with what each gives."""
+    source = {
+        "command": {"client": "sesv2", "operation": "create-email-identity", "options": {
+            "--email-identity": "example.com", "--region": "us-west-2",
+            "--dkim-signing-attributes": {"DomainSigningAttributesOrigin": "AWS_SES_US_EAST_1"}}},
+        "replacements": [
+            {"value": "example.com", "role": "parentIdentity", "option": "--email-identity"},
+            {"value": "us-west-2", "role": "replicaRegion", "option": "--region"},
+            {"value": "AWS_SES_US_EAST_1", "role": "parentRegion", "option": "--dkim-signing-attributes",
+             "field": "DomainSigningAttributesOrigin"}],
+        "note": {"prefix": "AWS_SES_", "region": "US_EAST_1"},
+        "policy": {"document": {"Version": "2012-10-17", "Statement": [{
+            "Effect": "Allow", "Action": "ses:ReplicateEmailIdentityDKIMSigningKey",
+            "Resource": "arn:aws:ses:us-east-1:123456789124:identity/example.com",
+            "Condition": {"ForAllValues:StringEquals": {"ses:ReplicaRegion": ["us-east-1"]}}}]}}}
+    source.update(changed)
+    return source
+
+
+def test_a_replica_identity_needs_the_replication_on_its_parent_in_the_region_its_origin_names():
+    assert r.ses_deed_companions([SES_IDENTITIES], deed_source(), DEED_PARTITIONS, deed_models()) == {
+        "ses": {"CreateEmailIdentity": [{
+            "action": "ses:ReplicateEmailIdentityDkimSigningKey",
+            "member": "DkimSigningAttributes.DomainSigningAttributesOrigin",
+            "regions": {"AWS_SES_US_EAST_1": "us-east-1", "AWS_SES_US_WEST_2": "us-west-2"},
+            "types": ["identity"], "keys": {"ses:ReplicaRegion": {"region": True}},
+            "callerPolicyWhenChained": False}]}}
+    assert r.ses_deed_companions([SES_IDENTITIES], None) == {}
+    # A reference of other namespaces only gives the action's none.
+    assert r.ses_deed_companions([RDS_DATA], deed_source(), DEED_PARTITIONS, deed_models()) == {}
+
+
+def test_the_vendored_page_botocore_and_the_partitions_give_a_replica_identity_its_action():
+    deed = r.ses_deed_companions([SES_IDENTITIES], r.load_ses_deed_permissions())
+    companions = json.loads(r.OUTPUT.read_text())["companions"]["ses"]["CreateEmailIdentity"]
+    assert [each for each in companions if "regions" in each] == deed["ses"]["CreateEmailIdentity"]
+    assert deed["ses"]["CreateEmailIdentity"][0]["regions"]["AWS_SES_US_GOV_WEST_1"] == "us-gov-west-1"
+    assert r._companion_source_holds("ses", deed["ses"]["CreateEmailIdentity"][0])
+
+
+@pytest.mark.parametrize("documents, source, models, message", [
+    ([SES_IDENTITIES], deed_source(policy={"document": {"Statement": []}}), None, "not one statement"),
+    ([{**SES_IDENTITIES, "Actions": SES_IDENTITIES["Actions"][:1]}], deed_source(), None, "does not list"),
+    ([{**SES_IDENTITIES, "Actions": SES_IDENTITIES["Actions"][:1] + [
+        {**SES_IDENTITIES["Actions"][1], "ActionConditionKeys": []}]}], deed_source(), None,
+     "but the reference gives it"),
+    ([SES_IDENTITIES], deed_source(command={**deed_source()["command"], "operation": "put-email-identity"}), None,
+     "names no sesv2 operation"),
+    ([SES_IDENTITIES], deed_source(replacements=[
+        {"value": "example.com", "role": "parentIdentity", "option": "--identity"},
+        *deed_source()["replacements"][1:]]), None, "has no member"),
+    ([SES_IDENTITIES], deed_source(), deed_models(documentation="<p>AWS_SES</p>"), "documents"),
+    ([SES_IDENTITIES], deed_source(note={"prefix": "AWS_", "region": "SES_US_EAST_1"}), None, "documents"),
+    ([SES_IDENTITIES], deed_source(), deed_models(["AWS_SES_MARS_1", "AWS_SES_US_EAST_1"]), "names no Region"),
+    ([SES_IDENTITIES], deed_source(policy={"document": {"Statement": [{
+        **deed_source()["policy"]["document"]["Statement"][0],
+        "Resource": "arn:aws:ses:us-west-2:123456789124:identity/example.com"}]}}), None, "not the parent identity"),
+])
+def test_a_deed_page_the_reference_or_botocore_no_longer_agrees_with_fails_the_generation(documents, source, models,
+                                                                                         message):
+    with pytest.raises(ValueError, match=message):
+        r.ses_deed_companions(documents, source, DEED_PARTITIONS, models or deed_models())

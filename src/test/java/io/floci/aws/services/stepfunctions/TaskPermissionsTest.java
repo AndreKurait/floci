@@ -440,9 +440,11 @@ class TaskPermissionsTest {
     @ValueSource(strings = {"s3:putObject", "aws-sdk:s3:putObject"})
     void anS3PutNeedsThePermissionOnTheObjectInTheMachinesPartition(String tail) throws Exception {
         String request = "{\"Bucket\":\"orders\",\"Key\":\"a/b:c+d.txt\"}";
-        assertEquals(TaskPermissions.accessDenied("S3.", List.of(new Permission("s3:PutObject", "arn:aws:s3:::orders/a/b:c+d.txt"))),
+        Map<String, List<String>> creates = Map.of("s3:ObjectCreationOperation", List.of("true"));
+        assertEquals(TaskPermissions.accessDenied("S3.",
+                        List.of(new Permission("s3:PutObject", "arn:aws:s3:::orders/a/b:c+d.txt", creates))),
                 TaskPermissions.of(integration(tail), json(request), machine("aws")).orElseThrow());
-        assertEquals(List.of(new Permission("s3:PutObject", "arn:aws-cn:s3:::orders/a/b:c+d.txt")),
+        assertEquals(List.of(new Permission("s3:PutObject", "arn:aws-cn:s3:::orders/a/b:c+d.txt", creates)),
                 TaskPermissions.of(integration(tail), json(request), machine("aws-cn")).orElseThrow().permissions());
     }
 

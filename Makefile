@@ -135,6 +135,9 @@
 # src/main/resources/aws/aps-default-scraper-configuration.json, the scraper configuration
 # GetDefaultScraperConfiguration answers, is the sample the AMP user guide's managed collector page prints,
 # copied by tools/aws/regen_aps_default_scraper_configuration.py (make aps-default-scraper-configuration-sync).
+# src/main/resources/aws/aps-eks-access-entry.json, the authentication modes an EKS cluster needs for AMP to make a
+# scraper's access entry and the access entry policy AMP generates, is copied from the AMP user guide's managed
+# collector page by tools/aws/regen_aps_eks_access_entry.py (make aps-eks-access-entry-sync).
 # src/main/resources/aws/public-access-trusted-keys.json, the condition keys S3, Lambda and Aurora DSQL
 # trust to keep a resource policy that allows everyone from being public, is generated from each
 # service's block public access page and the data type AWS gives each key, which
@@ -163,6 +166,9 @@
 # src/main/resources/aws/iam-principal-types.json, the principal types a policy's Principal or NotPrincipal
 # may name, is generated from the IAM User Guide's policy grammar, which tools/aws/fetch_iam_principal_types.py
 # vendors, by tools/aws/regen_iam_principal_types.py (make iam-principal-types-sync).
+# src/main/resources/aws/iam-access-denied-forms.json, the form each API words an access denied message in, is
+# generated from the messages AWS's evaluation suite records, which tools/aws/fetch_access_denied_forms.py vendors, and
+# botocore, by tools/aws/regen_iam_access_denied_forms.py (make iam-access-denied-forms-sync).
 # src/main/resources/aws/iot-policy-variables.json, the policy variables AWS IoT Core gives a connection
 # and where the connection carries each, is generated from the IoT developer guide's pages, which
 # tools/aws/fetch_iot_policy_variables.py vendors, and botocore's IoT model by
@@ -200,7 +206,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync eks-access-policies-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -222,12 +228,14 @@ PREFIX ?= $(HOME)/.local
         aps-quotas-sync aps-quotas-check aps-quotas-verify \
         aps-default-scraper-configuration-sync aps-default-scraper-configuration-check \
         aps-default-scraper-configuration-verify \
+        aps-eks-access-entry-sync aps-eks-access-entry-check aps-eks-access-entry-verify \
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
         sns-source-owner-sync sns-source-owner-check sns-source-owner-verify \
         lambda-permission-conditions-sync lambda-permission-conditions-check lambda-permission-conditions-verify \
         sns-default-topic-policy-sync sns-default-topic-policy-check sns-default-topic-policy-verify \
         iam-global-condition-keys-sync iam-global-condition-keys-check iam-global-condition-keys-verify \
         iam-principal-types-sync iam-principal-types-check iam-principal-types-verify \
+        iam-access-denied-forms-sync iam-access-denied-forms-check iam-access-denied-forms-verify \
         iot-policy-variables-sync iot-policy-variables-check iot-policy-variables-verify \
         kms-request-shapes-verify kms-request-shapes-test \
         codeartifact-request-shapes-verify codeartifact-request-shapes-test \
@@ -464,6 +472,11 @@ lambda-cross-account-actions-fetch: ## Read the Lambda guide's list of what a fu
 
 lambda-cross-account-actions-verify: ## Fail when the Lambda guide no longer says what tools/aws/sources/lambda-cross-account-actions.json does (network)
 	$(PYTHON) tools/aws/fetch_lambda_cross_account_actions.py --verify
+scheduler-unsupported-actions-fetch: ## Read the API action prefixes EventBridge Scheduler does not support, as its guide says, into tools/aws/sources/scheduler-unsupported-actions.json (network; commit the result, then make aws-data-sync-botocore)
+	$(PYTHON) tools/aws/fetch_scheduler_unsupported_actions.py
+
+scheduler-unsupported-actions-verify: ## Fail when the EventBridge Scheduler guide no longer says what tools/aws/sources/scheduler-unsupported-actions.json does (network)
+	$(PYTHON) tools/aws/fetch_scheduler_unsupported_actions.py --verify
 
 slr-audit: ## Print the service-linked role table, marking names that are not derivable
 	@$(PYTHON) tools/slr/service_linked_roles.py --audit
@@ -923,12 +936,14 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory sns-default-topic-policy-check
 	@$(MAKE) --no-print-directory iam-global-condition-keys-check
 	@$(MAKE) --no-print-directory iam-principal-types-check
+	@$(MAKE) --no-print-directory iam-access-denied-forms-check
 	@$(MAKE) --no-print-directory iot-policy-variables-check
 	@$(MAKE) --no-print-directory cloudwatch-otel-enrichment-check
 	@$(MAKE) --no-print-directory elasticache-otel-metrics-check
 	@$(MAKE) --no-print-directory aps-prometheus-apis-check
 	@$(MAKE) --no-print-directory aps-quotas-check
 	@$(MAKE) --no-print-directory aps-default-scraper-configuration-check
+	@$(MAKE) --no-print-directory aps-eks-access-entry-check
 	@$(PYTHON) tools/aws/regen_sts_cloudtrail_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/sts-cloudtrail-shapes.json is out of date."; \
@@ -1060,6 +1075,12 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_ssm_secret_references.py \
 	tools/aws/sources/elbv2-access-log-delivery.json tools/aws/fetch_elbv2_access_log_delivery.py \
 	tools/aws/test_fetch_elbv2_access_log_delivery.py src/main/resources/aws/partitions.json \
+	tools/aws/sources/cognito-ses-senders.json tools/aws/fetch_cognito_ses_senders.py \
+	tools/aws/test_fetch_cognito_ses_senders.py \
+	tools/aws/sources/ses-override-permissions.json tools/aws/fetch_ses_override_permissions.py \
+	tools/aws/test_fetch_ses_override_permissions.py \
+	tools/aws/sources/ses-deed-permissions.json tools/aws/fetch_ses_deed_permissions.py \
+	tools/aws/test_fetch_ses_deed_permissions.py \
 	tools/aws/sources/eventbridgev2-target-permissions.json \
 	tools/aws/fetch_eventbridgev2_target_permissions.py \
 	tools/aws/test_fetch_eventbridgev2_target_permissions.py \
@@ -1138,7 +1159,7 @@ IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PAS
 	tools/aws/fetch_bedrock_agentcore_roles.py tools/aws/test_fetch_bedrock_agentcore_roles.py \
 	tools/aws/sources/observabilityadmin-roles.json \
 	tools/aws/fetch_observabilityadmin_roles.py tools/aws/test_fetch_observabilityadmin_roles.py \
-	tools/aws/sources/autoscaling-roles.json \
+	tools/aws/sources/aps-roles.json tools/aws/sources/autoscaling-roles.json \
 	tools/aws/sources/cloudformation-roles.json \
 	tools/aws/sources/budgets-roles.json tools/aws/sources/codepipeline-roles.json \
 	tools/aws/sources/cognito-idp-roles.json tools/aws/sources/dms-roles.json tools/aws/sources/ec2-roles.json \
@@ -1159,6 +1180,8 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 	$(IAM_PASSED_ROLES_GENERATOR) tools/aws/test_regen_iam_tag_on_create.py tools/aws/sources/rds-tag-actions.json \
 	tools/aws/fetch_rds_tag_actions.py tools/aws/test_fetch_rds_tag_actions.py tools/aws/sources/s3tables-tag-keys.json \
 	tools/aws/fetch_s3tables_tag_keys.py tools/aws/test_fetch_s3tables_tag_keys.py \
+	tools/aws/sources/s3-object-tag-keys.json tools/aws/fetch_s3_object_tag_keys.py \
+	tools/aws/test_fetch_s3_object_tag_keys.py tools/aws/vendored_sources.py \
 	tools/aws/sources/tag-member-descriptions.json tools/aws/fetch_tag_member_descriptions.py \
 	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
@@ -1193,6 +1216,8 @@ S3CONTROL_TAG_CONDITION_KEYS_PATHS := src/main/resources/aws/s3control-tag-condi
 	tools/aws/sources/s3-equated-condition-keys.json tools/aws/fetch_s3_equated_condition_keys.py \
 	tools/aws/test_fetch_s3_equated_condition_keys.py tools/aws/sources/s3-signing-condition-keys.json \
 	tools/aws/fetch_s3_signing_condition_keys.py tools/aws/test_fetch_s3_signing_condition_keys.py \
+	tools/aws/sources/s3-object-tag-keys.json tools/aws/fetch_s3_object_tag_keys.py \
+	tools/aws/test_fetch_s3_object_tag_keys.py tools/aws/vendored_sources.py \
 	tools/aws/fetch_eks_conditions.py tools/aws/regen_iam_tag_on_create.py $(IAM_PASSED_ROLES_GENERATOR)
 REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.json \
 	tools/aws/regen_request_condition_keys.py tools/aws/test_regen_request_condition_keys.py \
@@ -1229,6 +1254,13 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_secretsmanager_conditions.py \
 	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
 	tools/aws/test_fetch_stepfunctions_version_permissions.py \
+	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
+	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/request_shapes.py \
+	tools/aws/sources/ses-mail-manager-condition-keys.json tools/aws/fetch_ses_mail_manager_conditions.py \
+	tools/aws/test_fetch_ses_mail_manager_conditions.py \
+	tools/aws/sources/ses-endpoint-condition-keys.json tools/aws/fetch_ses_endpoint_conditions.py \
+	tools/aws/test_fetch_ses_endpoint_conditions.py \
+	tools/aws/sources/ses-api-versions.json tools/aws/fetch_ses_api_versions.py tools/aws/test_fetch_ses_api_versions.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-condition-keys.json \
 	src/main/resources/aws/dynamodb-condition-keys.json src/main/resources/aws/iam-authorized-actions.json
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \
@@ -1288,6 +1320,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_kms_conditions.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
+	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
+	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/request_shapes.py \
 	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
 	tools/aws/test_fetch_lambda_permissions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/lambda-cross-account-actions.json tools/aws/fetch_lambda_cross_account_actions.py \
@@ -1303,6 +1337,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_apigateway_tag_inheritance.py \
 	tools/aws/sources/s3-tag-inheritance.json tools/aws/fetch_s3_tag_inheritance.py \
 	tools/aws/test_fetch_s3_tag_inheritance.py \
+	tools/aws/sources/s3-typed-tag-keys.json tools/aws/fetch_s3_typed_tag_keys.py \
+	tools/aws/test_fetch_s3_typed_tag_keys.py \
 	tools/aws/sources/backup-arn-formats.json tools/aws/fetch_backup_arn_formats.py \
 	tools/aws/test_fetch_backup_arn_formats.py \
 	tools/aws/sources/dms-arn-formats.json tools/aws/fetch_dms_arn_formats.py \
@@ -1333,6 +1369,11 @@ APS_QUOTAS_PATHS := src/main/resources/aws/aps-quotas.json tools/aws/regen_aps_q
 APS_DEFAULT_SCRAPER_CONFIGURATION_PATHS := src/main/resources/aws/aps-default-scraper-configuration.json \
 	tools/aws/regen_aps_default_scraper_configuration.py \
 	tools/aws/test_regen_aps_default_scraper_configuration.py tools/aws/regen_aps_prometheus_apis.py
+# The generator checks each mode against botocore's EKS model, at the pinned version, so the modules that read the
+# model and the pin are its sources too.
+APS_EKS_ACCESS_ENTRY_PATHS := src/main/resources/aws/aps-eks-access-entry.json tools/aws/regen_aps_eks_access_entry.py \
+	tools/aws/test_regen_aps_eks_access_entry.py tools/aws/regen_aps_prometheus_apis.py tools/aws/request_shapes.py \
+	tools/aws/regen_partitions.py tools/aws/requirements.txt
 SNS_SOURCE_OWNER_PATHS := src/main/resources/aws/sns-publisher-keys.json \
 	tools/aws/sources/sns-source-keys.json tools/aws/fetch_sns_source_keys.py \
 	tools/aws/test_fetch_sns_source_keys.py tools/aws/regen_sns_publisher_keys.py \
@@ -1398,6 +1439,10 @@ IAM_PRINCIPAL_TYPES_PATHS := src/main/resources/aws/iam-principal-types.json \
 	tools/aws/sources/iam-principal-types.json tools/aws/fetch_iam_principal_types.py \
 	tools/aws/test_fetch_iam_principal_types.py tools/aws/regen_iam_principal_types.py \
 	tools/aws/test_regen_iam_principal_types.py tools/aws/vendored_sources.py
+IAM_ACCESS_DENIED_FORMS_PATHS := src/main/resources/aws/iam-access-denied-forms.json \
+	tools/aws/sources/access-denied-forms.json tools/aws/fetch_access_denied_forms.py \
+	tools/aws/test_fetch_access_denied_forms.py tools/aws/regen_iam_access_denied_forms.py \
+	tools/aws/test_regen_iam_access_denied_forms.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS := tools/aws/sources/stepfunctions-sdk-integrations.json \
 	tools/aws/fetch_stepfunctions_sdk_integrations.py tools/aws/test_fetch_stepfunctions_sdk_integrations.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
@@ -1413,6 +1458,9 @@ TAGGING_API_EXCEPTIONS_PATHS := tools/aws/sources/tagging-api-exceptions.json \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 LAMBDA_CROSS_ACCOUNT_ACTIONS_PATHS := tools/aws/sources/lambda-cross-account-actions.json \
 	tools/aws/fetch_lambda_cross_account_actions.py tools/aws/test_fetch_lambda_cross_account_actions.py \
+	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+SCHEDULER_UNSUPPORTED_ACTIONS_PATHS := tools/aws/sources/scheduler-unsupported-actions.json \
+	tools/aws/fetch_scheduler_unsupported_actions.py tools/aws/test_fetch_scheduler_unsupported_actions.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED_FILE=<manifest> or CHANGED="<paths>" checks only the ones they cover
@@ -1460,6 +1508,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check aps-prometheus-apis-verify "$(APS_PROMETHEUS_APIS_PATHS)" "the Prometheus-compatible APIs AMP serves"; \
 	check aps-quotas-verify "$(APS_QUOTAS_PATHS)" "the quotas AMP gives a workspace"; \
 	check aps-default-scraper-configuration-verify "$(APS_DEFAULT_SCRAPER_CONFIGURATION_PATHS)" "the default scraper configuration AMP gives"; \
+	check aps-eks-access-entry-verify "$(APS_EKS_ACCESS_ENTRY_PATHS)" "the access entry AMP makes for a scraper"; \
 	check public-access-trusted-keys-verify "$(PUBLIC_ACCESS_TRUSTED_KEYS_PATHS)" "the condition keys services trust to keep a policy private"; \
 	check iot-policy-variables-verify "$(IOT_POLICY_VARIABLES_PATHS)" "the policy variables AWS IoT Core gives a connection"; \
 	check iam-global-condition-keys-verify "$(IAM_GLOBAL_CONDITION_KEYS_PATHS)" "the global condition keys the IAM user guide describes"; \
@@ -1472,8 +1521,10 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check resource-policy-requirements-verify "$(RESOURCE_POLICY_REQUIREMENTS_PATHS)" "the resources whose own policy must allow a request"; \
 	check iam-access-denied-messages-verify "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; \
 	check iam-principal-types-verify "$(IAM_PRINCIPAL_TYPES_PATHS)" "the principal types the IAM policy grammar gives"; \
+	check iam-access-denied-forms-verify "$(IAM_ACCESS_DENIED_FORMS_PATHS)" "the access denied messages AWS's evaluation suite records"; \
 	check stepfunctions-sdk-integrations-verify "$(STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS)" "the AWS SDK services and operations Step Functions integrates with"; \
 	check scheduler-templated-targets-verify "$(SCHEDULER_TEMPLATED_TARGETS_PATHS)" "the templated targets of EventBridge Scheduler"; \
+	check scheduler-unsupported-actions-verify "$(SCHEDULER_UNSUPPORTED_ACTIONS_PATHS)" "the API actions EventBridge Scheduler does not support"; \
 	check sns-source-owner-verify "$(SNS_SOURCE_OWNER_PATHS)" "the source keys a service publishing to an SNS topic sets"; \
 	check lambda-permission-conditions-verify "$(LAMBDA_PERMISSION_CONDITIONS_PATHS)" "the conditions Lambda writes for AddPermission"; \
 	check sns-default-topic-policy-verify "$(SNS_DEFAULT_TOPIC_POLICY_PATHS)" "the policy SNS gives a new topic"; \
@@ -1867,6 +1918,20 @@ iam-principal-types-check: ## CI gate (offline): the principal types must be wha
 iam-principal-types-verify: ## CI gate (online): the vendored IAM User Guide policy grammar must still say what AWS's does
 	$(PYTHON) tools/aws/fetch_iam_principal_types.py --verify
 
+iam-access-denied-forms-sync: ## Regenerate src/main/resources/aws/iam-access-denied-forms.json from the vendored suite messages and botocore (commit the result)
+	$(PYTHON) tools/aws/regen_iam_access_denied_forms.py
+
+iam-access-denied-forms-check: ## CI gate (offline): the access denied forms must be what the vendored suite messages and botocore give
+	@$(PYTHON) tools/aws/regen_iam_access_denied_forms.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/iam-access-denied-forms.json is out of date."; \
+		echo "       Run 'make iam-access-denied-forms-sync' and commit the result."; \
+		exit 1; \
+	}
+
+iam-access-denied-forms-verify: ## CI gate (online): the vendored access denied messages must still be what AWS's evaluation suite records
+	$(PYTHON) tools/aws/fetch_access_denied_forms.py --verify
+
 iot-policy-variables-sync: ## Regenerate src/main/resources/aws/iot-policy-variables.json from the vendored pages and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_iot_policy_variables.py
 
@@ -1970,3 +2035,17 @@ aps-default-scraper-configuration-check: ## CI gate (offline): the vendored AMP 
 
 aps-default-scraper-configuration-verify: ## CI gate (online): the vendored AMP default scraper configuration must still be what the AMP user guide gives
 	$(PYTHON) tools/aws/regen_aps_default_scraper_configuration.py --verify
+
+aps-eks-access-entry-sync: ## Regenerate src/main/resources/aws/aps-eks-access-entry.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_aps_eks_access_entry.py
+
+aps-eks-access-entry-check: ## CI gate (offline): the vendored access entry AMP makes for a scraper must be well formed
+	@$(PYTHON) tools/aws/regen_aps_eks_access_entry.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/aps-eks-access-entry.json is malformed."; \
+		echo "       Run 'make aps-eks-access-entry-sync' and commit the result."; \
+		exit 1; \
+	}
+
+aps-eks-access-entry-verify: ## CI gate (online): the vendored access entry AMP makes for a scraper must still be what the AMP user guide says
+	$(PYTHON) tools/aws/regen_aps_eks_access_entry.py --verify

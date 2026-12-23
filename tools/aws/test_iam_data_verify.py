@@ -54,12 +54,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(39, len(calls))
+        self.assertEqual(42, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(39, len(calls))
+        self.assertEqual(42, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -77,8 +77,8 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertCountEqual(["elasticache-otel-metrics-verify"], calls)
 
     def test_the_aps_prometheus_apis_check_covers_its_generator(self):
-        # The quota and default scraper configuration generators read pages with this generator's helpers, so
-        # they are verified with it; so are the documented routes, whose APS fetcher joins this generator's table,
+        # The quota, default scraper configuration and scraper access entry generators read pages with this
+        # generator's helpers, so they are verified with it; so are the documented routes, whose APS fetcher joins this generator's table,
         # and every table reading them, the resource policy requirements among them.
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_prometheus_apis.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
@@ -87,7 +87,8 @@ class IamDataVerifyTest(unittest.TestCase):
                           "iam-request-resources-verify", "iam-tagging-api-actions-verify",
                           "s3control-tag-condition-keys-verify", "request-condition-keys-verify",
                           "documented-routes-verify", "aps-prometheus-apis-verify",
-                          "aps-quotas-verify", "aps-default-scraper-configuration-verify", "sts-session-limits-verify",
+                          "aps-quotas-verify", "aps-default-scraper-configuration-verify",
+                          "aps-eks-access-entry-verify", "sts-session-limits-verify",
                           "resource-policy-requirements-verify"], calls)
 
     def test_the_documented_routes_check_covers_the_aps_routes_fetcher(self):
@@ -108,6 +109,17 @@ class IamDataVerifyTest(unittest.TestCase):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_default_scraper_configuration.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertCountEqual(["aps-default-scraper-configuration-verify"], calls)
+
+    def test_the_aps_eks_access_entry_check_covers_its_generator_and_the_botocore_it_reads(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_eks_access_entry.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["aps-eks-access-entry-verify"], calls)
+        # The modes are checked against botocore's EKS model at the pinned version, read through these modules.
+        for path in ("tools/aws/requirements.txt", "tools/aws/request_shapes.py", "tools/aws/regen_partitions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("aps-eks-access-entry-verify", calls, path)
 
     def test_the_public_access_trusted_keys_check_covers_its_fetcher_and_generator(self):
         for path in ("tools/aws/fetch_public_access_trusted_keys.py", "tools/aws/regen_public_access_trusted_keys.py",
@@ -428,6 +440,21 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertCountEqual(["iam-principal-types-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
+    def test_the_iam_access_denied_forms_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/iam-access-denied-forms.json",
+                     "tools/aws/sources/access-denied-forms.json",
+                     "tools/aws/fetch_access_denied_forms.py",
+                     "tools/aws/test_fetch_access_denied_forms.py",
+                     "tools/aws/regen_iam_access_denied_forms.py",
+                     "tools/aws/test_regen_iam_access_denied_forms.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["iam-access-denied-forms-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
     def test_the_stepfunctions_sdk_integrations_check_covers_its_fetcher(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
@@ -495,6 +522,18 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertCountEqual(["iam-request-resources-verify", "lambda-cross-account-actions-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
+    def test_the_scheduler_unsupported_actions_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("tools/aws/sources/scheduler-unsupported-actions.json",
+                     "tools/aws/fetch_scheduler_unsupported_actions.py",
+                     "tools/aws/test_fetch_scheduler_unsupported_actions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["scheduler-unsupported-actions-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -540,7 +579,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
         self.assertCountEqual(expected, blank_calls)
         self.assertEqual(0, default.returncode, default.stdout)
         self.assertEqual(0, empty.returncode, empty.stdout)
-        self.assertEqual(39, len(expected))
+        self.assertEqual(42, len(expected))
         self.assertIn("scheduler-templated-targets-verify", expected)
         self.assertIn("aps-quotas-verify", expected)
         self.assertIn("aps-prometheus-apis-verify", expected)
@@ -575,7 +614,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
     def test_failure_does_not_hide_later_verifier_results(self):
         result, calls = self.run_gate("", fail_target="iam-namespaces-verify")
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual(39, len(calls))
+        self.assertEqual(42, len(calls))
         self.assertIn("aps-quotas-verify", calls)
         self.assertIn("aps-prometheus-apis-verify", calls)
         self.assertIn("slr-verify", calls)

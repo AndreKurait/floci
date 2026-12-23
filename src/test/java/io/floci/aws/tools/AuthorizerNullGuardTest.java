@@ -85,6 +85,8 @@ class AuthorizerNullGuardTest {
             entry("WebSocketHandler.resourcePolicy", REFUSES),
             entry("ApsController.enforcement", "throws"),
             entry("AthenaService.enforcement", "marks credentials that are no forward access session"),
+            entry("CognitoSesIdentityAccess.authorizer", "the injected constructor passes it; one built in a test checks no "
+                    + "identity policy"),
             entry("Ec2Service.ebsKeys", "fails under IAM enforcement, and checks no key with it off"),
             entry("LambdaService.environmentKeys", "the injected constructor passes it; one built in a test checks no key"),
             entry("LambdaService.packageAccess", "refuses code in S3"),
