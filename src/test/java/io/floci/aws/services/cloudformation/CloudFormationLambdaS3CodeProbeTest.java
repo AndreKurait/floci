@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.s3.S3Service;
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -52,7 +54,7 @@ class CloudFormationLambdaS3CodeProbeTest {
     void setUp() {
         s3Service = mock(S3Service.class);
         lambdaService = mock(LambdaService.class);
-        when(lambdaService.createFunction(anyString(), anyMap()))
+        when(lambdaService.createFunction(anyString(), anyMap(), nullable(Caller.class)))
                 .thenAnswer(inv -> lambdaFunction((String) ((Map<?, ?>) inv.getArgument(1)).get("FunctionName")));
         // Built through the fixture rather than by positional nulls: AWS::Lambda::Function is
         // still served by the provisioner's own switch, so an empty registry is correct here.
@@ -87,7 +89,7 @@ class CloudFormationLambdaS3CodeProbeTest {
         StackResource result = provision();
 
         assertEquals("CREATE_FAILED", result.getStatus());
-        verify(lambdaService, never()).createFunction(anyString(), anyMap());
+        verify(lambdaService, never()).createFunction(anyString(), anyMap(), nullable(Caller.class));
     }
 
     private StackResource provision() {

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -2843,7 +2844,7 @@ class LambdaServiceTest {
                     .put("Runtime", "nodejs20.x").put("Handler", "index.handler").put("Description", "stack")
                     .put("Role", "arn:aws:iam::000000000000:role/test-role");
             properties.putObject("Code").put("ZipFile", "// stack");
-            new LambdaCfnProvisioner(backed, null, null, null).provision(resource, properties,
+            new LambdaCfnProvisioner(backed, null, null, null, mock(CfnOperationCaller.class)).provision(resource, properties,
                     new ProvisionContext(literalEngine(), REGION, "000000000000", "raced-stack"));
             return backed.getFunction(REGION, name);
         };

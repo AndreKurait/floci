@@ -327,8 +327,10 @@ the vendored AWS pages and `make iam-data-verify` compares with the live ones.
 Not emulated: the grant Lambda creates, so revoking it does not stop an invocation and
 `KMSAccessDeniedException` is never returned; and a key check on the invocations that no caller waits
 for (event source mappings, durable executions). A CloudFormation stack writes the function as the role it
-runs as, the stack's `RoleARN` or the role its caller signed as; a stack run as an IAM user, a federated
-user or with no signed caller writes it without the check.
+runs as, the stack's `RoleARN` or the caller's own role, and as the caller itself when it signed as an IAM
+user or a federated user; the session policies of a role or federated user count as they do for a direct
+call. A stack run with IAM enforcement on by a caller that names no identity is refused where the function
+has a key to set or remove, as a direct call that names no caller is.
 
 ### Qualified reads
 

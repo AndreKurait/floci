@@ -7,12 +7,10 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
-import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.lambda.HotReloadPathPolicy;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaService;
@@ -37,7 +35,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -77,14 +74,16 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     private final LambdaLayerService lambdaLayerService;
     private final S3Service s3Service;
     private final EmulatorConfig config;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
     public LambdaCfnProvisioner(LambdaService lambdaService, LambdaLayerService lambdaLayerService,
-                                S3Service s3Service, EmulatorConfig config) {
+                                S3Service s3Service, EmulatorConfig config, CfnOperationCaller operationCaller) {
         this.lambdaService = lambdaService;
         this.lambdaLayerService = lambdaLayerService;
         this.s3Service = s3Service;
         this.config = config;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -126,7 +125,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                         "Cannot replace Lambda function " + r.getPhysicalId()
                                 + " without a new FunctionName", 400);
             }
-            func = createFunction(region, desired.createRequest(), ctx);
+            func = createFunction(region, desired.createRequest());
             if (!ctx.isUpdate()) {
                 // A failed reservation or configuration still owes rollback the function we created.
                 r.setPhysicalId(desired.functionName());
@@ -136,7 +135,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                 deleteReplacedLambda(region, r.getPhysicalId());
             }
         } else {
-            func = updateLambdaFunction(region, existing, desired, r, ctx);
+            func = updateLambdaFunction(region, existing, desired, r);
             reconcileTags(func.getFunctionArn(), r.getAttributes().get(LAMBDA_TEMPLATE_TAG_KEYS_ATTR),
                     desired.tags());
         }
@@ -409,42 +408,28 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         return !Objects.equals(existingPackageType, desired.packageType()) || desired.durableReplacement();
     }
 
-    private LambdaFunction createFunction(String region, Map<String, Object> request, ProvisionContext ctx) {
-        Optional<Caller> caller = environmentKeyCaller(ctx);
-        return caller.isPresent()
-                ? lambdaService.createFunction(region, request, caller.get())
-                : lambdaService.createFunction(region, request);
-    }
-
     /**
-     * The role the stack operation runs as, for the permissions a customer managed key must allow whoever sets the
-     * key of a function: the stack's execution role, or the role the API caller signed as when the stack has none.
-     * Empty for a user, a federated user or an operation without a signed caller, which {@code Caller} has no way to
-     * name, so those set the key unchecked.
+     * Creates the function as who runs the stack operation ({@link CfnOperationCaller#caller}), which the customer
+     * managed key of its environment variables must allow: the stack's execution role or the caller of the operation,
+     * a user, a federated user or a role, with the session policies it signed with. An operation that names no caller
+     * is refused where a key is involved.
      */
-    private static Optional<Caller> environmentKeyCaller(ProvisionContext ctx) {
-        return ctx.executionIdentity()
-                .map(ExecutionIdentity::caller)
-                .filter(caller -> CallerArns.TYPE_ASSUMED_ROLE.equals(caller.principalType()))
-                .map(caller -> Caller.role(caller.principalArn()));
+    private LambdaFunction createFunction(String region, Map<String, Object> request) {
+        return lambdaService.createFunction(region, request, operationCaller.caller(region));
     }
 
     private LambdaFunction updateLambdaFunction(String region,
                                                 LambdaFunction existing,
                                                 LambdaDesiredState desired,
-                                                StackResource r,
-                                                ProvisionContext ctx) {
+                                                StackResource r) {
         LambdaFunction current = existing;
         if (lambdaConfigurationChanged(current, desired.configRequest())) {
             Map<String, Object> configuration = new HashMap<>(desired.configRequest());
             if (Objects.equals(current.getEnvironment(), environmentVariables(configuration.get("Environment")))) {
                 configuration.remove("Environment");
             }
-            Optional<Caller> caller = environmentKeyCaller(ctx);
-            current = caller.isPresent()
-                    ? lambdaService.updateFunctionConfiguration(region, current.getFunctionName(), configuration,
-                            caller.get())
-                    : lambdaService.updateFunctionConfiguration(region, current.getFunctionName(), configuration);
+            current = lambdaService.updateFunctionConfiguration(region, current.getFunctionName(), configuration,
+                    operationCaller.caller(region));
         }
         if (lambdaCodeChanged(current, desired.code(), r.getAttributes().get(LAMBDA_CODE_IDENTITY_ATTR))) {
             current = lambdaService.updateFunctionCode(region, current.getFunctionName(), desired.code().request());

@@ -446,7 +446,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new StepFunctionsVersionCfnProvisioner(stepFunctionsService));
             }
             if (lambdaService != null) {
-                discovered.add(new LambdaCfnProvisioner(lambdaService, lambdaLayerService, s3Service, config));
+                discovered.add(new LambdaCfnProvisioner(lambdaService, lambdaLayerService, s3Service, config,
+                        mock(CfnOperationCaller.class)));
             }
             if (customResourceResponseStore != null) {
                 discovered.add(new CustomResourceCfnProvisioner(lambdaService, objectMapper,

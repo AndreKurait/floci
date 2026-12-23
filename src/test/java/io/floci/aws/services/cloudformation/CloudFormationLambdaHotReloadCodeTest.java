@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.s3.S3Service;
@@ -20,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -48,9 +50,9 @@ class CloudFormationLambdaHotReloadCodeTest {
     void setUp() {
         s3Service = mock(S3Service.class);
         lambdaService = mock(LambdaService.class);
-        when(lambdaService.createFunction(anyString(), anyMap()))
+        when(lambdaService.createFunction(anyString(), anyMap(), nullable(Caller.class)))
                 .thenAnswer(inv -> hotReloadFunction(HOST_PATH));
-        when(lambdaService.updateFunctionConfiguration(anyString(), anyString(), anyMap()))
+        when(lambdaService.updateFunctionConfiguration(anyString(), anyString(), anyMap(), nullable(Caller.class)))
                 .thenAnswer(inv -> hotReloadFunction(HOST_PATH));
         when(lambdaService.updateFunctionCode(anyString(), anyString(), anyMap()))
                 .thenAnswer(inv -> hotReloadFunction((String) ((Map<?, ?>) inv.getArgument(2)).get("S3Key")));
@@ -70,7 +72,7 @@ class CloudFormationLambdaHotReloadCodeTest {
         verify(s3Service, never()).getObject(anyString(), anyString());
 
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.captor();
-        verify(lambdaService).createFunction(eq(REGION), request.capture());
+        verify(lambdaService).createFunction(eq(REGION), request.capture(), nullable(Caller.class));
         assertEquals(Map.of("S3Bucket", "hot-reload", "S3Key", HOST_PATH), request.getValue().get("Code"));
         assertEquals("hot-reload:" + HOST_PATH, result.getAttributes().get("FlociLambdaCodeIdentity"));
     }
@@ -83,7 +85,7 @@ class CloudFormationLambdaHotReloadCodeTest {
                 Map.of("FlociLambdaCodeIdentity", "hot-reload:" + HOST_PATH));
 
         assertEquals(FUNCTION_NAME, result.getPhysicalId());
-        verify(lambdaService, never()).createFunction(anyString(), anyMap());
+        verify(lambdaService, never()).createFunction(anyString(), anyMap(), nullable(Caller.class));
         verify(lambdaService, never()).updateFunctionCode(anyString(), anyString(), anyMap());
         verify(s3Service, never()).headObject(anyString(), anyString());
     }
@@ -124,7 +126,7 @@ class CloudFormationLambdaHotReloadCodeTest {
         StackResource result = provision("relative/dist", null, Map.of());
 
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.captor();
-        verify(lambdaService).createFunction(eq(REGION), request.capture());
+        verify(lambdaService).createFunction(eq(REGION), request.capture(), nullable(Caller.class));
         assertEquals("relative/dist", ((Map<?, ?>) request.getValue().get("Code")).get("S3Key"));
         assertEquals("CREATE_COMPLETE", result.getStatus());
     }
@@ -136,7 +138,7 @@ class CloudFormationLambdaHotReloadCodeTest {
         StackResource result = provision("/home/dev/other/dist", FUNCTION_NAME,
                 Map.of("FlociLambdaCodeIdentity", "hot-reload:" + HOST_PATH));
 
-        verify(lambdaService, never()).createFunction(anyString(), anyMap());
+        verify(lambdaService, never()).createFunction(anyString(), anyMap(), nullable(Caller.class));
         verify(lambdaService).updateFunctionCode(eq(REGION), eq(FUNCTION_NAME),
                 eq(Map.of("S3Bucket", "hot-reload", "S3Key", "/home/dev/other/dist")));
         assertEquals("hot-reload:/home/dev/other/dist", result.getAttributes().get("FlociLambdaCodeIdentity"));

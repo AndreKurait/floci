@@ -3,8 +3,10 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -42,6 +44,7 @@ import static org.mockito.Mockito.when;
 class LambdaCfnProvisionerTest {
 
     private static final String REGION = "us-east-1";
+    private static final Caller CALLER = Caller.role("arn:aws:iam::000000000000:role/stack-role");
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:";
     private static final String TEMPLATE_TAG_KEYS_ATTR = "FlociLambdaTemplateTagKeys";
     private static final String CSC_ARN =
@@ -49,8 +52,15 @@ class LambdaCfnProvisionerTest {
 
     private final LambdaService lambda = mock(LambdaService.class);
     private final LambdaCfnProvisioner provisioner = new LambdaCfnProvisioner(
-            lambda, mock(LambdaLayerService.class), mock(S3Service.class), null);
+            lambda, mock(LambdaLayerService.class), mock(S3Service.class), null, operationCaller());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    /** The caller of the operation the function is written as: what the provisioner hands Lambda's key checks. */
+    private static CfnOperationCaller operationCaller() {
+        CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+        when(operationCaller.caller(REGION)).thenReturn(CALLER);
+        return operationCaller;
+    }
 
     private ProvisionContext ctx() {
         // Literal properties only, so a passthrough engine keeps this isolated.
@@ -111,7 +121,7 @@ class LambdaCfnProvisionerTest {
     private LambdaFunction stubInPlaceUpdate(String name, Map<String, String> currentTags) {
         LambdaFunction existing = lambdaFunction(name);
         when(lambda.getFunction(REGION, name)).thenReturn(existing);
-        when(lambda.updateFunctionConfiguration(anyString(), anyString(), anyMap())).thenReturn(existing);
+        when(lambda.updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
         when(lambda.updateFunctionCode(anyString(), anyString(), anyMap())).thenReturn(existing);
         when(lambda.listTags(FUNCTION_ARN + name)).thenReturn(new HashMap<>(currentTags));
         return existing;
@@ -119,7 +129,7 @@ class LambdaCfnProvisionerTest {
 
     @Test
     void recursionSettingIsAppliedByItsDedicatedApiAndNeverAddedToCreateOrConfiguration() {
-        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("my-fn"));
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
         provisioner.provision(function(null), props("my-fn").put("RecursiveLoop", "Allow"), ctx());
         assertFalse(capturedCreateRequest().containsKey("RecursiveLoop"));
         verify(lambda).putFunctionRecursionConfig(REGION, "my-fn", "Allow");
@@ -139,10 +149,10 @@ class LambdaCfnProvisionerTest {
             assertThrows(AwsException.class, () -> provisioner.provision(function(null), properties, ctx()));
         }
         assertEquals("Allow", existing.getRecursiveLoop());
-        verify(lambda, never()).createFunction(anyString(), anyMap());
+        verify(lambda, never()).createFunction(anyString(), anyMap(), eq(CALLER));
         verify(lambda, never()).deleteFunction(anyString(), anyString());
         verify(lambda, never()).updateFunctionCode(anyString(), anyString(), anyMap());
-        verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap());
+        verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER));
         verify(lambda, never()).tagResource(anyString(), anyMap());
         verify(lambda, never()).untagResource(anyString(), any());
         verify(lambda, never()).putFunctionRecursionConfig(anyString(), anyString(), anyString());
@@ -162,7 +172,7 @@ class LambdaCfnProvisionerTest {
 
     @Test
     void functionTagsFromTheTemplateReachCreateFunction() {
-        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("my-fn"));
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
         StackResource r = function(null);
 
         provisioner.provision(r, props("my-fn", "team", "a", "env", "dev"), ctx());
@@ -175,7 +185,7 @@ class LambdaCfnProvisionerTest {
 
     @Test
     void createRejectsAnExistingFunctionWithoutTouchingItsTags() {
-        when(lambda.createFunction(eq(REGION), anyMap())).thenThrow(
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenThrow(
                 new AwsException("ResourceConflictException", "Function already exist: my-fn", 409));
         StackResource r = function(null);
 
@@ -191,7 +201,7 @@ class LambdaCfnProvisionerTest {
     @Test
     void replacementCarriesTheTemplateTagsOnTheNewFunction() {
         when(lambda.getFunction(REGION, "old-fn")).thenReturn(lambdaFunction("old-fn"));
-        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("new-fn"));
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("new-fn"));
 
         provisioner.provision(function("old-fn"), props("new-fn", "team", "b"), updateCtx("old-fn"));
 
@@ -209,7 +219,7 @@ class LambdaCfnProvisionerTest {
 
         verify(lambda).untagResource(FUNCTION_ARN + "my-fn", List.of("env"));
         verify(lambda).tagResource(FUNCTION_ARN + "my-fn", Map.of("team", "b"));
-        verify(lambda, never()).createFunction(anyString(), anyMap());
+        verify(lambda, never()).createFunction(anyString(), anyMap(), eq(CALLER));
         assertEquals("team", r.getAttributes().get(TEMPLATE_TAG_KEYS_ATTR));
     }
 
@@ -223,7 +233,8 @@ class LambdaCfnProvisionerTest {
         provisioner.provision(function("my-fn"), props, updateCtx("my-fn"));
 
         verify(lambda).updateFunctionConfiguration(eq(REGION), eq("my-fn"), argThat(request ->
-                !request.containsKey("Environment") && "updated description".equals(request.get("Description"))));
+                !request.containsKey("Environment") && "updated description".equals(request.get("Description"))),
+                eq(CALLER));
     }
 
     @Test
@@ -236,7 +247,7 @@ class LambdaCfnProvisionerTest {
         provisioner.provision(function("my-fn"), props, updateCtx("my-fn"));
 
         verify(lambda).updateFunctionConfiguration(eq(REGION), eq("my-fn"), argThat(request ->
-                Map.of("Variables", variables).equals(request.get("Environment"))));
+                Map.of("Variables", variables).equals(request.get("Environment"))), eq(CALLER));
     }
 
     @Test
@@ -246,7 +257,7 @@ class LambdaCfnProvisionerTest {
         provisioner.provision(function("my-fn"), props("my-fn"), updateCtx("my-fn"));
 
         verify(lambda).updateFunctionConfiguration(eq(REGION), eq("my-fn"), argThat(request ->
-                Map.of("Variables", Map.of()).equals(request.get("Environment"))));
+                Map.of("Variables", Map.of()).equals(request.get("Environment"))), eq(CALLER));
     }
 
     @Test
@@ -282,7 +293,7 @@ class LambdaCfnProvisionerTest {
                 () -> provisioner.provision(function("my-fn"), props, updateCtx("my-fn")));
 
         assertEquals("Cannot replace Lambda function my-fn without a new FunctionName", rejected.getMessage());
-        verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap());
+        verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER));
     }
 
     @Test
@@ -292,7 +303,7 @@ class LambdaCfnProvisionerTest {
         LambdaFunction existing = lambdaFunction(generated);
         existing.setDurableExecutionTimeout(60);
         when(lambda.getFunction(REGION, generated)).thenReturn(existing);
-        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("replacement"));
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("replacement"));
         for (JsonNode malformed : List.of(mapper.getNodeFactory().textNode("abc"), mapper.getNodeFactory().textNode(""),
                 mapper.getNodeFactory().numberNode(5), mapper.createArrayNode())) {
             StackResource r = function(generated);
@@ -305,8 +316,8 @@ class LambdaCfnProvisionerTest {
 
             assertEquals("ValidationError", rejected.getErrorCode());
         }
-        verify(lambda, never()).createFunction(anyString(), anyMap());
-        verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap());
+        verify(lambda, never()).createFunction(anyString(), anyMap(), eq(CALLER));
+        verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER));
         verify(lambda, never()).deleteFunction(anyString(), anyString());
     }
 
@@ -328,12 +339,12 @@ class LambdaCfnProvisionerTest {
         assertEquals("AWS::Lambda::Function DurableConfig requires ExecutionTimeout", missing.getMessage());
         assertEquals("AWS::Lambda::Function DurableConfig does not allow the member executionTimeout",
                 unknown.getMessage());
-        verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap());
+        verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER));
     }
 
     @Test
     void anExecutionTimeoutBeyondAnIntegerReachesLambdaUnchanged() {
-        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("my-fn"));
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
         ObjectNode props = props("my-fn");
         props.putObject("DurableConfig").put("ExecutionTimeout", 4_294_967_356L);
 
@@ -349,7 +360,7 @@ class LambdaCfnProvisionerTest {
         existing.setDurableRetentionPeriodInDays(14);
         existing.setDurableKmsKeyArn("arn:aws:kms:us-east-1:000000000000:key/k1");
         when(lambda.getFunction(REGION, "my-fn")).thenReturn(existing);
-        when(lambda.updateFunctionConfiguration(anyString(), anyString(), anyMap())).thenReturn(existing);
+        when(lambda.updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
         when(lambda.updateFunctionCode(anyString(), anyString(), anyMap())).thenReturn(existing);
         when(lambda.listTags(FUNCTION_ARN + "my-fn")).thenReturn(new HashMap<>());
         ObjectNode props = props("my-fn");
@@ -358,7 +369,8 @@ class LambdaCfnProvisionerTest {
         provisioner.provision(function("my-fn"), props, updateCtx("my-fn"));
 
         verify(lambda).updateFunctionConfiguration(eq(REGION), eq("my-fn"),
-                argThat(request -> "".equals(((Map<?, ?>) request.get("DurableConfig")).get("KMSKeyArn"))));
+                argThat(request -> "".equals(((Map<?, ?>) request.get("DurableConfig")).get("KMSKeyArn"))),
+                eq(CALLER));
         verify(lambda, times(1)).getFunction(REGION, "my-fn");
     }
 
@@ -366,7 +378,7 @@ class LambdaCfnProvisionerTest {
     void codeSigningConfigFromTheTemplateReachesCreateFunction() {
         LambdaFunction created = lambdaFunction("my-fn");
         created.setCodeSigningConfigArn(CSC_ARN);
-        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(created);
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(created);
 
         provisioner.provision(function(null), props("my-fn").put("CodeSigningConfigArn", CSC_ARN), ctx());
 
@@ -397,7 +409,7 @@ class LambdaCfnProvisionerTest {
 
     @Test
     void blankCodeSigningConfigArnIsLeftForLambdaToReject() {
-        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("my-fn"));
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
 
         provisioner.provision(function(null), props("my-fn").put("CodeSigningConfigArn", " "), ctx());
 
@@ -428,12 +440,12 @@ class LambdaCfnProvisionerTest {
     @SuppressWarnings("unchecked")
     private Map<String, Object> capturedCreateRequest() {
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(lambda).createFunction(eq(REGION), request.capture());
+        verify(lambda).createFunction(eq(REGION), request.capture(), eq(CALLER));
         return request.getValue();
     }
     @Test
     void createAppliesRecursiveLoopThroughTheLambdaRecursionApi() {
-        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("my-fn"));
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
         provisioner.provision(function(null), props("my-fn").put("RecursiveLoop", "Allow"), ctx());
 
         assertFalse(capturedCreateRequest().containsKey("RecursiveLoop"));
@@ -448,7 +460,7 @@ class LambdaCfnProvisionerTest {
                 () -> provisioner.provision(function("my-fn"), replacement, updateCtx("my-fn")));
 
         assertEquals("ValidationException", error.getErrorCode());
-        verify(lambda, never()).createFunction(anyString(), anyMap());
+        verify(lambda, never()).createFunction(anyString(), anyMap(), eq(CALLER));
         verify(lambda, never()).deleteFunction(anyString(), anyString());
         verify(lambda, never()).putFunctionRecursionConfig(anyString(), anyString(), anyString());
     }
