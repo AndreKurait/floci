@@ -31,9 +31,14 @@ import java.util.TreeMap;
  * the lookup could not be read then) is compared as a {@code Ref} is, over the previous and the current
  * state: that finds a {@code Ref} or {@code Fn::GetAtt} that moved inside the same expression, or a value
  * only the previous deployment cannot resolve, and leaves a lookup both sides read alike as unchanged, so an
- * update that is owed a write is not skipped for good while one that is not is not acted on again, as a
- * rotation would be.
- * A value that cannot be resolved now is left to the provisioner, which fails on it; one that only the
+ * update that is not owed a write is not acted on again, as a rotation would be.
+ *
+ * <p>That is not a closed case. An export, a stack output or a dynamic reference that itself moved while the
+ * resource kept no digest is read alike on both sides, so the write is skipped, and the digest kept from then
+ * on is the new one, which hides the old value in the service from every later update. Only a resource last
+ * written by a build that kept no digest, or whose lookup could not be read then, is open to it.
+ *
+ * <p>A value that cannot be resolved now is left to the provisioner, which fails on it; one that only the
  * previous deployment cannot resolve reads as changed, since skipping is the unsafe direction.
  */
 final class CfnResolvedChanges {
