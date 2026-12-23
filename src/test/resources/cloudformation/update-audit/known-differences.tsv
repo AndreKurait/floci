@@ -55,6 +55,11 @@ ScalableTarget	ab	iam-roles	the service-linked role comes with the account's fir
 Secret	both	secretsmanager-secrets.versions	the previous version stays
 SecurityGroup	ba	ec2-security-group	AWS gives a group no default egress rule after its rules are removed
 Service	ba	ecs-services.loadBalancers	AWS removes load balancers only through an empty list
+Stage	ba	apigateway-stages.cacheClusterEnabled	open: no AWS page says what dropping it does
+Stage	ba	apigateway-stages.cacheClusterSize	open: no AWS page says what dropping it does
+Stage	ba	apigateway-stages.cacheClusterStatus	the status follows the cache cluster, which stays
+Stage	ba	apigateway-stages.canarySettings	open: no AWS page says what dropping it does
+Stage	ba	apigateway-stages.clientCertificateId	open: no AWS page says what dropping it does
 Stream	both	kinesis-streams.shards	the shards that were split or merged stay until their records expire
 StreamMode	ab	kinesis-streams.shards	a stream keeps its shards when it becomes on demand
 Subscription	ba	sns-subscriptions.Attributes	an empty or default value is written instead of none

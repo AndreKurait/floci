@@ -28,6 +28,33 @@ public class Stage {
     @RegisterForReflection
     public record AccessLogSettings(String destinationArn, String format) {}
 
+    /**
+     * A stage's canary: the share of traffic meant for another deployment, the stage variables it
+     * overrides and whether it uses the stage's cache. Stored and returned, not used to route requests.
+     */
+    @RegisterForReflection
+    public record CanarySettings(Double percentTraffic, String deploymentId,
+                                 Map<String, String> stageVariableOverrides, Boolean useStageCache) {}
+
+    private String clientCertificateId;
+    private CanarySettings canarySettings;
+
+    public String getClientCertificateId() {
+        return clientCertificateId;
+    }
+
+    public void setClientCertificateId(String clientCertificateId) {
+        this.clientCertificateId = clientCertificateId;
+    }
+
+    public CanarySettings getCanarySettings() {
+        return canarySettings;
+    }
+
+    public void setCanarySettings(CanarySettings canarySettings) {
+        this.canarySettings = canarySettings;
+    }
+
     public AccessLogSettings getAccessLogSettings() {
         return accessLogSettings;
     }

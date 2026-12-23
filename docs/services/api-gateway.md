@@ -302,6 +302,8 @@ importing it does not create a documentation version.
 
 `UpdateStage` applies a patch whole or not at all, as AWS does: an operation it refuses leaves the stage as it was, the operations before it included. A method setting's throttling limit that is not a number is refused with `Invalid throttling setting`, and a cache TTL that is not an integer, or is above 3600, with `Invalid time-to-live setting, must be an integer no greater than 3600`.
 
+A stage stores and returns a `clientCertificateId` and `canarySettings` (`percentTraffic` from 0 to 100, `deploymentId`, `stageVariableOverrides`, `useStageCache`), which `CreateStage` and `UpdateStage` accept. Floci has no client certificates, so the id is kept as given, and it does not split traffic to a canary: requests reach the stage's own deployment. A CloudFormation `AWS::ApiGateway::RestApi` applies `ApiKeySourceType`, `BinaryMediaTypes`, `DisableExecuteApiEndpoint`, `MinimumCompressionSize`, `Version` and `Tags` on create and update, and an `AWS::ApiGateway::Stage` applies `Variables`, `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion` and `Tags`. Once a stack has used `Tags`, an update leaves the resource with exactly the tags the template lists, and a stage's `Variables` the previous template declared and the new one drops are removed, while variables set outside the stack stay. A failed update puts the settings it changed back.
+
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
 discover API locations without documentation content yet.
 

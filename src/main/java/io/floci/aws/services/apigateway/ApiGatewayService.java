@@ -1353,6 +1353,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     // ──────────────────────────── Stages ────────────────────────────
 
     private static final String STAGE_METHOD_PATH = "/methodSettings/";
+    private static final String STAGE_VARIABLES_PATH = "/variables/";
+    private static final String STAGE_CANARY_PATH = "/canarySettings/";
+    private static final String STAGE_CANARY_OVERRIDES_PATH = STAGE_CANARY_PATH + "stageVariableOverrides/";
     private static final String INVALID_THROTTLING = "Invalid throttling setting";
     private static final int MAX_CACHE_TTL_SECONDS = 3600;
     private static final String INVALID_CACHE_TTL =
@@ -1391,6 +1394,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (variables != null) stage.setVariables(variables);
 
         applyCacheClusterAndTracing(stage, request);
+        if (request.get("clientCertificateId") instanceof String clientCertificateId) {
+            stage.setClientCertificateId(clientCertificateId);
+        }
+        if (request.get("canarySettings") instanceof Map<?, ?> canary) {
+            stage.setCanarySettings(canarySettings(canary));
+        }
         if (request.get("tags") instanceof Map<?, ?> tags) {
             tags.forEach((k, v) -> {
                 if (k instanceof String key && v instanceof String val) stage.getTags().put(key, val);
@@ -1459,6 +1468,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     stage.setAccessLogSettings(null);
                     continue;
                 }
+                if ("remove".equals(opType) && "/canarySettings".equals(path)) {
+                    stage.setCanarySettings(null);
+                    continue;
+                }
+                if ("remove".equals(opType) && path.startsWith(STAGE_CANARY_OVERRIDES_PATH)) {
+                    removeCanaryOverride(stage, path.substring(STAGE_CANARY_OVERRIDES_PATH.length()));
+                    continue;
+                }
                 if ("remove" .equals(opType) && path.startsWith("/variables/")) {
                     stage.getVariables().remove(path.substring("/variables/" .length()));
                     continue;
@@ -1475,6 +1492,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     stage.setCacheClusterEnabled(Boolean.parseBoolean(value));
                 } else if ("/cacheClusterSize".equals(path)) {
                     stage.setCacheClusterSize(value);
+                } else if ("/clientCertificateId".equals(path)) {
+                    stage.setClientCertificateId(value);
+                } else if (path.startsWith(STAGE_CANARY_PATH)) {
+                    patchCanarySetting(stage, path.substring(STAGE_CANARY_PATH.length()), value);
                 } else if (path.startsWith("/variables/")) {
                     String varKey = path.substring("/variables/" .length());
                     LOG.infov("Setting stage variable {0} = {1}", varKey, value);
@@ -1566,17 +1587,26 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                                                                Map<String, ObjectNode> methodChanges) {
         Map<String, String> patch = new HashMap<>(changes);
         methodChanges.forEach((key, fields) -> patch.put(STAGE_METHOD_PATH + key, fields == null ? null : fields.toString()));
-        return applyStackStagePatch(region, apiId, stageName, patch);
+        return applyStackStagePatch(region, apiId, stageName, patch, true);
     }
 
     /** Restores the changed fields at the same API and stage name. Missing keys keep their live values. */
     public synchronized void restoreStage(String region, String apiId, String stageName, Map<String, String> changes) {
-        applyStackStagePatch(region, apiId, stageName, changes);
+        applyStackStagePatch(region, apiId, stageName, changes, false);
     }
 
+    /**
+     * Applies the changed fields and answers each one's previous value. A {@code /variables/<name>} path
+     * with no value removes the variable, {@code /canarySettings} carries the canary as JSON text, none
+     * for no canary. {@code validate} is off for a restore, which puts back what the stage held.
+     */
     private Map<String, String> applyStackStagePatch(String region, String apiId, String stageName,
-                                                      Map<String, String> changes) {
+                                                      Map<String, String> changes, boolean validate) {
         Stage stage = getStage(region, apiId, stageName);
+        if (validate) {
+            requireValidStackStagePatch(region, apiId, stage, changes);
+        }
+        CacheCluster cacheCluster = CacheCluster.of(stage);
         Map<String, String> prior = new HashMap<>();
         changes.forEach((path, value) -> {
             if (path.startsWith(STAGE_METHOD_PATH)) {
@@ -1584,15 +1614,23 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 return;
             }
             Stage.AccessLogSettings logs = stage.getAccessLogSettings();
-            String old = switch (path) {
-                case "/deploymentId" -> stage.getDeploymentId();
-                case "/description" -> stage.getDescription();
-                case "/tracingEnabled" -> String.valueOf(stage.isTracingEnabled());
-                case "/accessLogSettings/destinationArn" -> logs == null ? null : logs.destinationArn();
-                case "/accessLogSettings/format" -> logs == null ? null : logs.format();
-                default -> throw new IllegalArgumentException("Unsupported stack stage patch path: " + path);
-            };
-            if (!Objects.equals(old, value)) {
+            String old = path.startsWith(STAGE_VARIABLES_PATH)
+                    ? stage.getVariables().get(path.substring(STAGE_VARIABLES_PATH.length()))
+                    : switch (path) {
+                        case "/deploymentId" -> stage.getDeploymentId();
+                        case "/description" -> stage.getDescription();
+                        case "/tracingEnabled" -> String.valueOf(stage.isTracingEnabled());
+                        case "/accessLogSettings/destinationArn" -> logs == null ? null : logs.destinationArn();
+                        case "/accessLogSettings/format" -> logs == null ? null : logs.format();
+                        case "/cacheClusterEnabled" -> String.valueOf(stage.isCacheClusterEnabled());
+                        case "/cacheClusterSize" -> stage.getCacheClusterSize();
+                        case "/clientCertificateId" -> stage.getClientCertificateId();
+                        case "/documentationVersion" -> stage.getDocumentationVersion();
+                        case "/canarySettings" -> canaryJson(stage.getCanarySettings());
+                        default -> throw new IllegalArgumentException("Unsupported stack stage patch path: " + path);
+                    };
+            String wanted = "/canarySettings".equals(path) ? canaryJson(readCanary(value)) : value;
+            if (!Objects.equals(old, wanted)) {
                 prior.put(path, old);
             }
         });
@@ -1617,7 +1655,117 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setLastUpdatedDate(updated);
             throw failure;
         }
+        dropResponsesOfAReplacedCache(region, apiId, stage, cacheCluster);
         return prior;
+    }
+
+    /**
+     * Refuses a stack patch the stage would not take: a cache cluster left on without a size AWS offers, a
+     * documentation version the API does not have, a canary share outside 0 to 100.
+     */
+    private void requireValidStackStagePatch(String region, String apiId, Stage stage, Map<String, String> changes) {
+        List<Map<String, String>> cachePatch = new ArrayList<>();
+        for (String path : List.of("/cacheClusterEnabled", "/cacheClusterSize")) {
+            if (changes.containsKey(path)) {
+                Map<String, String> op = new HashMap<>();
+                op.put("op", "replace");
+                op.put("path", path);
+                op.put("value", changes.get(path));
+                cachePatch.add(op);
+            }
+        }
+        requireValidCacheCluster(stage, cachePatch);
+        String documentationVersion = changes.get("/documentationVersion");
+        if (documentationVersion != null) {
+            getDocumentationVersion(region, apiId, documentationVersionName(documentationVersion));
+        }
+        if (changes.get("/canarySettings") != null) {
+            requireValidCanary(readCanary(changes.get("/canarySettings")));
+        }
+    }
+
+    /** A canary from CreateStage's {@code canarySettings}, each member it carries and no other. */
+    private static Stage.CanarySettings canarySettings(Map<?, ?> request) {
+        Map<String, String> overrides = new LinkedHashMap<>();
+        if (request.get("stageVariableOverrides") instanceof Map<?, ?> given) {
+            given.forEach((key, value) -> overrides.put(String.valueOf(key), String.valueOf(value)));
+        }
+        Stage.CanarySettings canary = new Stage.CanarySettings(
+                request.get("percentTraffic") instanceof Number percent ? percent.doubleValue() : null,
+                request.get("deploymentId") instanceof String id ? id : null,
+                overrides.isEmpty() ? null : overrides,
+                request.get("useStageCache") instanceof Boolean useStageCache ? useStageCache : null);
+        requireValidCanary(canary);
+        return canary;
+    }
+
+    private static void requireValidCanary(Stage.CanarySettings canary) {
+        if (canary != null && canary.percentTraffic() != null
+                && (canary.percentTraffic() < 0 || canary.percentTraffic() > 100)) {
+            throw new AwsException("BadRequestException",
+                    "Invalid canary percentTraffic: " + canary.percentTraffic() + ", must be between 0 and 100", 400);
+        }
+    }
+
+    /** The canary as JSON text, null for none; the form {@code /canarySettings} travels in a stack patch. */
+    private static String canaryJson(Stage.CanarySettings canary) {
+        return canary == null ? null : JSON.valueToTree(canary).toString();
+    }
+
+    private static Stage.CanarySettings readCanary(String json) {
+        if (json == null) {
+            return null;
+        }
+        try {
+            return JSON.readValue(json, Stage.CanarySettings.class);
+        } catch (JacksonException failure) {
+            throw new IllegalArgumentException("Invalid stack canary settings", failure);
+        }
+    }
+
+    /**
+     * One {@code /canarySettings/<member>} write of UpdateStage: {@code percentTraffic}, {@code deploymentId},
+     * {@code useStageCache} or {@code stageVariableOverrides/<name>}. The first write on a stage with no
+     * canary makes one.
+     */
+    private static void patchCanarySetting(Stage stage, String member, String value) {
+        Stage.CanarySettings canary = Objects.requireNonNullElse(stage.getCanarySettings(),
+                new Stage.CanarySettings(null, null, null, null));
+        Double percent = canary.percentTraffic();
+        String deploymentId = canary.deploymentId();
+        Boolean useStageCache = canary.useStageCache();
+        Map<String, String> overrides = new LinkedHashMap<>(
+                canary.stageVariableOverrides() == null ? Map.of() : canary.stageVariableOverrides());
+        if ("percentTraffic".equals(member)) {
+            try {
+                percent = Double.valueOf(value);
+            } catch (NumberFormatException | NullPointerException failure) {
+                throw new AwsException("BadRequestException", "Invalid canary percentTraffic: " + value, 400);
+            }
+        } else if ("deploymentId".equals(member)) {
+            deploymentId = value;
+        } else if ("useStageCache".equals(member)) {
+            useStageCache = booleanValue("useStageCache", value);
+        } else if (member.startsWith("stageVariableOverrides/")) {
+            overrides.put(member.substring("stageVariableOverrides/".length()), value);
+        } else {
+            return;
+        }
+        Stage.CanarySettings patched = new Stage.CanarySettings(percent, deploymentId,
+                overrides.isEmpty() ? null : overrides, useStageCache);
+        requireValidCanary(patched);
+        stage.setCanarySettings(patched);
+    }
+
+    private static void removeCanaryOverride(Stage stage, String name) {
+        Stage.CanarySettings canary = stage.getCanarySettings();
+        if (canary == null || canary.stageVariableOverrides() == null) {
+            return;
+        }
+        Map<String, String> overrides = new LinkedHashMap<>(canary.stageVariableOverrides());
+        overrides.remove(name);
+        stage.setCanarySettings(new Stage.CanarySettings(canary.percentTraffic(), canary.deploymentId(),
+                overrides.isEmpty() ? null : overrides, canary.useStageCache()));
     }
 
     private static void collectMethodSettingUndo(Stage stage, String path, String value, Map<String, String> prior) {
@@ -1656,6 +1804,23 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setDeploymentId(value);
         } else if ("/tracingEnabled".equals(path)) {
             stage.setTracingEnabled(Boolean.parseBoolean(value));
+        } else if (path.startsWith(STAGE_VARIABLES_PATH)) {
+            String name = path.substring(STAGE_VARIABLES_PATH.length());
+            if (value == null) {
+                stage.getVariables().remove(name);
+            } else {
+                stage.getVariables().put(name, value);
+            }
+        } else if ("/cacheClusterEnabled".equals(path)) {
+            stage.setCacheClusterEnabled(Boolean.parseBoolean(value));
+        } else if ("/cacheClusterSize".equals(path)) {
+            stage.setCacheClusterSize(value);
+        } else if ("/clientCertificateId".equals(path)) {
+            stage.setClientCertificateId(value);
+        } else if ("/documentationVersion".equals(path)) {
+            stage.setDocumentationVersion(value);
+        } else if ("/canarySettings".equals(path)) {
+            stage.setCanarySettings(readCanary(value));
         } else if (path.startsWith(STAGE_METHOD_PATH)) {
             String key = path.substring(STAGE_METHOD_PATH.length());
             if (value == null) {

@@ -10,6 +10,8 @@ import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.AccessLogSettings;
+import software.amazon.awssdk.services.apigateway.model.CanarySettings;
+import software.amazon.awssdk.services.apigateway.model.GetStageResponse;
 import software.amazon.awssdk.services.apigateway.model.MethodSetting;
 import software.amazon.awssdk.services.apigateway.model.Op;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
@@ -257,6 +259,107 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
                 CfnStackWaits.deleteStack(cf, stack);
             }
         }
+    }
+
+    @Test
+    void stackVariablesCacheCanaryCertificateAndTagsAreCreatedUpdatedDroppedAndRolledBackThroughTheSdk() {
+        String stack = "stage-settings";
+        String settings = """
+                "Variables":{"a":"1","b":"2"},"CacheClusterEnabled":true,"CacheClusterSize":"0.5",
+                "ClientCertificateId":"cert-1",
+                "CanarySetting":{"PercentTraffic":10,"DeploymentId":{"Ref":"D2"},"UseStageCache":false,
+                                 "StageVariableOverrides":{"a":"x"}},
+                "Tags":[{"Key":"env","Value":"dev"},{"Key":"team","Value":"x"}]
+                """;
+        String updated = """
+                "Variables":{"a":"1b","c":"3"},"CacheClusterEnabled":true,"CacheClusterSize":"1.6",
+                "ClientCertificateId":"cert-1",
+                "CanarySetting":{"PercentTraffic":25,"DeploymentId":{"Ref":"D2"}},
+                "Tags":[{"Key":"env","Value":"prod"}]
+                """;
+        try (CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             ApiGatewayClient api = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
+                     Apache5HttpClient.builder())) {
+            CfnStackWaits.createStack(cf, stack, inStack("D1", settings, ""), "CREATE_COMPLETE");
+            try {
+                String apiId = physicalId(cf, stack, "Api");
+                String d2 = physicalId(cf, stack, "D2");
+                GetStageResponse created = stage(api, apiId);
+                assertEquals(Map.of("a", "1", "b", "2"), created.variables());
+                assertTrue(created.cacheClusterEnabled());
+                assertEquals("0.5", created.cacheClusterSize());
+                assertEquals("cert-1", created.clientCertificateId());
+                assertEquals(CanarySettings.builder().percentTraffic(10.0).deploymentId(d2).useStageCache(false)
+                        .stageVariableOverrides(Map.of("a", "x")).build(), created.canarySettings());
+                assertEquals(Map.of("env", "dev", "team", "x"), created.tags());
+
+                api.updateStage(r -> r.restApiId(apiId).stageName("prod").patchOperations(
+                        PatchOperation.builder().op(Op.REPLACE).path("/variables/z").value("v").build()));
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", updated, ""), "UPDATE_COMPLETE");
+                GetStageResponse changed = stage(api, apiId);
+                // The variable the template stopped declaring goes, the one set outside the stack stays.
+                assertEquals(Map.of("a", "1b", "c", "3", "z", "v"), changed.variables());
+                assertEquals("1.6", changed.cacheClusterSize());
+                assertEquals(CanarySettings.builder().percentTraffic(25.0).deploymentId(d2).build(),
+                        changed.canarySettings());
+                assertEquals(Map.of("env", "prod"), changed.tags());
+
+                String rejected = updated.replace("\"Variables\":{\"a\":\"1b\",\"c\":\"3\"}", "\"Variables\":{\"a\":\"9\"}")
+                        .replace("\"env\",\"Value\":\"prod\"", "\"other\",\"Value\":\"1\"")
+                        .replace("\"PercentTraffic\":25", "\"PercentTraffic\":50");
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", rejected, CfnStackWaits.failingResourceAfter("Stage")),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                GetStageResponse rolledBack = stage(api, apiId);
+                assertEquals(changed.variables(), rolledBack.variables());
+                assertEquals(changed.canarySettings(), rolledBack.canarySettings());
+                assertEquals(changed.tags(), rolledBack.tags());
+
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", "", ""), "UPDATE_COMPLETE");
+                GetStageResponse dropped = stage(api, apiId);
+                assertEquals(Map.of("z", "v"), dropped.variables());
+                assertTrue(dropped.tags().isEmpty());
+                // Properties no AWS page says a drop clears stay as they were.
+                assertTrue(dropped.cacheClusterEnabled());
+                assertEquals("1.6", dropped.cacheClusterSize());
+                assertEquals("cert-1", dropped.clientCertificateId());
+                assertEquals(changed.canarySettings(), dropped.canarySettings());
+            } finally {
+                CfnStackWaits.deleteStack(cf, stack);
+            }
+        }
+    }
+
+    @Test
+    void stackDocumentationVersionIsSetAndAnUnknownVersionOrCanaryShareRollsTheUpdateBack() {
+        String stack = "stage-doc-version";
+        try (CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             ApiGatewayClient api = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
+                     Apache5HttpClient.builder())) {
+            CfnStackWaits.createStack(cf, stack, inStack("D1", "", ""), "CREATE_COMPLETE");
+            try {
+                String apiId = physicalId(cf, stack, "Api");
+                api.createDocumentationVersion(r -> r.restApiId(apiId).documentationVersion("v1"));
+
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", "\"DocumentationVersion\":\"v1\"", ""),
+                        "UPDATE_COMPLETE");
+                assertEquals("v1", stage(api, apiId).documentationVersion());
+
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", "\"DocumentationVersion\":\"v9\"", ""),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals("v1", stage(api, apiId).documentationVersion());
+
+                CfnStackWaits.updateStack(cf, stack,
+                        inStack("D1", "\"DocumentationVersion\":\"v1\",\"CanarySetting\":{\"PercentTraffic\":150}", ""),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertNull(stage(api, apiId).canarySettings());
+            } finally {
+                CfnStackWaits.deleteStack(cf, stack);
+            }
+        }
+    }
+
+    private static GetStageResponse stage(ApiGatewayClient api, String apiId) {
+        return api.getStage(r -> r.restApiId(apiId).stageName("prod"));
     }
 
     private static Map<String, MethodSetting> methodSettings(ApiGatewayClient api, String apiId) {

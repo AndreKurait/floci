@@ -2651,6 +2651,12 @@ public class ApiGatewayController {
         node.put("cacheClusterStatus", s.getCacheClusterStatus());
         if (s.getCacheClusterSize() != null) node.put("cacheClusterSize", s.getCacheClusterSize());
         node.put("tracingEnabled", s.isTracingEnabled());
+        if (s.getClientCertificateId() != null) {
+            node.put("clientCertificateId", s.getClientCertificateId());
+        }
+        if (s.getCanarySettings() != null) {
+            node.set("canarySettings", toCanaryNode(s.getCanarySettings()));
+        }
         if (s.getAccessLogSettings() != null) {
             ObjectNode logs = node.putObject("accessLogSettings");
             if (s.getAccessLogSettings().destinationArn() != null) {
@@ -2671,6 +2677,24 @@ public class ApiGatewayController {
         if (!s.getMethodSettings().isEmpty()) {
             ObjectNode methodSettings = node.putObject("methodSettings");
             s.getMethodSettings().forEach((key, setting) -> methodSettings.set(key, toMethodSettingNode(setting)));
+        }
+        return node;
+    }
+
+    private ObjectNode toCanaryNode(io.floci.aws.services.apigateway.model.Stage.CanarySettings canary) {
+        ObjectNode node = objectMapper.createObjectNode();
+        if (canary.percentTraffic() != null) {
+            node.put("percentTraffic", canary.percentTraffic());
+        }
+        if (canary.deploymentId() != null) {
+            node.put("deploymentId", canary.deploymentId());
+        }
+        if (canary.stageVariableOverrides() != null && !canary.stageVariableOverrides().isEmpty()) {
+            ObjectNode overrides = node.putObject("stageVariableOverrides");
+            canary.stageVariableOverrides().forEach(overrides::put);
+        }
+        if (canary.useStageCache() != null) {
+            node.put("useStageCache", canary.useStageCache());
         }
         return node;
     }

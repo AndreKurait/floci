@@ -16,6 +16,7 @@ import io.floci.aws.services.apigateway.model.MethodResponse;
 import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
+import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -44,6 +45,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -1383,6 +1385,147 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void stageCreatePassesItsVariablesCacheCanaryCertificateDocumentationVersionAndTags() throws Exception {
+        // Red before the provisioner read these properties: the stage came up with none of them.
+        provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Variables": {"a": "1", "n": 2}, "CacheClusterEnabled": "true", "CacheClusterSize": "1.6",
+                 "ClientCertificateId": "cert-1", "DocumentationVersion": "v1",
+                 "CanarySetting": {"PercentTraffic": 12.5, "DeploymentId": "dep-2", "UseStageCache": false,
+                                   "StageVariableOverrides": {"a": "x"}},
+                 "Tags": [{"Key": "team", "Value": "edge"}]}
+                """), stageCtx(null, null));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals(Map.of("a", "1", "n", "2"), request.getValue().get("variables"));
+        assertEquals(true, request.getValue().get("cacheClusterEnabled"));
+        assertEquals("1.6", request.getValue().get("cacheClusterSize"));
+        assertEquals("cert-1", request.getValue().get("clientCertificateId"));
+        assertEquals("v1", request.getValue().get("documentationVersion"));
+        assertEquals(Map.of("percentTraffic", 12.5, "deploymentId", "dep-2", "useStageCache", false,
+                "stageVariableOverrides", Map.of("a", "x")), request.getValue().get("canarySettings"));
+        assertEquals(Map.of("team", "edge"), request.getValue().get("tags"));
+    }
+
+    @Test
+    void stageCreateWithoutThoseSettingsSendsNoneOfThem() throws Exception {
+        provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1"}
+                """), stageCtx(null, null));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), request.capture());
+        assertEquals(Set.of("stageName", "deploymentId", "description"), request.getValue().keySet());
+    }
+
+    @Test
+    void stageCreateRefusesACanaryShareThatIsNotANumberAndAVariableThatIsNotAString() throws Exception {
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"),
+                props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "CanarySetting": {"PercentTraffic": "many"}}
+                """), stageCtx(null, null)));
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"),
+                props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Variables": {"a": ["x"]}}
+                """), stageCtx(null, null)));
+        verify(api, never()).createStage(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void stageUpdateWritesWhatItDeclaresRemovesVariablesThePriorTemplateDeclaredAndDrivesTagsToTheTemplates()
+            throws Exception {
+        existingStage(Map.of("team", "old", "stale", "x"));
+
+        provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Variables": {"a": "2", "b": "3"}, "CacheClusterEnabled": true, "CacheClusterSize": "6.1",
+                 "ClientCertificateId": "cert-2", "DocumentationVersion": "v2",
+                 "CanarySetting": {"PercentTraffic": 5},
+                 "Tags": [{"Key": "team", "Value": "new"}, {"Key": "fresh", "Value": "y"}]}
+                """), stageCtx("prod", props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Variables": {"a": "1", "gone": "1"}}
+                """)));
+
+        Map<String, String> expected = new HashMap<>();
+        expected.put("/deploymentId", "dep-1");
+        expected.put("/variables/a", "2");
+        expected.put("/variables/b", "3");
+        expected.put("/variables/gone", null);
+        expected.put("/cacheClusterEnabled", "true");
+        expected.put("/cacheClusterSize", "6.1");
+        expected.put("/clientCertificateId", "cert-2");
+        expected.put("/documentationVersion", "v2");
+        expected.put("/canarySettings", "{\"percentTraffic\":5.0}");
+        verify(api).updateStageForStack("us-east-1", "api-1", "prod", expected, Map.of());
+        verify(api).untagStage("us-east-1", "api-1", "prod", List.of("stale"));
+        verify(api).tagStage("us-east-1", "api-1", "prod", Map.of("team", "new", "fresh", "y"));
+    }
+
+    @Test
+    void stageUpdateThatDropsItsSettingsRemovesPriorVariablesAndStaleTagsAndKeepsTheRest() throws Exception {
+        existingStage(Map.of("team", "old", "stale", "x"));
+
+        provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1"}
+                """), stageCtx("prod", props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Variables": {"a": "1", "gone": "1"}, "CacheClusterEnabled": true, "CacheClusterSize": "6.1",
+                 "ClientCertificateId": "cert-2", "DocumentationVersion": "v2",
+                 "CanarySetting": {"PercentTraffic": 5}, "Tags": [{"Key": "team", "Value": "old"}]}
+                """)));
+
+        Map<String, String> expected = new HashMap<>();
+        expected.put("/deploymentId", "dep-1");
+        expected.put("/variables/a", null);
+        expected.put("/variables/gone", null);
+        verify(api).updateStageForStack("us-east-1", "api-1", "prod", expected, Map.of());
+        verify(api).untagStage(eq("us-east-1"), eq("api-1"), eq("prod"), argThat(keys ->
+                keys.size() == 2 && keys.containsAll(List.of("team", "stale"))));
+        verify(api, never()).tagStage(anyString(), anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void stageUpdateLeavesTheVariablesAndTagsNeitherTemplateDeclares() throws Exception {
+        existingStage(Map.of());
+
+        provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1"}
+                """), stageCtx("prod", props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1"}
+                """)));
+
+        Map<String, String> expected = new HashMap<>();
+        expected.put("/deploymentId", "dep-1");
+        verify(api).updateStageForStack("us-east-1", "api-1", "prod", expected, Map.of());
+        verify(api, never()).untagStage(anyString(), anyString(), anyString(), any());
+        verify(api, never()).tagStage(anyString(), anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void stageRollbackPutsTheTagsBack() throws Exception {
+        existingStage(Map.of("team", "old", "stale", "x"));
+        StackResource r = resource("AWS::ApiGateway::Stage", "Stage");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
+                 "Tags": [{"Key": "team", "Value": "new"}, {"Key": "fresh", "Value": "y"}]}
+                """), stageCtx("prod", null));
+        when(api.getStageTags("us-east-1", "api-1", "prod"))
+                .thenReturn(new HashMap<>(Map.of("team", "new", "fresh", "y")));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api).restoreStage(eq("us-east-1"), eq("api-1"), eq("prod"), anyMap());
+        verify(api).untagStage("us-east-1", "api-1", "prod", List.of("fresh"));
+        verify(api).tagStage("us-east-1", "api-1", "prod", Map.of("team", "old", "stale", "x"));
+    }
+
+    @Test
     void deleteRemovesTheRestApi() {
         provisioner.delete("AWS::ApiGateway::RestApi", "api-1", "us-east-1");
         verify(api).deleteRestApi("us-east-1", "api-1");
@@ -1449,6 +1592,23 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 Map.of(), Map.of("application/json", "old-body")));
         method.setMethodIntegration(integration);
         return method;
+    }
+
+    /** {@link #ctx(String, JsonNode)} whose engine also reads object properties and their members as the real engine does. */
+    private ProvisionContext stageCtx(String priorPhysicalId, JsonNode priorProperties) {
+        ProvisionContext ctx = ctx(priorPhysicalId, priorProperties);
+        when(ctx.engine().resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(ctx.engine().resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
+        return ctx;
+    }
+
+    /** Stubs the stage prod on api-1 as an in-place update finds it, holding {@code tags}. */
+    private void existingStage(Map<String, String> tags) {
+        Stage live = new Stage();
+        live.setStageName("prod");
+        live.setDeploymentId("dep-1");
+        live.setTags(new HashMap<>(tags));
+        when(api.getStage("us-east-1", "api-1", "prod")).thenReturn(live);
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {

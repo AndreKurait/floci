@@ -548,7 +548,7 @@
     "type": "AWS::ApiGateway::Stage",
     "fixed": {"RestApiId": "@{Api}", "StageName": "s{S}"},
     "a": {"DeploymentId": "@{ApiDeployment}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"DeploymentId": "@{ApiDeploymentB}", "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "TracingEnabled": true, "Variables": {"a": "b"}, "AccessLogSetting": {"DestinationArn": "@{LogAArn}", "Format": "$context.requestId"}, "MethodSettings": [{"HttpMethod": "*", "ResourcePath": "/*", "LoggingLevel": "INFO", "MetricsEnabled": true}]}
+    "b": {"DeploymentId": "@{ApiDeploymentB}", "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "TracingEnabled": true, "Variables": {"a": "b"}, "CacheClusterEnabled": true, "CacheClusterSize": "0.5", "ClientCertificateId": "cert-audit", "CanarySetting": {"PercentTraffic": 10, "DeploymentId": "@{ApiDeployment}", "StageVariableOverrides": {"a": "c"}, "UseStageCache": true}, "AccessLogSetting": {"DestinationArn": "@{LogAArn}", "Format": "$context.requestId"}, "MethodSettings": [{"HttpMethod": "*", "ResourcePath": "/*", "LoggingLevel": "INFO", "MetricsEnabled": true}]}
   },
   "Method": {
     "type": "AWS::ApiGateway::Method",

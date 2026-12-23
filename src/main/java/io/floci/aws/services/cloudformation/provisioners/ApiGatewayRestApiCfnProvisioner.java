@@ -30,6 +30,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -87,6 +88,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String STAGE_SNAPSHOT_ATTR = CfnRollback.APIGW_STAGE_UPDATE_SNAPSHOT_ATTR;
     /** The stage a RestApiId change left on the old API, owed a delete once the update commits. */
     private static final String STAGE_CLEANUP_ATTR = "__FlociApiGatewayStageCleanup";
+    private static final String STAGE_VARIABLE_PATH = "/variables/";
     private static final String VPC_ENDPOINT_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
 
     private final ApiGatewayService apiGatewayService;
@@ -1399,6 +1401,22 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (tracing != null) {
             req.put("tracingEnabled", tracing);
         }
+        Map<String, String> variables = stageVariables(props, ctx.engine());
+        if (!variables.isEmpty()) {
+            req.put("variables", variables);
+        }
+        Boolean cacheClusterEnabled = ctx.resolveOptionalBoolean(props, "CacheClusterEnabled");
+        if (cacheClusterEnabled != null) {
+            req.put("cacheClusterEnabled", cacheClusterEnabled);
+        }
+        putIfPresent(req, "cacheClusterSize", ctx.resolveOptional(props, "CacheClusterSize"));
+        putIfPresent(req, "clientCertificateId", ctx.resolveOptional(props, "ClientCertificateId"));
+        putIfPresent(req, "documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
+        putIfPresent(req, "canarySettings", canarySetting(props, ctx.engine()));
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        if (!tags.isEmpty()) {
+            req.put("tags", tags);
+        }
         apiGatewayService.createStage(region, apiId, req);
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
@@ -1450,11 +1468,31 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 });
             }
         }
+        stageVariables(props, ctx.engine()).forEach((name, value) -> changes.put(STAGE_VARIABLE_PATH + name, value));
+        // A variable the prior template declared and this one does not is removed, one declared elsewhere stays.
+        stageVariableNames(ctx.priorProperties(), ctx.priorEngine())
+                .forEach(name -> changes.putIfAbsent(STAGE_VARIABLE_PATH + name, null));
+        Boolean cacheClusterEnabled = ctx.resolveOptionalBoolean(props, "CacheClusterEnabled");
+        if (cacheClusterEnabled != null) {
+            changes.put("/cacheClusterEnabled", cacheClusterEnabled.toString());
+        }
+        putIfPresent(changes, "/cacheClusterSize", ctx.resolveOptional(props, "CacheClusterSize"));
+        putIfPresent(changes, "/clientCertificateId", ctx.resolveOptional(props, "ClientCertificateId"));
+        putIfPresent(changes, "/documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
+        Map<String, Object> canary = canarySetting(props, ctx.engine());
+        if (canary != null) {
+            changes.put("/canarySettings", objectMapper.valueToTree(canary).toString());
+        }
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        // The service hands back the live tag map, so what the stage held is copied before anything changes it.
+        Map<String, String> currentTags = new LinkedHashMap<>(live.getTags());
         String stageName = live.getStageName();
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
         ObjectNode snapshot = objectMapper.createObjectNode().put("region", ctx.region())
                 .put("apiId", apiId).put("stageName", stageName);
+        ObjectNode priorTags = snapshot.putObject("tags");
+        currentTags.forEach(priorTags::put);
         ObjectNode undo = snapshot.putObject("stagePatch");
         Map<String, ObjectNode> methods = new HashMap<>();
         methodSettingEntries(props, ctx.engine()).forEach((key, entry) ->
@@ -1466,6 +1504,124 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 .forEach(key -> methods.putIfAbsent(key, null));
         apiGatewayService.updateStageForStack(ctx.region(), apiId, stageName, changes, methods).forEach(undo::put);
         r.getAttributes().put(STAGE_SNAPSHOT_ATTR, snapshot.toString());
+        reconcileStageTags(ctx.region(), apiId, stageName, currentTags, tags);
+    }
+
+    private static <V> void putIfPresent(Map<String, ? super V> target, String key, V value) {
+        if (value != null) {
+            target.put(key, value);
+        }
+    }
+
+    /** The stage variables a template declares, name to value; {@code AWS::NoValue} members are left out. */
+    private static Map<String, String> stageVariables(JsonNode props, CloudFormationTemplateEngine engine) {
+        return stringMembers("Variables", declared(props == null ? null : props.get("Variables"), engine), engine);
+    }
+
+    /** The names of the stage variables a template declares, read without resolving their values. */
+    private static Set<String> stageVariableNames(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode node = declared(props == null ? null : props.get("Variables"), engine);
+        if (node == null) {
+            return Set.of();
+        }
+        CfnPropertyTypes.requireType("Variables", node, JsonNodeType.OBJECT);
+        Set<String> names = new LinkedHashSet<>();
+        node.properties().forEach(entry -> names.add(entry.getKey()));
+        return names;
+    }
+
+    /** A property as the template declares it, with conditions applied; null when it is absent or null. */
+    private static JsonNode declared(JsonNode raw, CloudFormationTemplateEngine engine) {
+        if (raw == null || engine == null) {
+            return null;
+        }
+        JsonNode node = engine.resolvePropertyShape(raw);
+        return node == null || node.isNull() || node.isMissingNode() ? null : node;
+    }
+
+    private static Map<String, String> stringMembers(String property, JsonNode node, CloudFormationTemplateEngine engine) {
+        Map<String, String> members = new LinkedHashMap<>();
+        if (node == null) {
+            return members;
+        }
+        CfnPropertyTypes.requireType(property, node, JsonNodeType.OBJECT);
+        node.properties().forEach(entry -> {
+            String value = scalarText(property + "." + entry.getKey(), entry.getValue(), engine);
+            if (value != null) {
+                members.put(entry.getKey(), value);
+            }
+        });
+        return members;
+    }
+
+    /** A scalar member's text; null when it is absent or {@code AWS::NoValue}, a mismatch error for an array or object. */
+    private static String scalarText(String property, JsonNode raw, CloudFormationTemplateEngine engine) {
+        JsonNode value = engine.resolveNodeOmittingNoValue(raw);
+        if (value == null || value.isNull() || value.isMissingNode()) {
+            return null;
+        }
+        if (value.isContainer()) {
+            throw CfnPropertyTypes.templateMismatch(property, "String", value.isArray() ? "JSONArray" : "JSONObject");
+        }
+        return JsonNodes.asText(value);
+    }
+
+    /**
+     * The stage's canary as CreateStage takes it, only the members the template gives; null when the
+     * template declares none. The share of traffic is checked by the stage itself.
+     */
+    private static Map<String, Object> canarySetting(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode node = declared(props == null ? null : props.get("CanarySetting"), engine);
+        if (node == null) {
+            return null;
+        }
+        CfnPropertyTypes.requireType("CanarySetting", node, JsonNodeType.OBJECT);
+        Map<String, Object> canary = new LinkedHashMap<>();
+        String percent = scalarText("CanarySetting.PercentTraffic", node.get("PercentTraffic"), engine);
+        if (percent != null) {
+            try {
+                canary.put("percentTraffic", Double.parseDouble(percent.trim()));
+            } catch (NumberFormatException notANumber) {
+                throw new AwsException("ValidationError",
+                        "Value of property CanarySetting.PercentTraffic must be a number.", 400);
+            }
+        }
+        putIfPresent(canary, "deploymentId", scalarText("CanarySetting.DeploymentId", node.get("DeploymentId"), engine));
+        String useStageCache = scalarText("CanarySetting.UseStageCache", node.get("UseStageCache"), engine);
+        if (useStageCache != null) {
+            if (!"true".equalsIgnoreCase(useStageCache.trim()) && !"false".equalsIgnoreCase(useStageCache.trim())) {
+                throw new AwsException("ValidationError",
+                        "Value of property CanarySetting.UseStageCache must be a boolean.", 400);
+            }
+            canary.put("useStageCache", Boolean.parseBoolean(useStageCache.trim()));
+        }
+        Map<String, String> overrides = stringMembers("CanarySetting.StageVariableOverrides",
+                declared(node.get("StageVariableOverrides"), engine), engine);
+        if (!overrides.isEmpty()) {
+            canary.put("stageVariableOverrides", overrides);
+        }
+        return canary.isEmpty() ? null : canary;
+    }
+
+    /**
+     * Drives the stage's tags to {@code desired}: a tag the template no longer declares is removed, one that
+     * is new or changed is written. {@code current} is a copy taken before the update began.
+     */
+    private void reconcileStageTags(String region, String apiId, String stageName, Map<String, String> current,
+                                    Map<String, String> desired) {
+        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
+        if (!stale.isEmpty()) {
+            apiGatewayService.untagStage(region, apiId, stageName, stale);
+        }
+        Map<String, String> changed = new LinkedHashMap<>();
+        desired.forEach((key, value) -> {
+            if (!Objects.equals(current.get(key), value)) {
+                changed.put(key, value);
+            }
+        });
+        if (!changed.isEmpty()) {
+            apiGatewayService.tagStage(region, apiId, stageName, changed);
+        }
     }
 
     private static Map<String, JsonNode> methodSettingEntries(JsonNode props, CloudFormationTemplateEngine engine) {
@@ -1560,6 +1716,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 fields.put("/description", CfnRollback.snapshotText(snapshot, "description"));
             }
             apiGatewayService.restoreStage(region, apiId, stageName, fields);
+            if (snapshot.has("tags")) {
+                Map<String, String> tags = new LinkedHashMap<>();
+                snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+                reconcileStageTags(region, apiId, stageName,
+                        new LinkedHashMap<>(apiGatewayService.getStageTags(region, apiId, stageName)), tags);
+            }
         }
         resource.getAttributes().remove(STAGE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(STAGE_CLEANUP_ATTR);
