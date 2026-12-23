@@ -363,7 +363,7 @@ types remain control-plane only.
 | `HTTP` | Parses and forwards HTTP requests; supports WebSocket upgrades. | `instance` resolves an EC2 private address; `ip` uses the registered address. The target-group protocol selects HTTP or HTTPS to the backend. `lambda` invokes the registered function with an ALB event. |
 | `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. | Same targets and backend protocol selection as HTTP. |
 | `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port on Floci's address. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
-| `TLS` | A network load balancer terminates TLS with its listener certificate on its own VPC nodes or, with configured security groups, on its protected frontends. | The decrypted stream reaches its TCP target. A Route 53 alias for the protected frontend returns its own address only after the listener is ready. |
+| `TLS` | A network load balancer terminates TLS with its listener certificate on its own VPC nodes or, with security groups enforced, on its protected frontends. | The decrypted stream reaches its TCP target. A Route 53 alias for the protected frontend returns its own address only after the listener is ready. |
 | `UDP`, `TCP_UDP` | Stored declarations do not create UDP sockets or UDP forwarding. | Datagram targets are unsupported. |
 | Gateway `GENEVE` | Portless control-plane metadata only. | No GENEVE packet forwarding. |
 
@@ -401,10 +401,16 @@ VPC](ec2.md#who-reaches-a-resource-in-a-vpc)), but not this host or workloads in
 These declarations do not isolate reachable targets.
 The ALB backend path above is the exception for application load balancers.
 
-Network load balancers keep their existing transport: Floci dials NLB targets and sends
-their health checks from its own container address. With
-`FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`, a target ingress rule that
-references a security group of a network load balancer in the target's VPC also accepts
+With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true` and Docker-backed VPC networks, a
+Network Load Balancer has a node in each of its subnets, with or without security groups. The health
+checks of its `ip` targets come from the nodes' private addresses, and with VPC routing and TLS on
+the clients' connections do too, so a target's rule that admits the load balancer's subnets or one of its
+security groups admits them, as on AWS. A load balancer without security groups has nodes without
+any and filters nothing.
+
+For every other target of a network load balancer, Floci dials the target and sends its health
+checks from its own container address. A target ingress rule that
+references a security group of a network load balancer in the target's VPC then also accepts
 Floci's address on the Docker network it shares with the target (the target's VPC network
 where Floci joined it, otherwise Floci's main network), on that rule's protocol and ports.
 On AWS the NLB's nodes are in that group. A target that admits neither the group nor a CIDR
@@ -428,7 +434,7 @@ Limits of the NLB rule:
   including Floci's own HTTP integrations (SNS, EventBridge API destinations, API Gateway)
   and an ALB that has no managed VPC interfaces (native VPC networking off).
 - With isolated address spaces, a rule that admits only the VPC CIDR still refuses the
-  traffic, and so does an NLB without security groups.
+  traffic.
 - The NLB's own ingress and egress rules are not applied.
 - Floci running outside a container admits nothing this way: it reaches containers from a
   Docker gateway that every host process shares.
@@ -738,10 +744,10 @@ Route 53 aliases keep the original caller VPC when selecting their answers. Netw
 continue to use their node relays. Switching an ALB to the protected path revokes its dedicated relay
 sockets and retires its previous node relays without deleting the configured listeners.
 
-An internal Network Load Balancer with security groups has protected frontends too. For a client in the load
-balancer's own VPC, its name and a Route 53 alias of it answer the private addresses of those frontends once every
-listener is ready there, and its security groups decide who connects. For any other client its name still answers
-Floci's address, and an alias of it is refused.
+An internal Network Load Balancer has protected frontends too. For a client in the load balancer's own VPC, its name
+and a Route 53 alias of it answer the private addresses of those frontends once every listener is ready there, and its
+security groups, if it has any, decide who connects. For any other client its name still answers Floci's address, and an
+alias of it is refused.
 
 A client in a VPC whose network namespace has none of the VPC's routes, such as a `bridge` mode ECS task, cannot reach
 those private addresses. A load balancer's own name answers it as it answers a client outside any VPC.

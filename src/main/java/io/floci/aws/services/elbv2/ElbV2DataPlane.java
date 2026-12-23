@@ -1689,8 +1689,8 @@ public class ElbV2DataPlane implements Resettable {
     /**
      * Relays one accepted connection of {@code listener} to a target. {@code binding} is the one the accepting socket
      * was started for, so every kind of listener that reaches here is dialled the same way: an ip target of a network
-     * load balancer with security groups is reached through the load balancer's own namespace, never from Floci's
-     * process, which has no route to a VPC address.
+     * load balancer is reached through the load balancer's own namespace, never from Floci's process, which has no
+     * route to a VPC address.
      */
     private void dispatchTcpConnection(NetSocket socket, RoutedListener listener, ListenerBinding binding) {
         Action action = listener.chain().stream().map(rule -> rule.action)
@@ -1710,10 +1710,7 @@ public class ElbV2DataPlane implements Resettable {
         }
         TargetDescription target = pickRoundRobin(tgArn, candidates);
         boolean nativeNode = binding != null && vpcNetworks != null && vpcNetworks.frontendsEnabled()
-                && AwsArnUtils.resourceIfArnFor(binding.loadBalancerArn(), "elasticloadbalancing")
-                        .filter(resource -> resource.startsWith(ElbResourceType.NETWORK_LOAD_BALANCER.prefix()))
-                        .isPresent() && "ip".equals(tg.getTargetType())
-                && !elbV2Service.originSecurityGroups(listener.arn()).isEmpty();
+                && ElbV2VpcNetworkManager.nodesConnect(binding.loadBalancerArn(), tg);
         int targetPort = ElbV2HealthChecker.effectivePort(target, tg);
         Ec2InstancePorts.Endpoint endpoint = nativeNode ? new Ec2InstancePorts.Endpoint(
                 ElbV2TargetResolver.isIpLiteral(target.getId()) ? target.getId() : ElbV2TargetResolver.UNREACHABLE,
@@ -2679,10 +2676,7 @@ public class ElbV2DataPlane implements Resettable {
         List<String> cookies = duration > 0 ? stickyCookie.headers(scope, tg, target) : List.of();
         String origin = binding != null ? binding.loadBalancerArn() : listenerArn;
         boolean node = binding != null && vpcNetworks != null && vpcNetworks.frontendsEnabled()
-                && AwsArnUtils.resourceIfArnFor(origin, "elasticloadbalancing")
-                        .filter(resource -> resource.startsWith(ElbResourceType.NETWORK_LOAD_BALANCER.prefix()))
-                        .isPresent() && "ip".equals(tg.getTargetType())
-                && !elbV2Service.originSecurityGroups(origin).isEmpty();
+                && ElbV2VpcNetworkManager.nodesConnect(origin, tg);
         Ec2InstancePorts.Endpoint endpoint = node ? new Ec2InstancePorts.Endpoint(
                 ElbV2TargetResolver.isIpLiteral(target.getId()) ? target.getId() : ElbV2TargetResolver.UNREACHABLE,
                 ElbV2HealthChecker.effectivePort(target, tg)) : ElbV2TargetResolver.resolve(ec2Service, instancePorts,

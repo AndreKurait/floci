@@ -5381,6 +5381,8 @@ class Ec2ServiceTest {
         service.setNetworkInterfaceGroupsForService(region, eniId, List.of());
         assertEquals(defaults.stream().map(GroupIdentifier::getGroupId).toList(),
                 readInterface(service, eniId).getGroups().stream().map(GroupIdentifier::getGroupId).toList());
+        service.removeNetworkInterfaceGroupsForService(region, eniId);
+        assertEquals(List.of(), readInterface(service, eniId).getGroups());
     }
 
     /**

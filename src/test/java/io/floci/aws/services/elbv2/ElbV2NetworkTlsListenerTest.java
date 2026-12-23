@@ -104,6 +104,7 @@ class ElbV2NetworkTlsListenerTest {
         ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
         when(networks.frontendsEnabled()).thenReturn(true);
         when(networks.selectFrontend(anyString(), anyString(), anyInt())).thenReturn(true);
+        when(networks.healthProbeProxy(any(), anyString())).thenReturn(ElbV2VpcNetworkManager.BackendProxy.DIRECT);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
         ElbV2DataPlane plane = new ElbV2DataPlane((Route53Service) null, networks);
@@ -273,21 +274,19 @@ class ElbV2NetworkTlsListenerTest {
     }
 
     /**
-     * A load balancer with security groups reaches its ip targets through its own namespace, not from Floci's process,
-     * whichever protocol its listener speaks: a TLS listener that dialled from outside it found no route to a VPC
-     * address, and its client saw the connection close after the handshake.
+     * A network load balancer reaches its ip targets through its own namespace, not from Floci's process, whichever
+     * protocol its listener speaks and whether or not it has security groups, as this one has none: a listener that
+     * dialled from outside it found no route to a VPC address, and its client saw the connection close.
      */
     @Test
     @Timeout(40)
-    void aTlsListenerOfALoadBalancerWithSecurityGroupsReachesItsTargetThroughTheNamespaceProxy() throws Exception {
+    void aTlsListenerReachesItsIpTargetThroughItsLoadBalancersNamespace() throws Exception {
         Vertx vertx = Vertx.vertx();
         GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
                 "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
         NetServer target = echoTarget(vertx);
         ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
-        when(networks.healthProbeProxy(any(), eq(LB))).thenReturn(ElbV2VpcNetworkManager.BackendProxy.DIRECT);
         ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
-        when(plane.elbV2Service.originSecurityGroups(LISTENER)).thenReturn(Set.of("sg-1"));
         try {
             Listener listener = new Listener();
             listener.setListenerArn(LISTENER);
@@ -318,9 +317,7 @@ class ElbV2NetworkTlsListenerTest {
         Vertx vertx = Vertx.vertx();
         NetServer target = echoTarget(vertx);
         ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
-        when(networks.healthProbeProxy(any(), anyString())).thenReturn(ElbV2VpcNetworkManager.BackendProxy.DIRECT);
         ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
-        when(plane.elbV2Service.originSecurityGroups(anyString())).thenReturn(Set.of("sg-1"));
         int port = FreePorts.anyInterfacePort();
         try {
             for (String name : List.of("edge", "other")) {
@@ -373,7 +370,6 @@ class ElbV2NetworkTlsListenerTest {
         NetServer target = echoTarget(vertx);
         int port = FreePorts.anyInterfacePort();
         ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
-        when(networks.healthProbeProxy(any(), eq(LB))).thenReturn(ElbV2VpcNetworkManager.BackendProxy.DIRECT);
         ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
         when(plane.config.tls().enabled()).thenReturn(true);
         when(plane.config.tls().httpsPort()).thenReturn(port);
@@ -381,7 +377,6 @@ class ElbV2NetworkTlsListenerTest {
         balancer.setScheme("internet-facing");
         if (securityGroups) {
             balancer.setSecurityGroups(List.of("sg-1"));
-            when(plane.elbV2Service.originSecurityGroups(LISTENER)).thenReturn(Set.of("sg-1"));
         }
         try (TlsProxyFixture proxy = new TlsProxyFixture(vertx, plane.config, target.actualPort(), target.actualPort())) {
             plane.tlsProxyServer = proxy.server();
@@ -538,6 +533,7 @@ class ElbV2NetworkTlsListenerTest {
     private static ElbV2DataPlane plane(Vertx vertx, ElbV2VpcNetworkManager networks, int targetPort) {
         when(networks.frontendsEnabled()).thenReturn(true);
         when(networks.selectFrontend(anyString(), anyString(), anyInt())).thenReturn(true);
+        when(networks.healthProbeProxy(any(), anyString())).thenReturn(ElbV2VpcNetworkManager.BackendProxy.DIRECT);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
         ElbV2DataPlane plane = new ElbV2DataPlane((Route53Service) null, networks);
