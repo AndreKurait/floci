@@ -23,6 +23,7 @@ import software.amazon.awssdk.awscore.presigner.PresignedRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPairGenerator;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -493,6 +494,60 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
                 .getDefaultCacheBehavior();
         assertEquals(CACHING_DISABLED, behavior.getCachePolicyId());
         assertEquals(List.of("GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"), behavior.getAllowedMethods());
+    }
+
+    @Test
+    void stackTagsReachTheDistributionAndAnUpdateReconcilesThem() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-cloudfront-tags-" + suffix;
+        CfnRequests.deploy("CreateStack", stackName,
+                taggedDistributionStack("[{\"Key\": \"Env\", \"Value\": \"test\"},"
+                        + " {\"Key\": \"Old\", \"Value\": \"x\"}]"), CFN_AUTH, "CREATE_COMPLETE");
+        String distributionId = CfnRequests.physicalId(stackName, "Dist", CFN_AUTH);
+        String arn = cloudFrontService.getDistribution(distributionId).getArn();
+        assertEquals(Map.of("Env", "test", "Old", "x"), tagsOf(arn));
+
+        CfnRequests.deploy("UpdateStack", stackName,
+                taggedDistributionStack("[{\"Key\": \"Env\", \"Value\": \"prod\"},"
+                        + " {\"Key\": \"Team\", \"Value\": \"edge\"}]"), CFN_AUTH, "UPDATE_COMPLETE");
+        assertEquals(distributionId, CfnRequests.physicalId(stackName, "Dist", CFN_AUTH));
+        assertEquals(Map.of("Env", "prod", "Team", "edge"), tagsOf(arn));
+
+        CfnRequests.deploy("UpdateStack", stackName, taggedDistributionStack("[]"), CFN_AUTH, "UPDATE_COMPLETE");
+        assertEquals(Map.of(), tagsOf(arn));
+    }
+
+    private static Map<String, String> tagsOf(String arn) {
+        XmlPath tags = given()
+                .queryParam("Resource", arn)
+        .when()
+                .get("/2020-05-31/tagging")
+        .then()
+                .statusCode(200)
+                .extract().xmlPath();
+        List<String> keys = tags.getList("Tags.Items.Tag.Key");
+        List<String> values = tags.getList("Tags.Items.Tag.Value");
+        Map<String, String> byKey = new LinkedHashMap<>();
+        for (int i = 0; keys != null && i < keys.size(); i++) {
+            byKey.put(keys.get(i), values.get(i));
+        }
+        return byKey;
+    }
+
+    private static String taggedDistributionStack(String tags) {
+        return """
+                {"Resources": {"Dist": {
+                  "Type": "AWS::CloudFront::Distribution",
+                  "Properties": {
+                    "DistributionConfig": {
+                      "Enabled": true,
+                      "Origins": [%s],
+                      "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "allow-all"}
+                    },
+                    "Tags": %s
+                  }
+                }}}
+                """.formatted(EXAMPLE_ORIGIN, tags);
     }
 
     private static String behaviorTemplate(String cachePolicyId, String allowedMethods) {

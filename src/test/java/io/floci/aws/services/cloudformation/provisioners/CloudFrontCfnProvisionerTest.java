@@ -274,6 +274,51 @@ class CloudFrontCfnProvisionerTest {
         assertEquals(Map.of("ACMCertificateArn", "previous-certificate"), previous.getViewerCertificate());
     }
 
+    @Test
+    void createGivesTheDistributionTheTemplateTags() throws Exception {
+        Distribution created = distribution("E1DIST", "d111.cloudfront.net");
+        when(cloudFront.createDistribution(any(), any())).thenReturn(created);
+
+        provisioner.provision(resource(DISTRIBUTION), json("""
+                {"DistributionConfig": {
+                   "Origins": [{"Id": "o1", "DomainName": "b.s3.amazonaws.com"}],
+                   "DefaultCacheBehavior": {"TargetOriginId": "o1", "ViewerProtocolPolicy": "allow-all"}},
+                 "Tags": [{"Key": "Env", "Value": "test"}, {"Key": "Team", "Value": "edge"}]}
+                """), distributionCtx(null));
+
+        verify(cloudFront).createDistribution(any(), eq(Map.of("Env", "test", "Team", "edge")));
+        verify(cloudFront, never()).untagResource(any(), any());
+    }
+
+    @Test
+    void updateTagsTheDistributionAndUntagsTheKeysTheTemplateDropped() throws Exception {
+        Distribution existing = distribution("E1DIST", "d111.cloudfront.net");
+        when(cloudFront.getDistribution(existing.getId())).thenReturn(existing);
+        when(cloudFront.updateDistribution(eq(existing.getId()), eq(ETAG), any())).thenReturn(existing);
+        when(cloudFront.listTagsForResource(existing.getArn())).thenReturn(Map.of("Env", "test", "Old", "x"));
+
+        provisioner.provision(resource(DISTRIBUTION), json("""
+                {"DistributionConfig": {}, "Tags": [{"Key": "Env", "Value": "prod"}]}
+                """), distributionCtx(existing.getId()));
+
+        verify(cloudFront).untagResource(existing.getArn(), List.of("Old"));
+        verify(cloudFront).tagResource(existing.getArn(), Map.of("Env", "prod"));
+    }
+
+    @Test
+    void updateThatDropsTagsUntagsEveryKeyTheDistributionHad() throws Exception {
+        Distribution existing = distribution("E1DIST", "d111.cloudfront.net");
+        when(cloudFront.getDistribution(existing.getId())).thenReturn(existing);
+        when(cloudFront.updateDistribution(eq(existing.getId()), eq(ETAG), any())).thenReturn(existing);
+        when(cloudFront.listTagsForResource(existing.getArn())).thenReturn(Map.of("Env", "test"));
+
+        provisioner.provision(resource(DISTRIBUTION), json("{\"DistributionConfig\": {}}"),
+                distributionCtx(existing.getId()));
+
+        verify(cloudFront).untagResource(existing.getArn(), List.of("Env"));
+        verify(cloudFront, never()).tagResource(any(), any());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"true", "[]", "\"certificate\""})
     void invalidViewerCertificateFailsBeforeCreatingDistribution(String value) throws Exception {

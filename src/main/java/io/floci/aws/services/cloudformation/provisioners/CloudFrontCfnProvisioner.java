@@ -779,14 +779,16 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             config.setTenantConfig(cfnTenantConfig(dc.path("TenantConfig"), engine));
         }
 
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Distribution dist = new Distribution();
         dist.setConfig(config);
         if (!ctx.isUpdate()) {
-            dist = cloudFrontService.createDistribution(dist, Map.of());
+            dist = cloudFrontService.createDistribution(dist, tags);
         } else {
             Distribution existing = cloudFrontService.getDistribution(ctx.priorPhysicalId());
             dist = cloudFrontService.updateDistribution(
                     existing.getId(), existing.getEtag(), dist);
+            reconcileTags(dist.getArn(), tags);
         }
 
         r.setPhysicalId(dist.getId());
