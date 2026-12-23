@@ -291,7 +291,8 @@ public class StorageFactory {
     }
 
     /**
-     * Stop storage workers and release the data directory without flushing, as a process that exits leaves it.
+     * Release the data directory without a final flush, stopping workers and fencing their file writes; see
+     * the core factory.
      */
     public synchronized void releaseDataDirectory() {
         io.floci.core.storage.StorageFactory factory = baseIfBuilt();

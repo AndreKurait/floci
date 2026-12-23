@@ -2,6 +2,7 @@ package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFiles;
 import io.floci.core.storage.StorageQuarantine;
 import org.jboss.logging.Logger;
@@ -35,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
@@ -160,6 +162,9 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     private volatile Runnable beforeSupersededDelete = () -> { };
     // Set once load() has replayed the journal; compaction waits for it.
     private volatile boolean loaded;
+    private volatile boolean released;
+    // Runs after the mutation lock is released, before a required write coordinates with release.
+    private volatile Runnable beforePersistChange = () -> { };
 
     /**
      * @param directory       where the shard files live
@@ -232,9 +237,12 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     @Override
     public void delete(String key) {
         boolean journaled;
-        ReentrantLock lock = beginChange(key);
+        ReentrantLock lock = beginChange(key, true);
         try {
             applyDelete(key);
+            if (released) {
+                return;
+            }
             journaled = journal == null || journalAppend(() -> journal.delete(key));
         } finally {
             endChange(lock);
@@ -268,6 +276,9 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
      */
     @Override
     public void flush() {
+        if (released) {
+            return;
+        }
         int failed = journal != null ? compact() : writeDirtyShards();
         if (failed > 0) {
             throw new UncheckedIOException(new IOException(
@@ -277,7 +288,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     @Override
     public void flushOrThrow() {
-        flush();
+        checkpoint();
     }
 
     @Override
@@ -286,6 +297,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         // has been replayed, or it could empty a journal whose records are not yet in memory.
         compactionLock.writeLock().lock();
         try {
+            requireOpen();
             loadLocked();
         } finally {
             compactionLock.writeLock().unlock();
@@ -352,6 +364,10 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         try {
             store.clear();
             dirty.clear();
+            if (released) {
+                LOG.debugv("Cleared released storage {0} in memory only", directory);
+                return;
+            }
             if (journal != null) {
                 journal.deleteFile();
             }
@@ -392,9 +408,12 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     public void removeEntry(String key, String entryKey) {
         ShardId id;
         boolean journaled;
-        ReentrantLock lock = beginChange(key);
+        ReentrantLock lock = beginChange(key, true);
         try {
             id = applyRemoveEntry(key, entryKey);
+            if (released) {
+                return;
+            }
             journaled = id == null || journal == null || journalAppend(() -> journal.removeEntry(key, entryKey));
         } finally {
             endChange(lock);
@@ -406,6 +425,22 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     // ---
 
+    /** Stops the flush schedule and writes what is still dirty; a journal is compacted and closed. */
+    @Override
+    public void shutdown() {
+        if (scheduler != null && !StorageFiles.stop(scheduler)) {
+            throw new StorageException("Partitioned storage workers did not stop: " + directory);
+        }
+        try {
+            flush();
+        } finally {
+            if (!stopWorkers()) {
+                throw new StorageException("Partitioned storage cleanup did not complete: " + directory);
+            }
+        }
+    }
+
+    /** Stops without a final write, closes the journal and fences every later file write. */
     @Override
     public boolean stopWorkers() {
         if (scheduler != null && !StorageFiles.stop(scheduler)) {
@@ -413,11 +448,14 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         }
         compactionLock.writeLock().lock();
         try {
-            if (journal != null) {
-                journal.close();
-            }
-            if (leftoverJournal != null) {
-                leftoverJournal.close();
+            if (!released) {
+                released = true;
+                if (journal != null) {
+                    journal.close();
+                }
+                if (leftoverJournal != null) {
+                    leftoverJournal.close();
+                }
             }
             return true;
         } finally {
@@ -430,18 +468,20 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         return scheduler == null || scheduler.isTerminated();
     }
 
-    /** Stops the flush schedule and writes what is still dirty; a journal is compacted and closed. */
     @Override
-    public void shutdown() {
-        if (scheduler != null) {
-            StorageFiles.stop(scheduler);
-        }
+    public void checkpoint() {
+        compactionLock.writeLock().lock();
         try {
+            requireOpen();
             flush();
         } finally {
-            if (journal != null) {
-                journal.close();
-            }
+            compactionLock.writeLock().unlock();
+        }
+    }
+
+    private void requireOpen() {
+        if (released) {
+            throw new StorageException("Partitioned storage was released: " + directory);
         }
     }
 
@@ -452,24 +492,38 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
      * (Writing only the changed shard would put it ahead of older records still in the journal,
      * which a replay would then apply over it.) A periodic store leaves it to the next flush.
      *
+     * @throws StorageException when release prevents a required write
      * @throws UncheckedIOException when the change could not be made durable; it stays in memory
      *                              and dirty, so a later flush writes it
      */
     private void persistChange(boolean journaled, List<ShardId> changed) {
-        int failed = 0;
-        if (mode == Mode.SYNC) {
-            for (ShardId id : changed) {
-                if (!writeShard(id)) {
-                    failed++;
-                }
-            }
-        } else if (!journaled) {
-            failed = compact();
+        beforePersistChange.run();
+        if (mode == Mode.PERIODIC || (mode == Mode.JOURNAL && journaled)) {
+            return;
         }
-        if (failed > 0) {
-            throw new UncheckedIOException(new IOException(
-                    "A change to " + changed.getFirst().key() + " in " + directory
-                            + " is in memory but could not be written; see the errors logged above"));
+        // A required write must either finish before release or report failure. Journal fallback
+        // compacts under the write lock; sync writes retain concurrent access to separate shards.
+        Lock durabilityLock = mode == Mode.SYNC ? compactionLock.readLock() : compactionLock.writeLock();
+        durabilityLock.lock();
+        try {
+            requireOpen();
+            int failed = 0;
+            if (mode == Mode.SYNC) {
+                for (ShardId id : changed) {
+                    if (!writeShard(id)) {
+                        failed++;
+                    }
+                }
+            } else {
+                failed = compact();
+            }
+            if (failed > 0) {
+                throw new UncheckedIOException(new IOException(
+                        "A change to " + changed.getFirst().key() + " in " + directory
+                                + " is in memory but could not be written; see the errors logged above"));
+            }
+        } finally {
+            durabilityLock.unlock();
         }
     }
 
@@ -483,7 +537,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         compactionLock.writeLock().lock();
         try {
             // Before the first load the journal still holds the last run's records, unreplayed.
-            if (!loaded || (dirty.isEmpty() && journal.isEmpty())) {
+            if (released || !loaded || (dirty.isEmpty() && journal.isEmpty())) {
                 return 0;
             }
             int failed = writeDirtyShards();
@@ -542,12 +596,23 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         markAll(key);
     }
 
-    /** Journal mode: takes the change side of the compaction lock, then the key's lock, and returns the latter. */
+    /**
+     * Every mode takes the compaction read lock to coordinate changes with release. Journal mode
+     * also takes the key's lock and returns it. Removals after release change only memory.
+     */
     private ReentrantLock beginChange(String key) {
+        return beginChange(key, false);
+    }
+
+    private ReentrantLock beginChange(String key, boolean removal) {
+        compactionLock.readLock().lock();
+        if (released && !removal) {
+            compactionLock.readLock().unlock();
+            requireOpen();
+        }
         if (journal == null) {
             return null;
         }
-        compactionLock.readLock().lock();
         ReentrantLock lock = changeLocks.computeIfAbsent(key, ignored -> new ReentrantLock());
         lock.lock();
         return lock;
@@ -556,11 +621,14 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     private void endChange(ReentrantLock lock) {
         if (lock != null) {
             lock.unlock();
-            compactionLock.readLock().unlock();
         }
+        compactionLock.readLock().unlock();
     }
 
     private boolean journalAppend(BooleanSupplier append) {
+        if (released) {
+            return true;
+        }
         beforeJournalAppend.run();
         return append.getAsBoolean();
     }
@@ -574,6 +642,10 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
             }
         }
         return failed;
+    }
+
+    void setBeforePersistChange(Runnable hook) {
+        this.beforePersistChange = hook;
     }
 
     void setBeforeJournalAppend(Runnable hook) {
@@ -693,6 +765,9 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     }
 
     private boolean writeShardLocked(ShardId id) {
+        if (released) {
+            return true;
+        }
         Object lock = fileLocks.computeIfAbsent(id, ignored -> new Object());
         synchronized (lock) {
             if (!dirty.remove(id)) {

@@ -1,6 +1,7 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFiles;
 import io.floci.core.storage.StorageJson;
 import io.floci.core.storage.StorageQuarantine;
@@ -40,6 +41,8 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
     private final ScheduledExecutorService scheduler;
     private final Object flushLock = new Object();
     private final AtomicBoolean dirty = new AtomicBoolean(false);
+    // Set when the data directory is released: another emulator may own the file, so nothing writes it.
+    private volatile boolean released;
 
     public HybridStorage(Path filePath, TypeReference<Map<K, V>> typeReference, long flushIntervalMs) {
         this.filePath = filePath;
@@ -54,12 +57,14 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
         if (value == null || store.get(key) != value) {
             return false;
         }
+        requireOpen();
         dirty.set(true);
         return true;
     }
 
     @Override
     public synchronized void put(K key, V value) {
+        requireOpen();
         store.put(key, value);
         dirty.set(true);
     }
@@ -70,6 +75,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
         if (entries.isEmpty()) {
             return;
         }
+        requireOpen();
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
         candidate.putAll(Map.copyOf(entries));
         store = candidate;
@@ -79,6 +85,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
     @Override
     public synchronized void putAllDurably(Map<K, V> entries) {
         synchronized (flushLock) {
+            requireOpen();
             ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
             candidate.putAll(Map.copyOf(entries));
             try {
@@ -106,6 +113,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
         if (keys.isEmpty()) {
             return;
         }
+        requireOpen();
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
         candidate.keySet().removeAll(Set.copyOf(keys));
         store = candidate;
@@ -119,6 +127,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
         if (replacements.isEmpty() && deletions.isEmpty()) {
             return;
         }
+        requireOpen();
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
         candidate.putAll(replacements);
         candidate.keySet().removeAll(deletions);
@@ -151,6 +160,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
 
     @Override
     public synchronized void load() {
+        requireOpen();
         if (!Files.exists(filePath)) {
             LOG.debugv("No persistent file found at {0}, starting with empty store", filePath);
             return;
@@ -173,7 +183,11 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
 
     @Override
     public boolean stopWorkers() {
-        return StorageFiles.stop(scheduler);
+        if (!StorageFiles.stop(scheduler)) {
+            return false;
+        }
+        release();
+        return true;
     }
 
     @Override
@@ -183,8 +197,26 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
 
     @Override
     public void shutdown() {
-        StorageFiles.stop(scheduler);
-        flush();
+        boolean stopped = StorageFiles.stop(scheduler);
+        try {
+            flush();
+        } finally {
+            if (stopped) {
+                release();
+            }
+        }
+    }
+
+    private synchronized void release() {
+        synchronized (flushLock) {
+            released = true;
+        }
+    }
+
+    private void requireOpen() {
+        if (released) {
+            throw new StorageException("Storage was released: " + filePath);
+        }
     }
 
     private void flushIfDirty() {
@@ -196,6 +228,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
     @Override
     public void flushOrThrow() {
         synchronized (flushLock) {
+            requireOpen();
             Map<K, V> snapshot = store;
             try {
                 StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), snapshot));
@@ -208,6 +241,10 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
 
     private void persistToDisk() {
         synchronized (flushLock) {
+            if (released) {
+                LOG.debugv("Storage {0} was released; changes remain in memory only", filePath);
+                return;
+            }
             Map<K, V> snapshot = store;
             try {
                 StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), snapshot));

@@ -427,6 +427,7 @@ creates the new group with the class the template declares.
 another key or none; what was stored under the earlier key [stays encrypted with it](cloudwatch.md#kms-keys).
 A key that does not exist or is disabled fails the resource, as does one whose policy does not let CloudWatch
 Logs use it where IAM enforcement is on. The caller of the stack operation is not checked for the key.
+A key set outside the stack stays when the template never declared one.
 
 When a stack update fails after it changed a log group in place, the rollback puts back the retention and the
 tags, and, when the update wrote or dropped them, the key, the deletion protection and the `ResourcePolicyDocument`
