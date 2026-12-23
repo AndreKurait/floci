@@ -110,6 +110,8 @@ public class RedpandaManager {
     // Container mode only, keyed like logStreams: the host port the host listener is published
     // on (not recoverable from the bootstrap string, which may be the Docker-network address).
     private final Map<String, Integer> hostListenerPorts = new ConcurrentHashMap<>();
+    /** The relays of host listeners Docker has not confirmed removed, by container name. */
+    private final Set<String> hostRelaysNotRemoved = ConcurrentHashMap.newKeySet();
     private volatile boolean dockerUnavailableLogged;
 
     @Inject
@@ -210,6 +212,7 @@ public class RedpandaManager {
         String containerName = containerName(cluster);
 
         // Cleanup stale container
+        removeHostRelaysNotRemoved();
         lifecycleManager.removeIfExists(hostRelayName(cluster));
         ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, containerName);
 
@@ -355,21 +358,43 @@ public class RedpandaManager {
     /**
      * Starts the broker for one candidate host port. Its host listener's relay, when it has one, starts first: it holds
      * the port, so a port Docker refuses is found before the broker runs, and {@link PortAllocator#allocateAndStart}
-     * moves on to the next.
+     * moves on to the next. A try that fails removes its relay ({@link #removeHostRelay}), also one whose own start
+     * failed, as Docker may run it all the same.
      */
     private StartedBroker startOnHostPort(MskCluster cluster, String network, String publishingNetwork,
                                           int kafkaHostPort, ContainerSpec broker) {
         if (publishingNetwork == null) {
             return new StartedBroker(kafkaHostPort, lifecycleManager.createAndStart(broker));
         }
-        String relay = lifecycleManager.createAndStart(
-                hostRelaySpec(cluster, network, publishingNetwork, kafkaHostPort)).containerId();
+        ContainerSpec relay = hostRelaySpec(cluster, network, publishingNetwork, kafkaHostPort);
         try {
+            lifecycleManager.createAndStart(relay);
             return new StartedBroker(kafkaHostPort, lifecycleManager.createAndStart(broker));
         } catch (RuntimeException e) {
-            lifecycleManager.stopAndRemove(relay, null, 0);
+            removeHostRelay(hostRelayName(cluster));
             throw e;
         }
+    }
+
+    /**
+     * Removes the relay of a host listener. One Docker does not confirm removed is stopped, so that it listens on the
+     * Docker host no longer, and removed as the next broker starts, its cluster is deleted or Floci stops.
+     */
+    private void removeHostRelay(String relay) {
+        try {
+            lifecycleManager.removeIfExistsStrict(relay);
+            hostRelaysNotRemoved.remove(relay);
+        } catch (RuntimeException e) {
+            hostRelaysNotRemoved.add(relay);
+            boolean stopped = lifecycleManager.stop(relay, 0);
+            LOG.errorv(e, "MSK host listener relay {0} stays until Docker confirms it removed; stopped: {1}", relay,
+                    stopped);
+        }
+    }
+
+    /** Tries again to remove every host listener's relay Docker did not confirm removed. */
+    void removeHostRelaysNotRemoved() {
+        hostRelaysNotRemoved.forEach(this::removeHostRelay);
     }
 
     /**
@@ -657,9 +682,11 @@ public class RedpandaManager {
      */
     public void stopContainer(MskCluster cluster) {
         // By name, whether or not this cluster has one: finding out asks Docker about Floci's own container, which must
-        // not keep the broker from being removed.
-        if (cluster.getContainerId() != null && containerDetector.isRunningInContainer()) {
-            lifecycleManager.stopAndRemove(hostRelayName(cluster), null, 0);
+        // not keep the broker from being removed. A cluster whose broker did not start may have left one too.
+        String hostRelay = hostRelayName(cluster);
+        if (hostRelaysNotRemoved.contains(hostRelay)
+                || (cluster.getContainerId() != null && containerDetector.isRunningInContainer())) {
+            removeHostRelay(hostRelay);
         }
         if (cluster.getNodeExporterContainerId() != null) {
             // It lives in the broker's network namespace, so it goes first.

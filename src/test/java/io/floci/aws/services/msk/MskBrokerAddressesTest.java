@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -48,7 +49,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -325,6 +328,68 @@ class MskBrokerAddressesTest {
         assertTrue(fixture.present.isEmpty());
         assertTrue(fixture.placements.all().isEmpty());
         assertTrue(addresses.address(cluster, 1).isEmpty());
+    }
+
+    // Catches: a create that failed leaving its relay beside the ones of its retry, whose cluster has another ARN, as
+    // Docker did not remove it then.
+    @Test
+    void aRetriedCreateRemovesTheRelayTheFirstTryLeft() {
+        MskCluster first = cluster(ARN, 1, List.of("subnet-a"));
+        MskCluster retry = cluster(ARN.replace("6a7b1c2d", "7b8c2d3e"), 1, List.of("subnet-a"));
+        addresses.serve(first, "172.17.0.4", null);
+        doThrow(new IllegalStateException("Docker is busy")).when(fixture.lifecycleManager)
+                .removeIfExistsStrict("relay-1");
+
+        addresses.discard(first);
+
+        assertEquals(List.of("relay-1"), fixture.present);
+        verify(fixture.lifecycleManager).stop("relay-1", 0);
+        assertTrue(addresses.address(first, 1).isEmpty());
+
+        addresses.serve(retry, "172.17.0.5", null);
+        assertEquals(List.of("relay-1", "relay-2"), fixture.present, "Docker is still busy");
+        verify(fixture.lifecycleManager, times(2)).stop("relay-1", 0);
+
+        dockerRemoves("relay-1");
+        addresses.serve(retry, "172.17.0.5", null);
+
+        assertEquals(List.of("relay-2"), fixture.present);
+        assertEquals("172.17.0.5", onlyRelay().targetHost());
+        assertEquals(Set.of("10.0.1.21"), fixture.leased);
+        assertEquals(Optional.of("10.0.1.21"), addresses.address(retry, 1));
+    }
+
+    // Catches: a relay Docker may run all the same, as only the answer to its start was lost, left forwarding or its
+    // broker reported as served, where a client finds nothing.
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRelayWhoseStartFailedForwardsNothingAndItsBrokerIsNotReported() {
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+        doAnswer(invocation -> {
+            invocation.<Consumer<String>>getArgument(1).accept("relay-lost");
+            fixture.present.add("relay-lost");
+            throw new IllegalStateException("start reply lost");
+        }).when(fixture.lifecycleManager).createAndStart(any(ContainerSpec.class), any(Consumer.class));
+        doThrow(new IllegalStateException("Docker is busy")).when(fixture.lifecycleManager)
+                .removeIfExistsStrict("relay-lost");
+
+        addresses.serve(cluster, "172.17.0.4", null);
+
+        verify(fixture.lifecycleManager, atLeastOnce()).stop("relay-lost", 0);
+        assertEquals(List.of(), addresses.bootstrap(cluster));
+        assertTrue(addresses.address(cluster, 1).isEmpty());
+
+        dockerRemoves("relay-lost");
+        fixture.startsRelaysNormally();
+        addresses.serve(cluster(ARN.replace("6a7b1c2d", "7b8c2d3e"), 1, List.of("subnet-a")), "172.17.0.5", null);
+
+        assertEquals(List.of("relay-1"), fixture.present);
+        assertEquals("172.17.0.5", onlyRelay().targetHost());
+    }
+
+    private void dockerRemoves(String relay) {
+        doAnswer(invocation -> fixture.present.remove(relay)).when(fixture.lifecycleManager)
+                .removeIfExistsStrict(relay);
     }
 
     // Catches: a port of the broker's, its admin API's or its other listeners' among them, slipping into what the

@@ -37,6 +37,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -65,6 +66,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -1409,8 +1412,39 @@ class RedpandaManagerTest {
 
         assertThrows(IllegalStateException.class, () -> manager.startContainer(newCluster()));
 
-        verify(lifecycleManager).stopAndRemove("relay-1", null, 0);
+        verify(lifecycleManager).removeIfExistsStrict(HOST_RELAY);
         verify(portAllocator).release(9301);
+    }
+
+    // Catches: a published relay left listening on the Docker host by a create that failed, as Docker did not remove it
+    // then, or did run it though its start failed: no cluster names it once the create is undone.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aHostRelayAFailedCreateLeftIsStoppedAndRemovedByTheRetry(boolean relayStarted) {
+        inContainerOnMsksNetwork();
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        if (relayStarted) {
+            when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("relay-1", Map.of()))
+                    .thenThrow(new IllegalStateException("no broker"));
+        } else {
+            when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("start reply lost"));
+        }
+        doThrow(new IllegalStateException("Docker is busy")).when(lifecycleManager).removeIfExistsStrict(HOST_RELAY);
+        MskCluster failed = newCluster();
+
+        assertThrows(IllegalStateException.class, () -> manager.startContainer(failed));
+        verify(lifecycleManager).stop(HOST_RELAY, 0);
+        manager.stopContainer(failed);
+        verify(lifecycleManager, times(2)).stop(HOST_RELAY, 0);
+
+        doNothing().when(lifecycleManager).removeIfExistsStrict(HOST_RELAY);
+        doReturn(new ContainerInfo("any", Map.of())).when(lifecycleManager).createAndStart(any());
+        MskCluster retry = newCluster();
+        retry.setVolumeId("def456");
+        manager.startContainer(retry);
+        manager.startContainer(retry);
+
+        verify(lifecycleManager, times(3)).removeIfExistsStrict(HOST_RELAY);
     }
 
     // Catches: a stopping cluster still published while its node exporter and broker go.
@@ -1424,7 +1458,7 @@ class RedpandaManagerTest {
         manager.stopContainer(cluster);
 
         InOrder order = inOrder(lifecycleManager);
-        order.verify(lifecycleManager).stopAndRemove(HOST_RELAY, null, 0);
+        order.verify(lifecycleManager).removeIfExistsStrict(HOST_RELAY);
         order.verify(lifecycleManager).stopAndRemove("exporter-1", null);
         order.verify(lifecycleManager).stopAndRemove("broker-1", null);
     }
@@ -1441,7 +1475,7 @@ class RedpandaManagerTest {
 
         manager.stopContainer(cluster);
 
-        verify(lifecycleManager).stopAndRemove(HOST_RELAY, null, 0);
+        verify(lifecycleManager).removeIfExistsStrict(HOST_RELAY);
         verify(lifecycleManager).stopAndRemove("broker-1", null);
     }
 

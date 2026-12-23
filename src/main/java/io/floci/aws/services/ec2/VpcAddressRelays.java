@@ -274,8 +274,9 @@ public final class VpcAddressRelays {
      *
      * @throws NoAddressException    when the subnet has no address to give: EC2 does not know it, its VPC has no
      *                               Docker-backed network, or every address is held
-     * @throws IllegalStateException when Docker does not confirm the endpoint's earlier relay removed, which stays as
-     *                               it was
+     * @throws IllegalStateException when Docker does not confirm the endpoint's earlier relay removed, or does not
+     *                               start this one. A relay it does not confirm removed is stopped, and stays tracked
+     *                               ({@link #address}) until a later stop or serve removes it
      */
     public String serve(Relay relay, String preferredAddress) {
         synchronized (lock(relay.id())) {
@@ -335,8 +336,9 @@ public final class VpcAddressRelays {
                     leases.releaseIfGone(joined);
                     placements.remove(new Placement(relay, address.get()));
                 } catch (RuntimeException removal) {
-                    // Docker may run the relay all the same: tracked, it keeps its address, its owner keeps what it
-                    // forwards to, and a later stop removes it.
+                    // Docker may run the relay all the same: it is stopped, so it forwards nothing, and tracked with
+                    // its address until a later stop or serve removes it.
+                    stopForwarding(joined);
                     served.put(relay.id(), new Served(relay, joined, address.get()));
                     e.addSuppressed(removal);
                 }

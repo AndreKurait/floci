@@ -117,7 +117,9 @@ For a cluster served in its VPC:
 - **Lifecycle.** While a broker's relay holds its address, `DeleteSubnet` and `DeleteVpc` refuse to
   remove its subnet and VPC. A relay forwards only while the broker container it was started for
   runs: once that container exits, each relay keeps its address and its name and forwards nothing.
-  Deleting the cluster, `/state/reset` and Floci's exit remove its relays before its broker. With
+  Deleting the cluster, `/state/reset` and Floci's exit remove its relays before its broker, and so
+  does a `CreateCluster` that fails. A relay Docker does not confirm removed is stopped, so that it
+  forwards nothing, and removed when the next cluster is created or Floci stops. With
   Floci in a container the VPC is the only way to the brokers, unless
   `FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME` is set: when the first broker gets no address, as in a subnet
   with none left, `CreateCluster` fails.

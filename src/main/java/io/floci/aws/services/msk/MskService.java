@@ -527,6 +527,8 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
                     brokerAddresses.iamBootstrap(cluster));
         } catch (RuntimeException e) {
             LOG.warnv(e, "The brokers of MSK cluster {0} are not served in their VPC", cluster.getClusterName());
+            // Relays already served would keep forwarding once the broker exits, with nothing watching for that.
+            brokerAddresses.discard(cluster);
         }
     }
 
@@ -1055,6 +1057,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         if (!config.services().msk().mock()) {
             ContainerTeardowns.stopContainers(allClusters(), this::stopClusterContainers,
                     "Could not stop every MSK cluster");
+            redpandaManager.removeHostRelaysNotRemoved();
         }
     }
 

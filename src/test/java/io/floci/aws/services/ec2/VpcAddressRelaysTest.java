@@ -362,7 +362,7 @@ class VpcAddressRelaysTest {
     }
 
     @Test
-    void aRelayThatMayHaveStartedAndCouldNotBeRemovedStaysTrackedUntilAStopRemovesIt() {
+    void aRelayThatMayHaveStartedAndCouldNotBeRemovedIsStoppedAndStaysTrackedUntilAStopRemovesIt() {
         doAnswer(invocation -> {
             invocation.<Consumer<String>>getArgument(1).accept("relay-x");
             fixture.present.add("relay-x");
@@ -372,6 +372,7 @@ class VpcAddressRelaysTest {
 
         assertThrows(IllegalStateException.class, () -> relays.serve(relay("ep1", 5432, 7001), null));
 
+        verify(lifecycleManager).stop("relay-x", 0);
         assertEquals(Optional.of("10.0.1.20"), relays.address("ep1"));
         assertTrue(relays.holdsSubnet(ACCOUNT, REGION, "subnet-1"));
 

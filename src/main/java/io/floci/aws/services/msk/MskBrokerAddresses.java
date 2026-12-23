@@ -66,6 +66,9 @@ import java.util.stream.IntStream;
  * <p>A relay forwards only while the broker container it was served for runs. Once that container exits, each of the
  * cluster's relays keeps its address and its name with nothing forwarded ({@link #brokerExited}), until
  * {@link #serve} forwards it to the broker's address again.
+ *
+ * <p>A relay Docker does not confirm removed, as its cluster's create fails or its cluster is deleted, is stopped, and
+ * removed as the next cluster is served, such as that of the create's retry.
  */
 @ApplicationScoped
 public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeardown, Resettable,
@@ -96,6 +99,8 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     private final Map<String, List<String>> relayIdsByHost = new ConcurrentHashMap<>();
     /** The broker container each cluster's relays forward to, by cluster ARN, while they forward to it. */
     private final Map<String, String> forwardingTo = new ConcurrentHashMap<>();
+    /** The relays Docker has not confirmed removed, by relay id, with their cluster's ARN ({@link #removeRelay}). */
+    private final Map<String, String> notRemoved = new ConcurrentHashMap<>();
     /** Locks by cluster, striped so they stay bounded: one cluster's brokers are served or discarded at a time. */
     private final Object[] locks = new Object[LOCK_STRIPES];
     /** Set as the relays are torn down, after which no broker's exit serves a relay; cleared as a reset ends. */
@@ -338,12 +343,14 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
      * names of those served known. A broker whose subnet has no address to give is left out, and logged, as is one
      * Docker does not serve; so is every later broker of that subnet that holds no address yet, and every broker past
      * the first {@value #MAX_RELAYED_BROKERS}. The relays forward while the cluster's broker container, the one it
-     * names now, runs ({@link #brokerExited}).
+     * names now, runs ({@link #brokerExited}). The relays Docker did not confirm removed before, of any cluster, are
+     * removed first.
      *
      * @param forFloci where Floci reaches the broker to pass on what the cluster's IAM clients send, null when they
      *                 are not served
      */
     public void serve(MskCluster cluster, String target, MskIamListeners.Broker forFloci) {
+        removeNotRemoved();
         synchronized (lock(cluster.getClusterArn())) {
             MskIamListeners.Target forIam = forFloci == null ? null
                     : iamListeners.open(new MskIamListeners.Cluster(cluster.getClusterArn(),
@@ -360,24 +367,31 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
                 String relayId = relayId(cluster.getClusterArn(), brokerId);
                 String name = brokerName(cluster, brokerId);
                 String subnetId = subnetOf(cluster, brokerId);
-                if (fullSubnets.contains(subnetId) && address(cluster, brokerId).isEmpty()) {
+                if (fullSubnets.contains(subnetId) && relays.address(relayId).isEmpty()) {
                     LOG.warnv("MSK {0} is not served in its VPC: subnet {1} has no address left", name, subnetId);
                     continue;
                 }
+                // Serving it removes the relay it had.
+                notRemoved.remove(relayId);
+                String host = brokerHost(cluster, brokerId).toLowerCase(Locale.ROOT);
                 try {
                     relays.serve(new VpcAddressRelays.Relay(relayId, accountId(cluster), region(cluster), null,
                             subnetId, forwards, target, name), null);
-                    relayIdsByHost.put(brokerHost(cluster, brokerId).toLowerCase(Locale.ROOT), List.of(relayId));
+                    relayIdsByHost.put(host, List.of(relayId));
                     served.add(relayId);
                 } catch (VpcAddressRelays.NoAddressException e) {
                     fullSubnets.add(subnetId);
                     LOG.warnv(e, "MSK {0} is not served in its VPC", name);
                 } catch (RuntimeException e) {
                     LOG.warnv(e, "MSK {0} is not served in its VPC", name);
+                    relayIdsByHost.remove(host);
+                    removeRelay(cluster.getClusterArn(), relayId);
                 }
             }
             if (!served.isEmpty()) {
                 relayIdsByHost.put(clusterHost(cluster).toLowerCase(Locale.ROOT), List.copyOf(served));
+            } else {
+                relayIdsByHost.remove(clusterHost(cluster).toLowerCase(Locale.ROOT));
             }
             if (!served.isEmpty() && cluster.getContainerId() != null) {
                 forwardingTo.put(cluster.getClusterArn(), cluster.getContainerId());
@@ -421,12 +435,36 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
             LOG.infov("MSK {0} keeps {1} with nothing forwarded: its broker container exited", name, address.get());
         } catch (RuntimeException e) {
             LOG.warnv(e, "MSK {0} could not keep its address with nothing forwarded; its relay is removed", name);
-            try {
-                relays.stop(relayId);
-            } catch (RuntimeException removal) {
-                LOG.errorv(removal, "MSK broker relay {0} stays until Docker confirms it removed", relayId);
-            }
+            removeRelay(cluster.getClusterArn(), relayId);
         }
+    }
+
+    /**
+     * Removes a relay, under its cluster's lock. One Docker does not confirm removed is stopped, so that it forwards
+     * nothing, and removed as the next cluster is served ({@link #removeNotRemoved}).
+     */
+    private void removeRelay(String clusterArn, String relayId) {
+        try {
+            relays.stop(relayId);
+            notRemoved.remove(relayId);
+        } catch (RuntimeException e) {
+            notRemoved.put(relayId, clusterArn);
+            LOG.errorv(e, "MSK broker relay {0} stays until Docker confirms it removed", relayId);
+        }
+    }
+
+    /**
+     * Tries again to remove every relay Docker did not confirm removed. Called with no cluster's lock held, as it takes
+     * each relay's own cluster's.
+     */
+    private void removeNotRemoved() {
+        notRemoved.forEach((relayId, clusterArn) -> {
+            synchronized (lock(clusterArn)) {
+                if (notRemoved.containsKey(relayId)) {
+                    removeRelay(clusterArn, relayId);
+                }
+            }
+        });
     }
 
     private static String brokerName(MskCluster cluster, int brokerId) {
@@ -444,7 +482,8 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
 
     /**
      * Forgets the cluster's names and removes its brokers' relays, as the cluster goes. One Docker does not confirm
-     * removed stays tracked, holding its address, until Floci stops or a restart removes it.
+     * removed stays tracked, holding its address, until the next cluster is served, Floci stops or a restart removes
+     * it.
      */
     public void discard(MskCluster cluster) {
         synchronized (lock(cluster.getClusterArn())) {
@@ -452,20 +491,18 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
             relayIdsByHost.remove(clusterHost(cluster).toLowerCase(Locale.ROOT));
             for (int brokerId : relayedBrokerIds(cluster)) {
                 relayIdsByHost.remove(brokerHost(cluster, brokerId).toLowerCase(Locale.ROOT));
-                String relayId = relayId(cluster.getClusterArn(), brokerId);
-                try {
-                    relays.stop(relayId);
-                } catch (RuntimeException e) {
-                    LOG.warnv(e, "MSK broker relay {0} stays until Docker confirms it removed", relayId);
-                }
+                removeRelay(cluster.getClusterArn(), relayId(cluster.getClusterArn(), brokerId));
             }
             iamListeners.close(cluster.getClusterArn());
         }
     }
 
-    /** The address broker {@code brokerId} is served at in its subnet, while a relay serves it. */
+    /**
+     * The address broker {@code brokerId} is served at in its subnet, while a relay serves it: not that of a relay that
+     * only holds it until Docker confirms it removed.
+     */
     public Optional<String> address(MskCluster cluster, int brokerId) {
-        return relays.address(relayId(cluster.getClusterArn(), brokerId));
+        return addresses(brokerHost(cluster, brokerId)).stream().flatMap(List::stream).findFirst();
     }
 
     /**

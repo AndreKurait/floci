@@ -1616,6 +1616,25 @@ class MskServiceTest {
         Mockito.verify(redpandaManager, Mockito.never()).reportInVpc(Mockito.any(), Mockito.any(), Mockito.any());
     }
 
+    // Catches: relays left forwarding with nothing to stop them once the broker exits, as Docker could not be asked to
+    // tell of that.
+    @Test
+    void relaysNobodyWouldStopAsTheBrokerExitsAreRemoved() {
+        brokersRun();
+        when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
+        when(redpandaManager.siblingBroker(Mockito.any()))
+                .thenReturn(Optional.of(new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4")));
+        Mockito.doThrow(new IllegalStateException("Docker is busy")).when(redpandaManager)
+                .onBrokerExit(Mockito.any(), Mockito.any());
+
+        MskCluster cluster = mskService.createCluster(monitoredRequest("unwatched", 1, List.of("subnet-aaa")));
+
+        InOrder order = Mockito.inOrder(brokerAddresses);
+        order.verify(brokerAddresses).serve(Mockito.eq(cluster), Mockito.anyString(), Mockito.any());
+        order.verify(brokerAddresses).discard(cluster);
+        Mockito.verify(redpandaManager, Mockito.never()).reportInVpc(Mockito.any(), Mockito.any(), Mockito.any());
+    }
+
     // Catches: brokers stopped only after the backend networks are removed, which one still on its network keeps, or a
     // cluster's relays withdrawn after its broker as Floci stops.
     @Test
