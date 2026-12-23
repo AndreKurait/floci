@@ -2247,7 +2247,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * Optional local account-root ARN to service-principal membership JSON file, read at startup. A membership is a
-         * name, or a name with condition keys of the service's own.
+         * name, or a name with condition keys of the service's own, with the callers and with the roles it is for.
          */
         Optional<String> servicePrincipalMembershipsPath();
     }

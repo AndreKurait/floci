@@ -1,5 +1,6 @@
 {
   "arn:aws:iam::246813579012:root": ["example.aws.internal", "example.amazonaws.com"],
   "arn:aws:iam::246813579014:root": ["example.aws.internal",
-    {"name": "credentials.example.com", "context": {"credentials.example.com:region": ["us-east-1"]}}]
+    {"name": "credentials.example.com", "context": {"credentials.example.com:region": ["us-east-1"]}},
+    {"name": "hosts.example.com", "roles": ["arn:aws:iam::000000000000:role/service-roles-a-*"]}]
 }

@@ -104,6 +104,22 @@ public class AssumeRolePolicyEvaluator {
     }
 
     /**
+     * As {@link #allows(String, IamService.CallerArns, String, Map)} for the trust policy of {@code role}. Told which role
+     * it is, this also counts a local service-principal membership that is for named roles only.
+     */
+    public boolean allows(IamRole role, IamService.CallerArns caller,
+                          String callerAccount, Map<String, List<String>> requestContext) {
+        return allowsCompanion(ASSUME_ROLE_ACTION, role, caller, callerAccount, requestContext);
+    }
+
+    /** As {@link #allowsCompanion(String, String, IamService.CallerArns, String, Map)} for the trust policy of {@code role}. */
+    public boolean allowsCompanion(String action, IamRole role, IamService.CallerArns caller,
+                                   String callerAccount, Map<String, List<String>> requestContext) {
+        TrustDecision decision = decide(role, caller, callerAccount, requestContext, action);
+        return decision == TrustDecision.ALLOW || decision == TrustDecision.ALLOW_ACCOUNT;
+    }
+
+    /**
      * Whether the trust policy lets this caller perform {@code action} on the role beside the assume: an action a
      * generated table gives the assume for a value it sets, {@code sts:SetSourceIdentity} from
      * {@code iam-authorized-actions.json} or {@code sts:TagSession} from {@code iam-tag-on-create.json}, read on the
@@ -226,10 +242,18 @@ public class AssumeRolePolicyEvaluator {
         return decide(action, trustPolicyDocument, caller, callerAccount, requestContext);
     }
 
+    /** As {@link #decide(String, IamService.CallerArns, String, Map, String)} for the trust policy of {@code role}. */
+    public TrustDecision decide(IamRole role, IamService.CallerArns caller,
+                                String callerAccount, Map<String, List<String>> requestContext,
+                                String action) {
+        return decide(action, role.getAssumeRolePolicyDocument(), role.getArn(), caller, callerAccount, requestContext,
+                principalId(caller));
+    }
+
     /** The same principal and condition evaluation for the requested session trust action. */
     private TrustDecision decide(String action, String trustPolicyDocument, IamService.CallerArns caller,
                                  String callerAccount, Map<String, List<String>> requestContext) {
-        return decide(action, trustPolicyDocument, caller, callerAccount, requestContext, principalId(caller));
+        return decide(action, trustPolicyDocument, null, caller, callerAccount, requestContext, principalId(caller));
     }
 
     /**
@@ -239,10 +263,10 @@ public class AssumeRolePolicyEvaluator {
     public TrustDecision decideWithPrincipalId(String trustPolicyDocument, IamService.CallerArns caller,
                                                String callerAccount, Map<String, List<String>> requestContext,
                                                String principalId) {
-        return decide(ASSUME_ROLE_ACTION, trustPolicyDocument, caller, callerAccount, requestContext, principalId);
+        return decide(ASSUME_ROLE_ACTION, trustPolicyDocument, null, caller, callerAccount, requestContext, principalId);
     }
 
-    private TrustDecision decide(String action, String trustPolicyDocument, IamService.CallerArns caller,
+    private TrustDecision decide(String action, String trustPolicyDocument, String roleArn, IamService.CallerArns caller,
                                  String callerAccount, Map<String, List<String>> requestContext, String principalId) {
         if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
             return TrustDecision.NEUTRAL;
@@ -268,7 +292,7 @@ public class AssumeRolePolicyEvaluator {
         Iterable<JsonNode> statementList = statements.isArray() ? statements : List.of(statements);
         TrustDecision decision = TrustDecision.NEUTRAL;
         for (JsonNode stmt : statementList) {
-            TrustDecision match = evaluateStatement(action, stmt, callerArn, principalArn, callerAccount,
+            TrustDecision match = evaluateStatement(action, stmt, roleArn, callerArn, principalArn, callerAccount,
                     context, version, principalId);
             if (match == TrustDecision.EXPLICIT_DENY) {
                 return TrustDecision.EXPLICIT_DENY;
@@ -406,7 +430,7 @@ public class AssumeRolePolicyEvaluator {
 
     private enum Match { ALLOW, DENY, NO_MATCH }
 
-    private TrustDecision evaluateStatement(String action, JsonNode stmt, String callerArn,
+    private TrustDecision evaluateStatement(String action, JsonNode stmt, String roleArn, String callerArn,
                                             String principalArn, String callerAccount,
                                             Map<String, List<String>> context, String policyVersion,
                                             String principalId) {
@@ -418,7 +442,7 @@ public class AssumeRolePolicyEvaluator {
         boolean applies = principal != PrincipalMatch.NONE && policyEvaluator.conditionMatches(stmt, context, policyVersion);
         if (!applies) {
             principal = PrincipalMatch.ACCOUNT;
-            applies = appliesToMember(stmt, callerArn, context, policyVersion);
+            applies = appliesToMember(stmt, roleArn, callerArn, context, policyVersion);
         }
         if (!applies) {
             return TrustDecision.NEUTRAL;
@@ -434,15 +458,15 @@ public class AssumeRolePolicyEvaluator {
      * Whether the statement names a service principal that the caller's account is a local member of, and its conditions
      * hold for the caller's request with the keys that membership brings: those the service itself would send.
      */
-    private boolean appliesToMember(JsonNode stmt, String callerArn, Map<String, List<String>> context,
+    private boolean appliesToMember(JsonNode stmt, String roleArn, String callerArn, Map<String, List<String>> context,
                                     String policyVersion) {
         JsonNode principal = stmt.get("Principal");
         return principal != null && principal.isObject() && anyEntry(principal.get("Service"), service -> {
-            if (!policyEvaluator.matchesServicePrincipalMembership(callerArn, service)) {
+            if (!policyEvaluator.matchesServicePrincipalMembership(callerArn, service, roleArn)) {
                 return false;
             }
             Map<String, List<String>> asService = new HashMap<>(context);
-            asService.putAll(policyEvaluator.servicePrincipalMembershipKeys(callerArn, service));
+            asService.putAll(policyEvaluator.servicePrincipalMembershipKeys(callerArn, service, roleArn));
             return policyEvaluator.conditionMatches(stmt, asService, policyVersion);
         });
     }

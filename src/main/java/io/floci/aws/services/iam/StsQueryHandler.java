@@ -702,8 +702,7 @@ public class StsQueryHandler {
         if (sourceIdentity != null && sourceIdentityKey.isPresent()) {
             String action = sourceIdentityKey.get().action();
             for (Map<String, List<String>> context : trustContexts) {
-                if (!trustPolicyEvaluator.allowsCompanion(action, role.getAssumeRolePolicyDocument(), caller,
-                        callerAccount, context)) {
+                if (!trustPolicyEvaluator.allowsCompanion(action, role, caller, callerAccount, context)) {
                     return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
                             + " is not authorized to perform: " + action + " on resource: " + roleArn,
                             AwsNamespaces.STS, 403);
@@ -711,7 +710,7 @@ public class StsQueryHandler {
             }
         }
         for (Map<String, List<String>> context : trustContexts) {
-            if (!trustPolicyEvaluator.allows(role.getAssumeRolePolicyDocument(), caller, callerAccount, context)) {
+            if (!trustPolicyEvaluator.allows(role, caller, callerAccount, context)) {
                 return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
                         + " is not authorized to perform: sts:AssumeRole on resource: " + roleArn,
                         AwsNamespaces.STS, 403);
@@ -733,8 +732,7 @@ public class StsQueryHandler {
                 for (Map<String, List<String>> context : trustContexts) {
                     boolean allowed = "sts:TagSession".equals(tagging)
                             ? sessionTagAuthorizer.allows(callerAccessKeyId(), caller, callerAccount, role, context)
-                            : trustPolicyEvaluator.allowsCompanion(tagging, role.getAssumeRolePolicyDocument(),
-                                    caller, callerAccount, context);
+                            : trustPolicyEvaluator.allowsCompanion(tagging, role, caller, callerAccount, context);
                     if (!allowed) {
                         return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
                                 + " is not authorized to perform: " + tagging + " on resource: " + roleArn,

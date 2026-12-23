@@ -279,13 +279,14 @@ public class IamPolicyEvaluator {
         this.servicePrincipalMemberships = servicePrincipalMemberships;
     }
 
-    boolean matchesServicePrincipalMembership(String callerArn, String servicePrincipal) {
-        return servicePrincipalMemberships.contains(callerArn, servicePrincipal);
+    /** @param resource what the policy is on: the role's ARN for a role's trust */
+    boolean matchesServicePrincipalMembership(String callerArn, String servicePrincipal, String resource) {
+        return servicePrincipalMemberships.contains(callerArn, servicePrincipal, resource);
     }
 
     /** The condition keys of the service's own that this membership brings, see {@link ServicePrincipalMemberships}. */
-    Map<String, List<String>> servicePrincipalMembershipKeys(String callerArn, String servicePrincipal) {
-        return servicePrincipalMemberships.conditionKeys(callerArn, servicePrincipal);
+    Map<String, List<String>> servicePrincipalMembershipKeys(String callerArn, String servicePrincipal, String resource) {
+        return servicePrincipalMemberships.conditionKeys(callerArn, servicePrincipal, resource);
     }
 
     /**
@@ -1744,15 +1745,15 @@ public class IamPolicyEvaluator {
         if (stmt.getPrincipals() == null && stmt.getNotPrincipals() == null) {
             return PrincipalMatch.NONE;
         }
-        PrincipalMatch match = principalMatch(stmt, principal);
+        PrincipalMatch match = principalMatch(stmt, principal, resource);
         if (match == PrincipalMatch.NONE
                 || !matchesAction(stmt, action)
                 || !matchesResource(stmt, action, resource, ctx)) {
             return PrincipalMatch.NONE;
         }
-        Map<String, Map<String, List<String>>> services = membershipsWithKeys(stmt.getPrincipals(), principal);
+        Map<String, Map<String, List<String>>> services = membershipsWithKeys(stmt.getPrincipals(), principal, resource);
         PrincipalMatch named = services.isEmpty() ? match
-                : matchAnyPrincipal(withoutServices(stmt.getPrincipals(), services.keySet()), principal);
+                : matchAnyPrincipal(withoutServices(stmt.getPrincipals(), services.keySet()), principal, resource);
         if (named != PrincipalMatch.NONE
                 && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), stmt.isDeny())) {
             return named;
@@ -1772,7 +1773,7 @@ public class IamPolicyEvaluator {
      * service's own, and those keys, which the caller's request carries where the statement names the service.
      */
     private Map<String, Map<String, List<String>>> membershipsWithKeys(Map<String, List<String>> principals,
-                                                                      RequestPrincipal principal) {
+                                                                      RequestPrincipal principal, String resource) {
         if (principals == null || principal.type() != RequestPrincipal.Type.IAM || !servicePrincipalMemberships.bringKeys()) {
             return Map.of();
         }
@@ -1780,7 +1781,7 @@ public class IamPolicyEvaluator {
         principals.forEach((type, patterns) -> {
             if ("Service".equalsIgnoreCase(type) && patterns != null) {
                 for (String service : patterns) {
-                    Map<String, List<String>> keys = servicePrincipalMembershipKeys(principal.arn(), service);
+                    Map<String, List<String>> keys = servicePrincipalMembershipKeys(principal.arn(), service, resource);
                     if (!keys.isEmpty()) {
                         services.put(service, keys);
                     }
@@ -1802,18 +1803,18 @@ public class IamPolicyEvaluator {
      * Principal} the statement carries decides it instead, naming nobody included, and an element
      * that names nobody carves nobody out, so the statement covers no caller.
      */
-    private PrincipalMatch principalMatch(PolicyStatement stmt, RequestPrincipal principal) {
+    private PrincipalMatch principalMatch(PolicyStatement stmt, RequestPrincipal principal, String resource) {
         Map<String, List<String>> principals = stmt.getPrincipals();
         if (principals != null) {
-            return matchAnyPrincipal(principals, principal);
+            return matchAnyPrincipal(principals, principal, resource);
         }
         Map<String, List<String>> notPrincipals = stmt.getNotPrincipals();
         if (notPrincipals == null || notPrincipals.isEmpty()) {
             return PrincipalMatch.NONE;
         }
         boolean spared = stmt.isDeny()
-                ? sparedFromDeny(notPrincipals, principal)
-                : matchAnyPrincipal(notPrincipals, principal) != PrincipalMatch.NONE;
+                ? sparedFromDeny(notPrincipals, principal, resource)
+                : matchAnyPrincipal(notPrincipals, principal, resource) != PrincipalMatch.NONE;
         return spared ? PrincipalMatch.NONE : PrincipalMatch.CALLER;
     }
 
@@ -1826,9 +1827,10 @@ public class IamPolicyEvaluator {
      * the list names its account and the caller itself, user, role or role session, or only its
      * account when the caller is the account root. Anyone else is spared when the list names it.
      */
-    private boolean sparedFromDeny(Map<String, List<String>> notPrincipals, RequestPrincipal principal) {
+    private boolean sparedFromDeny(Map<String, List<String>> notPrincipals, RequestPrincipal principal,
+                                   String resource) {
         if (principal.type() != RequestPrincipal.Type.IAM || principal.arn() == null) {
-            return matchAnyPrincipal(notPrincipals, principal) != PrincipalMatch.NONE;
+            return matchAnyPrincipal(notPrincipals, principal, resource) != PrincipalMatch.NONE;
         }
         if (principal.permissionsBoundary()) {
             return false;
@@ -1838,7 +1840,7 @@ public class IamPolicyEvaluator {
         for (Map.Entry<String, List<String>> entry : notPrincipals.entrySet()) {
             List<String> patterns = entry.getValue() == null ? List.of() : entry.getValue();
             for (String pattern : patterns) {
-                PrincipalMatch match = matchAnyPrincipal(Map.of(entry.getKey(), List.of(pattern)), principal);
+                PrincipalMatch match = matchAnyPrincipal(Map.of(entry.getKey(), List.of(pattern)), principal, resource);
                 if (match == PrincipalMatch.CALLER && "*".equals(pattern)) {
                     return true;
                 }
@@ -1867,7 +1869,8 @@ public class IamPolicyEvaluator {
      * nothing, rather than being compared with an IAM ARN. An entry naming the caller itself wins
      * over one naming only its account.
      */
-    private PrincipalMatch matchAnyPrincipal(Map<String, List<String>> principals, RequestPrincipal principal) {
+    private PrincipalMatch matchAnyPrincipal(Map<String, List<String>> principals, RequestPrincipal principal,
+                                             String resource) {
         PrincipalMatch strongest = PrincipalMatch.NONE;
         for (Map.Entry<String, List<String>> entry : principals.entrySet()) {
             String type = entry.getKey();
@@ -1908,7 +1911,7 @@ public class IamPolicyEvaluator {
                     }
                 } else if (principal.type() == RequestPrincipal.Type.IAM) {
                     for (String pattern : patterns) {
-                        if (matchesServicePrincipalMembership(principal.arn(), pattern)) {
+                        if (matchesServicePrincipalMembership(principal.arn(), pattern, resource)) {
                             strongest = PrincipalMatch.ACCOUNT;
                         }
                     }
