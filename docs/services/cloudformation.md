@@ -2178,7 +2178,10 @@ function that names the API in `ApiId` becomes a route, or is merged into the op
 with the same path and method. Events without an `ApiId` share the API
 [`ServerlessHttpApi`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-httpapi.html),
 which is added to the template with the settings of `Globals.HttpApi`. An `ApiId` that names no
-`AWS::Serverless::HttpApi` of the template fails it.
+`AWS::Serverless::HttpApi` of the template fails it. So does an event with an unknown
+[`Type`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-eventsource.html),
+an `HttpApi` or `Api` event with a property SAM does not know, and an event or its `Properties` written as an
+intrinsic function.
 
 An event's route asks for the authorizer its
 [`Auth`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-httpapifunctionauth.html)
