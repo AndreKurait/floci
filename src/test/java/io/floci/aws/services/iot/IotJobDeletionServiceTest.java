@@ -245,8 +245,9 @@ class IotJobDeletionServiceTest {
         assertTrue(legacy.executions().get("job-execution:" + REGION + ":old:same").isEmpty());
         assertTrue(legacy.executions().get(ACCOUNT + "/job-execution:" + REGION + ":old:same").isEmpty());
         assertTrue(legacy.executions().get("111111111111/job-execution:" + REGION + ":foreign:same").isPresent());
-        assertTrue(legacy.executions().get("job-execution:" + OTHER_REGION + ":old:same").isPresent());
-        assertTrue(legacy.executions().get("job-execution:" + REGION + ":keep:keep").isPresent());
+        // Building the owner's service moved the executions its things named to its account.
+        assertTrue(legacy.executions().get(ACCOUNT + "/job-execution:" + OTHER_REGION + ":old:same").isPresent());
+        assertTrue(legacy.executions().get(ACCOUNT + "/job-execution:" + REGION + ":keep:keep").isPresent());
         job(owner, "same", "SNAPSHOT", REGION, thing(owner, "replacement", REGION));
         awsError("ResourceNotFoundException", 404,
                 () -> owner.service().describeJobExecution("old", "same", REGION));
@@ -298,8 +299,10 @@ class IotJobDeletionServiceTest {
         assertEquals("COMPLETED", owner.service().describeJob("x", REGION).getStatus());
         owner.service().deleteJob("x", false, REGION);
         assertDeleted(owner, "x", REGION);
-        assertTrue(stored.executions().get("job-execution:" + REGION + ":device:other:x").isPresent());
-        assertTrue(stored.executions().get(mismatchedKey).isPresent());
+        // An account-aware store moved the legacy executions to its account when the service was built.
+        String prefix = accountWrappedLegacy ? ACCOUNT + "/" : "";
+        assertTrue(stored.executions().get(prefix + "job-execution:" + REGION + ":device:other:x").isPresent());
+        assertTrue(stored.executions().get(prefix + mismatchedKey).isPresent());
         assertEquals("QUEUED", owner.service().describeJobExecution("device", "other:x", REGION).getStatus());
         assertEquals("IN_PROGRESS", owner.service().describeJob("other:x", REGION).getStatus());
     }
@@ -315,7 +318,7 @@ class IotJobDeletionServiceTest {
 
         assertTrue(legacy.jobs().get(ACCOUNT + "/job:" + REGION + ":legacy").isPresent());
         assertTrue(legacy.jobs().get("111111111111/job:" + REGION + ":legacy").isEmpty());
-        assertTrue(legacy.executions().get("job-execution:" + REGION + ":device:legacy").isPresent());
+        assertTrue(legacy.executions().get(ACCOUNT + "/job-execution:" + REGION + ":device:legacy").isPresent());
         assertTrue(foreign.executions().keys().isEmpty());
         Fixture owner = accountFixture(legacy.things(), legacy.jobs(), legacy.executions(), ACCOUNT);
         assertEquals("IN_PROGRESS", owner.service().describeJob("legacy", REGION).getStatus());

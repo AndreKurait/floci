@@ -90,6 +90,8 @@ public class IotDomainConfigurationService {
         this.config = config;
         this.certificateManager = certificateManager;
         this.clock = clock;
+        AccountAwareStorageBackend.registerLegacyOwner(store,
+                configuration -> AwsArnUtils.accountOrDefault(configuration.getDomainConfigurationArn(), null));
     }
 
     public IotDomainConfiguration createDomainConfiguration(String name, JsonNode request, String region) {

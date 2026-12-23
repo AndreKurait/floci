@@ -67,6 +67,8 @@ public class IotAuthorizerService {
         this.store = store;
         this.regionResolver = regionResolver;
         this.clock = clock;
+        AccountAwareStorageBackend.registerLegacyOwner(store,
+                authorizer -> AwsArnUtils.accountOrDefault(authorizer.getAuthorizerArn(), null));
     }
 
     public IotAuthorizer createAuthorizer(String name, JsonNode body, String region) {

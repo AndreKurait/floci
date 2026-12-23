@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotCommand;
 import io.floci.aws.services.iot.model.IotCommandExecution;
@@ -86,6 +87,10 @@ public class IotCommandService {
         this.executionStore = executionStore;
         this.regionResolver = regionResolver;
         this.clock = clock;
+        AccountAwareStorageBackend.registerLegacyOwner(commandStore,
+                command -> AwsArnUtils.accountOrDefault(command.getCommandArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(executionStore,
+                execution -> AwsArnUtils.accountOrDefault(execution.commandArn(), null));
     }
 
     public IotCommand createCommand(String commandId, JsonNode request, String region) {
