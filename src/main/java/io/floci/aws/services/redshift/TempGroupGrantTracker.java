@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
@@ -18,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * and pre-existing permanent memberships are left untouched.
  */
 @ApplicationScoped
-public class TempGroupGrantTracker implements Resettable {
+public class TempGroupGrantTracker implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(TempGroupGrantTracker.class);
 
@@ -178,6 +179,17 @@ public class TempGroupGrantTracker implements Resettable {
         activeCounts.keySet().removeIf(k -> k.backendKey().equals(backendKey));
         pendingRevokes.removeIf(k -> k.backendKey().equals(backendKey));
         keyLocks.keySet().removeIf(k -> k.backendKey().equals(backendKey));
+    }
+
+    /**
+     * Forgets the grants held on the account's backends. The memberships live in the backends' own databases,
+     * which go with their clusters and workgroups.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        activeCounts.keySet().removeIf(k -> RedshiftBackendKeys.belongsTo(k.backendKey(), accountId));
+        pendingRevokes.removeIf(k -> RedshiftBackendKeys.belongsTo(k.backendKey(), accountId));
+        keyLocks.keySet().removeIf(k -> RedshiftBackendKeys.belongsTo(k.backendKey(), accountId));
     }
 
     @Override

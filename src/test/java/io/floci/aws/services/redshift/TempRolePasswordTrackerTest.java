@@ -89,4 +89,33 @@ class TempRolePasswordTrackerTest {
 
         assertEquals("stored", writes.get(writes.size() - 1));
     }
+
+    @Test
+    void purgeAccountForgetsThePasswordsOnTheAccountsBackendsAndNotAnotherAccounts() throws Exception {
+        TempRolePasswordTracker.Lease closed = tracker.acquire("111111111111:clus", "analyst", () -> "stored", writes::add);
+        TempRolePasswordTracker.Lease closedByArn = tracker.acquire(
+                "arn:aws:redshift:us-east-1:111111111111:cluster:other", "analyst", () -> "stored", writes::add);
+        TempRolePasswordTracker.Lease kept = tracker.acquire("222222222222:clus", "analyst", () -> "stored", writes::add);
+        writes.clear();
+
+        tracker.purgeAccount("111111111111");
+
+        closed.release(writes::add);
+        closedByArn.release(writes::add);
+        assertEquals(List.of(), writes);
+        kept.release(writes::add);
+        assertEquals(List.of("stored"), writes);
+    }
+
+    @Test
+    void anAcquireAfterPurgeAccountReadsTheStoredHashAgain() throws Exception {
+        TempRolePasswordTracker.Lease before = tracker.acquire("111111111111:clus", "analyst", () -> "first", writes::add);
+        tracker.purgeAccount("111111111111");
+
+        TempRolePasswordTracker.Lease after = tracker.acquire("111111111111:clus", "analyst", () -> "second", writes::add);
+        after.release(writes::add);
+
+        assertNotEquals(before.password(), after.password());
+        assertEquals("second", writes.get(writes.size() - 1));
+    }
 }

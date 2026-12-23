@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
@@ -23,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * the role's own.
  */
 @ApplicationScoped
-public class TempRolePasswordTracker implements Resettable {
+public class TempRolePasswordTracker implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(TempRolePasswordTracker.class);
 
@@ -136,6 +137,16 @@ public class TempRolePasswordTracker implements Resettable {
     public void revokeBackend(String backendKey) {
         entries.keySet().removeIf(k -> k.backendKey().equals(backendKey));
         keyLocks.keySet().removeIf(k -> k.backendKey().equals(backendKey));
+    }
+
+    /**
+     * Forgets the temporary passwords and stored hashes held on the account's backends. The roles live in the
+     * backends' own databases, which go with their clusters and workgroups.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        entries.keySet().removeIf(k -> RedshiftBackendKeys.belongsTo(k.backendKey(), accountId));
+        keyLocks.keySet().removeIf(k -> RedshiftBackendKeys.belongsTo(k.backendKey(), accountId));
     }
 
     @Override
