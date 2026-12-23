@@ -48,6 +48,8 @@ public final class ContainerStorageHelper {
     static final String CONTAINER_PREFIX = NAME_PREFIX + "-";
 
     public static final String SERVICE_LABEL = FlociLabels.SERVICE;
+    /** What every label of Floci's own begins with, {@code io.floci.}. */
+    private static final String LABEL_NAMESPACE = SERVICE_LABEL.substring(0, SERVICE_LABEL.lastIndexOf('.') + 1);
     public static final String RESOURCE_ID_LABEL = FlociLabels.RESOURCE_ID;
     public static final String ACCOUNT_LABEL = FlociLabels.key("account");
     public static final String REGION_LABEL = FlociLabels.REGION;
@@ -205,6 +207,16 @@ public final class ContainerStorageHelper {
         keys.addAll(NETWORK_LABEL_ALIASES.keys());
         keys.add(WorkloadVpcLabel.KEY);
         return Set.copyOf(keys);
+    }
+
+    /**
+     * The labels a workload chose for its container, such as an ECS task definition's {@code dockerLabels}, without those
+     * in the namespace that is Floci's own: Floci reads some of them back, so no workload sets one.
+     */
+    public static Map<String, String> workloadLabels(Map<String, String> labels) {
+        Map<String, String> chosen = new LinkedHashMap<>(labels);
+        chosen.keySet().removeIf(key -> key.startsWith(LABEL_NAMESPACE));
+        return chosen;
     }
 
     /** Whether {@code labels} carries any key Floci reserves for itself, its legacy aliases included. */

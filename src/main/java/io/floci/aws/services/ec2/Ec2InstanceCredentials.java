@@ -195,7 +195,13 @@ final class Ec2InstanceCredentials {
                 break;
             }
         }
-        IamRole role = resolved.get();
+        SessionCredential session = issue(instance, resolved.get(), delivery, now);
+        history.add(new Issued(session, resolved.get().getRoleId(), instance.getIamInstanceProfileArn(), delivery));
+        return Optional.of(session);
+    }
+
+    /** A new session of {@code role} for {@code instance}, registered with IAM, which the caller keeps track of. */
+    SessionCredential issue(Instance instance, IamRole role, RoleDelivery delivery, Instant now) {
         String account = AwsArnUtils.parse(role.getArn()).accountId();
         SessionCredential session = new SessionCredential(newAccessKey(account), randomString(30), randomString(48),
                 role.getArn(), now.plusSeconds(3600), null, account);
@@ -208,8 +214,18 @@ final class Ec2InstanceCredentials {
         session.setAssumedRoleId(role.getRoleId() + ":" + instance.getInstanceId());
         session.setEc2RoleDelivery(delivery.version());
         iam.registerEc2InstanceSession(session);
-        history.add(new Issued(session, role.getRoleId(), instance.getIamInstanceProfileArn(), delivery));
-        return Optional.of(session);
+        return session;
+    }
+
+    /** As {@link #issue(Instance, IamRole, RoleDelivery, Instant)}, for a role another service than EC2 hands out. */
+    SessionCredential issue(IamRole role, String sessionName, Instant now) {
+        String account = AwsArnUtils.parse(role.getArn()).accountId();
+        SessionCredential session = new SessionCredential(newAccessKey(account), randomString(30), randomString(48),
+                role.getArn(), now.plusSeconds(3600), null, account);
+        iam.registerSessionForAccount(account, session.getAccessKeyId(), session.getSecretAccessKey(),
+                session.getSessionToken(), role.getArn(), session.getExpiration(), null, sessionName,
+                role.getRoleId() + ":" + sessionName);
+        return session;
     }
 
     private String newAccessKey(String accountId) {

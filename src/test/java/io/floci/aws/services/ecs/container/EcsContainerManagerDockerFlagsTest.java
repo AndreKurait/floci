@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.ec2.MetadataHosts;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
@@ -295,6 +296,22 @@ class EcsContainerManagerDockerFlagsTest {
         assertEquals("search", effective.get("com.example.team"), effective.toString());
         assertEquals("ecs", effective.get(ContainerStorageHelper.SERVICE_LABEL), effective.toString());
         assertNotEquals("spoofed", effective.get(ContainerStorageHelper.ECS_RUN_LABEL), effective.toString());
+    }
+
+    /** Floci reads some labels of its own namespace back, so a task definition puts none of them on a container. */
+    @Test
+    void dockerLabelsOfFlocisOwnNamespaceAreNotApplied() {
+        ContainerDefinition app = container("app");
+        app.setDockerLabels(Map.of("com.example.team", "search", MetadataHosts.LABEL, "{}", "io.floci.anything", "x",
+                "io.flocistore.team", "kept"));
+
+        manager.startTask(task(), taskDefinition(app), null, "eu-west-1");
+
+        Map<String, String> effective = effectiveLabelsPerContainer(1).getFirst();
+        assertEquals("search", effective.get("com.example.team"), effective.toString());
+        assertEquals("kept", effective.get("io.flocistore.team"), effective.toString());
+        assertFalse(effective.containsKey(MetadataHosts.LABEL), effective.toString());
+        assertFalse(effective.containsKey("io.floci.anything"), effective.toString());
     }
 
     /**

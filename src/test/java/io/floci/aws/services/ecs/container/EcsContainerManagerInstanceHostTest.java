@@ -39,7 +39,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -60,7 +59,6 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.clearInvocations;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -361,12 +359,11 @@ class EcsContainerManagerInstanceHostTest {
         definition.getContainerDefinitions().getFirst().setDockerLabels(claimed);
 
         manager.startTask(elsewhere, definition, List.of(), REGION);
-        InOrder order = inOrder(builder);
-        order.verify(builder).withLabels(claimed);
-        order.verify(builder).withLabels(Map.of(ContainerStorageHelper.ECS_INSTANCE_LABEL, ""));
+        verify(builder, never()).withLabels(claimed);
+        verify(builder).withLabels(Map.of(ContainerStorageHelper.ECS_INSTANCE_LABEL, ""));
 
         manager.startTask(task(), definition(NetworkMode.bridge), List.of(), REGION);
-        order.verify(builder).withLabels(claimed);
+        verify(builder).withLabels(claimed);
     }
 
     /** It resolves as its instance does, through Floci, so the AWS services answer it by their own names. */
