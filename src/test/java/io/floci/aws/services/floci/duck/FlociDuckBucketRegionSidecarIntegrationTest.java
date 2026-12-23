@@ -139,14 +139,18 @@ class FlociDuckBucketRegionSidecarIntegrationTest {
     void theSidecarRefusesARequestWithoutTheTokenFlociHolds() throws Exception {
         String url = duckManager.ensureReady();
         String token = duckManager.token().orElseThrow();
-        HttpClient http = HttpClient.newHttpClient();
         String body = "{\"sql\":\"SELECT 1 AS one\",\"s3_endpoint\":\"http://127.0.0.1:4566\"}";
 
-        assertEquals(401, http.send(request(url, body, null), HttpResponse.BodyHandlers.ofString()).statusCode());
-        assertEquals(401, http.send(request(url, body, "Bearer not-" + token), HttpResponse.BodyHandlers.ofString())
-                .statusCode());
-        assertEquals(200, http.send(request(url, body, "Bearer " + token), HttpResponse.BodyHandlers.ofString())
-                .statusCode());
+        assertEquals(401, status(request(url, body, null)));
+        assertEquals(401, status(request(url, body, "Bearer not-" + token)));
+        assertEquals(200, status(request(url, body, "Bearer " + token)));
+    }
+
+    /** Sends on a connection of its own: the sidecar may close one whose body it refused to read. */
+    private static int status(HttpRequest request) throws Exception {
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            return http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+        }
     }
 
     private static HttpRequest request(String url, String body, String authorization) {
