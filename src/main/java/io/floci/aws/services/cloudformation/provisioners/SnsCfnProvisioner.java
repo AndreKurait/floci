@@ -159,12 +159,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         return kind != null && kind != Kind.UNCHANGED;
     }
 
-    private void rememberDisplayName(StackResource resource, JsonNode properties, ProvisionContext ctx,
-                                     SnsService.TopicCreation creation) {
+    /** Whether this literal, same-topic update recorded the DisplayName undo that rolls it back. */
+    private boolean rememberDisplayName(StackResource resource, JsonNode properties, ProvisionContext ctx,
+                                        SnsService.TopicCreation creation) {
         if (creation.created() || !ctx.priorPhysicalId().equals(creation.topic().getTopicArn())
                 || !literalTopicProperties(properties) || !literalTopicProperties(ctx.priorProperties())
                 || topicNameChanged(properties, ctx)) {
-            return;
+            return false;
         }
         SnsService.DriftTopic topic = snsService.readTopicForDrift(
                 creation.topic().getTopicArn(), ctx.region(), ctx.accountId());
@@ -178,6 +179,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().put(DISPLAY_UNDO + "Account", ctx.accountId());
         resource.getAttributes().put(DISPLAY_UNDO + "CreatedAt", topic.createdAt().toString());
         resource.getAttributes().put(DISPLAY_UNDO + "Value", displayName);
+        return true;
     }
 
     @Override
@@ -361,8 +363,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         // createTopic leaves an existing topic untouched, so an update writes the mutable
         // attributes itself. A property the template dropped is reset, not left standing.
         Map<String, String> desired = new HashMap<>();
+        boolean displayNameUndo = false;
         if (ctx.isUpdate()) {
-            rememberDisplayName(r, props, ctx, creation);
+            displayNameUndo = rememberDisplayName(r, props, ctx, creation);
             desired.putAll(attributes);
             if (fifo) {
                 desired.putIfAbsent("ContentBasedDeduplication", "false");
@@ -396,10 +399,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> liveTags = ctx.isUpdate() && !created
                 ? snsService.listTagsForResource(topic.getTopicArn(), ctx.region()) : Map.of();
-        // Keep the live values, including an absent key, for both adoption and in-place key, tracing,
-        // signature, delivery status and tag updates.
+        // Keep the live values, including an absent key, for adoption and for every in-place update:
+        // an attribute, a tag or an inline subscription the update changed is put back by the rollback.
+        // Only the update the DisplayName undo covers alone goes without, unless it also reaches a key
+        // or the tags.
         boolean snapshotTopic = ctx.isUpdate() && !created
-                && (!ctx.priorPhysicalId().equals(topic.getTopicArn())
+                && (!displayNameUndo
+                || !ctx.priorPhysicalId().equals(topic.getTopicArn())
                 || desired.keySet().stream().anyMatch(SNAPSHOT_ATTRIBUTES::contains)
                 || !liveTags.equals(tags));
         Map<String, String> priorAttributes = new HashMap<>();

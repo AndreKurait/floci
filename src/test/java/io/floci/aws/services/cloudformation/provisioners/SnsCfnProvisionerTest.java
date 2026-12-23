@@ -848,6 +848,69 @@ class SnsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
     }
 
+    // Catches: an update that only changed the message size was reported as not rolled back and left the new
+    // size, as no snapshot was taken unless a key, a tag or a feedback attribute changed with it.
+    @Test
+    void rollingBackAnUpdateThatOnlyChangedTheMessageSizeGivesTheSizeBack() {
+        Topic live = topic(TOPIC_ARN);
+        live.getAttributes().put("MaximumMessageSize", "1024");
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource resource = provisionUpdate(null, """
+                {"TopicName":"events","MaximumMessageSize":"2048"}
+                """);
+        verify(sns).setTopicAttributes(TOPIC_ARN, "MaximumMessageSize", "2048", REGION);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "MaximumMessageSize", "1024", REGION);
+    }
+
+    // Catches: a subscriber the update added stayed after the rollback, as an update that changed no key,
+    // tag or feedback attribute took no record of what it subscribed.
+    @Test
+    void rollingBackAnUpdateThatOnlyAddedAnInlineSubscriptionUnsubscribesIt() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource resource = provisionUpdate(null, """
+                {"TopicName":"events","MaximumMessageSize":"2048",
+                 "Subscription":[{"Protocol":"sqs","Endpoint":"arn:orders"}]}
+                """);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(sns).unsubscribe("arn:prior", REGION);
+    }
+
+    // The subscription an update removed cannot be recreated from a snapshot of attributes, so the rollback
+    // puts the attributes back and reports false, which leaves the subscription to the engine's replay of
+    // the previous properties.
+    @Test
+    void anUpdateThatRemovedAnInlineSubscriptionLeavesItsReturnToTheReplay() {
+        Topic live = topic(TOPIC_ARN);
+        live.getAttributes().put("MaximumMessageSize", "1024");
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        Subscription inline = subscription("arn:old");
+        inline.setProtocol("sqs");
+        inline.setEndpoint("arn:queue");
+        when(sns.listSubscriptionsByTopic(TOPIC_ARN, REGION)).thenReturn(List.of(inline));
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Topic");
+        resource.setResourceType("AWS::SNS::Topic");
+        resource.setPhysicalId(TOPIC_ARN);
+        resource.setAttributes(new HashMap<>(Map.of("TopicName", "events",
+                "__FlociInlineSubscription:arn:old", "true")));
+        provisioner.provision(resource, props("""
+                {"TopicName":"events","MaximumMessageSize":"2048"}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+        verify(sns).unsubscribe("arn:old", REGION);
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "MaximumMessageSize", "1024", REGION);
+    }
+
     @Test
     void mutableTopicAttributesAreWrittenOnUpdate() {
         when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
