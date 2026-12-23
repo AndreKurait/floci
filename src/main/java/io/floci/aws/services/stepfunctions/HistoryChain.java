@@ -86,6 +86,12 @@ final class HistoryChain {
                 clock, dataKey, executionArn);
     }
 
+    /** As {@link #childExecution()}, for a child whose events are kept in {@code childHistory}, which starts empty. */
+    HistoryChain childExecution(List<HistoryEvent> childHistory) {
+        return new HistoryChain(childHistory, new AtomicLong(), new AtomicBoolean(), null, 0L, clock, dataKey,
+                executionArn);
+    }
+
     /** Records the event a child execution starts with, which its first state's is not chained to. */
     void startChild(HistoryEvent started) {
         synchronized (history) {
@@ -95,7 +101,16 @@ final class HistoryChain {
 
     /** Ends a child execution, unless the Map that started it has cut it. */
     synchronized void endChild(String type, Map<String, Object> details) {
+        endChild(type, details, () -> { });
+    }
+
+    /**
+     * As {@link #endChild(String, Map)}, running {@code onEnd} first, only when the child is ended. A cut takes the
+     * same lock, so a child is either ended with its outcome written or cut with none.
+     */
+    synchronized void endChild(String type, Map<String, Object> details, Runnable onEnd) {
         if (!isAbandoned()) {
+            onEnd.run();
             end(type, details);
         }
     }

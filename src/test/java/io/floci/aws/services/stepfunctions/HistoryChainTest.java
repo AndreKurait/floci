@@ -277,6 +277,51 @@ class HistoryChainTest {
         assertEquals(List.of(), logged);
     }
 
+    /** A kept child's events are its own history's, numbered from its start, and not the parent's. */
+    @Test
+    void aChildExecutionKeptInAHistoryRecordsItsEventsThereAndNotInTheParents() {
+        List<HistoryEvent> parent = new ArrayList<>();
+        StepFunctionsService.ExecutionHistory kept = new StepFunctionsService.ExecutionHistory();
+        HistoryChain child = HistoryChain.of(parent).childExecution(kept);
+
+        HistoryEvent started = new HistoryEvent();
+        started.setId(1L);
+        started.setType("ExecutionStarted");
+        child.startChild(started);
+        child.publish("PassStateEntered", Map.of());
+        child.endChild("ExecutionSucceeded", Map.of());
+
+        assertEquals(List.of("ExecutionStarted", "PassStateEntered", "ExecutionSucceeded"),
+                kept.stream().map(HistoryEvent::getType).toList());
+        assertEquals(List.of(), parent);
+    }
+
+    /** The outcome and the end go together: a cut child gets neither, so a caller never reads one without the other. */
+    @Test
+    void aChildCutBeforeItEndsWritesNoOutcome() {
+        HistoryChain child = HistoryChain.of(new ArrayList<>()).childExecution(new ArrayList<>());
+        AtomicInteger written = new AtomicInteger();
+
+        child.abandonInState();
+        child.endChild("ExecutionSucceeded", Map.of(), written::incrementAndGet);
+
+        assertEquals(0, written.get());
+    }
+
+    @Test
+    void aChildEndedBeforeTheCutWritesItsOutcomeOnce() {
+        List<HistoryEvent> logged = new ArrayList<>();
+        HistoryChain child = HistoryChain.of(new ArrayList<>()).childExecution(logged::add);
+        AtomicInteger written = new AtomicInteger();
+
+        child.endChild("ExecutionSucceeded", Map.of(), written::incrementAndGet);
+        child.abandonInState();
+        child.endChild("ExecutionFailed", Map.of(), written::incrementAndGet);
+
+        assertEquals(1, written.get());
+        assertEquals(List.of("ExecutionSucceeded"), logged.stream().map(HistoryEvent::getType).toList());
+    }
+
     /** A chain that finds the data key due while another asks for it goes on only on that request's outcome. */
     @Test
     void aChainWaitsForTheDataKeyAnotherIsAskingFor() throws InterruptedException {
