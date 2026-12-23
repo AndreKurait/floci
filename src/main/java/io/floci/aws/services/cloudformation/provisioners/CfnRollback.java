@@ -251,6 +251,13 @@ public final class CfnRollback {
     public static final String KMS_KEY_UPDATE_SNAPSHOT_ATTR = "__FlociKmsKeyUpdateSnapshot";
 
     /**
+     * The key a KMS alias pointed at before an update repointed it, or the alias an update created under a
+     * new name, so a failed stack update can put the name back on its key. Written and spent by
+     * {@code KmsCfnProvisioner}.
+     */
+    public static final String KMS_ALIAS_UPDATE_SNAPSHOT_ATTR = "__FlociKmsAliasUpdateSnapshot";
+
+    /**
      * The name, type, URI, identity source, cache TTL and Cognito pools an API Gateway authorizer
      * carried before an in-place update changed them, or the authorizer an update created because the
      * prior was gone, so a failed stack update can put them back or delete the created one. Written

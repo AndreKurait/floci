@@ -7,6 +7,7 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
@@ -32,6 +33,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SNAPSHOT_ATTR = CfnRollback.KMS_KEY_UPDATE_SNAPSHOT_ATTR;
+    private static final String ALIAS_SNAPSHOT_ATTR = CfnRollback.KMS_ALIAS_UPDATE_SNAPSHOT_ATTR;
     /** The tag keys the template that provisioned the key set, resolved then: the next update drops the ones it omits. */
     static final String TAG_KEYS_ATTR = "__FlociKmsTagKeys";
     /**
@@ -368,6 +370,9 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (ALIAS.equals(resource.getResourceType())) {
+            return rollbackAlias(resource);
+        }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
         if (snapshot == null) {
             return false;
@@ -390,6 +395,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        resource.getAttributes().remove(ALIAS_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::deleteDisplaced);
     }
 
@@ -406,6 +412,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        resource.getAttributes().remove(ALIAS_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -423,8 +430,11 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
      * properties of the resource are that request's members.
      */
     private void provisionAlias(StackResource r, JsonNode props, ProvisionContext ctx) {
+        // A snapshot describes the update in flight; one an earlier update left behind is stale.
+        r.getAttributes().remove(ALIAS_SNAPSHOT_ATTR);
         String aliasName = ctx.resolveOptional(props, "AliasName");
         String targetKeyId = ctx.resolveOptional(props, "TargetKeyId");
+        ObjectNode snapshot = null;
         if (aliasName != null && targetKeyId != null) {
             boolean retarget = ctx.isUpdate() && aliasName.equals(ctx.priorPhysicalId());
             KmsService.refuseAliases(retarget ? "UpdateAlias" : "CreateAlias",
@@ -432,14 +442,59 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
             if (retarget) {
                 // The alias keeps its name, so the stack already owns it: a changed TargetKeyId
                 // repoints it in place. CreateAlias refuses a name that exists.
+                String previousTarget = liveTarget(aliasName, ctx.region());
                 kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
+                snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("aliasName", aliasName)
+                        .put("previousTargetKeyId", previousTarget);
             } else {
                 kmsService.createAlias(aliasName, targetKeyId, ctx.region());
+                if (ctx.isUpdate()) {
+                    // The alias the stack held under its old name is still there: only this one is the update's.
+                    snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("createdAlias", aliasName)
+                            .put("priorAliasName", ctx.priorPhysicalId());
+                }
             }
         }
         r.setPhysicalId(aliasName != null
                 ? aliasName
                 : KmsResourceType.ALIAS.resource("cfn-" + UUID.randomUUID().toString().substring(0, 8)));
+        if (snapshot != null) {
+            r.getAttributes().put(ALIAS_SNAPSHOT_ATTR, snapshot.toString());
+        }
+    }
+
+    private String liveTarget(String aliasName, String region) {
+        return kmsService.listAliases(region).stream()
+                .filter(alias -> aliasName.equals(alias.getAliasName()))
+                .map(KmsAlias::getTargetKeyId)
+                .findFirst().orElse(null);
+    }
+
+    /**
+     * Puts the alias name back on the key it named before the update, or removes the alias the update created under
+     * a new name. The snapshot is spent once that worked: a rollback that throws leaves it for the next attempt, which
+     * finds the alias already moved and changes nothing more.
+     */
+    private boolean rollbackAlias(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, ALIAS_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return false;
+        }
+        String region = CfnRollback.snapshotText(snapshot, "region");
+        String created = CfnRollback.snapshotText(snapshot, "createdAlias");
+        if (created != null) {
+            CfnDeletes.safeDelete("KMS alias", created, () -> kmsService.deleteAlias(created, region),
+                    "NotFoundException");
+            String prior = CfnRollback.snapshotText(snapshot, "priorAliasName");
+            if (prior != null) {
+                resource.setPhysicalId(prior);
+            }
+        } else {
+            kmsService.updateAlias(CfnRollback.snapshotText(snapshot, "aliasName"),
+                    CfnRollback.snapshotText(snapshot, "previousTargetKeyId"), region);
+        }
+        resource.getAttributes().remove(ALIAS_SNAPSHOT_ATTR);
+        return true;
     }
 
     @Override
