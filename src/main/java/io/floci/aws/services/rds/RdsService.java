@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
@@ -125,7 +126,7 @@ import java.util.stream.Collectors;
  * Starts DB containers and auth proxies on creation.
  */
 @ApplicationScoped
-public class RdsService implements ContainerTeardown, Resettable, ResourceProvider {
+public class RdsService implements ContainerTeardown, Resettable, ResourceProvider, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(RdsService.class);
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
@@ -259,6 +260,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /** Serves instance endpoints in their VPC with endpoints-in-vpc on; null in tests that build none. */
     private final RdsEndpointAddresses endpointAddresses;
     private final Set<Integer> usedPorts = ConcurrentHashMap.newKeySet();
+    /** The ARNs of the databases and proxies of closed accounts whose ports are free again. */
+    private final Set<String> purgedPortOwners = ConcurrentHashMap.newKeySet();
     private final Set<String> reportedMemberRelayFailures = ConcurrentHashMap.newKeySet();
     /**
      * Held while a cluster's endpoint names are worked out and published, so the last change to a cluster's instances
@@ -653,6 +656,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     @Override
     public void clear() {
         usedPorts.clear();
+        purgedPortOwners.clear();
         reportedMemberRelayFailures.clear();
         subnetGroupsWithoutLegacyNames.clear();
     }
@@ -6745,14 +6749,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "DB instance " + id + " is the source of a blue/green deployment being created.", 400);
         }
 
-        if (standaloneStarts.containsKey(instance)) {
-            // Keep the record, port and runtime identity until the worker can tear down everything it started.
-            if (instance.getDeleteAutomatedBackupsAfterStart() == null) {
-                instance.setDeleteAutomatedBackupsAfterStart(deleteAutomatedBackups);
-            }
-            instance.setBackendCleanupRequired(true);
-            instance.setStatus(DbInstanceStatus.DELETING);
-            putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
+        if (deferDeleteWhileStarting(instance, effectiveRegion, deleteAutomatedBackups)) {
             return;
         }
         if (instance.getDeleteAutomatedBackupsAfterStart() != null) {
@@ -6779,24 +6776,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             // Standalone, so stop its container and clean up its Docker volume. Current mock mode
             // skips an ordinary backend, but a persisted cleanup flag still owns a prior backend.
             // Without either, deletion stays pure metadata.
-            if (instance.isBackendCleanupRequired() || (!mock && backendCleanupPossible(
-                    instance.getContainerId(), instance.getDbInstanceArn()))) {
-                if (instance.isBackendCleanupRequired()) {
-                    containerManager.stopForDelete(
-                            instance.getDbInstanceArn(), resolvedInstanceDockerVolumeName(instance));
-                } else if (instance.getContainerId() != null) {
-                    containerManager.stop(buildHandle(instance));
-                } else {
-                    containerManager.stopByRuntimeId(instance.getDbInstanceArn());
-                }
-                containerManager.removeVolume(
-                        instance.getDbInstanceArn(),
-                        resolvedInstanceStorageResourceId(instance),
-                        resolvedInstanceDockerVolumeName(instance));
-                if (instance.isBackendCleanupRequired()) {
-                    instance.setBackendCleanupRequired(false);
-                    putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
-                }
+            if (removeBackend(instance) && instance.isBackendCleanupRequired()) {
+                instance.setBackendCleanupRequired(false);
+                putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
             }
             if (instance.isManagedSecretCleanupRequired()) {
                 cleanupFailedCreateManagedSecret(instance, effectiveRegion);
@@ -6834,6 +6816,126 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instanceAutomatedBackups.put(dbResourceKey(effectiveRegion, instance.getDbiResourceId()), retained);
         }
         LOG.infov("DB instance {0} deleted", id);
+    }
+
+    /** Removes a standalone instance's container and its volume; false when it can have neither. */
+    private boolean removeBackend(DbInstance instance) {
+        String arn = instance.getDbInstanceArn();
+        if (!instance.isBackendCleanupRequired() && (config.services().rds().mock()
+                || !backendCleanupPossible(instance.getContainerId(), arn))) {
+            return false;
+        }
+        if (instance.isBackendCleanupRequired()) {
+            containerManager.stopForDelete(arn, resolvedInstanceDockerVolumeName(instance));
+        } else if (instance.getContainerId() != null) {
+            containerManager.stop(buildHandle(instance));
+        } else {
+            containerManager.stopByRuntimeId(arn);
+        }
+        containerManager.removeVolume(arn, resolvedInstanceStorageResourceId(instance),
+                resolvedInstanceDockerVolumeName(instance));
+        return true;
+    }
+
+    /** Removes a cluster's container and its volume; false when it can have neither. */
+    private boolean removeBackend(DbCluster cluster) {
+        String arn = cluster.getDbClusterArn();
+        if (!cluster.isBackendCleanupRequired() && (config.services().rds().mock()
+                || !backendCleanupPossible(cluster.getContainerId(), arn))) {
+            return false;
+        }
+        if (cluster.isBackendCleanupRequired()) {
+            containerManager.stopForDelete(arn, resolvedClusterDockerVolumeName(cluster));
+        } else if (cluster.getContainerId() != null) {
+            containerManager.stop(buildClusterHandle(cluster));
+        } else {
+            containerManager.stopByRuntimeId(arn);
+        }
+        containerManager.removeVolume(arn, resolvedClusterStorageResourceId(cluster),
+                resolvedClusterDockerVolumeName(cluster));
+        return true;
+    }
+
+    /**
+     * Leaves the delete of an instance whose container still starts to that start, which removes everything it
+     * started: the record, the port and the runtime identity stay until then.
+     */
+    private boolean deferDeleteWhileStarting(DbInstance instance, String region, boolean deleteAutomatedBackups) {
+        if (!standaloneStarts.containsKey(instance)) {
+            return false;
+        }
+        if (instance.getDeleteAutomatedBackupsAfterStart() == null) {
+            instance.setDeleteAutomatedBackupsAfterStart(deleteAutomatedBackups);
+        }
+        instance.setBackendCleanupRequired(true);
+        instance.setStatus(DbInstanceStatus.DELETING);
+        putInstanceForScope(currentAccountId(), region, instance.getDbInstanceIdentifier(), instance);
+        return true;
+    }
+
+    /**
+     * Stops the account's databases and DB proxies, removes the volumes and frees the ports. An instance whose
+     * container still starts is deleted once that has ended, so the purge fails until then.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<Runnable> owned = new ArrayList<>();
+        allProxies().stream().filter(proxy -> isIn(accountId, proxy.getDbProxyArn()))
+                .forEach(proxy -> owned.add(() -> purge(proxy)));
+        allInstances().stream().filter(instance -> isIn(accountId, instance.getDbInstanceArn()))
+                .forEach(instance -> owned.add(() -> purge(instance)));
+        allClusters().stream().filter(cluster -> isIn(accountId, cluster.getDbClusterArn()))
+                .forEach(cluster -> owned.add(() -> purge(cluster)));
+        RequestScopes.runAs(accountId, () -> AccountPurgeable.purgeEach(owned, Runnable::run));
+        subnetGroupsWithoutLegacyNames.remove(accountId);
+    }
+
+    private static boolean isIn(String accountId, String arn) {
+        return accountId.equals(AwsArnUtils.accountOrDefault(arn, null));
+    }
+
+    private void purge(DbProxy proxy) {
+        proxyManager.stopProxy(dbProxyRelayKey(proxy));
+        discardProxyRelays(proxy, proxyEndpointsOf(regionResolver.regionOf(proxy.getDbProxyArn()),
+                proxy.getDbProxyName()));
+        releasePurgedPort(proxy.getDbProxyArn(), proxy.getProxyPort());
+    }
+
+    private void purge(DbInstance instance) {
+        String arn = instance.getDbInstanceArn();
+        synchronized (instance) {
+            if (deferDeleteWhileStarting(instance, regionResolver.regionOf(arn), true)) {
+                throw new IllegalStateException("DB instance " + arn + " is still starting");
+            }
+            proxyManager.stopProxy(rdsResourceRelayKey(arn, instance.getDbInstanceIdentifier()));
+            forgetInVpc(instance);
+            if (isBlank(instance.getDbClusterIdentifier())) {
+                removeBackend(instance);
+            }
+            releasePurgedPort(arn, instance.getProxyPort());
+            reportedMemberRelayFailures.remove(arn);
+        }
+    }
+
+    private void purge(DbCluster cluster) {
+        String arn = cluster.getDbClusterArn();
+        synchronized (cluster) {
+            proxyManager.stopProxy(rdsResourceRelayKey(arn, cluster.getDbClusterIdentifier()));
+            removeBackend(cluster);
+            releasePurgedPort(arn, cluster.getProxyPort());
+        }
+        if (endpointAddresses != null && cluster.getDbClusterResourceId() != null) {
+            synchronized (clusterNameRoutes) {
+                endpointAddresses.forgetCluster(cluster.getDbClusterResourceId());
+            }
+        }
+    }
+
+    /** Frees a port once: when the purge is tried again, another account's database may already have it. */
+    private void releasePurgedPort(String arn, int port) {
+        if (purgedPortOwners.add(arn)) {
+            releaseProxyPort(port);
+        }
     }
 
     // ── DB Clusters ───────────────────────────────────────────────────────────
@@ -7899,24 +8001,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
         if (!config.services().rds().mock() || cluster.isBackendCleanupRequired()) {
             proxyManager.stopProxy(rdsResourceRelayKey(cluster.getDbClusterArn(), id));
-            if (cluster.isBackendCleanupRequired()
-                    || backendCleanupPossible(cluster.getContainerId(), cluster.getDbClusterArn())) {
-                if (cluster.isBackendCleanupRequired()) {
-                    containerManager.stopForDelete(
-                            cluster.getDbClusterArn(), resolvedClusterDockerVolumeName(cluster));
-                } else if (cluster.getContainerId() != null) {
-                    containerManager.stop(buildClusterHandle(cluster));
-                } else {
-                    containerManager.stopByRuntimeId(cluster.getDbClusterArn());
-                }
-                containerManager.removeVolume(
-                        cluster.getDbClusterArn(),
-                        resolvedClusterStorageResourceId(cluster),
-                        resolvedClusterDockerVolumeName(cluster));
-                if (cluster.isBackendCleanupRequired()) {
-                    cluster.setBackendCleanupRequired(false);
-                    putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
-                }
+            if (removeBackend(cluster) && cluster.isBackendCleanupRequired()) {
+                cluster.setBackendCleanupRequired(false);
+                putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
             }
         }
 

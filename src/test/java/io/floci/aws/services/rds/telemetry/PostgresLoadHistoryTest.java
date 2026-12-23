@@ -101,4 +101,35 @@ class PostgresLoadHistoryTest {
         }
     }
 
+    @Test
+    void aPurgedAccountsSamplesNoLongerCountAgainstTheOthersAndNoneAreAdded() {
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        String closed = "222222222222";
+        Session session = new Session(42, "appdb", "app", "127.0.0.1", "Lock", "advisory", 9L,
+                "Q".repeat(1024), false);
+        StorageFactory factory = StorageFactories.open(directory, "memory", ACCOUNT);
+        try {
+            // Room for two samples in all, of which the oldest go first.
+            PostgresLoadHistory history = new PostgresLoadHistory(factory, Clock.fixed(start, ZoneOffset.UTC),
+                    14_000, 14_000, 14_000);
+            for (int i = 0; i < 2; i++) {
+                history.record(closed, REGION, RESOURCE, 7,
+                        new PostgresLoadSample(start.plusSeconds(100 + i), 1, List.of(session)));
+            }
+
+            history.forgetAccount(closed);
+
+            for (int i = 0; i < 2; i++) {
+                history.record(ACCOUNT, REGION, RESOURCE, 7,
+                        new PostgresLoadSample(start.plusSeconds(i), 1, List.of(session)));
+                history.record(closed, REGION, RESOURCE, 7,
+                        new PostgresLoadSample(start.plusSeconds(200 + i), 1, List.of(session)));
+            }
+            Instant end = start.plusSeconds(300);
+            assertEquals(2, history.read(ACCOUNT, REGION, RESOURCE, start, end).size());
+            assertTrue(history.read(closed, REGION, RESOURCE, start, end).isEmpty());
+        } finally {
+            factory.shutdownAll();
+        }
+    }
 }

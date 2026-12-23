@@ -255,6 +255,22 @@ class RdsIntegrationLoaderTest {
     }
 
     @Test
+    void stopsBeforeWritingWhenItsAccountIsPurgedDuringSourceExport() {
+        catalog(column("public", "items", "id", "int4", "integer", 1));
+        RdsIntegrationLoader loader = loader(false);
+        doAnswer(invocation -> {
+            loader.purgeAccount("000000000000");
+            return null;
+        }).when(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), startsWith("COPY"),
+                any(OutputStream.class), anyInt());
+
+        loader.submit(integration, "orders", "orders_dw", LOAD_ID);
+
+        verify(writer, never()).loadTable(anyString(), anyString(), anyString(), any(), any());
+        verify(integrations, never()).finishDestination(any(), anyString(), anyString(), any(), any());
+    }
+
+    @Test
     void stopsBeforeWritingWhenLoadIsSupersededDuringSourceExport() {
         when(integrations.isLoading(any(), eq("orders"), eq("orders_dw"), eq("load-old")))
                 .thenReturn(true, false);

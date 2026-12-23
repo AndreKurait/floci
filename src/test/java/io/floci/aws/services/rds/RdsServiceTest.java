@@ -16283,4 +16283,70 @@ class RdsServiceTest {
         assertDoesNotThrow(() -> service.modifyDbCluster("c1", null, null,
                 null, null, null, null, "kms-key-1", "us-east-1"));
     }
+
+    @Test
+    void purgingAnAccountStopsItsDatabasesAndProxiesAndFreesEachPortOnce() {
+        when(rdsConfig.proxyMaxPort()).thenReturn(7002);
+        String instanceArn = createPurgeInstance("db").getDbInstanceArn();
+        DbCluster cluster = rdsService.createDbCluster("pool", "aurora-postgresql", "16.3", "admin", "secret", "app",
+                false, null);
+        DbProxy proxy = rdsService.createDbProxy("app-proxy", "POSTGRESQL", true, false, PROXY_ROLE_ARN,
+                PROXY_SUBNET_IDS, List.of(), PROXY_AUTH, Map.of());
+        clearInvocations(containerManager, proxyManager);
+
+        rdsService.purgeAccount("222222222222");
+        verify(proxyManager, never()).stopProxy(any());
+        verify(containerManager, never()).removeVolume(any(), any(), any());
+
+        IllegalStateException daemonDown = new IllegalStateException("daemon down");
+        doThrow(daemonDown).doNothing().when(containerManager)
+                .removeVolume(eq(cluster.getDbClusterArn()), any(), any());
+        assertSame(daemonDown, assertThrows(IllegalStateException.class,
+                () -> rdsService.purgeAccount("123456789012")));
+        verify(proxyManager).stopProxy("rds-resource:" + instanceArn);
+        verify(proxyManager).stopProxy("rds-resource:" + cluster.getDbClusterArn());
+        verify(proxyManager, times(3)).stopProxy(any());
+        verify(containerManager).removeVolume(eq(instanceArn), any(), any());
+
+        DbInstance other = createPurgeInstance("other");
+        assertEquals(7000, other.getProxyPort());
+        other.setDbInstanceArn("arn:aws:rds:us-east-1:222222222222:db:other");
+        rdsService.purgeAccount("123456789012");
+
+        verify(proxyManager, times(2)).stopProxy("db-proxy:" + proxy.getDbProxyArn());
+        assertEquals(cluster.getProxyPort(), createPurgeInstance("next").getProxyPort());
+        verify(proxyManager, never()).stopProxy("rds-resource:" + other.getDbInstanceArn());
+    }
+
+    private DbInstance createPurgeInstance(String id) {
+        return rdsService.createDbInstance(id, "postgres", "16.3", "admin", "password", "app", "db.t3.micro", 20,
+                false, null, null, null);
+    }
+
+    @Test
+    void purgingAnAccountLeavesAStartingInstanceToItsStartAndFailsUntilThen() throws Exception {
+        when(rdsConfig.mock()).thenReturn(false);
+        CountDownLatch proxyStarting = new CountDownLatch(1);
+        CountDownLatch releaseProxy = new CountDownLatch(1);
+        doAnswer(call -> {
+            proxyStarting.countDown();
+            assertTrue(releaseProxy.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(proxyManager).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), any(), any(), any(), any());
+        try {
+            beginStandaloneCreate("starting");
+            assertTrue(proxyStarting.await(5, TimeUnit.SECONDS));
+
+            assertThrows(IllegalStateException.class, () -> rdsService.purgeAccount("123456789012"));
+
+            assertEquals(DbInstanceStatus.DELETING, rdsService.getDbInstance("starting").getStatus());
+        } finally {
+            releaseProxy.countDown();
+            rdsService.checkReset();
+        }
+        assertThrows(AwsException.class, () -> rdsService.getDbInstance("starting"));
+        verify(containerManager).removeVolume(any(), any(), any());
+        rdsService.purgeAccount("123456789012");
+    }
 }

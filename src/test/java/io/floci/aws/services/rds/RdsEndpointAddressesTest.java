@@ -395,6 +395,18 @@ class RdsEndpointAddressesTest {
         assertFalse(addresses.reaches("prx-1", name));
     }
 
+    @Test
+    void purgingAnAccountRemovesItsRelays() {
+        served("db1", 7001);
+
+        addresses.purgeAccount("222222222222");
+        assertTrue(addresses.targetsPort(7001));
+
+        addresses.purgeAccount(ACCOUNT);
+        verify(fixture.lifecycleManager).removeIfExistsStrict("relay-1");
+        assertFalse(addresses.targetsPort(7001));
+    }
+
     /** An instance served at its own address, with its name known. */
     private DbInstance served(String id, int proxyPort) {
         DbInstance instance = instance(id, "us-east-1a", null);

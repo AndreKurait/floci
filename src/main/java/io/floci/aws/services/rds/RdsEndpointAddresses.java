@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -56,7 +57,7 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 @ApplicationScoped
 public class RdsEndpointAddresses implements VpcDependencyProvider, ContainerTeardown, Resettable,
-        VpcRouteTableListener {
+        VpcRouteTableListener, AccountPurgeable {
 
     static final String SERVICE = "rds-endpoint";
     private static final Logger LOG = Logger.getLogger(RdsEndpointAddresses.class);
@@ -477,6 +478,12 @@ public class RdsEndpointAddresses implements VpcDependencyProvider, ContainerTea
     @Override
     public void stopManagedContainers() {
         relays.stopAll();
+    }
+
+    /** Removes the account's relays; {@link RdsService} takes the names of its databases and proxies out. */
+    @Override
+    public void purgeAccount(String accountId) {
+        relays.stopAll(accountId);
     }
 
     /** A reset wipes the instances, clusters and proxies whose names the index holds. */

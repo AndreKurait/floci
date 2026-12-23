@@ -1,6 +1,8 @@
 package io.floci.aws.services.rds.integration;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Begin;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Commit;
@@ -54,7 +56,7 @@ import java.util.function.Supplier;
  * publication from the source.
  */
 @ApplicationScoped
-public class RdsIntegrationReplicator implements Resettable {
+public class RdsIntegrationReplicator implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(RdsIntegrationReplicator.class);
 
@@ -76,6 +78,8 @@ public class RdsIntegrationReplicator implements Resettable {
     private final ConcurrentHashMap<String, Set<Thread>> destinationThreads = new ConcurrentHashMap<>();
     /** Bumped by a reset, so a loop started before it stops. */
     private final AtomicLong generation = new AtomicLong();
+    /** The accounts closed for good, whose loops stop while their integrations are still recorded. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     @Inject
     public RdsIntegrationReplicator(RdsIntegrationService integrations, RdsIntegrationSource sources,
@@ -214,7 +218,7 @@ public class RdsIntegrationReplicator implements Resettable {
         LOG.infov("Integration {0} replicates {1} into {2}", replication.integration.getIntegrationArn(),
                 replication.sourceDatabase, replication.databaseName);
         Duration idleWait = pollInterval;
-        while (generation.get() == startedIn) {
+        while (generation.get() == startedIn && !purgedAccounts.contains(replication.integration.getAccountId())) {
             Poll result = poll(replication);
             Duration wait = switch (result) {
                 case APPLIED -> {
@@ -655,5 +659,23 @@ public class RdsIntegrationReplicator implements Resettable {
         }
         destinationThreads.clear();
         destinationLocks.clear();
+        purgedAccounts.clear();
+    }
+
+    /** Ends the account's replication loops; the slots they read go with the account's databases. */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        destinationThreads.forEach((destination, threads) -> {
+            if (isIn(accountId, destination)) {
+                threads.forEach(Thread::interrupt);
+            }
+        });
+        destinationLocks.keySet().removeIf(destination -> isIn(accountId, destination));
+    }
+
+    /** A destination's key starts with the ARN of its integration. */
+    private static boolean isIn(String accountId, String destinationKey) {
+        return accountId.equals(AwsArnUtils.accountOrDefault(destinationKey, null));
     }
 }

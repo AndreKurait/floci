@@ -5,6 +5,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PostgresWire;
@@ -72,7 +73,8 @@ import java.util.regex.Pattern;
  * v2 cluster with MinCapacity 0 knows when it is idle enough to pause and when to resume.
  */
 @ApplicationScoped
-public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointResolver, Resettable, ShutdownHook {
+public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointResolver, Resettable, ShutdownHook,
+        AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(RdsContainerManager.class);
     private static final Pattern SAFE_STORAGE_COMPONENT = Pattern.compile("[A-Za-z0-9._-]+");
@@ -782,6 +784,18 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                         handle.getContainerId());
             }
         }, "Could not stop every RDS container");
+    }
+
+    /** Stops the account's containers, which also ends their auto-pause. A runtime is known by its database's ARN. */
+    @Override
+    public void purgeAccount(String accountId) {
+        AccountPurgeable.purgeEach(activeContainers.entrySet().stream()
+                .filter(active -> isIn(accountId, active.getKey())).map(Map.Entry::getValue).toList(), this::stop);
+        parameterGroupRefusals.removeIf(runtimeId -> isIn(accountId, runtimeId));
+    }
+
+    private static boolean isIn(String accountId, String runtimeId) {
+        return accountId.equals(AwsArnUtils.accountOrDefault(runtimeId, null));
     }
 
     /**

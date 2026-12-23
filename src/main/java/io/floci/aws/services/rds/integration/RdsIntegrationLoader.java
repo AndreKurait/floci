@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.integration;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.rds.integration.PostgresRedshiftTypes.MappedColumn;
@@ -28,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -48,7 +51,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * source has, since each change replaces or deletes a whole row by its primary key.
  */
 @ApplicationScoped
-public class RdsIntegrationLoader implements Resettable {
+public class RdsIntegrationLoader implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(RdsIntegrationLoader.class);
 
@@ -67,6 +70,8 @@ public class RdsIntegrationLoader implements Resettable {
     private final Duration retryDelay;
     /** Bumped by a reset, so a load started before it stops writing. */
     private final AtomicLong generation = new AtomicLong();
+    /** The accounts closed for good, whose loads stop while their integrations are still recorded. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     @Inject
     public RdsIntegrationLoader(RdsIntegrationService integrations, RdsIntegrationSource sources,
@@ -178,9 +183,14 @@ public class RdsIntegrationLoader implements Resettable {
         return isCurrentLoad(integration, sourceDatabase, databaseName, loadId, startedIn);
     }
 
+    /** Whether a reset or the end of the account took over what the load works on. */
+    private boolean isAbandoned(Integration integration, long startedIn) {
+        return generation.get() != startedIn || purgedAccounts.contains(integration.getAccountId());
+    }
+
     private boolean isCurrentLoad(Integration integration, String sourceDatabase, String databaseName,
                                   String loadId, long startedIn) {
-        return generation.get() == startedIn
+        return !isAbandoned(integration, startedIn)
                 && integrations.isLoading(integration, sourceDatabase, databaseName, loadId);
     }
 
@@ -191,7 +201,7 @@ public class RdsIntegrationLoader implements Resettable {
      */
     private void finish(Integration integration, String sourceDatabase, String databaseName, String loadId,
                         long startedIn, String failure, boolean replicating) {
-        if (generation.get() != startedIn) {
+        if (isAbandoned(integration, startedIn)) {
             return;
         }
         if (failure != null && replicating
@@ -357,5 +367,12 @@ public class RdsIntegrationLoader implements Resettable {
     @Override
     public void clear() {
         generation.incrementAndGet();
+        purgedAccounts.clear();
+    }
+
+    /** Stops the account's loads before their next table; the databases they read and write go with the account. */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
     }
 }

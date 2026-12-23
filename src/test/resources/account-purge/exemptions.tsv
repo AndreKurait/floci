@@ -84,14 +84,7 @@ services.organizations.OrganizationsPostClosureScheduler	no account state: a swe
 services.paymentcryptography.PaymentCryptographyService	storage only
 services.quicksight.QuickSightService	storage only
 services.quicksight.QuickSightSessionExpirationScheduler	no account state: a sweep over stored records
-services.rds.RdsEndpointAddresses	to do: endpoint relays
-services.rds.RdsService	to do: instance starts, proxies and ports
-services.rds.container.RdsContainerManager	to do: database containers and auto-pause timers
-services.rds.export.RdsExportTaskService	to do: running export tasks
-services.rds.integration.RdsIntegrationLoader	to do: running integration loads
-services.rds.integration.RdsIntegrationReplicator	to do: running integration replication
 services.rds.integration.RdsIntegrationService	storage only
-services.rds.telemetry.PostgresTelemetryCollector	to do: the telemetry history index
 services.rdsdata.RdsDataService	to do: open transactions
 services.redshift.RedshiftDynamoDbZeroEtlConsumer	to do: integration timers and stream positions
 services.redshift.RedshiftS3AutoCopyConsumer	to do: queued COPY jobs
