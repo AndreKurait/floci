@@ -9,10 +9,12 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -21,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -107,7 +110,8 @@ class Ec2GatewayEndpointRoutingNotificationTest {
 
     /**
      * Until a workload is in the VPC no namespace has a route to its targets: a change to them reconciles nothing, and
-     * no call waits for its NAT gateway. Whoever programs routes otherwise still hears of each change.
+     * no NAT gateway is made. Whoever programs routes otherwise still hears of each change. A new interface has the
+     * gateways of its subnet made.
      */
     @Test
     void inAVpcWithoutAWorkloadNoChangeReconcilesRoutingOrWaitsForItsNatGateway() throws Exception {
@@ -137,10 +141,14 @@ class Ec2GatewayEndpointRoutingNotificationTest {
 
         assertEquals("available", plain.getState());
         assertEquals("available", named.getState());
-        verify(routing, times(2)).createNatAhead(eq(ACCOUNT), eq(REGION), any());
+        verify(routing, never()).makeNatsAhead(any(), any(), any(), any());
         verify(routing, never()).createNat(any(), any(), any());
+        verify(routing, never()).makeRoutedNats(any());
         verify(routing, never()).reconcile();
         assertTrue(tables.get() >= 2, "the route's creation and deletion");
+
+        service.createNetworkInterface(REGION, subnet, null, null, List.of(), List.of(), List.of());
+        verify(routing).makeNatsAhead(ACCOUNT, REGION, vpc, subnet);
 
         when(routing.isIdle(vpc)).thenReturn(false);
         service.createNatGateway(REGION, subnet, service.allocateAddress(REGION).getAllocationId(), "public", null,
@@ -149,6 +157,11 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         verify(routing, times(1)).reconcile();
         service.createRoute(REGION, table, "0.0.0.0/0", null, null, null, named.getNatGatewayId(), null, null);
         verify(routing, times(2)).reconcile();
+        InOrder order = inOrder(routing);
+        for (int change = 0; change < 2; change++) {
+            order.verify(routing).makeRoutedNats(Set.of(vpc));
+            order.verify(routing).reconcile();
+        }
     }
 
     @SuppressWarnings("unchecked")

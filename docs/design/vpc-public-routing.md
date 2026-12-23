@@ -269,9 +269,10 @@ remain ordered, unchanged policies are skipped, and all writers finish before
 successful state is published or failure quarantine begins.
 A NAT gateway's namespace is made without that lock, at most eight gateways at a
 time, and reconciliation routes to it only once its guard, addresses and
-interfaces are ready; until then its destinations stay dropped. After a restart,
-the first protected namespace that arrives in a VPC waits for that VPC's gateways
-before its own routes are installed. Deleting a gateway that is still starting
+interfaces are ready; until then its destinations stay dropped. It is made for
+the first network interface in a subnet whose routes lead to the gateway, so a
+gateway that no workload uses has none. The interface's protected namespace waits
+for it before its own routes are installed, also after a restart. Deleting a gateway that is still starting
 waits for the start to end and then retires it, and reconciliation leaves out a
 gateway whose deletion is in progress.
 While that guard is active, endpoint route installation refreshes dynamic
