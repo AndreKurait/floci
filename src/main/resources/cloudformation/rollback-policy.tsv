@@ -218,7 +218,7 @@ AWS::Redshift::EventSubscription	own
 AWS::RedshiftServerless::Namespace	own
 AWS::RedshiftServerless::Workgroup	none:the update cannot clear every property
 AWS::Route53::HealthCheck	own
-AWS::Route53::HostedZone	none:the update keeps a property the template drops
+AWS::Route53::HostedZone	none:the update makes several calls and clears by the previous template
 AWS::Route53::RecordSet	own
 AWS::Route53::RecordSetGroup	own
 AWS::S3::Bucket	own
