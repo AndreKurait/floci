@@ -185,7 +185,10 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
                                      String priorGenerateIdentity, ProvisionContext ctx) {
         String region = ctx.region();
         String arn = prior.getArn();
-        Secret secret = secretsManagerService.updateSecret(arn, description, kmsKeyId, region);
+        // A KmsKeyId the previous template declared and this one drops goes back to the AWS managed key, which
+        // UpdateSecret names with an empty string; one nobody declared, set outside the stack, stays.
+        String kmsKey = kmsKeyId == null && ctx.previouslyDeclared("KmsKeyId") ? "" : kmsKeyId;
+        Secret secret = secretsManagerService.updateSecret(arn, description, kmsKey, region);
         if (description == null && ctx.changes(TYPE, props).dropped().contains("Description")) {
             secret = secretsManagerService.replaceSecretDescription(arn, null, region);
         }

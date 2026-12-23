@@ -383,4 +383,42 @@ class SecretsManagerCfnProvisionerTest {
         assertEquals("v1", real.getSecretValue("app/db", null, null, REGION).getSecretString());
         assertEquals("alias/app", real.describeSecret("app/db", REGION).getKmsKeyId());
     }
+
+    @Test
+    void secretKmsKeyIdDroppedFromTheTemplateGoesBackToTheManagedKey() throws Exception {
+        SecretsManagerService real = realSecrets();
+        StackResource r = deploySecret(real, WITH_DESCRIPTION);
+        assertEquals("alias/app", real.describeSecret("app/db", REGION).getKmsKeyId());
+
+        updateSecret(real, r, WITH_DESCRIPTION, WITHOUT_KMS_KEY);
+
+        assertNull(real.describeSecret("app/db", REGION).getKmsKeyId());
+        assertEquals("v1", real.getSecretValue("app/db", null, null, REGION).getSecretString());
+        assertEquals("orig", real.describeSecret("app/db", REGION).getDescription());
+    }
+
+    @Test
+    void changedSecretKmsKeyIdStillApplies() throws Exception {
+        SecretsManagerService real = realSecrets();
+        StackResource r = deploySecret(real, WITH_DESCRIPTION);
+
+        updateSecret(real, r, WITH_DESCRIPTION, WITH_DESCRIPTION.replace("alias/app", "alias/other"));
+
+        assertEquals("alias/other", real.describeSecret("app/db", REGION).getKmsKeyId());
+    }
+
+    @Test
+    void secretKmsKeyIdSetOutsideTheStackSurvivesAnUpdateThatNeverDeclaredIt() throws Exception {
+        SecretsManagerService real = realSecrets();
+        StackResource r = deploySecret(real, WITHOUT_KMS_KEY);
+        real.updateSecret("app/db", null, "alias/outside", REGION);
+
+        updateSecret(real, r, WITHOUT_KMS_KEY, WITHOUT_KMS_KEY.replace("\"v1\"", "\"v2\""));
+
+        assertEquals("alias/outside", real.describeSecret("app/db", REGION).getKmsKeyId());
+    }
+
+    private static final String WITHOUT_KMS_KEY = """
+            {"Name":"app/db","SecretString":"v1","Description":"orig"}
+            """;
 }
