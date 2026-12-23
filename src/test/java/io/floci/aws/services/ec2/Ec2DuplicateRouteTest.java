@@ -16,11 +16,12 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.xml.HasXPath.hasXPath;
 
 /**
- * A destination identifies a route, so CreateRoute takes each one at most once per table and
- * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html rejects a repeat with
- * RouteAlreadyExists.
+ * A destination identifies a route, so a table holds each one at most once. A CreateRoute for the route
+ * it holds already, with the same target, succeeds and changes nothing; one that would lead the
+ * destination elsewhere is refused with RouteAlreadyExists. AWS's own emulator answers both so:
+ * https://github.com/aws/aws-emulator/blob/main/services/service-com-amazonaws-ec2-amazonec2/src/ops/create_route.rs
  *
- * <p>Accepting the repeat is worse than untidy, because the two operations that address a route by
+ * <p>Keeping a second route is worse than untidy, because the two operations that address a route by
  * its destination then disagree about which copy they mean: ReplaceRoute matches only the first, so
  * the stale copy survives the replace, while DeleteRoute removes every copy, so deleting one of two
  * loses both. Neither has a defined result on a table holding duplicates, which is why the last two
@@ -77,11 +78,16 @@ class Ec2DuplicateRouteTest {
     /** CreateRoute with one destination and the internet gateway as its target. */
     private static RequestSpecification createRoute(
             String destinationParam, String destination) {
+        return createRoute(destinationParam, destination, INTERNET_GATEWAY);
+    }
+
+    private static RequestSpecification createRoute(
+            String destinationParam, String destination, String gateway) {
         return ec2()
             .formParam("Action", "CreateRoute")
             .formParam("RouteTableId", routeTableId)
             .formParam(destinationParam, destination)
-            .formParam("GatewayId", INTERNET_GATEWAY);
+            .formParam("GatewayId", gateway);
     }
 
     /** Asserts the response is RouteAlreadyExists and names the destination it refused. */
@@ -130,20 +136,31 @@ class Ec2DuplicateRouteTest {
 
     @Test
     @Order(2)
-    void aRepeatedIpv4DestinationIsRejected() {
-        expectRouteAlreadyExists(createRoute("DestinationCidrBlock", IPV4_ROUTE), IPV4_ROUTE);
+    void aRepeatedIpv4DestinationIsRejectedWithAnotherGateway() {
+        expectRouteAlreadyExists(createRoute("DestinationCidrBlock", IPV4_ROUTE, OTHER_GATEWAY), IPV4_ROUTE);
     }
 
     @Test
     @Order(3)
-    void aRepeatedIpv6DestinationIsRejected() {
-        expectRouteAlreadyExists(createRoute("DestinationIpv6CidrBlock", IPV6_ROUTE), IPV6_ROUTE);
+    void aRepeatedIpv6DestinationIsRejectedWithAnotherGateway() {
+        expectRouteAlreadyExists(createRoute("DestinationIpv6CidrBlock", IPV6_ROUTE, OTHER_GATEWAY), IPV6_ROUTE);
     }
 
     @Test
     @Order(4)
-    void aRepeatedPrefixListDestinationIsRejected() {
-        expectRouteAlreadyExists(createRoute("DestinationPrefixListId", PREFIX_LIST), PREFIX_LIST);
+    void aRepeatedPrefixListDestinationIsRejectedWithAnotherGateway() {
+        expectRouteAlreadyExists(createRoute("DestinationPrefixListId", PREFIX_LIST, OTHER_GATEWAY), PREFIX_LIST);
+    }
+
+    /** The table holds that very route: nothing is added, and {@link #noRepeatedCreateChangedTheTable} finds it as it was. */
+    @Test
+    @Order(5)
+    void theSameRouteAgainSucceeds() {
+        createRoute("DestinationCidrBlock", IPV4_ROUTE).when().post("/").then().statusCode(200);
+        createRoute("DestinationIpv6CidrBlock", IPV6_ROUTE).when().post("/").then().statusCode(200);
+        createRoute("DestinationPrefixListId", PREFIX_LIST).when().post("/").then().statusCode(200);
+        createRoute("DestinationCidrBlock", IPV4_ROUTE).formParam("DryRun", "true").when().post("/").then()
+                .statusCode(412).body("Response.Errors.Error.Code", equalTo("DryRunOperation"));
     }
 
     /**
@@ -154,6 +171,7 @@ class Ec2DuplicateRouteTest {
     @Order(5)
     void theSeededLocalRouteCannotBeRoutedOver() {
         expectRouteAlreadyExists(createRoute("DestinationCidrBlock", VPC_CIDR), VPC_CIDR);
+        expectRouteAlreadyExists(createRoute("DestinationCidrBlock", VPC_CIDR, "local"), VPC_CIDR);
     }
 
     /** A different target does not make the destination free. */
@@ -169,10 +187,10 @@ class Ec2DuplicateRouteTest {
                 IPV4_ROUTE);
     }
 
-    /** Every rejection above left the table exactly as test 1 built it. */
+    /** Every repeat above left the table exactly as test 1 built it. */
     @Test
     @Order(7)
-    void noRejectedCreateChangedTheTable() {
+    void noRepeatedCreateChangedTheTable() {
         describe().body(hasXPath(ROUTE_COUNT, equalTo("4")));
     }
 
