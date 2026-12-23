@@ -62,8 +62,6 @@ services.ecs.container.EcsCredentialsProxy	no account state: one forwarding cont
 services.efs.EfsService	storage only
 services.elasticache.ElastiCacheServerlessService	storage only
 services.elasticbeanstalk.ElasticBeanstalkService	storage only
-services.elb.ElbClassicFrontendManager	to do: load balancer frontends and their ports
-services.elb.ElbClassicHealthChecker	to do: health check timers and target states
 services.elbv2.ElbV2AccessLogs	to do: access log records waiting for delivery
 services.elbv2.ElbV2DataPlane	to do: open listeners
 services.elbv2.ElbV2HealthChecker	to do: health check timers and target states

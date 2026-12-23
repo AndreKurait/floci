@@ -1,6 +1,7 @@
 package io.floci.aws.services.elb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -50,7 +51,7 @@ import java.util.stream.Collectors;
  * reported {@code InService} straight away.
  */
 @ApplicationScoped
-public class ElbClassicHealthChecker implements Resettable {
+public class ElbClassicHealthChecker implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(ElbClassicHealthChecker.class);
 
@@ -225,6 +226,14 @@ public class ElbClassicHealthChecker implements Resettable {
         }
         timers.clear();
         states.clear();
+    }
+
+    /** Ends the health checks of the account's load balancers and forgets what they found. */
+    @Override
+    public void purgeAccount(String accountId) {
+        String prefix = accountId + "|";
+        timers.keySet().stream().filter(key -> key.startsWith(prefix)).forEach(this::stopTimer);
+        states.keySet().removeIf(key -> key.startsWith(prefix));
     }
 
     private boolean mock() {

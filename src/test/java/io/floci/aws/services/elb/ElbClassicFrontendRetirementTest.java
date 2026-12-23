@@ -29,6 +29,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -286,6 +287,27 @@ class ElbClassicFrontendRetirementTest {
         manager.remove(lb);
         assertFalse(frontends.containsKey(key));
         verify(ec2).deleteNetworkInterface(REGION, "eni-a");
+    }
+
+    @Test
+    void purgingAnAccountRemovesItsFrontendsAloneAndTriesAgainWhenOneStays() {
+        ClassicLoadBalancer closed = loadBalancer("web");
+        ElbClassicFrontendManager.Probe probe = new ElbClassicFrontendManager.Probe(install(closed), "instance",
+                "10.0.1.10");
+        String other = "222222222222/" + REGION + "/web";
+        frontends.put(other, new ElbClassicFrontendManager.Frontends("", List.of(new ElbClassicFrontendManager.Frontend(
+                "222222222222", REGION, "", "eni-other", "10.0.1.12",
+                new NetworkNamespaceLease("helper-other", "helper-other"), "proxy-other", Map.of(), Map.of()))));
+        doThrow(new IllegalStateException("Docker unavailable")).doNothing()
+                .when(lifecycle).stopAndRemoveStrict("proxy", null, 1);
+
+        assertThrows(IllegalStateException.class, () -> manager.purgeAccount(ACCOUNT));
+        assertTrue(manager.current(closed, probe));
+        manager.purgeAccount(ACCOUNT);
+
+        assertEquals(Set.of(other), frontends.keySet());
+        verify(ec2).deleteNetworkInterface(REGION, "eni");
+        verify(lifecycle, never()).stopAndRemoveStrict("proxy-other", null, 1);
     }
 
     private ElbClassicFrontendManager.Frontend install(ClassicLoadBalancer loadBalancer) {

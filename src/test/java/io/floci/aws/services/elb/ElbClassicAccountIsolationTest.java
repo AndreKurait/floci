@@ -106,6 +106,24 @@ class ElbClassicAccountIsolationTest {
     }
 
     @Test
+    void purgingAnAccountEndsItsHealthChecksAndLeavesMyInstanceInService() {
+        context.setAccountId(SECOND);
+        createWeb();
+        registerHealthyInstance();
+        context.setAccountId(FIRST);
+        createWeb();
+        registerHealthyInstance();
+
+        healthChecker.purgeAccount(SECOND);
+
+        assertEquals("InService", health().state());
+        context.setAccountId(SECOND);
+        assertEquals("ELB", health().reasonCode());
+        healthChecker.runArmedChecks();
+        assertEquals("ELB", health().reasonCode());
+    }
+
+    @Test
     void anotherAccountsBalancerOfTheSameNameDoesNotStopMyHealthChecks() {
         context.setAccountId(FIRST);
         createWeb();

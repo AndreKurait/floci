@@ -102,6 +102,7 @@ call `LeaveOrganization`. An account in no organization gets
     - DMS: replication tasks
     - ECS: tasks, service deployments and ECS Exec sessions
     - ElastiCache: cache nodes and serverless caches
+    - Elastic Load Balancing: listeners, health checks and load balancer nodes
 - If a service cannot delete what it keeps outside its storage, Floci logs the failure, the account
   stays a closed member of its organization with its stored data, and the next check tries again.
 - Not deleted yet at that point: IAM Identity Center users and groups, and what the other services keep
