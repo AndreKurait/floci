@@ -12,6 +12,7 @@ import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.TopicNotification;
+import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -156,6 +157,85 @@ class S3CfnProvisionerTest {
         verify(s3).putBucketOwnershipControls("my-bucket",
                 "<OwnershipControls xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
                         + "<Rule><ObjectOwnership>" + ownership + "</ObjectOwnership></Rule></OwnershipControls>");
+    }
+
+    @Test
+    void websiteIndexAndErrorDocumentsAreSetOnCreate() {
+        provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":{"Suffix":"index.html"},
+                 "ErrorDocument":{"Key":"error.html"}}}
+                """);
+
+        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
+        verify(s3).putBucketWebsite(eq("site"), website.capture());
+        assertEquals("index.html", website.getValue().getIndexDocument());
+        assertEquals("error.html", website.getValue().getErrorDocument());
+    }
+
+    @Test
+    void websiteRedirectOfEveryRequestIsSet() {
+        provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"RedirectAllRequestsTo":
+                 {"HostName":"example.com","Protocol":"https"}}}
+                """);
+
+        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
+        verify(s3).putBucketWebsite(eq("site"), website.capture());
+        assertEquals("example.com", website.getValue().getRedirectAllRequestsTo().getHostName());
+        assertEquals("https", website.getValue().getRedirectAllRequestsTo().getProtocol());
+    }
+
+    @Test
+    void websiteRoutingRulesAreStoredAsTheTemplateGivesThem() {
+        provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":{"Suffix":"index.html"},
+                 "RoutingRules":[{"Condition":{"KeyPrefixEquals":"docs/"},
+                  "RedirectRule":{"HostName":"example.com","ReplaceKeyPrefixWith":"documents/"}}]}}
+                """);
+
+        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
+        verify(s3).putBucketWebsite(eq("site"), website.capture());
+        String rules = website.getValue().getRoutingRulesXml();
+        assertEquals("docs/", XmlParser.extractFirst(rules, "KeyPrefixEquals", null));
+        assertEquals("example.com", XmlParser.extractFirst(rules, "HostName", null));
+        assertEquals("documents/", XmlParser.extractFirst(rules, "ReplaceKeyPrefixWith", null));
+    }
+
+    @Test
+    void redirectAllCannotBeCombinedWithRoutingRules() {
+        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"RedirectAllRequestsTo":{"HostName":"example.com"},
+                 "RoutingRules":[{"RedirectRule":{"HostName":"other.example.com"}}]}}
+                """));
+
+        assertTrue(failure.getMessage().contains("cannot be combined"), failure.getMessage());
+        verify(s3, never()).putBucketWebsite(anyString(), any());
+    }
+
+    @Test
+    void acceleratedBucketIsPutAsAnAccelerateConfiguration() {
+        provisionBucket("""
+                {"BucketName":"site","AccelerateConfiguration":{"AccelerationStatus":"Enabled"}}
+                """);
+
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketAccelerateConfiguration(eq("site"), xml.capture());
+        assertEquals("Enabled", XmlParser.extractFirst(xml.getValue(), "Status", null));
+    }
+
+    @Test
+    void removingWebsiteAndAccelerationReturnsThemToTheirDefaults() {
+        updateBucket("""
+                {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":{"Suffix":"index.html"}},
+                 "AccelerateConfiguration":{"AccelerationStatus":"Enabled"}}
+                """, """
+                {"BucketName":"b"}
+                """);
+
+        verify(s3).deleteBucketWebsite("b");
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketAccelerateConfiguration(eq("b"), xml.capture());
+        assertEquals("Suspended", XmlParser.extractFirst(xml.getValue(), "Status", null));
     }
 
     @Test

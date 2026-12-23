@@ -4417,6 +4417,8 @@ public class S3Service implements Resettable, ResourceProvider {
         snapshot.put("transitionDefaultMinimumObjectSize", bucket.getTransitionDefaultMinimumObjectSize());
         snapshot.put("ownershipControlsConfiguration", bucket.getOwnershipControlsConfiguration());
         snapshot.put("loggingConfiguration", bucket.getLoggingConfiguration());
+        snapshot.set("websiteConfiguration", objectMapper.valueToTree(bucket.getWebsiteConfiguration()));
+        snapshot.put("accelerateStatus", bucket.getAccelerateStatus());
         snapshot.set("tags", objectMapper.valueToTree(bucket.getTags()));
         snapshot.set("notificationConfiguration", objectMapper.valueToTree(bucket.getNotificationConfiguration()));
         snapshot.put("objectLockEnabled", bucket.isObjectLockEnabled());
@@ -4474,6 +4476,13 @@ public class S3Service implements Resettable, ResourceProvider {
         bucket.setOwnershipControlsConfiguration(ownership);
         if (snapshot.has("loggingConfiguration")) {
             bucket.setLoggingConfiguration(logging);
+        }
+        if (snapshot.has("websiteConfiguration")) {
+            bucket.setWebsiteConfiguration(objectMapper.convertValue(snapshot.get("websiteConfiguration"),
+                    WebsiteConfiguration.class));
+        }
+        if (snapshot.has("accelerateStatus")) {
+            bucket.setAccelerateStatus(snapshotText(snapshot, "accelerateStatus"));
         }
         bucket.setTags(tags);
         bucket.setNotificationConfiguration(notifications);

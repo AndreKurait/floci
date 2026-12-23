@@ -5406,6 +5406,9 @@ public class S3Controller {
                .elem("Key", config.getErrorDocument())
                .end("ErrorDocument");
         }
+        if (config.getRoutingRulesXml() != null) {
+            xml.raw(config.getRoutingRulesXml());
+        }
         xml.end("WebsiteConfiguration");
         return Response.ok(xml.build()).build();
     }

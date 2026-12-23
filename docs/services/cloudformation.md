@@ -520,13 +520,13 @@ must not pass over a resource it never got.
 ## Properties Floci does not apply
 
 A supported resource type can accept a property and not apply it, where AWS would: an
-`AWS::S3::Bucket`'s `AccelerateConfiguration`, an `AWS::Lambda::Function`'s `KmsKeyArn`. The stack
+`AWS::S3::Bucket`'s `MetricsConfigurations`, an `AWS::Lambda::Function`'s `KmsKeyArn`. The stack
 still reaches `CREATE_COMPLETE`, so each resource that sets one is logged at `WARN` and carries a
 resource status reason naming them, which `DescribeStackEvents` returns on its `CREATE_COMPLETE` or
 `UPDATE_COMPLETE` event:
 
 ```
-Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, MetricsConfigurations. They were accepted and have no effect.
+Floci does not apply these properties of AWS::S3::Bucket: MetricsConfigurations. They were accepted and have no effect.
 ```
 
 The properties are the ones listed in `src/main/resources/cloudformation/writable-property-gaps.tsv`

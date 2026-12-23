@@ -14,7 +14,9 @@ import io.floci.aws.services.s3.model.FilterRule;
 import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.QueueNotification;
+import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.TopicNotification;
+import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -44,9 +46,12 @@ import java.util.regex.Pattern;
  * exception to the XML translation: its service method takes the parsed model, so the provisioner
  * builds that model instead.
  *
+ * <p>{@code WebsiteConfiguration} takes an index document, an error document or a redirect of every request;
+ * {@code RoutingRules} are stored as the template gives them, and no request is redirected by them.
+ * {@code AccelerateConfiguration} sets the acceleration status, and a removed one suspends it. Both go back to AWS's default when an update removes them.
+ *
  * <p><b>Silently dropped</b>, each of which has a service method waiting for it:
- * {@code WebsiteConfiguration}, {@code ReplicationConfiguration},
- * {@code AccelerateConfiguration}, {@code AccessControl}, and the four numbered configuration
+ * {@code ReplicationConfiguration}, {@code AccessControl}, and the four numbered configuration
  * lists ({@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations},
  * {@code InventoryConfigurations}, {@code MetricsConfigurations}). Declaring one of these still
  * reports CREATE_COMPLETE for a bucket that does not carry it.
@@ -198,6 +203,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             applyLifecycleConfiguration(bucketName, props, ctx);
             applyBucketTags(bucketName, props, ctx);
             applyBucketOwnershipControls(bucketName, ownershipControlsXml, ctx);
+            applyBucketWebsiteConfiguration(bucketName, props, ctx);
+            applyBucketAccelerateConfiguration(bucketName, props, ctx);
             applyBucketLoggingConfiguration(bucketName, loggingXml, ctx);
         } catch (RuntimeException failure) {
             unwind(r, bucketName, unwind, ctx, failure);
@@ -435,6 +442,89 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private static AwsException loggingKeyFormatMismatch(String path, int matches) {
         return new AwsException("InvalidRequest",
                 "Model validation failed (" + path + ": #: " + matches + " subschemas matched instead of one)", 400);
+    }
+
+    private void applyBucketWebsiteConfiguration(String bucketName, JsonNode props, ProvisionContext ctx) {
+        JsonNode website = props != null ? props.get("WebsiteConfiguration") : null;
+        if (website == null || website.isNull()) {
+            if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("WebsiteConfiguration")) {
+                s3Service.deleteBucketWebsite(bucketName);
+            }
+            return;
+        }
+        JsonNode redirect = website.get("RedirectAllRequestsTo");
+        JsonNode rules = website.get("RoutingRules");
+        boolean routed = rules != null && rules.isArray() && !rules.isEmpty();
+        if (redirect != null && !redirect.isNull()) {
+            if (routed) {
+                throw new AwsException("ValidationError",
+                        "WebsiteConfiguration RedirectAllRequestsTo cannot be combined with RoutingRules.", 400);
+            }
+            s3Service.putBucketWebsite(bucketName, new WebsiteConfiguration(new RedirectAllRequestsTo(
+                    ctx.resolveOptional(redirect, "HostName"), ctx.resolveOptional(redirect, "Protocol"))));
+            return;
+        }
+        JsonNode index = website.get("IndexDocument");
+        String suffix = index == null || index.isNull() ? null : ctx.resolveOptional(index, "Suffix");
+        if (suffix == null || suffix.isBlank()) {
+            throw new AwsException("ValidationError",
+                    "WebsiteConfiguration needs an IndexDocument unless it redirects every request.", 400);
+        }
+        JsonNode error = website.get("ErrorDocument");
+        String errorKey = error == null || error.isNull() ? null : ctx.resolveOptional(error, "Key");
+        WebsiteConfiguration config = new WebsiteConfiguration(suffix, errorKey);
+        // Stored and returned by GetBucketWebsite, as the template gave them; no request is routed by them.
+        config.setRoutingRulesXml(routed ? routingRulesXml(rules, ctx) : null);
+        s3Service.putBucketWebsite(bucketName, config);
+    }
+
+    private static String routingRulesXml(JsonNode rules, ProvisionContext ctx) {
+        XmlBuilder xml = new XmlBuilder().start("RoutingRules");
+        for (JsonNode rule : rules) {
+            xml.start("RoutingRule");
+            JsonNode condition = rule.get("Condition");
+            if (condition != null && !condition.isNull()) {
+                xml.start("Condition");
+                appendIfPresent(xml, "HttpErrorCodeReturnedEquals",
+                        ctx.resolveOptional(condition, "HttpErrorCodeReturnedEquals"));
+                appendIfPresent(xml, "KeyPrefixEquals", ctx.resolveOptional(condition, "KeyPrefixEquals"));
+                xml.end("Condition");
+            }
+            JsonNode redirect = rule.get("RedirectRule");
+            if (redirect != null && !redirect.isNull()) {
+                xml.start("Redirect");
+                appendIfPresent(xml, "HostName", ctx.resolveOptional(redirect, "HostName"));
+                appendIfPresent(xml, "HttpRedirectCode", ctx.resolveOptional(redirect, "HttpRedirectCode"));
+                appendIfPresent(xml, "Protocol", ctx.resolveOptional(redirect, "Protocol"));
+                appendIfPresent(xml, "ReplaceKeyPrefixWith",
+                        ctx.resolveOptional(redirect, "ReplaceKeyPrefixWith"));
+                appendIfPresent(xml, "ReplaceKeyWith", ctx.resolveOptional(redirect, "ReplaceKeyWith"));
+                xml.end("Redirect");
+            }
+            xml.end("RoutingRule");
+        }
+        return xml.end("RoutingRules").build();
+    }
+
+    private static void appendIfPresent(XmlBuilder xml, String name, String value) {
+        if (value != null && !value.isBlank()) {
+            xml.elem(name, value);
+        }
+    }
+
+    private void applyBucketAccelerateConfiguration(String bucketName, JsonNode props, ProvisionContext ctx) {
+        JsonNode accelerate = props != null ? props.get("AccelerateConfiguration") : null;
+        String status = accelerate == null || accelerate.isNull()
+                ? null : ctx.resolveOptional(accelerate, "AccelerationStatus");
+        if (status == null || status.isBlank()) {
+            if (!ctx.reusesPriorEntity(bucketName) || !ctx.previouslyDeclared("AccelerateConfiguration")) {
+                return;
+            }
+            status = "Suspended";
+        }
+        s3Service.putBucketAccelerateConfiguration(bucketName, new XmlBuilder()
+                .start("AccelerateConfiguration", AwsNamespaces.S3).elem("Status", status)
+                .end("AccelerateConfiguration").build());
     }
 
     private void applyBucketLoggingConfiguration(String bucketName, String loggingXml, ProvisionContext ctx) {
