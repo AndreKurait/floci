@@ -395,6 +395,79 @@ class LambdaCfnProvisionerTest {
                 argThat(request -> request.containsKey("KMSKeyArn") && request.get("KMSKeyArn") == null), eq(CALLER));
     }
 
+    private static ObjectNode withSnapStart(ObjectNode properties, String applyOn) {
+        properties.putObject("SnapStart").put("ApplyOn", applyOn);
+        return properties;
+    }
+
+    /** A function that already has what a template with only a FunctionName asks for. */
+    private LambdaFunction stubSettledFunction(String name, String snapStartApplyOn) {
+        LambdaFunction existing = stubInPlaceUpdate(name, Map.of());
+        existing.setRole("arn:aws:iam::000000000000:role/default");
+        existing.setRuntime("nodejs18.x");
+        existing.setHandler("index.handler");
+        existing.setVpcConfig(new HashMap<>());
+        existing.setSnapStartApplyOn(snapStartApplyOn);
+        return existing;
+    }
+
+    @Test
+    void snapStartFromTheTemplateReachesCreateFunctionAndTheGetAttAttributes() {
+        LambdaFunction created = lambdaFunction("my-fn");
+        created.setSnapStartApplyOn("PublishedVersions");
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(created);
+        StackResource resource = function(null);
+
+        provisioner.provision(resource, withSnapStart(props("my-fn"), "PublishedVersions"), ctx());
+
+        assertEquals(Map.of("ApplyOn", "PublishedVersions"), capturedCreateRequest().get("SnapStart"));
+        assertEquals("PublishedVersions", resource.getAttributes().get("SnapStartResponse.ApplyOn"));
+        assertEquals("Off", resource.getAttributes().get("SnapStartResponse.OptimizationStatus"));
+    }
+
+    @Test
+    void createWithoutSnapStartSendsAnEmptySettingAndReportsNone() {
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
+        StackResource resource = function(null);
+
+        provisioner.provision(resource, props("my-fn"), ctx());
+
+        assertEquals(Map.of(), capturedCreateRequest().get("SnapStart"));
+        assertEquals("None", resource.getAttributes().get("SnapStartResponse.ApplyOn"));
+    }
+
+    @Test
+    void inPlaceUpdateTurnsSnapStartOn() {
+        stubSettledFunction("my-fn", "None");
+
+        provisioner.provision(function("my-fn"), withSnapStart(props("my-fn"), "PublishedVersions"),
+                updateCtx("my-fn"));
+
+        verify(lambda).updateFunctionConfiguration(eq(REGION), eq("my-fn"),
+                argThat(request -> Map.of("ApplyOn", "PublishedVersions").equals(request.get("SnapStart"))),
+                eq(CALLER));
+    }
+
+    @Test
+    void inPlaceUpdateTurnsSnapStartOffWhenTheTemplateDropsIt() {
+        stubSettledFunction("my-fn", "PublishedVersions");
+
+        provisioner.provision(function("my-fn"), props("my-fn"), updateCtx("my-fn"));
+
+        verify(lambda).updateFunctionConfiguration(eq(REGION), eq("my-fn"),
+                argThat(request -> Map.of().equals(request.get("SnapStart"))), eq(CALLER));
+    }
+
+    @Test
+    void inPlaceUpdateWithTheSameSnapStartLeavesTheConfigurationAlone() {
+        stubSettledFunction("my-fn", "PublishedVersions");
+
+        provisioner.provision(function("my-fn"), withSnapStart(props("my-fn"), "PublishedVersions"),
+                updateCtx("my-fn"));
+
+        verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER));
+    }
+
     @Test
     void codeSigningConfigFromTheTemplateReachesCreateFunction() {
         LambdaFunction created = lambdaFunction("my-fn");

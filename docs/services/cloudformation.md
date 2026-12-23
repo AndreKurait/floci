@@ -520,7 +520,7 @@ must not pass over a resource it never got.
 ## Properties Floci does not apply
 
 A supported resource type can accept a property and not apply it, where AWS would: an
-`AWS::S3::Bucket`'s `MetricsConfigurations`, an `AWS::Lambda::Function`'s `SnapStart`. The stack
+`AWS::S3::Bucket`'s `MetricsConfigurations`, an `AWS::Lambda::Function`'s `RuntimeManagementConfig`. The stack
 still reaches `CREATE_COMPLETE`, so each resource that sets one is logged at `WARN` and carries a
 resource status reason naming them, which `DescribeStackEvents` returns on its `CREATE_COMPLETE` or
 `UPDATE_COMPLETE` event:
@@ -917,7 +917,6 @@ configuration changed since its last version, or, in floci, also when its `Versi
 differs from that version's description (see below). Otherwise the new version resource takes the
 last version and the alias stays where it is, as when an update changes only one of these:
 
-- A change to `SnapStart`: floci does not give the function `SnapStart`.
 - Under `AutoPublishAliasAllProperties`, a change to `Tags` or `ReservedConcurrentExecutions`
   only: AWS fails that update with
   `A version for this Lambda function exists ( N ). Modify the function to create a new version.`,

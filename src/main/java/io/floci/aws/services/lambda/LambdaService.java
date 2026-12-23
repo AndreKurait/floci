@@ -110,6 +110,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -174,6 +175,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int DEFAULT_DURABLE_RETENTION_DAYS = 14;
     private static final int MAX_FUNCTION_TIMEOUT_SECONDS = 900;
     private static final int SYNC_DURABLE_GRACE_SECONDS = 5;
+    private static final int SNAP_START_MAX_EPHEMERAL_STORAGE_MB = 512;
+    private static final Pattern SNAP_START_JAVA_RUNTIME = Pattern.compile("java(\\d+)(?:\\.al2023)?");
+    private static final Pattern SNAP_START_PYTHON_RUNTIME = Pattern.compile("python3\\.(\\d+)");
+    private static final Pattern SNAP_START_DOTNET_RUNTIME = Pattern.compile("dotnet(\\d+)");
     private static final Pattern DURABLE_EXECUTION_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9-_]+");
     private static final Pattern LAYER_VERSION_ARN_PATTERN = Pattern.compile(
             "^" + LambdaArnUtils.LAYER_VERSION_ARN_PATTERN + "$");
@@ -878,6 +883,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         List<LambdaFileSystemConfig> fileSystemConfigs =
                 parseFileSystemConfigs(request.get("FileSystemConfigs"));
         validateFileSystemVpcConfig(fileSystemConfigs, fn.getVpcConfig());
+        requireSnapStartCompatible(fn.getSnapStartApplyOn(), runtime, fn.getEphemeralStorageSize(),
+                fileSystemConfigs);
         fn.setFileSystemConfigs(fileSystemConfigs);
 
         // ImageConfig (PackageType=Image overrides)
@@ -1543,6 +1550,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         if (request.containsKey("VpcConfig") || request.containsKey("FileSystemConfigs")) {
             validateFileSystemVpcConfig(requestedFileSystemConfigs, requestedVpcConfig);
+        }
+        if (request.containsKey("SnapStart") || request.containsKey("Runtime")
+                || request.containsKey("EphemeralStorage") || request.containsKey("FileSystemConfigs")) {
+            String requestedApplyOn = request.containsKey("SnapStart") && snapStart != null
+                    ? snapStartApplyOn(snapStart) : fn.getSnapStartApplyOn();
+            String requestedRuntime = request.containsKey("Runtime")
+                    ? (String) request.get("Runtime") : fn.getRuntime();
+            int requestedEphemeralStorage = request.containsKey("EphemeralStorage") && ephemeralStorage != null
+                    ? toInt(ephemeralStorage.get("Size"), 512) : fn.getEphemeralStorageSize();
+            requireSnapStartCompatible(requestedApplyOn, requestedRuntime, requestedEphemeralStorage,
+                    requestedFileSystemConfigs);
         }
 
         // Runs after request validation, like AWS, and before any field mutation
@@ -3682,8 +3700,50 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return;
         }
         validateSnapStart(value);
+        fn.setSnapStartApplyOn(snapStartApplyOn(snapStart));
+    }
+
+    private static String snapStartApplyOn(Map<?, ?> snapStart) {
         Object applyOn = snapStart.get("ApplyOn");
-        fn.setSnapStartApplyOn(applyOn instanceof String s && !s.isBlank() ? s : "None");
+        return applyOn instanceof String s && !s.isBlank() ? s : "None";
+    }
+
+    /**
+     * Refuses {@code SnapStart ApplyOn=PublishedVersions} on a function that cannot use it. The Lambda
+     * SnapStart guide supports it for Java 11 and later, Python 3.12 and later and .NET 8 and later
+     * (zip or container image), and says it does not support Amazon EFS or ephemeral storage above
+     * 512 MB. Provisioned concurrency is refused where it is configured, on the version or alias.
+     * A container image function has no runtime to check, so only the other two limits apply to it.
+     */
+    private static void requireSnapStartCompatible(String applyOn, String runtime, int ephemeralStorageMb,
+                                                   List<LambdaFileSystemConfig> fileSystemConfigs) {
+        if (!"PublishedVersions".equals(applyOn)) {
+            return;
+        }
+        if (runtime != null && !snapStartRuntime(runtime)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "SnapStart is not supported for runtime " + runtime, 400);
+        }
+        if (fileSystemConfigs != null && !fileSystemConfigs.isEmpty()) {
+            throw new AwsException("InvalidParameterValueException",
+                    "SnapStart is not supported for functions that use Amazon EFS", 400);
+        }
+        if (ephemeralStorageMb > SNAP_START_MAX_EPHEMERAL_STORAGE_MB) {
+            throw new AwsException("InvalidParameterValueException",
+                    "SnapStart is not supported for functions with ephemeral storage larger than "
+                            + SNAP_START_MAX_EPHEMERAL_STORAGE_MB + " MB", 400);
+        }
+    }
+
+    private static boolean snapStartRuntime(String runtime) {
+        return runtimeVersionAtLeast(SNAP_START_JAVA_RUNTIME, runtime, 11)
+                || runtimeVersionAtLeast(SNAP_START_PYTHON_RUNTIME, runtime, 12)
+                || runtimeVersionAtLeast(SNAP_START_DOTNET_RUNTIME, runtime, 8);
+    }
+
+    private static boolean runtimeVersionAtLeast(Pattern pattern, String runtime, int minimum) {
+        Matcher matcher = pattern.matcher(runtime);
+        return matcher.matches() && Integer.parseInt(matcher.group(1)) >= minimum;
     }
 
     /** The members of a request's DurableConfig after type, range and pattern validation; each may be absent. */

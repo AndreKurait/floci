@@ -146,6 +146,9 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
         r.setPhysicalId(desired.functionName());
         r.getAttributes().put("Arn", func.getFunctionArn());
+        r.getAttributes().put("SnapStartResponse.ApplyOn", func.getSnapStartApplyOn());
+        // The resource is the unpublished function, which Lambda reports as not optimized.
+        r.getAttributes().put("SnapStartResponse.OptimizationStatus", "Off");
         r.getAttributes().put(LAMBDA_CODE_IDENTITY_ATTR, desired.code().identity());
         r.getAttributes().put(LAMBDA_NAME_MODE_ATTR,
                 desired.explicitFunctionName() ? NAME_MODE_EXPLICIT : NAME_MODE_GENERATED);
@@ -264,6 +267,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         // Empty when the template has none, so that removing it puts the function back on its
         // defaults (Text, or JSON for a durable function, and /aws/lambda/<name>), as on AWS.
         configRequest.put("LoggingConfig", resolveMapOrDefault(types, props, "LoggingConfig", Map.of()));
+        // Empty when the template has none, so that removing it turns SnapStart back off (ApplyOn None).
+        configRequest.put("SnapStart", resolveMapOrDefault(types, props, "SnapStart", Map.of()));
         configRequest.put("FileSystemConfigs", resolveObjectListOrEmpty(types, props, "FileSystemConfigs"));
         putResolvedMapIfPresent(configRequest, types, props, "ImageConfig");
         if (durableConfig != null) {
@@ -631,6 +636,13 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                 }
                 case "LoggingConfig" -> {
                     if (loggingConfigurationChanged(fn, desired)) {
+                        return true;
+                    }
+                }
+                case "SnapStart" -> {
+                    String applyOn = mapString(desired, "ApplyOn");
+                    if (!Objects.equals(fn.getSnapStartApplyOn(),
+                            applyOn == null || applyOn.isBlank() ? "None" : applyOn)) {
                         return true;
                     }
                 }

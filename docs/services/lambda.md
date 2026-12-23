@@ -1625,6 +1625,17 @@ is a permanent diff rather than a cosmetic omission.
 `LoggingConfig` is replaced wholesale on update, not merged — an update naming only
 `LogFormat` resets `LogGroup` to the default.
 
+`SnapStart` with `ApplyOn=PublishedVersions` is refused with `InvalidParameterValueException`
+(400) on `CreateFunction` and `UpdateFunctionConfiguration` when the function, as the request
+leaves it, uses a runtime the
+[SnapStart guide](https://docs.aws.amazon.com/lambda/latest/dg/snapstart.html) does not list
+(Java 11 and later, Python 3.12 and later, .NET 8 and later), mounts a file system, or has
+ephemeral storage above 512 MB. A container image function has no runtime to check. Provisioned
+concurrency on a SnapStart version is refused where it is configured, as described above. An
+`AWS::Lambda::Function` passes its `SnapStart` on in the same way, and its `Fn::GetAtt` returns
+`SnapStartResponse.ApplyOn` and `SnapStartResponse.OptimizationStatus` (`Off`, as the resource
+is the unpublished function).
+
 A function's execution environments write their logs, `START`, `END` and `REPORT`
 included, to the `LogGroup` its `LoggingConfig` names, creating the group when it does not
 exist, and `AWS_LAMBDA_LOG_GROUP_NAME` names that group. Once a group is named, which several
