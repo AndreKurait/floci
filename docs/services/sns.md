@@ -451,6 +451,26 @@ queue deduplicates topic-wide on the way in.
 CloudFormation carries both settings through: `AWS::SNS::Topic` forwards `FifoThroughputScope` and
 `ContentBasedDeduplication`, and a FIFO topic left unnamed gets a generated name ending in `.fifo`.
 
+## CloudFormation topic and subscription properties
+
+`AWS::SNS::Topic` writes these properties onto the topic, on create and on update:
+
+| Property | What Floci does |
+|---|---|
+| `Tags` | Tags the topic. An update untags a key the template dropped, and a template with no `Tags` leaves the topic untagged. A rolled-back update puts the earlier tags back |
+| `TracingConfig`, `SignatureVersion` | Set as the topic attributes of the same name. Dropping one removes the attribute, which is the default (`PassThrough`, signature version `1`) |
+| `DeliveryStatusLogging` | Each entry's `SuccessFeedbackRoleArn`, `SuccessFeedbackSampleRate` and `FailureFeedbackRoleArn` become the topic attributes named for its protocol (`SQSSuccessFeedbackRoleArn` for `sqs`, `HTTPSuccessFeedbackRoleArn` for `http/s`, and so on for `lambda`, `firehose` and `application`). A protocol the template stops listing has its attributes removed. A `Protocol` that is not one of those five is refused |
+
+`AWS::SNS::Subscription` writes `DeliveryPolicy` as the subscription attribute of that name, serialized
+as JSON, and an update that drops it clears it. `SignatureVersion` picks the signature version of the
+notifications the topic delivers (see Message signatures). Floci stores `TracingConfig` and the feedback
+attributes and returns them from `GetTopicAttributes`, but does not trace or write delivery status logs
+because of them.
+
+`DataProtectionPolicy` and `ArchivePolicy` on the topic, and `ReplayPolicy` on the subscription, are
+accepted by CloudFormation and not applied: Floci has no data protection, message archive or replay
+feature behind them.
+
 ## Control Tower managed topic
 
 AWS Control Tower creates the regional

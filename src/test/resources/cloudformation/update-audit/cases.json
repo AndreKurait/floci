@@ -483,7 +483,7 @@
     "fixed": {"TopicArn": {"Ref": "X"}, "Protocol": "sqs", "Endpoint": "@{QueueAArn}"},
     "extra": {"X": {"Type": "AWS::SNS::Topic"}},
     "a": {},
-    "b": {"FilterPolicy": {"a": ["1"]}, "FilterPolicyScope": "MessageBody", "RawMessageDelivery": true, "RedrivePolicy": {"deadLetterTargetArn": "@{QueueBArn}"}}
+    "b": {"FilterPolicy": {"a": ["1"]}, "FilterPolicyScope": "MessageBody", "RawMessageDelivery": true, "RedrivePolicy": {"deadLetterTargetArn": "@{QueueBArn}"}, "DeliveryPolicy": {"healthyRetryPolicy": {"numRetries": 3}}}
   },
   "PrefixList": {
     "type": "AWS::EC2::PrefixList",

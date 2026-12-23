@@ -28,10 +28,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -78,6 +80,7 @@ class SnsCfnProvisionerTest {
             return values;
         });
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(i -> i.getArgument(0));
+        when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(sns.listTopics(REGION)).thenReturn(List.of());
         when(sns.createTopicWithStatus(anyString(), anyMap(), anyMap(), eq(REGION)))
                 .thenAnswer(i -> new SnsService.TopicCreation(
@@ -569,6 +572,216 @@ class SnsCfnProvisionerTest {
         verify(sns, never()).setTopicAttributes(anyString(), anyString(), anyString(), anyString());
     }
 
+    @Test
+    void aNewTopicIsTaggedFromTheTemplate() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "Tags": [{"Key": "env", "Value": "prod"}]}
+                """);
+
+        verify(sns).tagResource(TOPIC_ARN, Map.of("env", "prod"), REGION);
+        verify(sns, never()).untagResource(anyString(), anyList(), anyString());
+    }
+
+    @Test
+    void aTopicWithoutTagsIsNotTagged() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events"}
+                """);
+
+        verify(sns, never()).tagResource(anyString(), anyMap(), anyString());
+        verify(sns, never()).untagResource(anyString(), anyList(), anyString());
+    }
+
+    @Test
+    void anUpdateUntagsAKeyTheTemplateDroppedAndRetagsTheRest() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        when(sns.listTagsForResource(TOPIC_ARN, REGION)).thenReturn(Map.of("env", "dev", "owner", "me"));
+
+        provisionUpdate("""
+                {"TopicName": "events", "Tags": [{"Key": "env", "Value": "dev"}, {"Key": "owner", "Value": "me"}]}
+                """, """
+                {"TopicName": "events", "Tags": [{"Key": "env", "Value": "prod"}]}
+                """);
+
+        verify(sns).untagResource(TOPIC_ARN, List.of("owner"), REGION);
+        verify(sns).tagResource(TOPIC_ARN, Map.of("env", "prod"), REGION);
+    }
+
+    @Test
+    void anUpdateWithoutTagsLeavesTheTopicUntagged() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        when(sns.listTagsForResource(TOPIC_ARN, REGION)).thenReturn(Map.of("env", "dev"));
+
+        provisionUpdate("""
+                {"TopicName": "events", "Tags": [{"Key": "env", "Value": "dev"}]}
+                """, """
+                {"TopicName": "events"}
+                """);
+
+        verify(sns).untagResource(TOPIC_ARN, List.of("env"), REGION);
+        verify(sns, never()).tagResource(anyString(), anyMap(), anyString());
+    }
+
+    @Test
+    void tracingConfigAndSignatureVersionAreForwardedOnlyWhenSet() {
+        ArgumentCaptor<Map<String, String>> attrs = ArgumentCaptor.forClass(Map.class);
+        when(sns.createTopic(anyString(), attrs.capture(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
+
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "TracingConfig": "Active", "SignatureVersion": "2"}
+                """);
+        assertEquals("Active", attrs.getValue().get("TracingConfig"));
+        assertEquals("2", attrs.getValue().get("SignatureVersion"));
+
+        setUp();
+        ArgumentCaptor<Map<String, String>> plain = ArgumentCaptor.forClass(Map.class);
+        when(sns.createTopic(anyString(), plain.capture(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events"}
+                """);
+        assertFalse(plain.getValue().containsKey("TracingConfig"));
+        assertFalse(plain.getValue().containsKey("SignatureVersion"));
+    }
+
+    @Test
+    void anUpdateWritesTracingConfigAndSignatureVersionOnTheExistingTopic() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events", "TracingConfig": "Active", "SignatureVersion": "2"}
+                """);
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "TracingConfig", "Active", REGION);
+        verify(sns).setTopicAttributes(TOPIC_ARN, "SignatureVersion", "2", REGION);
+    }
+
+    @Test
+    void anUpdateThatDropsTracingConfigAndSignatureVersionRemovesThem() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events", "TracingConfig": "Active", "SignatureVersion": "2"}
+                """, """
+                {"TopicName": "events"}
+                """);
+
+        verify(sns).removeTopicAttribute(TOPIC_ARN, "TracingConfig", REGION);
+        verify(sns).removeTopicAttribute(TOPIC_ARN, "SignatureVersion", REGION);
+    }
+
+    @Test
+    void anUpdateThatNeverDeclaredTracingConfigLeavesItAlone() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events"}
+                """, """
+                {"TopicName": "events"}
+                """);
+
+        verify(sns, never()).removeTopicAttribute(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void deliveryStatusLoggingIsWrittenUnderEachProtocolsFeedbackAttributes() {
+        ArgumentCaptor<Map<String, String>> attrs = ArgumentCaptor.forClass(Map.class);
+        when(sns.createTopic(anyString(), attrs.capture(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
+
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "DeliveryStatusLogging": [
+                  {"Protocol": "sqs", "SuccessFeedbackRoleArn": "arn:aws:iam::000000000000:role/ok",
+                   "SuccessFeedbackSampleRate": "50", "FailureFeedbackRoleArn": "arn:aws:iam::000000000000:role/bad"},
+                  {"Protocol": "http/s", "SuccessFeedbackRoleArn": "arn:aws:iam::000000000000:role/web"}]}
+                """);
+
+        assertEquals(Map.of(
+                "SQSSuccessFeedbackRoleArn", "arn:aws:iam::000000000000:role/ok",
+                "SQSSuccessFeedbackSampleRate", "50",
+                "SQSFailureFeedbackRoleArn", "arn:aws:iam::000000000000:role/bad",
+                "HTTPSuccessFeedbackRoleArn", "arn:aws:iam::000000000000:role/web"), attrs.getValue());
+    }
+
+    @Test
+    void deliveryStatusLoggingForAProtocolSnsDoesNotOfferIsRejectedBeforeAnythingIsCreated() {
+        AwsException e = assertThrows(AwsException.class, () -> provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "DeliveryStatusLogging": [
+                  {"Protocol": "email", "SuccessFeedbackRoleArn": "arn:aws:iam::000000000000:role/ok"}]}
+                """));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verify(sns, never()).createTopic(anyString(), anyMap(), anyMap(), anyString());
+    }
+
+    @Test
+    void anUpdateRemovesTheFeedbackAttributesOfAProtocolTheTemplateNoLongerLists() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events", "DeliveryStatusLogging": [
+                  {"Protocol": "sqs", "SuccessFeedbackRoleArn": "r1"},
+                  {"Protocol": "lambda", "SuccessFeedbackRoleArn": "r2"}]}
+                """, """
+                {"TopicName": "events", "DeliveryStatusLogging": [
+                  {"Protocol": "sqs", "SuccessFeedbackRoleArn": "r1"}]}
+                """);
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "SQSSuccessFeedbackRoleArn", "r1", REGION);
+        verify(sns).removeTopicAttribute(TOPIC_ARN, "LambdaSuccessFeedbackRoleArn", REGION);
+        verify(sns, never()).removeTopicAttribute(TOPIC_ARN, "SQSSuccessFeedbackRoleArn", REGION);
+    }
+
+    @Test
+    void anUpdateThatDropsDeliveryStatusLoggingRemovesEveryFeedbackAttribute() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events", "DeliveryStatusLogging": [
+                  {"Protocol": "sqs", "SuccessFeedbackRoleArn": "r1"}]}
+                """, """
+                {"TopicName": "events"}
+                """);
+
+        verify(sns).removeTopicAttribute(TOPIC_ARN, "SQSSuccessFeedbackRoleArn", REGION);
+        verify(sns).removeTopicAttribute(TOPIC_ARN, "HTTPFailureFeedbackRoleArn", REGION);
+        verify(sns, never()).setTopicAttributes(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void rollingBackAnUpdateRestoresTheTagsAndTracingItChanged() {
+        Topic live = topic(TOPIC_ARN);
+        live.getAttributes().put("TracingConfig", "PassThrough");
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        Map<String, String> tags = new HashMap<>(Map.of("env", "dev"));
+        when(sns.listTagsForResource(TOPIC_ARN, REGION)).thenAnswer(i -> new HashMap<>(tags));
+        doAnswer(i -> {
+            Map<String, String> added = i.getArgument(1);
+            tags.putAll(added);
+            return null;
+        }).when(sns).tagResource(eq(TOPIC_ARN), anyMap(), eq(REGION));
+        doAnswer(i -> {
+            List<String> removed = i.getArgument(1);
+            removed.forEach(tags::remove);
+            return null;
+        }).when(sns).untagResource(eq(TOPIC_ARN), anyList(), eq(REGION));
+
+        StackResource resource = provisionUpdate(null, """
+                {"TopicName": "events", "TracingConfig": "Active",
+                 "Tags": [{"Key": "env", "Value": "prod"}, {"Key": "team", "Value": "a"}]}
+                """);
+        assertEquals(Map.of("env", "prod", "team", "a"), tags);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals(Map.of("env", "dev"), tags);
+        verify(sns).setTopicAttributes(TOPIC_ARN, "TracingConfig", "Active", REGION);
+        verify(sns).setTopicAttributes(TOPIC_ARN, "TracingConfig", "PassThrough", REGION);
+    }
+
     /** Provisions an existing topic again, the way UpdateStack re-invokes the provisioner. */
     private void provisionUpdate(String json) {
         provisionUpdate(null, json);
@@ -761,6 +974,20 @@ class SnsCfnProvisionerTest {
     }
 
     @Test
+    void deliveryPolicyIsSerializedAsJson() {
+        ArgumentCaptor<Map<String, String>> attrs = ArgumentCaptor.forClass(Map.class);
+        when(sns.subscribe(anyString(), anyString(), anyString(), anyString(), attrs.capture()))
+                .thenReturn(subscription("arn:sub"));
+
+        provision("AWS::SNS::Subscription", """
+                {"TopicArn": "t", "Protocol": "https", "Endpoint": "https://example.test/hook",
+                 "DeliveryPolicy": {"healthyRetryPolicy": {"numRetries": 5}}}
+                """);
+
+        assertEquals("{\"healthyRetryPolicy\":{\"numRetries\":5}}", attrs.getValue().get("DeliveryPolicy"));
+    }
+
+    @Test
     void scalarSubscriptionAttributesStayScalar() {
         ArgumentCaptor<Map<String, String>> attrs = ArgumentCaptor.forClass(Map.class);
         when(sns.subscribe(anyString(), anyString(), anyString(), anyString(), attrs.capture()))
@@ -798,9 +1025,12 @@ class SnsCfnProvisionerTest {
         provisioner.provision(resource, props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","FilterPolicy":{"kind":["updated"]},
                  "RawMessageDelivery":true,"FilterPolicyScope":"MessageBody",
-                 "RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"}}
+                 "RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"},
+                 "DeliveryPolicy":{"healthyRetryPolicy":{"numRetries":5}}}
                 """), subscriptionUpdate(null));
 
+        verify(sns).setSubscriptionAttribute("arn:prior", "DeliveryPolicy",
+                "{\"healthyRetryPolicy\":{\"numRetries\":5}}", REGION);
         verify(sns, never()).subscribe(anyString(), anyString(), anyString(), anyString(), anyMap());
         verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicy", "{\"kind\":[\"updated\"]}", REGION);
         verify(sns).setSubscriptionAttribute("arn:prior", "RawMessageDelivery", "true", REGION);
@@ -820,9 +1050,11 @@ class SnsCfnProvisionerTest {
                 """), subscriptionUpdate(props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e",
                  "FilterPolicy":{"kind":["created"]},"RawMessageDelivery":true,
-                 "FilterPolicyScope":"MessageBody","RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"}}
+                 "FilterPolicyScope":"MessageBody","RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"},
+                 "DeliveryPolicy":{"healthyRetryPolicy":{"numRetries":5}}}
                 """)));
 
+        verify(sns).setSubscriptionAttribute("arn:prior", "DeliveryPolicy", "", REGION);
         verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicy", "", REGION);
         verify(sns).setSubscriptionAttribute("arn:prior", "RawMessageDelivery", "false", REGION);
         verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageAttributes", REGION);

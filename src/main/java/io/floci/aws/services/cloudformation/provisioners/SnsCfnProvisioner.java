@@ -24,6 +24,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Provisions {@code AWS::SNS::Topic}, {@code AWS::SNS::Subscription} and {@code AWS::SNS::TopicPolicy}. */
 @ApplicationScoped
@@ -44,6 +45,26 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TOPIC_SNAPSHOT_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    /** A topic attribute that goes back to unset, as a fresh topic has it, when the template drops its property. */
+    private static final List<String> CLEARED_WHEN_DROPPED = List.of("KmsMasterKeyId", "TracingConfig",
+            "SignatureVersion");
+
+    /**
+     * The {@code DeliveryStatusLogging} protocols and the prefix SetTopicAttributes gives each one's
+     * feedback attributes ({@code SQSSuccessFeedbackRoleArn} and the like).
+     */
+    private static final Map<String, String> FEEDBACK_PREFIXES = Map.of("http/s", "HTTP", "sqs", "SQS",
+            "lambda", "Lambda", "firehose", "Firehose", "application", "Application");
+    private static final List<String> FEEDBACK_SUFFIXES = List.of("SuccessFeedbackRoleArn",
+            "SuccessFeedbackSampleRate", "FailureFeedbackRoleArn");
+    private static final Set<String> FEEDBACK_ATTRIBUTES = FEEDBACK_PREFIXES.values().stream()
+            .flatMap(prefix -> FEEDBACK_SUFFIXES.stream().map(suffix -> prefix + suffix))
+            .collect(Collectors.toUnmodifiableSet());
+
+    /** The attributes an in-place update snapshots, so a rolled-back update puts them back. */
+    private static final Set<String> SNAPSHOT_ATTRIBUTES = Stream.concat(
+            CLEARED_WHEN_DROPPED.stream(), FEEDBACK_ATTRIBUTES.stream()).collect(Collectors.toUnmodifiableSet());
 
     private final SnsService snsService;
 
@@ -154,8 +175,16 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     prior.put(e.getKey(), CfnRollback.snapshotText(snapshot.path("attributes"), e.getKey())));
             List<String> added = new ArrayList<>();
             snapshot.path("subscriptions").forEach(arn -> added.add(JsonNodes.asText(arn)));
+            // A snapshot taken before tags were recorded has none, and leaves the topic's tags alone.
+            Map<String, String> priorTags = null;
+            if (snapshot.has("tags")) {
+                priorTags = new HashMap<>();
+                for (Map.Entry<String, JsonNode> tag : snapshot.path("tags").properties()) {
+                    priorTags.put(tag.getKey(), CfnRollback.snapshotText(snapshot.path("tags"), tag.getKey()));
+                }
+            }
             restored = restoreTopic(resource, CfnRollback.snapshotText(snapshot, "topicArn"),
-                    CfnRollback.snapshotText(snapshot, "region"), prior, added);
+                    CfnRollback.snapshotText(snapshot, "region"), prior, priorTags, added);
         }
         boolean revertedReplacement = ReplacementCleanup.rollback(resource, this::delete);
         if (restored || revertedReplacement) {
@@ -268,6 +297,16 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (kmsMasterKeyId != null) {
             attributes.put("KmsMasterKeyId", kmsMasterKeyId);
         }
+        String tracingConfig = ctx.resolveOptionalWritten(props, "TracingConfig");
+        if (tracingConfig != null) {
+            attributes.put("TracingConfig", tracingConfig);
+        }
+        String signatureVersion = ctx.resolveOptionalWritten(props, "SignatureVersion");
+        if (signatureVersion != null) {
+            attributes.put("SignatureVersion", signatureVersion);
+        }
+        attributes.putAll(deliveryStatusAttributes(props, ctx));
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (displayName != null) {
             if (displayName.length() > DISPLAY_NAME_MAX_LENGTH) {
                 throw new AwsException("ValidationError",
@@ -315,16 +354,29 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             // A DisplayName the template dropped goes back to the empty default GetTopicAttributes
             // reports; one the template never declared may be managed outside the stack.
             Set<String> dropped = ctx.changes(TOPIC, props).dropped();
-            if (dropped.contains("KmsMasterKeyId") && !replaces) {
-                desired.put("KmsMasterKeyId", null);
+            for (String name : CLEARED_WHEN_DROPPED) {
+                if (dropped.contains(name) && !replaces) {
+                    desired.put(name, null);
+                }
+            }
+            // A protocol's entry can leave DeliveryStatusLogging while the property stays, so once the
+            // stack has declared it, every feedback attribute the template no longer writes is unset.
+            if (ctx.previouslyDeclared("DeliveryStatusLogging") && !replaces) {
+                FEEDBACK_ATTRIBUTES.stream().filter(name -> !attributes.containsKey(name))
+                        .forEach(name -> desired.put(name, null));
             }
             if (dropped.contains("DisplayName")) {
                 desired.put("DisplayName", "");
             }
         }
-        // Keep the live values, including an absent key, for both adoption and in-place key updates.
+        Map<String, String> liveTags = ctx.isUpdate() && !created
+                ? snsService.listTagsForResource(topic.getTopicArn(), ctx.region()) : Map.of();
+        // Keep the live values, including an absent key, for both adoption and in-place key, tracing,
+        // signature, delivery status and tag updates.
         boolean snapshotTopic = ctx.isUpdate() && !created
-                && (!ctx.priorPhysicalId().equals(topic.getTopicArn()) || desired.containsKey("KmsMasterKeyId"));
+                && (!ctx.priorPhysicalId().equals(topic.getTopicArn())
+                || desired.keySet().stream().anyMatch(SNAPSHOT_ATTRIBUTES::contains)
+                || !liveTags.equals(tags));
         Map<String, String> priorAttributes = new HashMap<>();
         if (snapshotTopic) {
             desired.keySet().forEach(name -> priorAttributes.put(name, topic.getAttributes().get(name)));
@@ -343,13 +395,18 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 () -> snsService.deleteTopic(topic.getTopicArn(), ctx.region()),
                 () -> {
                     if (snapshotTopic) {
-                        restoreTopic(r, topic.getTopicArn(), ctx.region(), priorAttributes, added);
+                        restoreTopic(r, topic.getTopicArn(), ctx.region(), priorAttributes, liveTags, added);
                     } else {
                         added.forEach(arn -> snsService.unsubscribe(arn, ctx.region()));
                     }
                 },
                 () -> {
                     applyTopicAttributes(topic.getTopicArn(), ctx.region(), desired);
+                    if (ctx.isUpdate()) {
+                        reconcileTags(topic.getTopicArn(), ctx.region(), tags);
+                    } else if (!tags.isEmpty()) {
+                        snsService.tagResource(topic.getTopicArn(), tags, ctx.region());
+                    }
                     reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),
                             desiredSubscriptions, existing, added);
                 });
@@ -379,6 +436,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     attrs.put(name, value);
                 }
             });
+            ObjectNode priorTagNode = snapshot.putObject("tags");
+            liveTags.forEach(priorTagNode::put);
             added.forEach(arn -> snapshot.withArray("subscriptions").add(arn));
             r.getAttributes().put(TOPIC_SNAPSHOT_ATTR, snapshot.toString());
         } else {
@@ -389,7 +448,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private boolean restoreTopic(StackResource resource, String topicArn, String region,
-                                 Map<String, String> prior, Collection<String> addedSubscriptions) {
+                                 Map<String, String> prior, Map<String, String> priorTags,
+                                 Collection<String> addedSubscriptions) {
         for (String arn : addedSubscriptions) {
             CfnDeletes.safeDelete("subscription", arn, () -> snsService.unsubscribe(arn, region), "NotFound");
             resource.getAttributes().remove(INLINE_SUBSCRIPTION_PREFIX + arn);
@@ -398,7 +458,60 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         applyTopicAttributes(topicArn, region, prior);
+        if (priorTags != null) {
+            reconcileTags(topicArn, region, priorTags);
+        }
         return true;
+    }
+
+    /**
+     * Drives the topic's tags to the template's desired set, which is what CloudFormation does on
+     * update: a key the template drops is untagged, and a template with no {@code Tags} leaves the
+     * topic untagged. TagResource alone never removes a tag, so the removal is computed. A create only
+     * tags: a topic it finds already standing keeps the tags it has.
+     */
+    private void reconcileTags(String topicArn, String region, Map<String, String> desired) {
+        List<String> stale = ProvisionContext.staleTagKeys(snsService.listTagsForResource(topicArn, region), desired);
+        if (!stale.isEmpty()) {
+            snsService.untagResource(topicArn, stale, region);
+        }
+        if (!desired.isEmpty()) {
+            snsService.tagResource(topicArn, desired, region);
+        }
+    }
+
+    /**
+     * The topic attributes a template's {@code DeliveryStatusLogging} writes: for each entry, the
+     * protocol's success and failure feedback role ARNs and its success sample rate, under the names
+     * SetTopicAttributes documents ({@code SQSSuccessFeedbackRoleArn} for protocol {@code sqs}). An
+     * entry naming a protocol AWS does not offer is refused, as it would otherwise write nothing.
+     */
+    private Map<String, String> deliveryStatusAttributes(JsonNode props, ProvisionContext ctx) {
+        Map<String, String> attributes = new HashMap<>();
+        JsonNode logging = props == null ? null
+                : ctx.engine().resolveNodeOmittingNoValue(props.path("DeliveryStatusLogging"));
+        if (logging == null || logging.isMissingNode() || logging.isNull()) {
+            return attributes;
+        }
+        if (!logging.isArray()) {
+            throw new AwsException("ValidationError", "DeliveryStatusLogging must be a list.", 400);
+        }
+        for (JsonNode entry : logging) {
+            String protocol = ctx.resolveOptional(entry, "Protocol");
+            String prefix = protocol == null ? null : FEEDBACK_PREFIXES.get(protocol);
+            if (prefix == null) {
+                throw new AwsException("ValidationError",
+                        "DeliveryStatusLogging Protocol must be one of http/s, sqs, lambda, firehose or application.",
+                        400);
+            }
+            for (String suffix : FEEDBACK_SUFFIXES) {
+                String value = ctx.resolveOptionalWritten(entry, suffix);
+                if (value != null) {
+                    attributes.put(prefix + suffix, value);
+                }
+            }
+        }
+        return attributes;
     }
 
     private void applyTopicAttributes(String topicArn, String region, Map<String, String> attributes) {
@@ -474,6 +587,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (props.has("RedrivePolicy") && !props.path("RedrivePolicy").isNull()) {
             attributes.put("RedrivePolicy", ctx.engine().resolveJsonAttribute(props.path("RedrivePolicy")));
         }
+        if (props.has("DeliveryPolicy") && !props.path("DeliveryPolicy").isNull()) {
+            attributes.put("DeliveryPolicy", ctx.engine().resolveJsonAttribute(props.path("DeliveryPolicy")));
+        }
 
         String subscriptionArn;
         // TopicArn, Protocol and Endpoint are create-only in the registry, so the engine's change decides
@@ -491,7 +607,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
             Map<String, String> desired = new HashMap<>(attributes);
             desired.remove("SubscriptionRoleArn");
-            for (String policy : List.of("FilterPolicy", "RedrivePolicy")) {
+            for (String policy : List.of("FilterPolicy", "RedrivePolicy", "DeliveryPolicy")) {
                 if (!desired.containsKey(policy) && ctx.previouslyDeclared(policy)) {
                     desired.put(policy, "");
                 }
