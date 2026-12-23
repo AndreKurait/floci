@@ -185,7 +185,7 @@ class SamRestApiAuthTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false,iam,false", "false,key,false", "false,none,true",
+    @CsvSource({"false,iam,false", "false,none,true",
             "true,iam,true", "true,key,true", "true,none,true"})
     void customSchemePruningDependsOnDocumentAndSelectedDefault(boolean swagger, String defaults,
                                                                boolean retained) throws Exception {
@@ -214,6 +214,24 @@ class SamRestApiAuthTest {
         assertEquals(security.get(0), expanded.at("/paths/~1items/get/security/0"));
         assertEquals(security.get(1), expanded.at("/paths/~1items/get/security/1"));
         assertEquals(original, template);
+    }
+
+    @Test
+    void anApiKeyDoesNotReplaceACustomSchemeWithAnAnonymousAlternative() throws Exception {
+        ObjectNode template = template(false);
+        ObjectNode properties = (ObjectNode) template.at("/Resources/Api/Properties");
+        properties.set("Auth", mapper.readTree("{\"ApiKeyRequired\":true}"));
+        ObjectNode body = (ObjectNode) properties.get("DefinitionBody");
+        setSchemes(body, false, (ObjectNode) mapper.readTree("""
+                {"custom":{"type":"apiKey","name":"Authorization","in":"header",
+                  "x-amazon-apigateway-authorizer":{"type":"request","authorizerUri":"unused"}}}
+                """));
+        // An import passes over the empty requirement, so custom guards the operation in the document as written.
+        ((ObjectNode) body.at("/paths/~1items/get")).set("security", mapper.readTree("[{\"custom\":[\"read\"]},{}]"));
+
+        AwsException refused = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertTrue(refused.getMessage().contains("no authorizer is left to guard a get operation"),
+                refused.getMessage());
     }
 
     @Test
