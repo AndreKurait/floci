@@ -2178,6 +2178,8 @@ For Kinesis mappings, a function error leaves the shard checkpoint in place and 
 
 With IAM enforcement on, Floci writes the record for an S3 `OnFailure` destination of either kind of mapping with the function's execution role, as Lambda does. The role needs `s3:PutObject` on the object and, when the bucket encrypts with a customer managed KMS key, `kms:GenerateDataKey` on the key. Without them the record is not written and the batch is discarded all the same.
 
+An SQS or SNS `OnFailure` destination that encrypts with a customer managed KMS key is written as the execution role too: with IAM enforcement on, the role needs the KMS actions a send or publish to that queue or topic asks of the key. A key that is disabled or pending deletion refuses the record whether or not IAM enforcement is on, and the batch is discarded all the same.
+
 For both stream sources, the first retry waits twice `FLOCI_SERVICES_LAMBDA_POLL_INTERVAL_MS` (2 seconds by default), and each later retry waits twice as long as the one before, up to 60 seconds.
 
 For SQS mappings, a function error returns every delivered message to the queue with the queue's `VisibilityTimeout`, so it is received again after that timeout and the queue's `RedrivePolicy` applies as usual. With `FunctionResponseTypes: ["ReportBatchItemFailures"]`, only the messages the function reports are returned and the rest are deleted; a malformed response returns the whole batch.
