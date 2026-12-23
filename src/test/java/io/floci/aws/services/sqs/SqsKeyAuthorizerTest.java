@@ -9,6 +9,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.KmsService.KeyRefusal;
+import io.floci.aws.services.sqs.SqsService.MoveSource;
 import io.floci.aws.services.sqs.SqsService.QueueKey;
 import io.floci.aws.services.sqs.SqsService.ReceiveKeys;
 import io.floci.aws.services.sqs.model.Message;
@@ -51,6 +52,9 @@ class SqsKeyAuthorizerTest {
     private static final String QUEUE_URL = "http://localhost/000000000000/orders";
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String DESTINATION = "arn:aws:sqs:us-east-1:000000000000:target";
+    private static final String DESTINATION_KEY =
+            "arn:aws:kms:us-east-1:000000000000:key/fedcba98-12ab-34cd-56ef-1234567890ab";
     private static final String BUCKET = "arn:aws:s3:::uploads";
     private static final String AUTHORIZATION =
             "AWS4-HMAC-SHA256 Credential=AKIDONE/20260101/us-east-1/sqs/aws4_request";
@@ -77,6 +81,7 @@ class SqsKeyAuthorizerTest {
         when(accounts.extractAccessKeyId(AUTHORIZATION)).thenReturn("AKIDONE");
         when(sqsService.queueKey(QUEUE_URL, REGION)).thenReturn(Optional.of(new QueueKey(QUEUE, KEY, 300)));
         when(sqsService.queueKeyOfArn(QUEUE)).thenReturn(Optional.of(new QueueKey(QUEUE, KEY, 300)));
+        when(sqsService.receiveContext(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of()));
         allowEveryone();
         when(kmsService.dataKeyRefusal(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
         authorizer = new SqsKeyAuthorizer(forwarded, sqsService, kmsService, filter, accounts,
@@ -316,7 +321,6 @@ class SqsKeyAuthorizerTest {
     void theMessagesAReceiveReturnedAreCheckedOnTheirKeysAndPutBackWhenOneIsRefused() {
         Message first = received("one", KEY);
         Message second = received("two", null);
-        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of()));
         refuseEveryone();
 
         AwsException refused = assertThrows(AwsException.class,
@@ -331,8 +335,6 @@ class SqsKeyAuthorizerTest {
 
     @Test
     void theMessagesAReceiveReturnedAreKeptWhenTheirKeysAreAllowed() {
-        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of()));
-
         assertDoesNotThrow(() -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION,
                 List.of(received("one", KEY))));
 
@@ -341,7 +343,6 @@ class SqsKeyAuthorizerTest {
 
     @Test
     void aCheckThatFailsWithoutRefusingPutsEveryMessageBackAndThrowsTheFailure() {
-        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of()));
         when(forwarded.decide(any(), anyList(), anyString(), anyString()))
                 .thenThrow(new IllegalStateException("The decision broke"));
 
@@ -356,7 +357,6 @@ class SqsKeyAuthorizerTest {
 
     @Test
     void aMessageThatCannotBePutBackDoesNotKeepTheOthersHiddenAndTheRefusalIsStillThrown() {
-        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of()));
         refuseEveryone();
         doThrow(new IllegalStateException("The queue is not readable"))
                 .when(sqsService).putBackReceived(QUEUE_URL, "handle-one", REGION);
@@ -374,7 +374,6 @@ class SqsKeyAuthorizerTest {
     @Test
     void aMessageIsPutBackByTheHandleItHadWhenItWasReceivedNotOneAnotherReceiveGaveItSince() {
         Message first = received("one", KEY);
-        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of()));
         when(forwarded.decide(any(), anyList(), anyString(), anyString())).thenAnswer(invocation -> {
             first.setReceiptHandle("handle-of-another-consumer");
             return REFUSED;
@@ -399,12 +398,188 @@ class SqsKeyAuthorizerTest {
     }
 
     @Test
-    void messagesWithNoKeyOrEnforcementOffAreNotChecked() {
+    void messagesWithNoKeyAreNotChecked() {
         authorizer.requireReceived(SIGNER, QUEUE_URL, REGION, List.of(received("one", null)));
-        when(filter.enforces()).thenReturn(false);
-        authorizer.requireReceived(SIGNER, QUEUE_URL, REGION, List.of(received("two", KEY)));
 
-        verifyNoInteractions(forwarded);
+        verifyNoInteractions(forwarded, kmsService);
+    }
+
+    @Test
+    void aConsumerOfAKeyKmsHoldsThatIsNotEnabledIsRefusedInKmsWords() {
+        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of(KEY)));
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", REGION)).thenReturn(Optional.of(new KeyRefusal("Disabled",
+                new AwsException("DisabledException", "Key is disabled", 400))));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireConsumer(SIGNER, QUEUE_URL, REGION));
+
+        assertThat(refused.getErrorCode(), is("KMS.DisabledException"));
+        assertThat(refused.getHttpStatus(), is(400));
+        assertThat(refused.getMessage(), is("Key is disabled"));
+    }
+
+    @Test
+    void aConsumerTheKeyPolicyRefusesIsRefusedForThePolicyWhateverTheStateOfTheKey() {
+        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of(KEY)));
+        refuseEveryone();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireConsumer(SIGNER, QUEUE_URL, REGION));
+
+        assertThat(refused.getErrorCode(), is("KMS.AccessDeniedException"));
+        verifyNoInteractions(kmsService);
+    }
+
+    @Test
+    void aConsumerOfAKeyKmsHoldsNoStateForIsNotRefusedByTheKeyState() {
+        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of(KEY)));
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", REGION)).thenReturn(Optional.of(new KeyRefusal(null,
+                new AwsException("NotFoundException", "Key not found", 400))));
+
+        assertDoesNotThrow(() -> authorizer.requireConsumer(SIGNER, QUEUE_URL, REGION));
+    }
+
+    @Test
+    void aMessageUnderAKeyThatIsNotEnabledIsPutBackAndRefusedInKmsWords() {
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", REGION)).thenReturn(Optional.of(new KeyRefusal(
+                "PendingDeletion", new AwsException("KMSInvalidStateException", "Key is pending deletion", 400))));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION,
+                        List.of(received("one", KEY), received("two", KEY))));
+
+        assertThat(refused.getErrorCode(), is("KMS.KMSInvalidStateException"));
+        assertThat(refused.getMessage(), is("Key is pending deletion"));
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-one", REGION);
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-two", REGION);
+    }
+
+    @Test
+    void aMessageUnderAKeyThatIsNotEnabledIsRefusedWithEnforcementOffToo() {
+        when(filter.enforces()).thenReturn(false);
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", REGION)).thenReturn(Optional.of(new KeyRefusal("Disabled",
+                new AwsException("DisabledException", "Key is disabled", 400))));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION, List.of(received("one", KEY))));
+
+        assertThat(refused.getErrorCode(), is("KMS.DisabledException"));
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-one", REGION);
+    }
+
+    @Test
+    void aMessageUnderAKeyThatIsEnabledIsKeptWithEnforcementOffAndTheQueueIsNotRead() {
+        when(filter.enforces()).thenReturn(false);
+
+        assertDoesNotThrow(() -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION,
+                List.of(received("one", KEY))));
+
+        verify(sqsService, never()).putBackReceived(anyString(), anyString(), anyString());
+        verify(sqsService, never()).receiveKeys(anyString(), anyString());
+    }
+
+    @Test
+    void aMessageOfAQueueThatIsGoneIsNotCheckedOrPutBack() {
+        when(sqsService.receiveContext(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(null, 300, Set.of()));
+        refuseEveryone();
+
+        assertDoesNotThrow(() -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION,
+                List.of(received("one", KEY))));
+
+        verifyNoInteractions(forwarded, kmsService);
+        verify(sqsService, never()).putBackReceived(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aMessageMoveIsCheckedOnEveryKeyOfTheSourcesMessagesAsAReceive() {
+        String older = "arn:aws:kms:us-east-1:000000000000:key/older";
+        when(sqsService.moveSource(QUEUE, REGION)).thenReturn(
+                new MoveSource(new ReceiveKeys(QUEUE, 300, Set.of(KEY, older)), Set.of()));
+        when(forwarded.decide(any(), anyList(), eq(older), anyString())).thenReturn(REFUSED);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireMessageMove(SIGNER, QUEUE, DESTINATION, REGION));
+
+        assertThat(refused.getErrorCode(), is("KMS.AccessDeniedException"));
+        verify(forwarded).decide(eq(SIGNER), eq(IamAuthorizedActions.forwarded("sqs:ReceiveMessage")),
+                eq(older), eq(QUEUE));
+    }
+
+    @Test
+    void aMessageMoveToADestinationIsCheckedOnTheDestinationsKeyAsASend() {
+        when(sqsService.moveSource(QUEUE, REGION)).thenReturn(
+                new MoveSource(new ReceiveKeys(QUEUE, 300, Set.of()), Set.of(QUEUE_URL)));
+        when(sqsService.queueKeyByArn(DESTINATION, REGION))
+                .thenReturn(Optional.of(new QueueKey(DESTINATION, DESTINATION_KEY, 300)));
+        when(forwarded.decide(any(), anyList(), eq(DESTINATION_KEY), eq(DESTINATION))).thenReturn(REFUSED);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireMessageMove(SIGNER, QUEUE, DESTINATION, REGION));
+
+        assertThat(refused.getErrorCode(), is("KMS.AccessDeniedException"));
+        verify(forwarded).decide(eq(SIGNER), eq(IamAuthorizedActions.forwarded("sqs:SendMessage")),
+                eq(DESTINATION_KEY), eq(DESTINATION));
+        verify(sqsService, never()).queueKey(anyString(), anyString());
+    }
+
+    @Test
+    void aMessageMoveWithoutADestinationIsCheckedOnTheKeysOfTheQueuesTheMessagesCameFrom() {
+        String origin = "http://localhost/000000000000/origin";
+        String originArn = "arn:aws:sqs:us-east-1:000000000000:origin";
+        when(sqsService.moveSource(QUEUE, REGION)).thenReturn(
+                new MoveSource(new ReceiveKeys(QUEUE, 300, Set.of()), Set.of(origin)));
+        when(sqsService.queueKey(origin, REGION))
+                .thenReturn(Optional.of(new QueueKey(originArn, DESTINATION_KEY, 300)));
+        when(forwarded.decide(any(), anyList(), eq(DESTINATION_KEY), eq(originArn))).thenReturn(REFUSED);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireMessageMove(SIGNER, QUEUE, null, REGION));
+
+        assertThat(refused.getErrorCode(), is("KMS.AccessDeniedException"));
+        verify(sqsService, never()).queueKeyByArn(anyString(), anyString());
+    }
+
+    @Test
+    void aMessageMoveUnderAKeyThatIsNotEnabledIsRefusedWithEnforcementOffToo() {
+        when(filter.enforces()).thenReturn(false);
+        when(sqsService.moveSource(QUEUE, REGION)).thenReturn(
+                new MoveSource(new ReceiveKeys(QUEUE, 300, Set.of(KEY)), Set.of()));
+        when(kmsService.dataKeyRefusal(KEY, "000000000000", REGION)).thenReturn(Optional.of(new KeyRefusal("Disabled",
+                new AwsException("DisabledException", "Key is disabled", 400))));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireMessageMove(SIGNER, QUEUE, DESTINATION, REGION));
+
+        assertThat(refused.getErrorCode(), is("KMS.DisabledException"));
+    }
+
+    @Test
+    void aMessageMoveToADestinationUnderAKeyThatIsNotEnabledIsRefusedWithEnforcementOffToo() {
+        when(filter.enforces()).thenReturn(false);
+        when(sqsService.moveSource(QUEUE, REGION)).thenReturn(
+                new MoveSource(new ReceiveKeys(QUEUE, 300, Set.of()), Set.of()));
+        when(sqsService.queueKeyByArn(DESTINATION, REGION))
+                .thenReturn(Optional.of(new QueueKey(DESTINATION, DESTINATION_KEY, 300)));
+        when(kmsService.dataKeyRefusal(DESTINATION_KEY, "000000000000", REGION)).thenReturn(Optional.of(
+                new KeyRefusal("PendingDeletion",
+                        new AwsException("KMSInvalidStateException", "Key is pending deletion", 400))));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireMessageMove(SIGNER, QUEUE, DESTINATION, REGION));
+
+        assertThat(refused.getErrorCode(), is("KMS.KMSInvalidStateException"));
+    }
+
+    @Test
+    void aMessageMoveBetweenQueuesWithNoKeyOrThatDoNotExistAsksNoOne() {
+        when(sqsService.moveSource(QUEUE, REGION)).thenReturn(
+                new MoveSource(new ReceiveKeys(null, 300, Set.of()), Set.of()));
+        when(sqsService.queueKeyByArn(DESTINATION, REGION)).thenReturn(Optional.empty());
+
+        assertDoesNotThrow(() -> authorizer.requireMessageMove(SIGNER, QUEUE, DESTINATION, REGION));
+        assertDoesNotThrow(() -> authorizer.requireMessageMove(SIGNER, QUEUE, null, REGION));
+
+        verifyNoInteractions(forwarded, kmsService);
     }
 
     @Test

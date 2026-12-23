@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.sqs.model.SqsException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -33,6 +34,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
@@ -363,6 +365,105 @@ class SqsKmsIamIntegrationTest {
         });
     }
 
+    /** KMS refuses a key it cannot use whatever the policies allow: a message under one stays in the queue. */
+    @Test
+    void aMessageUnderAKeyKmsNoLongerUsesIsRefusedOnReceiveInKmsWordsAndStaysInTheQueue() throws Exception {
+        String disabled = key();
+        String disabledQueue = queue(disabled);
+        String doomed = key();
+        String doomedQueue = queue(doomed);
+        asAdmin(sqs -> sqs.sendMessage(r -> r.queueUrl(disabledQueue).messageBody("kept")));
+        asAdmin(sqs -> sqs.sendMessage(r -> r.queueUrl(doomedQueue).messageBody("kept")));
+        kms(kms -> {
+            kms.disableKey(r -> r.keyId(disabled));
+            kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
+        });
+        asUser(ALLOWED, sqs -> {
+            assertEquals("KMS.DisabledException", assertThrows(SqsException.class, () -> sqs.receiveMessage(
+                    r -> r.queueUrl(disabledQueue))).awsErrorDetails().errorCode());
+            assertEquals("KMS.KMSInvalidStateException", assertThrows(SqsException.class, () -> sqs.receiveMessage(
+                    r -> r.queueUrl(doomedQueue))).awsErrorDetails().errorCode());
+        });
+        kms(kms -> kms.enableKey(r -> r.keyId(disabled)));
+        assertEquals(List.of("kept"), bodies(asAdmin(sqs -> sqs.receiveMessage(r -> r.queueUrl(disabledQueue)))));
+    }
+
+    /**
+     * A message move task reads the source's messages and writes them to the destination: the caller needs
+     * {@code kms:Decrypt} on the keys of the messages and {@code kms:GenerateDataKey} and {@code kms:Decrypt} on the
+     * destination's key, and nothing moves when it lacks one.
+     */
+    @Test
+    void aMessageMoveNeedsDecryptOnTheSourcesKeyAndTheDestinationsKeyAsASend() throws Exception {
+        String sourceKey = key();
+        String destinationKey = key();
+        String deadLetter = queue(sourceKey);
+        String destination = queue(destinationKey);
+        redrivingInto(deadLetter);
+        String deadLetterArn = queueArn(deadLetter);
+        String destinationArn = queueArn(destination);
+        asAdmin(sqs -> sqs.sendMessage(r -> r.queueUrl(deadLetter).messageBody("moved")));
+        for (String policy : List.of(denied("kms:Decrypt", sourceKey), denied("kms:GenerateDataKey", destinationKey),
+                denied("kms:Decrypt", destinationKey), SQS_ONLY)) {
+            asUser(policy, sqs -> assertDenied(() -> sqs.startMessageMoveTask(
+                    r -> r.sourceArn(deadLetterArn).destinationArn(destinationArn))));
+        }
+        assertEquals(List.of("moved"), bodies(asAdmin(sqs -> sqs.receiveMessage(r -> r.queueUrl(deadLetter)
+                .visibilityTimeout(0)))));
+
+        asUser(ALLOWED, sqs -> sqs.startMessageMoveTask(r -> r.sourceArn(deadLetterArn).destinationArn(destinationArn)));
+
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).until(() ->
+                List.of("moved").equals(bodies(asAdmin(sqs -> sqs.receiveMessage(r -> r.queueUrl(destination))))));
+    }
+
+    /** Without a destination a message goes back to the queue it came from, which is written as a send. */
+    @Test
+    void aMessageMoveWithoutADestinationIsCheckedOnTheKeyOfTheQueueTheMessagesCameFrom() throws Exception {
+        String originKey = key();
+        String origin = queue(originKey);
+        String deadLetter = queue(Map.of());
+        String deadLetterArn = queueArn(deadLetter);
+        asAdmin(sqs -> sqs.setQueueAttributes(r -> r.queueUrl(origin).attributes(Map.of(
+                QueueAttributeName.REDRIVE_POLICY,
+                "{\"deadLetterTargetArn\":\"" + deadLetterArn + "\",\"maxReceiveCount\":\"1\"}"))));
+        asAdmin(sqs -> sqs.sendMessage(r -> r.queueUrl(origin).messageBody("returned")));
+        asAdmin(sqs -> sqs.receiveMessage(r -> r.queueUrl(origin).visibilityTimeout(0)));
+        asAdmin(sqs -> sqs.receiveMessage(r -> r.queueUrl(origin).visibilityTimeout(0)));
+        asUser(denied("kms:GenerateDataKey", originKey), sqs -> assertDenied(() ->
+                sqs.startMessageMoveTask(r -> r.sourceArn(deadLetterArn))));
+
+        asUser(ALLOWED, sqs -> sqs.startMessageMoveTask(r -> r.sourceArn(deadLetterArn)));
+
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).until(() ->
+                "1".equals(asAdmin(sqs -> sqs.getQueueAttributes(r -> r.queueUrl(origin)
+                        .attributeNames(QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES))
+                        .attributes().get(QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES))));
+    }
+
+    @Test
+    void aMessageMoveUnderAKeyKmsNoLongerUsesIsRefusedInKmsWords() throws Exception {
+        String sourceKey = key();
+        String destinationKey = key();
+        String deadLetter = queue(sourceKey);
+        String destination = queue(destinationKey);
+        redrivingInto(deadLetter);
+        String deadLetterArn = queueArn(deadLetter);
+        String destinationArn = queueArn(destination);
+        asAdmin(sqs -> sqs.sendMessage(r -> r.queueUrl(deadLetter).messageBody("kept")));
+        kms(kms -> kms.disableKey(r -> r.keyId(destinationKey)));
+        asUser(ALLOWED, sqs -> assertEquals("KMS.DisabledException", assertThrows(SqsException.class, () ->
+                sqs.startMessageMoveTask(r -> r.sourceArn(deadLetterArn).destinationArn(destinationArn)))
+                .awsErrorDetails().errorCode()));
+        kms(kms -> {
+            kms.enableKey(r -> r.keyId(destinationKey));
+            kms.scheduleKeyDeletion(r -> r.keyId(sourceKey).pendingWindowInDays(7));
+        });
+        asUser(ALLOWED, sqs -> assertEquals("KMS.KMSInvalidStateException", assertThrows(SqsException.class, () ->
+                sqs.startMessageMoveTask(r -> r.sourceArn(deadLetterArn).destinationArn(destinationArn)))
+                .awsErrorDetails().errorCode()));
+    }
+
     private static SendMessageBatchRequestEntry entry(String id, String body) {
         return SendMessageBatchRequestEntry.builder().id(id).messageBody(body).build();
     }
@@ -395,6 +496,19 @@ class SqsKmsIamIntegrationTest {
         SqsException refused = assertThrows(SqsException.class, call::run);
         assertEquals("KMS.AccessDeniedException", refused.awsErrorDetails().errorCode());
         assertTrue(refused.getMessage().contains("kms:"), refused.getMessage());
+    }
+
+    private String queueArn(String queueUrl) {
+        return asAdmin(sqs -> sqs.getQueueAttributes(r -> r.queueUrl(queueUrl)
+                .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN));
+    }
+
+    /** A queue whose redrive policy targets {@code deadLetterQueue}, which makes that queue a source for a move. */
+    private void redrivingInto(String deadLetterQueue) {
+        String deadLetterArn = queueArn(deadLetterQueue);
+        asAdmin(sqs -> sqs.createQueue(r -> r.queueName("sqs-kms-source-" + UUID.randomUUID())
+                .attributes(Map.of(QueueAttributeName.REDRIVE_POLICY,
+                        "{\"deadLetterTargetArn\":\"" + deadLetterArn + "\",\"maxReceiveCount\":\"2\"}"))));
     }
 
     private void asUser(String policy, Consumer<SqsClient> body) throws Exception {

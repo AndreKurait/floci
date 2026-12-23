@@ -267,7 +267,8 @@ destination queue"):
 `CancelMessageMoveTask` names its task by `TaskHandle` alone, so the dead-letter queue its actions are checked on is
 not read yet, and it stays checked as `sqs:CancelMessageMoveTask` as before. A `StartMessageMoveTask` with no
 `DestinationArn`, which moves the messages back to their original source queues, is not checked for
-`sqs:SendMessage` on them, and the KMS permissions the guide gives for an encrypted queue are not checked either.
+`sqs:SendMessage` on them. The KMS permissions the guide gives for an encrypted queue are checked, as the next
+section says.
 
 ### The queue's KMS key
 
@@ -281,6 +282,8 @@ queue".
 |-----------|-----------------|------------|
 | `SendMessage`, `SendMessageBatch` | `kms:GenerateDataKey`, `kms:Decrypt` | the queue is encrypted with now |
 | `ReceiveMessage` | `kms:Decrypt` | each key of the messages the receive returns |
+| `StartMessageMoveTask`, the source queue | `kms:Decrypt` | each key of the messages the source holds |
+| `StartMessageMoveTask`, the destination queue | `kms:GenerateDataKey`, `kms:Decrypt` | the destination is encrypted with now; with no `DestinationArn`, each queue the messages came from |
 
 - Each request is checked against the caller's policies and the key's, with `kms:ViaService` naming
   `sqs.<Region>.amazonaws.com` and `aws:CalledVia` naming `sqs.amazonaws.com`. A batch is checked once. The request
@@ -289,14 +292,21 @@ queue".
   is not verified against AWS.
 - A refusal is answered as `KMS.AccessDeniedException` (`KmsAccessDenied` over JSON), the code the
   [troubleshooting page](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/troubleshooting-access-denied.html)
-  gives, naming the action and the key. A key that KMS no longer uses, disabled or pending deletion, refuses a send as
-  `KMS.DisabledException` or `KMS.KMSInvalidStateException`, with IAM enforcement on or off. With IAM enforcement on, a
+  gives, naming the action and the key. A key that KMS no longer uses, disabled or pending deletion, refuses a send,
+  the receive of a message under it and a message move task touching it as `KMS.DisabledException` or
+  `KMS.KMSInvalidStateException`, with IAM enforcement on or off; a message refused on receive stays in the queue,
+  visible. With IAM enforcement on, a
   key that KMS holds nothing under is refused as `KMS.NotFoundException`; with it off, a queue named after a key that
   does not exist still works.
 - A receive is checked only when it returns a message, as SQS decrypts only what it returns. The keys of the messages
   waiting are checked before the receive takes any of them, so a refused caller takes nothing; a poll that waits and
   then returns a message sent meanwhile is checked on the message it returns, which is put back, visible, when the
   caller is refused. A queue with no message to return asks KMS for nothing.
+- A message move task is checked before it starts and moves nothing when a check fails. The source's check names every
+  key of the messages it holds, in flight or delayed too, since the task reads them all; the destination is checked as
+  a send. The permissions are the guide's redrive steps: the source needs `kms:Decrypt` on "any KMS key that is used to
+  encrypt the messages", the destination `kms:GenerateDataKey` and `kms:Decrypt` on its key. A queue that is not
+  encrypted with a customer managed key, or has no message under one, asks for nothing.
 - A message keeps the key it was sent under when the queue's key changes: "existing messages encrypted with the old KMS
   key will remain encrypted with that key". A consumer is checked on the key of each message it receives, so a caller
   allowed on the new key only is refused while old messages wait. A message in flight or delayed is not counted, since

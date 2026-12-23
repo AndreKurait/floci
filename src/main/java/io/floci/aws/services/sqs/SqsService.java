@@ -2910,25 +2910,78 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public ReceiveKeys receiveKeys(String queueUrl, String region) {
-        String storageKey = regionKey(region, queueUrl);
-        Optional<Queue> found = getQueueByUrl(storageKey, queueUrl);
+        return storedKeys(queueUrl, region, true).keys();
+    }
+
+    /**
+     * The queue and reuse period a receive asks KMS under, as {@link #receiveKeys} gives them, without reading the
+     * queue's messages: for a caller that names the keys itself, such as the messages a receive returned.
+     */
+    public ReceiveKeys receiveContext(String queueUrl, String region) {
+        Optional<Queue> found = getQueueByUrl(regionKey(region, queueUrl), queueUrl);
         if (found.isEmpty()) {
             return new ReceiveKeys(null, DEFAULT_DATA_KEY_REUSE_PERIOD_SECONDS, Set.of());
         }
         Queue queue = found.get();
+        return new ReceiveKeys(queueArnOf(queue, region),
+                dataKeyReusePeriodSeconds(queue.getAttributes().get("KmsDataKeyReusePeriodSeconds")), Set.of());
+    }
+
+    /**
+     * What a message move task reads and writes: the keys of every message of the source queue it moves, whether it
+     * is visible, in flight or delayed, and the queues those messages were sent to before they were dead-lettered,
+     * where a move without a destination puts them back.
+     *
+     * @param keys             as {@link ReceiveKeys}, for every message the source holds
+     * @param originalQueueUrls the queues the messages came from; empty when none records one
+     */
+    public record MoveSource(ReceiveKeys keys, Set<String> originalQueueUrls) {
+    }
+
+    public MoveSource moveSource(String sourceArn, String region) {
+        String sourceUrl = sourceArn == null ? null : queueUrlFromArn(sourceArn, region);
+        if (sourceUrl == null) {
+            return new MoveSource(new ReceiveKeys(null, DEFAULT_DATA_KEY_REUSE_PERIOD_SECONDS, Set.of()), Set.of());
+        }
+        return storedKeys(sourceUrl, region, false);
+    }
+
+    /**
+     * As {@link #queueKey(String, String)} for the queue the ARN {@code queueArn} names in the Region of the request,
+     * as a message move task finds its destination. Empty when the ARN names no queue of this service.
+     */
+    public Optional<QueueKey> queueKeyByArn(String queueArn, String region) {
+        String queueUrl = queueArn == null ? null : queueUrlFromArn(queueArn, region);
+        return queueUrl == null ? Optional.empty() : queueKey(queueUrl, region);
+    }
+
+    private MoveSource storedKeys(String queueUrl, String region, boolean visibleOnly) {
+        String storageKey = regionKey(region, queueUrl);
+        Optional<Queue> found = getQueueByUrl(storageKey, queueUrl);
+        if (found.isEmpty()) {
+            return new MoveSource(new ReceiveKeys(null, DEFAULT_DATA_KEY_REUSE_PERIOD_SECONDS, Set.of()), Set.of());
+        }
+        Queue queue = found.get();
         Set<String> keys = new LinkedHashSet<>();
+        Set<String> origins = new LinkedHashSet<>();
         Instant now = timing.clock().instant();
         List<Message> stored;
         try (Operation operation = resetAdmission.enter()) {
             stored = unexpiredMessages(storageKey, queue).peekAll();
         }
         for (Message message : stored) {
-            if (message.getKmsKey() != null && message.isVisible(now)) {
+            if (visibleOnly && !message.isVisible(now)) {
+                continue;
+            }
+            if (message.getKmsKey() != null) {
                 keys.add(message.getKmsKey());
             }
+            if (message.getOriginalSourceQueueUrl() != null) {
+                origins.add(message.getOriginalSourceQueueUrl());
+            }
         }
-        return new ReceiveKeys(queueArnOf(queue, region),
-                dataKeyReusePeriodSeconds(queue.getAttributes().get("KmsDataKeyReusePeriodSeconds")), keys);
+        return new MoveSource(new ReceiveKeys(queueArnOf(queue, region),
+                dataKeyReusePeriodSeconds(queue.getAttributes().get("KmsDataKeyReusePeriodSeconds")), keys), origins);
     }
 
     /**
