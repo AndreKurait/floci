@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 /**
  * Unmodified AWS agent hooks, real Classic frontend connections, drain and HTTP health checks.
  * The fixture AMI and application are intentionally small; native service rollouts are qualified separately.
+ * Each test deploys its own fleet so that no test body comes near the per-test limit.
  */
 @QuarkusTest
 @TestProfile(CodeDeployClassicTrafficDockerIntegrationTest.TrafficProfile.class)
@@ -53,21 +54,11 @@ class CodeDeployClassicTrafficDockerIntegrationTest extends CodeDeployAgentDocke
     @Inject ElbClassicDnsRecordSource dns;
 
     @Test
-    void stockAgentWaitsForTrafficAndHonorsExplicitStopRecovery() throws Exception {
-        Fleet fleet = fleet();
+    void stockAgentWaitsForInflightRequestAndHealthWhileUpdatingOneInstanceAtATime() throws Exception {
+        Traffic frontend = serveBaseline();
+        Fleet fleet = frontend.fleet();
         String first = fleet.targets().getFirst();
         String second = fleet.targets().getLast();
-        Traffic frontend = frontend(fleet);
-        register(frontend, first);
-        register(frontend, second);
-        String baseline = deploy(fleet.deployments(), fleet.name(),
-                upload(fleet.s3(), fleet.name(), "baseline.zip", trafficBundle("baseline", true)));
-        assertDeployment(fleet.deployments(), baseline, DeploymentStatus.SUCCEEDED);
-        for (String target : fleet.targets()) {
-            assertEquals("InService", health(frontend, target));
-            assertNoHook(target, baseline, "BeforeBlockTraffic");
-            assertNoHook(target, baseline, "ApplicationStop");
-        }
         frontend.elb().deregisterInstancesFromLoadBalancer(request -> request.loadBalancerName(fleet.name())
                 .instances(instance -> instance.instanceId(second)));
         try (HeldRequest held = new HeldRequest(frontend)) {
@@ -99,7 +90,14 @@ class CodeDeployClassicTrafficDockerIntegrationTest extends CodeDeployAgentDocke
                 assertEquals("InService", health(frontend, target));
             }
         }
+    }
 
+    @Test
+    void explicitStopRecoversAndStopWithRollbackRestoresThePreviousRevision() throws Exception {
+        Traffic frontend = serveBaseline();
+        Fleet fleet = frontend.fleet();
+        String first = fleet.targets().getFirst();
+        String second = fleet.targets().getLast();
         // Select the first backend for a held request before returning the healthy peer to service.
         frontend.elb().deregisterInstancesFromLoadBalancer(request -> request.loadBalancerName(fleet.name())
                 .instances(instance -> instance.instanceId(second)));
@@ -119,13 +117,13 @@ class CodeDeployClassicTrafficDockerIntegrationTest extends CodeDeployAgentDocke
             assertFalse(frontend.elb().describeLoadBalancers(request -> request.loadBalancerNames(fleet.name()))
                     .loadBalancerDescriptions().getFirst().instances().stream()
                     .anyMatch(instance -> first.equals(instance.instanceId())));
-            assertPacket(frontend, "updated");
+            assertPacket(frontend, "baseline");
         }
         String recovered = deploy(fleet.deployments(), fleet.name(),
                 upload(fleet.s3(), fleet.name(), "recovered.zip", trafficBundle("recovered", true)));
         assertDeployment(fleet.deployments(), recovered, DeploymentStatus.SUCCEEDED);
         for (String target : fleet.targets()) {
-            assertTrafficHooks(target, recovered, "updated", "recovered");
+            assertTrafficHooks(target, recovered, "baseline", "recovered");
             assertEquals("InService", health(frontend, target));
         }
         assertPacket(frontend, "recovered");
@@ -148,6 +146,23 @@ class CodeDeployClassicTrafficDockerIntegrationTest extends CodeDeployAgentDocke
             assertEquals("InService", health(frontend, target));
         }
         assertPacket(frontend, "recovered");
+    }
+
+    private Traffic serveBaseline() throws Exception {
+        Fleet fleet = fleet();
+        Traffic frontend = frontend(fleet);
+        for (String target : fleet.targets()) {
+            register(frontend, target);
+        }
+        String baseline = deploy(fleet.deployments(), fleet.name(),
+                upload(fleet.s3(), fleet.name(), "baseline.zip", trafficBundle("baseline", true)));
+        assertDeployment(fleet.deployments(), baseline, DeploymentStatus.SUCCEEDED);
+        for (String target : fleet.targets()) {
+            assertEquals("InService", health(frontend, target));
+            assertNoHook(target, baseline, "BeforeBlockTraffic");
+            assertNoHook(target, baseline, "ApplicationStop");
+        }
+        return frontend;
     }
 
     private Traffic frontend(Fleet fleet) {
