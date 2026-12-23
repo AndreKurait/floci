@@ -170,20 +170,11 @@ class AutoScalingLifecycleNotifierTest {
         verifyNoInteractions(sns, sqs);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {TOPIC_ARN, QUEUE_ARN})
-    void underEnforcementWithoutAnAuthorizerTheTargetIsRefusedNotSentTo(String target) {
-        AutoScalingLifecycleNotifier withoutRoles = notifier(null, queueKeys, topicKeys);
-        AutoScalingLifecycleNotifier withoutKeys = notifier(serviceRoles, null, null);
-
-        assertTrue(assertThrows(AwsException.class,
-                () -> withoutRoles.testNotification(GROUP_ARN, "my-asg", target, ROLE_ARN))
-                .getMessage().endsWith("no role authorizer"));
-        String missing = target.equals(QUEUE_ARN) ? "no queue key authorizer" : "no topic key authorizer";
-        assertTrue(assertThrows(AwsException.class,
-                () -> withoutKeys.testNotification(GROUP_ARN, "my-asg", target, ROLE_ARN))
-                .getMessage().endsWith(missing));
-        verifyNoInteractions(sns, sqs);
+    @Test
+    void anAuthorizerIsRequiredAndNotAskedFor() {
+        assertThrows(NullPointerException.class, () -> notifier(null, queueKeys, topicKeys));
+        assertThrows(NullPointerException.class, () -> notifier(serviceRoles, null, topicKeys));
+        assertThrows(NullPointerException.class, () -> notifier(serviceRoles, queueKeys, null));
     }
 
     @Test
@@ -198,11 +189,11 @@ class AutoScalingLifecycleNotifierTest {
     @Test
     void withoutEnforcementNothingIsCheckedAndTheTestStillSends() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
-        AutoScalingLifecycleNotifier unchecked = notifier(null, null, null);
 
-        unchecked.testNotification(GROUP_ARN, "my-asg", TOPIC_ARN, null);
-        unchecked.testNotification(GROUP_ARN, "my-asg", QUEUE_ARN, null);
+        notifier.testNotification(GROUP_ARN, "my-asg", TOPIC_ARN, null);
+        notifier.testNotification(GROUP_ARN, "my-asg", QUEUE_ARN, null);
 
+        verifyNoInteractions(serviceRoles, queueKeys, topicKeys);
         verify(sns).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), eq(REGION));
         verify(sqs).sendMessage(eq(QUEUE_URL), anyString(), isNull(), eq(REGION));
     }

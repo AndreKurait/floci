@@ -28,6 +28,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -57,15 +58,6 @@ public class AutoScalingLifecycleNotifier {
     /** What one launching notification needs once it leaves the group's lock. */
     private record Launching(String groupArn, String targetArn, String roleArn, Map<String, String> fields) {}
 
-    /** Why the role cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
-    private static final String NO_ROLE_AUTHORIZER = "no role authorizer";
-
-    /** Why a queue's key cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
-    private static final String NO_QUEUE_KEY_AUTHORIZER = "no queue key authorizer";
-
-    /** Why a topic's key cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
-    private static final String NO_TOPIC_KEY_AUTHORIZER = "no topic key authorizer";
-
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
@@ -92,11 +84,11 @@ public class AutoScalingLifecycleNotifier {
                                  SnsService snsService, SqsKeyAuthorizer queueKeys, SnsKeyAuthorizer topicKeys,
                                  ObjectMapper mapper, Clock clock) {
         this.config = config;
-        this.serviceRoles = serviceRoles;
+        this.serviceRoles = Objects.requireNonNull(serviceRoles, "serviceRoles");
         this.sqsService = sqsService;
         this.snsService = snsService;
-        this.queueKeys = queueKeys;
-        this.topicKeys = topicKeys;
+        this.queueKeys = Objects.requireNonNull(queueKeys, "queueKeys");
+        this.topicKeys = Objects.requireNonNull(topicKeys, "topicKeys");
         this.mapper = mapper;
         this.clock = clock;
     }
@@ -251,9 +243,6 @@ public class AutoScalingLifecycleNotifier {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
-        if (serviceRoles == null) {
-            return Optional.of(NO_ROLE_AUTHORIZER);
-        }
         if (roleArn == null || roleArn.isBlank()) {
             return Optional.of("A role is required to send to the target.");
         }
@@ -265,11 +254,7 @@ public class AutoScalingLifecycleNotifier {
         if (roleRefusal.isPresent()) {
             return roleRefusal;
         }
-        if (queue) {
-            return queueKeys == null ? Optional.of(NO_QUEUE_KEY_AUTHORIZER)
-                    : queueKeys.roleProducerRefusal(roleArn, targetArn);
-        }
-        return topicKeys == null ? Optional.of(NO_TOPIC_KEY_AUTHORIZER)
+        return queue ? queueKeys.roleProducerRefusal(roleArn, targetArn)
                 : topicKeys.roleProducerRefusal(roleArn, targetArn);
     }
 
