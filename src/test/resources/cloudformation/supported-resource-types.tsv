@@ -207,7 +207,7 @@ AWS::RDS::DBCluster	RdsCfnProvisioner
 AWS::RDS::DBClusterParameterGroup	RdsCfnProvisioner
 AWS::RDS::DBInstance	RdsCfnProvisioner
 AWS::RDS::DBParameterGroup	RdsCfnProvisioner
-AWS::RDS::DBProxy	RdsCfnProvisioner
+AWS::RDS::DBProxy	RdsDbProxyCfnProvisioner
 AWS::RDS::DBProxyTargetGroup	RdsCfnProvisioner
 AWS::RDS::DBSubnetGroup	RdsCfnProvisioner
 AWS::RDS::EventSubscription	RdsEventSubscriptionCfnProvisioner

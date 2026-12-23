@@ -1505,8 +1505,7 @@ class RdsCfnProvisionerTest {
         String proxyArn = "arn:aws:rds:us-west-2:000000000000:db-proxy:prx-abc";
         DbProxy existing = mock(DbProxy.class);
         when(existing.getDbProxyName()).thenReturn("app-proxy");
-        when(existing.getEngineFamily()).thenReturn("POSTGRESQL");
-        when(existing.getVpcSubnetIds()).thenReturn(List.of("subnet-a", "subnet-b"));
+        when(existing.getDbProxyArn()).thenReturn(proxyArn);
         when(rdsService.getDbProxy("app-proxy", "us-west-2")).thenReturn(existing);
 
         DbProxy updated = mock(DbProxy.class);
@@ -1515,7 +1514,7 @@ class RdsCfnProvisionerTest {
         when(updated.getDbProxyArn()).thenReturn(proxyArn);
         when(rdsService.modifyDbProxy(eq("app-proxy"), eq("NONE"), anyList(), eq(true),
                 eq(90), eq(true), eq("arn:aws:iam::000000000000:role/proxy"),
-                eq(List.of("sg-updated")), eq(Map.of("owner", "platform")), eq("us-west-2")))
+                eq(List.of("sg-updated")), isNull(), eq("us-west-2")))
                 .thenReturn(updated);
 
         StackResource resource = provisionExisting("Proxy", "AWS::RDS::DBProxy", """
@@ -1536,55 +1535,35 @@ class RdsCfnProvisionerTest {
         verify(rdsService).getDbProxy("app-proxy", "us-west-2");
         verify(rdsService).modifyDbProxy(eq("app-proxy"), eq("NONE"), anyList(), eq(true),
                 eq(90), eq(true), eq("arn:aws:iam::000000000000:role/proxy"),
-                eq(List.of("sg-updated")), eq(Map.of("owner", "platform")), eq("us-west-2"));
+                eq(List.of("sg-updated")), isNull(), eq("us-west-2"));
+        verify(rdsService).replaceTags(proxyArn, Map.of("owner", "platform"), List.of());
         verify(rdsService, never()).createDbProxy(any(), any(), anyBoolean(), anyBoolean(),
                 any(), any(), anyList(), anyList(), anyList(), anyInt(), anyBoolean(), anyMap(), any(),
                 any(), any());
     }
 
     @Test
-    void replacementOnlyDbProxyChangeFailsBeforeMutation() {
-        DbProxy existing = mock(DbProxy.class);
-        when(existing.getDbProxyName()).thenReturn("app-proxy");
-        when(existing.getEngineFamily()).thenReturn("POSTGRESQL");
-        when(existing.getVpcSubnetIds()).thenReturn(List.of("subnet-a", "subnet-b"));
-        when(rdsService.getDbProxy("app-proxy", "us-east-1")).thenReturn(existing);
-
-        StackResource resource = provisionExisting("Proxy", "AWS::RDS::DBProxy", """
-                {"DBProxyName":"app-proxy","EngineFamily":"MYSQL","DefaultAuthScheme":"IAM_AUTH",
+    void aDbProxyChangeThatNeedsAReplacementUnderTheSameNameFailsBeforeMutation() {
+        String before = """
+                {"DBProxyName":"app-proxy","EngineFamily":"POSTGRESQL","DefaultAuthScheme":"IAM_AUTH",
                  "RoleArn":"arn:aws:iam::000000000000:role/proxy",
-                 "VpcSubnetIds":["subnet-a","subnet-b"]}
-                """, "us-east-1", "app-proxy", Map.of());
+                 "VpcSubnetIds":["subnet-a","subnet-b"],"EndpointNetworkType":"IPV4"}
+                """;
 
-        assertEquals("CREATE_FAILED", resource.getStatus());
-        assertTrue(resource.getStatusReason().contains("requires CloudFormation replacement"));
+        for (String changed : List.of(before.replace("POSTGRESQL", "MYSQL"), before.replace("IPV4", "DUAL"),
+                before.replace("subnet-b", "subnet-c"))) {
+            StackResource resource = provisioner.provision("Proxy", "AWS::RDS::DBProxy", props(changed), engine(),
+                    "us-east-1", "000000000000", "my-stack", "app-proxy", Map.of(), event -> { }, props(before));
+
+            assertEquals("CREATE_FAILED", resource.getStatus());
+            assertTrue(resource.getStatusReason().contains("custom-named resource requires replacing"),
+                    resource.getStatusReason());
+        }
         verify(rdsService, never()).modifyDbProxy(any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any());
         verify(rdsService, never()).createDbProxy(any(), any(), anyBoolean(), anyBoolean(),
                 any(), any(), anyList(), anyList(), anyList(), anyInt(), anyBoolean(), anyMap(), any(),
                 any(), any());
-    }
-
-    @Test
-    void changingDbProxyNetworkTypeFailsBeforeMutationSinceModifyDbProxyHasNoSuchParameter() {
-        DbProxy existing = mock(DbProxy.class);
-        when(existing.getDbProxyName()).thenReturn("app-proxy");
-        when(existing.getEngineFamily()).thenReturn("POSTGRESQL");
-        when(existing.getVpcSubnetIds()).thenReturn(List.of("subnet-a", "subnet-b"));
-        when(existing.getEndpointNetworkType()).thenReturn("IPV4");
-        when(existing.getTargetConnectionNetworkType()).thenReturn("IPV4");
-        when(rdsService.getDbProxy("app-proxy", "us-east-1")).thenReturn(existing);
-
-        StackResource resource = provisionExisting("Proxy", "AWS::RDS::DBProxy", """
-                {"DBProxyName":"app-proxy","EngineFamily":"POSTGRESQL","DefaultAuthScheme":"NONE",
-                 "RoleArn":"arn:aws:iam::000000000000:role/proxy",
-                 "VpcSubnetIds":["subnet-a","subnet-b"],"EndpointNetworkType":"DUAL"}
-                """, "us-east-1", "app-proxy", Map.of());
-
-        assertEquals("CREATE_FAILED", resource.getStatus());
-        assertTrue(resource.getStatusReason().contains("requires CloudFormation replacement"));
-        verify(rdsService, never()).modifyDbProxy(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any());
     }
 
     @Test

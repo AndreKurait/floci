@@ -18,7 +18,6 @@ import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
 import io.floci.aws.services.rds.model.DbProxy;
-import io.floci.aws.services.rds.model.DbProxyAuth;
 import io.floci.aws.services.rds.model.DbProxyTargetGroup;
 import io.floci.aws.services.rds.model.DbRoleAssociation;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
@@ -53,11 +52,11 @@ import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for RDS: the two parameter-group types, {@code DBSubnetGroup},
- * {@code DBInstance}, {@code DBCluster}, {@code DBProxy} and {@code DBProxyTargetGroup}.
+ * {@code DBInstance}, {@code DBCluster} and {@code DBProxyTargetGroup}.
  * Extracted from the former CloudFormation monolith.
  *
  * <p>Every type here deletes by physical id alone, so the id-only
- * {@link #delete(String, String, String)} serves all seven. {@code DBCluster} and {@code DBInstance}
+ * {@link #delete(String, String, String)} serves all six. {@code DBCluster} and {@code DBInstance}
  * are the types that replace through {@link ReplacementCleanup}; see {@code provisionDbCluster} and
  * {@code provisionDbInstance}.
  *
@@ -223,7 +222,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "AWS::RDS::DBClusterParameterGroup",
                 "AWS::RDS::DBInstance",
                 "AWS::RDS::DBCluster",
-                "AWS::RDS::DBProxy",
                 "AWS::RDS::DBProxyTargetGroup");
     }
 
@@ -238,7 +236,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     provisionDbClusterParameterGroup(r, props, engine, ctx, region);
             case "AWS::RDS::DBInstance" -> provisionDbInstance(r, props, engine, ctx, region);
             case "AWS::RDS::DBCluster" -> provisionDbCluster(r, props, engine, ctx, region);
-            case "AWS::RDS::DBProxy" -> provisionDbProxy(r, props, engine, region);
             case "AWS::RDS::DBProxyTargetGroup" -> provisionDbProxyTargetGroup(r, props, engine, ctx, region);
             default -> throw new IllegalStateException(
                     "RdsCfnProvisioner received an unsupported type: " + r.getResourceType());
@@ -252,7 +249,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     () -> rdsService.deleteDbInstance(physicalId, region), "DBInstanceNotFound");
             case "AWS::RDS::DBCluster" -> CfnDeletes.safeDelete("DB cluster", physicalId,
                     () -> rdsService.deleteDbCluster(physicalId, region), "DBClusterNotFoundFault");
-            case "AWS::RDS::DBProxy" -> deleteDbProxySafe(physicalId, region);
             case "AWS::RDS::DBProxyTargetGroup" -> clearDbProxyTargetGroupSafe(physicalId, region);
             case "AWS::RDS::DBSubnetGroup" -> rdsService.deleteDbSubnetGroup(physicalId, region);
             case "AWS::RDS::DBParameterGroup" -> rdsService.deleteDbParameterGroup(physicalId, region);
@@ -2283,91 +2279,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void provisionDbProxy(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
-                                  String region) {
-        String name = resolveOptional(props, "DBProxyName", engine);
-        String engineFamily = resolveOptional(props, "EngineFamily", engine);
-        String defaultAuthScheme = resolveOptional(props, "DefaultAuthScheme", engine);
-        if (defaultAuthScheme == null) {
-            defaultAuthScheme = "NONE";
-        } else if (defaultAuthScheme.isBlank()) {
-            throw new AwsException("InvalidParameterValue",
-                    "DefaultAuthScheme must be NONE or IAM_AUTH.", 400);
-        }
-        String endpointNetworkType = resolveOptional(props, "EndpointNetworkType", engine);
-        String targetConnectionNetworkType = resolveOptional(
-                props, "TargetConnectionNetworkType", engine);
-        validateDbProxyNetworkType(endpointNetworkType,
-                "EndpointNetworkType", true, "IPV4, IPV6, or DUAL");
-        validateDbProxyNetworkType(targetConnectionNetworkType,
-                "TargetConnectionNetworkType", false, "IPV4 or IPV6");
-        boolean requireTls = parseBoolProp(props, "RequireTLS", engine);
-        boolean debugLogging = parseBoolProp(props, "DebugLogging", engine);
-        Integer configuredIdleClientTimeout = parseOptionalIntProp(props, "IdleClientTimeout", engine);
-        int idleClientTimeout = configuredIdleClientTimeout != null ? configuredIdleClientTimeout : 1800;
-        String roleArn = resolveOptional(props, "RoleArn", engine);
-        List<String> subnetIds = resolveStringList(props, "VpcSubnetIds", engine);
-        if (subnetIds.stream().distinct().count() < 2) {
-            throw new AwsException("InvalidParameterValue",
-                    "AWS::RDS::DBProxy VpcSubnetIds must contain at least two distinct subnet IDs.", 400);
-        }
-        List<String> sgIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
-        List<DbProxyAuth> auth = parseProxyAuth(props, engine);
-        boolean iamAuth = "IAM_AUTH".equalsIgnoreCase(defaultAuthScheme)
-                || auth.stream().anyMatch(a ->
-                "REQUIRED".equalsIgnoreCase(a.getIamAuth())
-                        || "ENABLED".equalsIgnoreCase(a.getIamAuth()));
-        Map<String, String> tags = parseCfnTags(props != null ? props.get("Tags") : null, engine);
-        DbProxy proxy = r.getPhysicalId() == null
-                ? rdsService.createDbProxy(name, engineFamily, requireTls, iamAuth,
-                defaultAuthScheme, roleArn, subnetIds, sgIds, auth, idleClientTimeout,
-                debugLogging, tags, region, endpointNetworkType, targetConnectionNetworkType)
-                : updateDbProxy(r, name, engineFamily, defaultAuthScheme, requireTls,
-                idleClientTimeout, debugLogging, roleArn, subnetIds, sgIds, auth, tags, region,
-                endpointNetworkType, targetConnectionNetworkType);
-        r.setPhysicalId(proxy.getDbProxyName());              // Ref -> DBProxyName
-        r.getAttributes().put("Endpoint", proxy.getEndpoint());   // GetAtt "Endpoint" (bare host)
-        r.getAttributes().put("DBProxyArn", proxy.getDbProxyArn());
-        if (proxy.getVpcId() != null) {
-            r.getAttributes().put("VpcId", proxy.getVpcId());
-        }
-    }
-
-    private DbProxy updateDbProxy(
-            StackResource resource, String name, String engineFamily, String defaultAuthScheme,
-            boolean requireTls, int idleClientTimeout, boolean debugLogging, String roleArn,
-            List<String> subnetIds, List<String> securityGroupIds, List<DbProxyAuth> auth,
-            Map<String, String> tags, String region, String endpointNetworkType,
-            String targetConnectionNetworkType) {
-        DbProxy existing = rdsService.getDbProxy(resource.getPhysicalId(), region);
-        // ModifyDBProxy has no EndpointNetworkType/TargetConnectionNetworkType parameters; AWS
-        // documents both as requiring CloudFormation replacement, same as DBProxyName, EngineFamily,
-        // and VpcSubnetIds.
-        String effectiveEndpointNetworkType = endpointNetworkType != null && !endpointNetworkType.isBlank()
-                ? endpointNetworkType.toUpperCase() : "IPV4";
-        String effectiveTargetConnectionNetworkType =
-                targetConnectionNetworkType != null && !targetConnectionNetworkType.isBlank()
-                ? targetConnectionNetworkType.toUpperCase() : "IPV4";
-        String existingEndpointNetworkType = existing.getEndpointNetworkType() != null
-                ? existing.getEndpointNetworkType() : "IPV4";
-        String existingTargetConnectionNetworkType = existing.getTargetConnectionNetworkType() != null
-                ? existing.getTargetConnectionNetworkType() : "IPV4";
-        if (!Objects.equals(existing.getDbProxyName(), name)
-                || engineFamily == null
-                || !existing.getEngineFamily().equalsIgnoreCase(engineFamily)
-                || !Set.copyOf(existing.getVpcSubnetIds()).equals(Set.copyOf(subnetIds))
-                || !existingEndpointNetworkType.equalsIgnoreCase(effectiveEndpointNetworkType)
-                || !existingTargetConnectionNetworkType.equalsIgnoreCase(effectiveTargetConnectionNetworkType)) {
-            throw new AwsException("UnsupportedOperation",
-                    "Changing DBProxyName, EngineFamily, VpcSubnetIds, EndpointNetworkType, or "
-                            + "TargetConnectionNetworkType requires CloudFormation replacement, "
-                            + "which is not yet supported by Floci.", 400);
-        }
-        return rdsService.modifyDbProxy(existing.getDbProxyName(), defaultAuthScheme, auth,
-                requireTls, idleClientTimeout, debugLogging, roleArn,
-                securityGroupIds, tags, region);
-    }
-
     private void provisionDbProxyTargetGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
                                              ProvisionContext ctx, String region) {
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
@@ -2421,47 +2332,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("DBProxyName", tg.getDbProxyName());
         // The proxy's creation made the group, so its tags are always set in a call of their own.
         recordTags(r, ctx, attributesBefore, tags, retag(tg.getTargetGroupArn(), attributesBefore, tags));
-    }
-
-    private List<DbProxyAuth> parseProxyAuth(JsonNode props, CloudFormationTemplateEngine engine) {
-        List<DbProxyAuth> auth = new ArrayList<>();
-        if (props != null && props.has("Auth") && props.get("Auth").isArray()) {
-            for (JsonNode a : props.get("Auth")) {
-                DbProxyAuth entry = new DbProxyAuth();
-                entry.setAuthScheme(resolveOptional(a, "AuthScheme", engine));
-                entry.setSecretArn(resolveOptional(a, "SecretArn", engine));
-                entry.setIamAuth(resolveOptional(a, "IAMAuth", engine));
-                entry.setClientPasswordAuthType(resolveOptional(a, "ClientPasswordAuthType", engine));
-                entry.setDescription(resolveOptional(a, "Description", engine));
-                entry.setUserName(resolveOptional(a, "UserName", engine));
-                auth.add(entry);
-            }
-        }
-        return auth;
-    }
-
-    private void validateDbProxyNetworkType(
-            String value, String propertyName, boolean dualAllowed, String validValues) {
-        if (value == null || "IPV4".equalsIgnoreCase(value)) {
-            return;
-        }
-        boolean supportedAwsValue = "IPV6".equalsIgnoreCase(value)
-                || (dualAllowed && "DUAL".equalsIgnoreCase(value));
-        if (value.isBlank() || !supportedAwsValue) {
-            throw new AwsException("InvalidParameterValue",
-                    propertyName + " must be " + validValues + ".", 400);
-        }
-    }
-
-    private void deleteDbProxySafe(String name, String region) {
-        try {
-            rdsService.deleteDbProxy(name, region);
-        } catch (AwsException e) {
-            if (!"DBProxyNotFoundFault".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("DB proxy already gone, treating as deleted: {0}", name);
-        }
     }
 
     private void clearDbProxyTargetGroupSafe(String targetGroupArn, String region) {

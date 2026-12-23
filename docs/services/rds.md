@@ -587,6 +587,11 @@ services:
     each names a hostname and DNS names ignore case. Endpoint names are unique per account and Region, a proxy
     holds at most 20 endpoints (`DBProxyEndpointQuotaExceededFault`), and an endpoint with no
     `VpcSecurityGroupIds` gets its VPC's default security group.
+    A CloudFormation update of an `AWS::RDS::DBProxy` changes its other settings in place and leaves tags
+    added outside the stack alone. `DBProxyName`, `EngineFamily`, `VpcSubnetIds`,
+    `EndpointNetworkType` and `TargetConnectionNetworkType` need a new proxy: a changed name makes one and
+    removes the old one, and a change to one of the others under the same name is refused, as
+    CloudFormation refuses it for any custom-named resource. A failed update puts the proxy back.
 
 ## Aurora Serverless v2 scaling
 

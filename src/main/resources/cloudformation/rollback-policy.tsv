@@ -207,7 +207,7 @@ AWS::RDS::DBCluster	unchecked:replaying the previous properties is not checked y
 AWS::RDS::DBClusterParameterGroup	own
 AWS::RDS::DBInstance	own
 AWS::RDS::DBParameterGroup	own
-AWS::RDS::DBProxy	unchecked:replaying the previous properties is not checked yet
+AWS::RDS::DBProxy	own
 AWS::RDS::DBProxyTargetGroup	unchecked:replaying the previous properties is not checked yet
 AWS::RDS::DBSubnetGroup	unchecked:replaying the previous properties is not checked yet
 AWS::RDS::EventSubscription	own
