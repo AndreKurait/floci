@@ -136,12 +136,12 @@ AWS::EKS::IdentityProviderConfig	own:A replacement can keep the name of the prov
 AWS::EKS::Nodegroup	own:Updating a nodegroup with a legacy name-only id publishes the composite id for the same nodegroup.
 AWS::EKS::PodIdentityAssociation	engine
 AWS::EMR::Cluster	engine
-AWS::EMR::InstanceFleetConfig	provisioner
-AWS::EMR::InstanceGroupConfig	provisioner
-AWS::EMR::SecurityConfiguration	provisioner
-AWS::EMR::Step	provisioner
+AWS::EMR::InstanceFleetConfig	engine
+AWS::EMR::InstanceGroupConfig	engine
+AWS::EMR::SecurityConfiguration	engine
+AWS::EMR::Step	engine
 AWS::EMR::Studio	engine
-AWS::EMR::StudioSessionMapping	provisioner
+AWS::EMR::StudioSessionMapping	engine
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
 AWS::ElastiCache::CacheCluster	engine

@@ -25,6 +25,7 @@ class Ec2CreateVolumeParameterChecksTest {
     @Test
     void iopsOfZeroIsRefused() {
         assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "Size", "8",
-                "VolumeType", "gp3", "Iops", "0"), "InvalidParameterValue", "Iops must be greater than zero.");
+                "VolumeType", "gp3", "Iops", "0"), "InvalidParameterValue",
+                "Volume iops of 0 is too low; minimum is 100.");
     }
 }

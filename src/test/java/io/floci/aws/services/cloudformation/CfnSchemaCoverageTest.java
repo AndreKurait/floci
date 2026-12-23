@@ -81,7 +81,7 @@ class CfnSchemaCoverageTest {
     // These three counts only go down: a type moves to the engine, or its row is read. They start from the rows
     // of the upstream table plus the types only this tree provisions (14 provisioner and 2 inline rows, each read
     // against its provisioner).
-    private static final int PROVISIONER_ROWS = 63;
+    private static final int PROVISIONER_ROWS = 58;
     private static final int INLINE_ROWS = 21;
     private static final int UNCHECKED_ROWS = 67;
     private static final Path CHANGE_EXEMPT =
