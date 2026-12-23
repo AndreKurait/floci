@@ -41,6 +41,9 @@ import java.util.Map;
  *   boundary for the delegation partner account {@code 000000000001}.
  *   {@code DelegationRoleBoundaryEnforcementIntegrationTest} relies on it, to see the condition key a
  *   delegated role write publishes.</li>
+ *   <li>{@code floci.services.cloudwatchmetrics.metric-condition-key-prefix=example} gives CloudWatch
+ *   requests condition keys of their metrics. {@code MetricConditionKeysIntegrationTest} relies on it.
+ *   No other policy here names a key of that prefix.</li>
  * </ul>
  *
  * <p>SCP enforcement is inert for every other class. An SCP only applies to a member account of an
@@ -72,6 +75,7 @@ public class IamEnforcementProfile implements QuarkusTestProfile {
         overrides.put("floci.services.docdb.mock", "true");
         overrides.put("floci.services.iam.partner-permission-boundaries-path",
                 "src/test/resources/partner-permission-boundaries.json");
+        overrides.put("floci.services.cloudwatchmetrics.metric-condition-key-prefix", "example");
         return overrides;
     }
 

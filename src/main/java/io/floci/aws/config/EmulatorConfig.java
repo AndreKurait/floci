@@ -3437,6 +3437,17 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * Env var: FLOCI_SERVICES_CLOUDWATCHMETRICS_STORED_INSIGHT_RULE_SCHEMAS (comma-separated)
          */
         Optional<List<String>> storedInsightRuleSchemas();
+
+        /**
+         * The prefix of condition keys that say which metric a request is about, for policies that hold a workload to
+         * metrics of its own. With {@code example}, each metric of a PutMetricData, and a GetMetricStatistics, gives
+         * {@code example:namespace}, {@code example:metricname}, {@code example:dimensions} (the names of its
+         * dimensions) and {@code example:dimension/<Name>} (the value of one). AWS documents
+         * {@code cloudwatch:namespace} alone, which Floci gives a PutMetricData always. Unset gives no other.
+         *
+         * Env var: FLOCI_SERVICES_CLOUDWATCHMETRICS_METRIC_CONDITION_KEY_PREFIX
+         */
+        Optional<String> metricConditionKeyPrefix();
     }
 
     interface PaymentCryptographyServiceConfig {

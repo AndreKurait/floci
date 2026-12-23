@@ -22,10 +22,8 @@ import java.io.IOException;
  * <p>An entity interceptor runs when the resource method reads its body, after every request
  * filter. By then {@link SigV4HeaderSignatureFilter} has verified the signature over the
  * compressed bytes as sent, which are the bytes the client signed, and {@link IamEnforcementFilter}
- * has decided the request from its {@code X-Amz-Target}. Deciding before decompression is sound
- * only because nothing in the {@code PutMetricData} decision comes from the body: its resource is
- * {@code *}. A condition key read from the body, such as {@code cloudwatch:namespace}, would need
- * the body decompressed before IAM.
+ * has decided the request. It reads the keys the body gives it, such as {@code cloudwatch:namespace}, from
+ * a decompressed copy ({@link PassedRoles#jsonBody}).
  *
  * <p>The decompressed metric publication is bounded at 5 MiB, and a body that is too large or cannot be
  * decompressed is refused in the controller's JSON error format. Every other request reads its

@@ -783,10 +783,40 @@ acts on is checked, and each tag it passes is an `aws:RequestTag/<key>`.
 The resource metrics configuration operations carry the `ResourceArn` they name as
 `cloudwatch:ResourceArn`, over Query, JSON and CBOR (see [IAM](iam.md)).
 
+#### Condition keys of a metric
+
+The condition keys AWS documents say one thing about the metric a request publishes: its namespace, `cloudwatch:namespace`.
+A policy can need more to hold a workload to its own metrics, such as the value of a dimension. Set
+`FLOCI_SERVICES_CLOUDWATCHMETRICS_METRIC_CONDITION_KEY_PREFIX` (`floci.services.cloudwatchmetrics.metric-condition-key-prefix`)
+to a prefix of your choice, and `PutMetricData` and `GetMetricStatistics` give these keys to every policy that is evaluated:
+
+| Key, for the prefix `example` | Value |
+|---|---|
+| `example:namespace` | The namespace of the metric |
+| `example:metricname` | Its name |
+| `example:dimensions` | The names of all its dimensions, multi-valued. Absent for a metric without dimensions |
+| `example:dimension/<Name>` | The value of the dimension `<Name>` |
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "cloudwatch:PutMetricData",
+  "Resource": "*",
+  "Condition": {"StringEquals": {
+    "example:namespace": "Example/Service",
+    "example:dimension/TenantId": "tenant-1"
+  }}
+}
+```
+
+Each metric of a `PutMetricData` is evaluated on its own, those in `EntityMetricData` included, and the request is refused
+when one of them is. The keys grant nothing by themselves. They are Floci's own and unset by default, and metrics sent over
+OTLP give none of them.
+
 JSON `PutMetricData` accepts a gzip-compressed body (`Content-Encoding: gzip`), which the AWS
 CLI, boto3 and the other SDKs that call CloudWatch over JSON send by default for any body of
 10 KiB or more. With signature validation and IAM enforcement on, the signature is checked over
-the compressed bytes as sent and IAM decides the request before the body is decompressed. The
+the compressed bytes as sent, and IAM reads its condition keys from the decompressed body. The
 decompressed body is limited to 5 MiB: a larger one returns HTTP 413
 `RequestEntityTooLargeException`, a body that cannot be decompressed returns HTTP 400
 `InvalidRequestException`, and an empty body reads as no input. Other JSON operations do not
