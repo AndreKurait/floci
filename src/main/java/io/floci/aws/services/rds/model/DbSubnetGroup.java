@@ -3,6 +3,7 @@ package io.floci.aws.services.rds.model;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,7 +57,11 @@ public class DbSubnetGroup {
         this.subnetIds = subnetIds != null ? new ArrayList<>(subnetIds) : new ArrayList<>();
     }
 
-    public Map<String, String> getSubnetAvailabilityZones() { return Map.copyOf(subnetAvailabilityZones); }
+    /** The Availability Zone of each subnet, in the group's order. */
+    public Map<String, String> getSubnetAvailabilityZones() {
+        return Collections.unmodifiableMap(subnetAvailabilityZones);
+    }
+
     public void setSubnetAvailabilityZones(Map<String, String> subnetAvailabilityZones) {
         this.subnetAvailabilityZones = subnetAvailabilityZones != null
                 ? new LinkedHashMap<>(subnetAvailabilityZones)
