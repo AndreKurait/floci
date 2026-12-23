@@ -5,18 +5,24 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
@@ -24,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.stream.Collectors;
 
 /**
@@ -32,12 +40,22 @@ import java.util.stream.Collectors;
  * allowed to publish to the target, and the target's KMS key, when it has one, has to allow the role. An SNS topic gets
  * the notification as key-value lines and an SQS queue as a JSON object with the same members, as the PutLifecycleHook
  * API reference describes. A target of another kind, such as a Lambda function, is neither sent to nor refused here.
+ *
+ * <p>The test notification goes out inside PutLifecycleHook, which it can refuse. The launching notification leaves the
+ * group's lock through a bounded in-memory queue and is best effort: a refused or failed delivery is logged, the
+ * instance stays in {@code Pending:Wait} until the hook completes or times out, and queued messages are not persisted
+ * or replayed after shutdown.
  */
 @ApplicationScoped
 public class AutoScalingLifecycleNotifier {
 
+    private static final Logger LOG = Logger.getLogger(AutoScalingLifecycleNotifier.class);
     static final String SERVICE = "AWS Auto Scaling";
     static final String TEST_NOTIFICATION = "autoscaling:TEST_NOTIFICATION";
+    private static final int MAX_PENDING = 4096;
+
+    /** What one launching notification needs once it leaves the group's lock. */
+    private record Launching(String groupArn, String targetArn, String roleArn, Map<String, String> fields) {}
 
     /** Why the role cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
     private static final String NO_ROLE_AUTHORIZER = "no role authorizer";
@@ -59,6 +77,9 @@ public class AutoScalingLifecycleNotifier {
     private final SnsKeyAuthorizer topicKeys;
     private final ObjectMapper mapper;
     private final Clock clock;
+    private final BlockingQueue<Launching> pending = new ArrayBlockingQueue<>(MAX_PENDING);
+    private volatile boolean stopping;
+    private Thread worker;
 
     @Inject
     public AutoScalingLifecycleNotifier(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
@@ -105,6 +126,90 @@ public class AutoScalingLifecycleNotifier {
         if (failure.isPresent()) {
             throw new AwsException("ValidationError", "Unable to publish test notification to the target " + targetArn
                     + ". Please check your target and role configuration. " + failure.get(), 400);
+        }
+    }
+
+    @PostConstruct
+    void start() {
+        worker = new Thread(this::deliverInOrder, "autoscaling-lifecycle-notifier");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    @PreDestroy
+    void stop() {
+        stopping = true;
+        if (worker != null) {
+            worker.interrupt();
+        }
+    }
+
+    /**
+     * Queues the notification Auto Scaling sends to the hook's target when {@code instanceId} enters
+     * {@code Pending:Wait} for a launching hook. Never blocks and never fails the launch: the caller holds the group's
+     * lock.
+     */
+    void launching(AutoScalingGroup group, LifecycleHook hook, String instanceId, String token, Instant time) {
+        if (!delivers(hook.getNotificationTargetArn())) {
+            return;
+        }
+        try {
+            Map<String, String> fields = new LinkedHashMap<>();
+            fields.put("Service", SERVICE);
+            fields.put("Time", TIME.format(time));
+            fields.put("RequestId", UUID.randomUUID().toString());
+            fields.put("Origin", "EC2");
+            fields.put("Destination", "AutoScalingGroup");
+            fields.put("LifecycleActionToken", token);
+            fields.put("AccountId", AwsArnUtils.parse(group.getAutoScalingGroupArn()).accountId());
+            fields.put("AutoScalingGroupName", group.getAutoScalingGroupName());
+            fields.put("LifecycleHookName", hook.getLifecycleHookName());
+            fields.put("EC2InstanceId", instanceId);
+            fields.put("LifecycleTransition", hook.getLifecycleTransition());
+            if (hook.getNotificationMetadata() != null && !hook.getNotificationMetadata().isEmpty()) {
+                fields.put("NotificationMetadata", hook.getNotificationMetadata());
+            }
+            Launching message = new Launching(group.getAutoScalingGroupArn(), hook.getNotificationTargetArn(),
+                    hook.getRoleArn(), fields);
+            if (stopping || !pending.offer(message)) {
+                LOG.warnv("Dropping the launching notification of hook {0} for {1}: the notifier is stopping or its "
+                        + "queue is full", hook.getLifecycleHookName(), instanceId);
+            }
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not queue the launching notification of hook {0} for {1}",
+                    hook.getLifecycleHookName(), instanceId);
+        }
+    }
+
+    private void deliverInOrder() {
+        try {
+            while (!stopping) {
+                send(pending.take());
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } finally {
+            int dropped = pending.size();
+            pending.clear();
+            if (dropped > 0) {
+                LOG.warnv("Dropping {0} queued Auto Scaling lifecycle notification(s): the notifier is stopping",
+                        dropped);
+            }
+        }
+    }
+
+    private void send(Launching message) {
+        String hookName = message.fields().get("LifecycleHookName");
+        try {
+            Optional<String> failure = deliver(AwsArnUtils.parse(message.groupArn()), message.groupArn(),
+                    message.targetArn(), message.roleArn(), message.fields());
+            if (failure.isPresent()) {
+                LOG.warnv("Could not send the launching notification of hook {0} to {1}: {2}", hookName,
+                        message.targetArn(), failure.get());
+            }
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not send the launching notification of hook {0} to {1}", hookName,
+                    message.targetArn());
         }
     }
 

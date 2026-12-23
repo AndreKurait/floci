@@ -3,6 +3,7 @@ package io.floci.aws.services.autoscaling;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.model.Instance;
@@ -29,7 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
- * Best-effort successful scaling events. Immutable events leave the group's lock through a
+ * Best-effort successful scaling and launch lifecycle action events. Immutable events leave the group's lock through a
  * bounded in-memory queue. Queued events are not persisted or replayed after shutdown.
  */
 @ApplicationScoped
@@ -39,10 +40,12 @@ public class AutoScalingEventPublisher {
     static final String SOURCE = "aws.autoscaling";
     static final String LAUNCH = "EC2 Instance Launch Successful";
     static final String TERMINATE = "EC2 Instance Terminate Successful";
+    static final String LAUNCH_LIFECYCLE_ACTION = "EC2 Instance-launch Lifecycle Action";
     private static final int MAX_PENDING = 4096;
 
     private record Group(String arn, String name, String region, String account) {}
 
+    /** {@code instanceArn} is null for an event whose only resource is the group. */
     private record Event(Group group, String instanceArn, String type, String detail, Instant time) {}
 
     private record Activity(String id, String cause, Instant started) {}
@@ -131,6 +134,33 @@ public class AutoScalingEventPublisher {
     }
 
     /**
+     * The event Auto Scaling emits when an instance enters {@code Pending:Wait} for a launching lifecycle hook, with or
+     * without a notification target. Its only resource is the group.
+     */
+    void launchLifecycleAction(AutoScalingGroup group, LifecycleHook hook, String instanceId, String token,
+                               Instant time) {
+        try {
+            Group owner = snapshot(group);
+            ObjectNode detail = mapper.createObjectNode();
+            detail.put("LifecycleActionToken", token);
+            detail.put("AutoScalingGroupName", owner.name());
+            detail.put("LifecycleHookName", hook.getLifecycleHookName());
+            detail.put("EC2InstanceId", instanceId);
+            detail.put("LifecycleTransition", hook.getLifecycleTransition());
+            if (hook.getNotificationMetadata() != null && !hook.getNotificationMetadata().isEmpty()) {
+                detail.put("NotificationMetadata", hook.getNotificationMetadata());
+            }
+            detail.put("Origin", "EC2");
+            detail.put("Destination", "AutoScalingGroup");
+            offer(new Event(owner, null, LAUNCH_LIFECYCLE_ACTION, detail.toString(),
+                    time.truncatedTo(ChronoUnit.SECONDS)), instanceId);
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not queue Auto Scaling lifecycle action event of hook {0} for {1}",
+                    hook.getLifecycleHookName(), instanceId);
+        }
+    }
+
+    /**
      * Captures ownership before membership or the group is deleted. EC2 invokes this callback
      * only after the request succeeded and native teardown established that the container is gone.
      */
@@ -190,7 +220,10 @@ public class AutoScalingEventPublisher {
         detail.put("Destination", launch ? "AutoScalingGroup" : "EC2");
         String instanceArn = AwsArnUtils.Arn.of("ec2", group.region(), group.account(),
                 Ec2ResourceType.INSTANCE.prefix() + instanceId).toString();
-        Event event = new Event(group, instanceArn, launch ? LAUNCH : TERMINATE, detail.toString(), completed);
+        offer(new Event(group, instanceArn, launch ? LAUNCH : TERMINATE, detail.toString(), completed), instanceId);
+    }
+
+    private void offer(Event event, String instanceId) {
         if (stopping || !pending.offer(event)) {
             LOG.warnv("Dropping Auto Scaling event for {0}: publisher is stopping or its queue is full", instanceId);
         }
@@ -213,10 +246,13 @@ public class AutoScalingEventPublisher {
     }
 
     private void deliver(Event event) {
+        String subject = event.instanceArn() == null ? event.group().arn() : event.instanceArn();
         try {
             Map<String, Object> entry = EventBridgeService.serviceEventEntry(
                     SOURCE, event.type(), event.detail(), event.group().arn());
-            ((ArrayNode) entry.get("Resources")).add(event.instanceArn());
+            if (event.instanceArn() != null) {
+                ((ArrayNode) entry.get("Resources")).add(event.instanceArn());
+            }
             entry.put("EventBusName", "default");
             entry.put("Account", event.group().account());
             entry.put("Region", event.group().region());
@@ -225,11 +261,11 @@ public class AutoScalingEventPublisher {
                 EventBridgeService.PutEventsResult result =
                         eventBridge.putEvents(List.of(entry), event.group().region());
                 if (result.failedCount() > 0) {
-                    LOG.warnv("EventBridge rejected Auto Scaling event for {0}", event.instanceArn());
+                    LOG.warnv("EventBridge rejected Auto Scaling event for {0}", subject);
                 }
             });
         } catch (RuntimeException failure) {
-            LOG.warnv(failure, "Could not deliver Auto Scaling event for {0}", event.instanceArn());
+            LOG.warnv(failure, "Could not deliver Auto Scaling event for {0}", subject);
         }
     }
 }

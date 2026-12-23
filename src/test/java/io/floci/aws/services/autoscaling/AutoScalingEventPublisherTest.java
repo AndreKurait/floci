@@ -2,6 +2,7 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -71,6 +72,62 @@ class AutoScalingEventPublisherTest {
         assertEquals("AutoScalingGroup", detail.path("Destination").asText());
         assertEquals(NOW, Instant.parse(detail.path("StartTime").asText()));
         assertEquals(NOW, Instant.parse(detail.path("EndTime").asText()));
+    }
+
+    @Test
+    void launchLifecycleActionNamesTheGroupAndCarriesTheDocumentedDetails() throws Exception {
+        capture();
+        publisher.start();
+        publisher.launchLifecycleAction(group(), hook("my-hook", "metadata"), "i-owned", "token-1",
+                NOW.plusNanos(123456789));
+
+        Map<String, Object> event = take();
+        assertEquals("aws.autoscaling", event.get("Source"));
+        assertEquals("EC2 Instance-launch Lifecycle Action", event.get("DetailType"));
+        assertEquals(ACCOUNT, event.get("Account"));
+        assertEquals(REGION, event.get("Region"));
+        assertEquals("default", event.get("EventBusName"));
+        assertEquals(NOW, event.get("Time"));
+        JsonNode resources = mapper.valueToTree(event.get("Resources"));
+        assertEquals(1, resources.size());
+        assertEquals(group().getAutoScalingGroupArn(), resources.get(0).asText());
+        JsonNode detail = mapper.readTree((String) event.get("Detail"));
+        assertEquals(8, detail.size());
+        assertEquals("token-1", detail.path("LifecycleActionToken").asText());
+        assertEquals("owned-group", detail.path("AutoScalingGroupName").asText());
+        assertEquals("my-hook", detail.path("LifecycleHookName").asText());
+        assertEquals("i-owned", detail.path("EC2InstanceId").asText());
+        assertEquals("autoscaling:EC2_INSTANCE_LAUNCHING", detail.path("LifecycleTransition").asText());
+        assertEquals("metadata", detail.path("NotificationMetadata").asText());
+        assertEquals("EC2", detail.path("Origin").asText());
+        assertEquals("AutoScalingGroup", detail.path("Destination").asText());
+    }
+
+    @Test
+    void launchLifecycleActionLeavesOutNotificationMetadataTheHookDoesNotHave() throws Exception {
+        capture();
+        publisher.start();
+        publisher.launchLifecycleAction(group(), hook("my-hook", null), "i-owned", "token-1", NOW);
+        publisher.launchLifecycleAction(group(), hook("empty-hook", ""), "i-owned", "token-2", NOW);
+
+        for (int sent = 0; sent < 2; sent++) {
+            JsonNode detail = mapper.readTree((String) take().get("Detail"));
+            assertEquals(7, detail.size());
+            assertFalse(detail.has("NotificationMetadata"));
+        }
+    }
+
+    @Test
+    void launchLifecycleActionOfAGroupWithoutAnArnDoesNotFailTheLaunch() throws Exception {
+        capture();
+        publisher.start();
+        AutoScalingGroup unnamed = new AutoScalingGroup();
+        unnamed.setAutoScalingGroupName("owned-group");
+
+        assertDoesNotThrow(() -> publisher.launchLifecycleAction(unnamed, hook("my-hook", null), "i-owned", "token-1",
+                NOW));
+
+        assertNull(received.poll(100, TimeUnit.MILLISECONDS));
     }
 
     @Test
@@ -252,6 +309,15 @@ class AutoScalingEventPublisherTest {
         group.setAutoScalingGroupArn("arn:aws-cn:autoscaling:cn-north-1:" + ACCOUNT
                 + ":autoScalingGroup:owned:autoScalingGroupName/owned-group");
         return group;
+    }
+
+    private static LifecycleHook hook(String name, String metadata) {
+        LifecycleHook hook = new LifecycleHook();
+        hook.setLifecycleHookName(name);
+        hook.setAutoScalingGroupName("owned-group");
+        hook.setLifecycleTransition("autoscaling:EC2_INSTANCE_LAUNCHING");
+        hook.setNotificationMetadata(metadata);
+        return hook;
     }
 
     private static Instance instance() {

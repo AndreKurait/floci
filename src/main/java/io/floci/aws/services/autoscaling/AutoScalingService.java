@@ -2546,7 +2546,22 @@ public class AutoScalingService implements PassedRoleLookup {
                     LaunchLifecycleAction.start(hook, now));
         }
         instance.setLifecycleState("Pending:Wait");
+        for (LifecycleHook hook : launching) {
+            announceLaunchLifecycleAction(group, instance, hook, now);
+        }
         return true;
+    }
+
+    /** Queues, without blocking, the target message and the event a launching hook sends once its instance waits. */
+    private void announceLaunchLifecycleAction(AutoScalingGroup group, AsgInstance instance, LifecycleHook hook,
+                                               Instant now) {
+        String token = instance.getLaunchLifecycleActions().get(hook.getLifecycleHookName()).token();
+        if (eventPublisher != null) {
+            eventPublisher.launchLifecycleAction(group, hook, instance.getInstanceId(), token, now);
+        }
+        if (lifecycleNotifier != null) {
+            lifecycleNotifier.launching(group, hook, instance.getInstanceId(), token, now);
+        }
     }
 
     /** Resolve all hooks for each waiting instance; a single abandonment prevents admission. */

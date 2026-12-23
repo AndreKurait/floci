@@ -289,8 +289,9 @@ request or incomplete teardown does not produce a success event.
 
 Delivery is best effort through a bounded in-memory queue. Events pending when
 Floci stops are discarded. This does not implement unsuccessful scaling events,
-lifecycle wait events, warm-pool movement events or SNS notification configuration
-APIs. Existing load-balancer registration behavior is unchanged; these events do
+termination lifecycle events, warm-pool movement events or SNS notification
+configuration APIs; the launch lifecycle action event is described with
+[lifecycle hooks](#notification-targets). Existing load-balancer registration behavior is unchanged; these events do
 not establish application or load-balancer health.
 
 The SDK coverage consumes actual SQS messages through default-bus rules and tests
@@ -398,6 +399,26 @@ not in the group's account, does not trust `autoscaling.amazonaws.com`, or is no
 allowed `sns:Publish` on the topic or `sqs:SendMessage` and `sqs:GetQueueUrl` on the
 queue, and when the target's KMS key does not allow the role. A target that is neither a
 topic nor a queue, such as a Lambda function, is stored without a test and is not sent to.
+
+When an instance enters `Pending:Wait` for a launching hook, Floci sends the hook's target
+the launching message, in the same two forms: `Service`, `Time`, `RequestId`, `Origin`
+(`EC2`), `Destination` (`AutoScalingGroup`), `LifecycleActionToken`, `AccountId`,
+`AutoScalingGroupName`, `LifecycleHookName`, `EC2InstanceId`, `LifecycleTransition`
+(`autoscaling:EC2_INSTANCE_LAUNCHING`) and, when the hook has metadata,
+`NotificationMetadata`. The token is the one `CompleteLifecycleAction` accepts for the
+instance. The role and the key are checked again when the message goes out. Delivery is
+best effort through a bounded in-memory queue: a refused or failed message is logged, the
+instance stays in `Pending:Wait` until the hook completes or times out, and messages
+pending when Floci stops are discarded.
+
+Every launching hook also puts an `EC2 Instance-launch Lifecycle Action` event, with source
+`aws.autoscaling`, on the group's default EventBridge bus, whether or not it has a target.
+Its only resource is the group's ARN, and its detail holds `LifecycleActionToken`,
+`AutoScalingGroupName`, `LifecycleHookName`, `EC2InstanceId`, `LifecycleTransition`,
+`NotificationMetadata` when set, `Origin` and `Destination`, as the
+[Auto Scaling event reference](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-event-reference.html)
+shows them. It is delivered best effort like the success events above. A termination hook
+is stored but never acted on, so it sends no message and no event.
 
 ### Scaling Policies
 
