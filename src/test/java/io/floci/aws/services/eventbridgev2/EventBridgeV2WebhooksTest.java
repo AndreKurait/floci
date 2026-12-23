@@ -515,7 +515,7 @@ class EventBridgeV2WebhooksTest {
     private void subscriber(String name, String transformer, String state, String... extra) {
         service.createSubscriber(json("{\"Name\":\"" + name + "\",\"EventBusArn\":\"" + bus + "\",\"State\":\"" + state
                 + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + QUEUE + "\",\"RoleArn\":\"" + ROLE
-                + "\"},\"Transformer\":" + transformer + String.join("", extra) + "}"), REGION);
+                + "\"},\"Transformer\":" + transformer + String.join("", extra) + "}"), REGION, UNCHECKED);
     }
 
     private void revoke(String arn) {

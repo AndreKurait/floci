@@ -209,7 +209,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
         request.put("EventBusArn", bus);
         request.putObject("InvokeConfiguration").put("TargetArn", CLASSIC).put("RoleArn", ROLE);
         request.set("RetryPolicy", json("{\"MaxRetryAttempts\":0}"));
-        return service.createSubscriber(request, REGION);
+        return service.createSubscriber(request, REGION, UNCHECKED);
     }
 
     private ObjectNode putRequest(ObjectNode... entries) {

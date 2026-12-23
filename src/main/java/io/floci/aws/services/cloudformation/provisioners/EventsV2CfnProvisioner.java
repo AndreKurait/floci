@@ -154,9 +154,14 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
         Optional<SubscriberV2> prior = ctx.isUpdate()
                 ? service.findSubscriber(ctx.priorPhysicalId(), ctx.region()) : Optional.empty();
         SubscriberV2 subscriber;
+        EventBusV2KeyAuthorizer.Checks checks = busKeys.by(operationCaller.caller(ctx.region()));
         if (prior.isPresent() && sameIdentity(prior.get(), request)) {
-            r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
-            subscriber = service.replaceSubscriberSettings(ctx.priorPhysicalId(), request, ctx.region());
+            if (ctx.writes(r.getResourceType(), props)) {
+                r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
+                subscriber = service.replaceSubscriberSettings(ctx.priorPhysicalId(), request, ctx.region(), checks);
+            } else {
+                subscriber = prior.get();
+            }
         } else {
             request.remove("ResumePosition");
             if (prior.isPresent() && prior.get().getName().equals(JsonNodes.asText(request.path("Name")))) {
@@ -164,7 +169,7 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
                 service.deleteSubscriber(prior.get().getArn(), ctx.region());
             }
             try {
-                subscriber = service.createSubscriber(request, ctx.region());
+                subscriber = service.createSubscriber(request, ctx.region(), checks);
             } catch (RuntimeException createFailure) {
                 if (r.getAttributes().containsKey(DELETED_PRIOR_ATTR)) {
                     try {

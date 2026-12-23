@@ -62,7 +62,7 @@ class EventBridgeV2StoredTagsTest {
                 .getArn();
         subscriberArn = service.createSubscriber(json("{\"Name\":\"sub\",\"EventBusArn\":\"" + busArn
                 + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + QUEUE + "\",\"RoleArn\":\"" + ROLE
-                + "\"},\"Tags\":{\"team\":\"x\"}}"), REGION).getArn();
+                + "\"},\"Tags\":{\"team\":\"x\"}}"), REGION, UNCHECKED).getArn();
         EventSourceV2 source = service.createEventSource(json("{\"ClientToken\":\"t\",\"Name\":\"hook\","
                 + "\"EventBusArn\":\"" + busArn + "\",\"Configuration\":{\"WebhookEventsConfiguration\":"
                 + "{\"AuthConfiguration\":{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Tok\","

@@ -489,10 +489,11 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
     /**
      * Creates a subscriber on a bus of the caller's, delivering each event it accepts that matches every filter
      * to its target, an Amazon SQS queue of the caller's. A retry with the {@code ClientToken} of an earlier create
-     * returns that subscriber when it repeats the request, and fails when it changes it.
+     * returns that subscriber when it repeats the request, and fails when it changes it. {@code checks} decides the
+     * caller's bus key permission before the subscriber is stored.
      */
-    public SubscriberV2 createSubscriber(JsonNode request, String region) {
-        return started(storeSubscriber(request, region));
+    public SubscriberV2 createSubscriber(JsonNode request, String region, EventBusV2KeyAuthorizer.Checks checks) {
+        return started(storeSubscriber(request, region, checks));
     }
 
     private record StoredSubscriber(SubscriberV2 subscriber, OrderedQueue<BusDelivery> queued) {
@@ -505,7 +506,8 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         return stored.subscriber();
     }
 
-    private synchronized StoredSubscriber storeSubscriber(JsonNode request, String region) {
+    private synchronized StoredSubscriber storeSubscriber(JsonNode request, String region,
+                                                          EventBusV2KeyAuthorizer.Checks checks) {
         String name = requireName(request);
         String eventBusArn = requireText(request, "EventBusArn");
         Map<String, String> tags = readTags(request.get("Tags"));
@@ -525,6 +527,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
             return new StoredSubscriber(retried.get(), null);
         }
         EventBusV2 bus = requireEventBus(eventBusArn, region);
+        checks.subscriber(bus.getKmsKeyIdentifier(), bus.getArn());
         String key = subscriberKey(region, bus.getName(), name);
         if (subscribers.get(key).isPresent()) {
             throw resourceAlreadyExists();
@@ -565,12 +568,16 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
      * Its name, bus, type and starting position are its identity and are not read. Its {@code ResumePosition} applies
      * only to an update that moves {@code State} from {@code STOPPED} to {@code RUNNING}, as the resource type says.
      */
-    public SubscriberV2 replaceSubscriberSettings(String subscriberArn, JsonNode request, String region) {
-        return started(replaceSettings(subscriberArn, request, region));
+    public SubscriberV2 replaceSubscriberSettings(String subscriberArn, JsonNode request, String region,
+                                                  EventBusV2KeyAuthorizer.Checks checks) {
+        return started(replaceSettings(subscriberArn, request, region, checks));
     }
 
-    private synchronized StoredSubscriber replaceSettings(String subscriberArn, JsonNode request, String region) {
+    private synchronized StoredSubscriber replaceSettings(String subscriberArn, JsonNode request, String region,
+                                                          EventBusV2KeyAuthorizer.Checks checks) {
         SubscriberV2 subscriber = requireSubscriber(subscriberArn, region);
+        EventBusV2 subscriberBus = requireEventBus(subscriber.getEventBusArn(), region);
+        checks.subscriber(subscriberBus.getKmsKeyIdentifier(), subscriberBus.getArn());
         Map<String, String> tags = readTags(request.get("Tags"));
         refuseReservedTagKeys(tags.keySet());
         requireStoredTagLimit(tags.size());
@@ -583,11 +590,12 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
      * target stays the subscriber's own: the request's {@code InvokeConfiguration} carries the role and target
      * parameters but no {@code TargetArn}.
      */
-    public SubscriberV2 updateSubscriber(JsonNode request, String region) {
-        return started(storeUpdate(request, region));
+    public SubscriberV2 updateSubscriber(JsonNode request, String region, EventBusV2KeyAuthorizer.Checks checks) {
+        return started(storeUpdate(request, region, checks));
     }
 
-    private synchronized StoredSubscriber storeUpdate(JsonNode request, String region) {
+    private synchronized StoredSubscriber storeUpdate(JsonNode request, String region,
+                                                      EventBusV2KeyAuthorizer.Checks checks) {
         String resumePosition = text(request, "ResumePosition");
         List<String> resumePositions = List.of("LAST_PROCESSED", "LATEST");
         if (resumePosition != null && !resumePositions.contains(resumePosition)) {
@@ -595,6 +603,8 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
                     SmithyValidationErrors.notInEnum(resumePosition, "resumePosition", resumePositions));
         }
         SubscriberV2 subscriber = requireSubscriber(requireText(request, "SubscriberArn"), region);
+        EventBusV2 subscriberBus = requireEventBus(subscriber.getEventBusArn(), region);
+        checks.subscriber(subscriberBus.getKmsKeyIdentifier(), subscriberBus.getArn());
         JsonNode invokeConfiguration = optionalStructure(request, "InvokeConfiguration");
         if (invokeConfiguration != null && invokeConfiguration.has("TargetArn")) {
             throw invalidInput("InvokeConfiguration.TargetArn cannot be updated.");

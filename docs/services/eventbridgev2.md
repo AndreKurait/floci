@@ -71,7 +71,10 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
   back. A stack that drops the key checks `kms:Decrypt` on the current key, and a bus whose properties and key are
   unchanged is neither written nor checked.
   `PutEvents` and `PutRawEvents` check `kms:Decrypt` on the key of the bus they publish to, before any entry is
-  accepted, and a refusal fails the whole request with `AccessDeniedException`.
+  accepted, and a refusal fails the whole request with `AccessDeniedException`. `CreateSubscriber` and `UpdateSubscriber`
+  check `kms:Decrypt` on the key of the subscriber's bus, as the subscriber configuration is encrypted under that key.
+  A stack checks a subscriber it creates, and one whose settings it changes, as the caller of the operation or its
+  execution role; a subscriber whose settings are unchanged is neither written nor checked.
   An empty value is accepted. The state of the key is not checked.
 - `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set. The bus
   keeps every event it accepts for that many days, for subscribers that start in the past. See

@@ -99,7 +99,7 @@ class EventBridgeV2TaggingTest {
                 .getArn();
         subscriberArn = service.createSubscriber(json("{\"Name\":\"sub\",\"EventBusArn\":\"" + busArn
                 + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + QUEUE + "\",\"RoleArn\":\"" + ROLE
-                + "\"},\"Tags\":{\"team\":\"x\"}}"), REGION).getArn();
+                + "\"},\"Tags\":{\"team\":\"x\"}}"), REGION, UNCHECKED).getArn();
         sourceArn = service.createEventSource(json("{\"ClientToken\":\"t\",\"Name\":\"hook\","
                 + "\"EventBusArn\":\"" + busArn + "\",\"Configuration\":{\"WebhookEventsConfiguration\":"
                 + "{\"AuthConfiguration\":{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Tok\","
@@ -458,9 +458,9 @@ class EventBridgeV2TaggingTest {
     @Test
     void createSubscriberRefusesAReservedKeyInAnyCaseAndStoresNothing() {
         assertError("AccessDeniedException", 403, RESERVED,
-                () -> service.createSubscriber(subscriber("new", busArn, "{\"aws:x\":\"v\"}", null), REGION));
+                () -> service.createSubscriber(subscriber("new", busArn, "{\"aws:x\":\"v\"}", null), REGION, UNCHECKED));
         assertError("AccessDeniedException", 403, RESERVED,
-                () -> service.createSubscriber(subscriber("new", busArn, "{\"AWS:y\":\"v\"}", null), REGION));
+                () -> service.createSubscriber(subscriber("new", busArn, "{\"AWS:y\":\"v\"}", null), REGION, UNCHECKED));
 
         assertEquals(1, subscribers.scan(key -> true).size());
     }
@@ -468,7 +468,7 @@ class EventBridgeV2TaggingTest {
     @Test
     void createSubscriberAnswersABadClientTokenBeforeAReservedKey() {
         assertError("InvalidInputException", 400, "ClientToken must be 1-64 printable ASCII characters.",
-                () -> service.createSubscriber(subscriber("new", busArn, "{\"aws:x\":\"v\"}", ""), REGION));
+                () -> service.createSubscriber(subscriber("new", busArn, "{\"aws:x\":\"v\"}", ""), REGION, UNCHECKED));
     }
 
     @Test
@@ -481,9 +481,9 @@ class EventBridgeV2TaggingTest {
         assertError("LimitExceededException", 400, TAG_LIMIT, () -> service.replaceEventBusSettings(busArn,
                 json("{\"Description\":\"changed\",\"Tags\":" + tagsOf(51) + "}"), REGION, UNCHECKED));
         assertError("AccessDeniedException", 403, RESERVED, () -> service.replaceSubscriberSettings(subscriberArn,
-                json("{\"Description\":\"changed\",\"Tags\":{\"AWS:y\":\"v\"}}"), REGION));
+                json("{\"Description\":\"changed\",\"Tags\":{\"AWS:y\":\"v\"}}"), REGION, UNCHECKED));
         assertError("LimitExceededException", 400, TAG_LIMIT, () -> service.replaceSubscriberSettings(subscriberArn,
-                json("{\"Description\":\"changed\",\"Tags\":" + tagsOf(51) + "}"), REGION));
+                json("{\"Description\":\"changed\",\"Tags\":" + tagsOf(51) + "}"), REGION, UNCHECKED));
 
         assertEquals(busTags, service.storedTags(busArn));
         assertEquals(subscriberTags, service.storedTags(subscriberArn));
@@ -494,11 +494,11 @@ class EventBridgeV2TaggingTest {
 
     @Test
     void createSubscriberAcceptsFiftyTagsAndRefusesFiftyOne() {
-        assertEquals(50, service.createSubscriber(subscriber("fifty", busArn, tagsOf(50), null), REGION)
+        assertEquals(50, service.createSubscriber(subscriber("fifty", busArn, tagsOf(50), null), REGION, UNCHECKED)
                 .getTags().size());
 
         assertError("LimitExceededException", 400, TAG_LIMIT,
-                () -> service.createSubscriber(subscriber("fifty-one", busArn, tagsOf(51), null), REGION));
+                () -> service.createSubscriber(subscriber("fifty-one", busArn, tagsOf(51), null), REGION, UNCHECKED));
         assertEquals(2, subscribers.scan(key -> true).size());
     }
 
@@ -506,33 +506,33 @@ class EventBridgeV2TaggingTest {
     void createSubscriberAnswersAReservedKeyBeforeTheFilterTheReplayTheBusAndTheNameClash() {
         ObjectNode badFilter = (ObjectNode) subscriber("new", busArn, "{\"aws:x\":\"v\"}", null);
         badFilter.putObject("FilterConfiguration").put("Scope", "BAD");
-        assertError("AccessDeniedException", 403, RESERVED, () -> service.createSubscriber(badFilter, REGION));
-        service.createSubscriber(subscriber("first", busArn, "{}", "t1"), REGION);
+        assertError("AccessDeniedException", 403, RESERVED, () -> service.createSubscriber(badFilter, REGION, UNCHECKED));
+        service.createSubscriber(subscriber("first", busArn, "{}", "t1"), REGION, UNCHECKED);
         assertError("AccessDeniedException", 403, RESERVED,
-                () -> service.createSubscriber(subscriber("second", busArn, "{\"aws:x\":\"v\"}", "t1"), REGION));
+                () -> service.createSubscriber(subscriber("second", busArn, "{\"aws:x\":\"v\"}", "t1"), REGION, UNCHECKED));
         assertError("AccessDeniedException", 403, RESERVED, () -> service.createSubscriber(
-                subscriber("new", withOtherId(busArn), "{\"aws:x\":\"v\"}", null), REGION));
+                subscriber("new", withOtherId(busArn), "{\"aws:x\":\"v\"}", null), REGION, UNCHECKED));
         assertError("AccessDeniedException", 403, RESERVED,
-                () -> service.createSubscriber(subscriber("sub", busArn, "{\"aws:x\":\"v\"}", null), REGION));
+                () -> service.createSubscriber(subscriber("sub", busArn, "{\"aws:x\":\"v\"}", null), REGION, UNCHECKED));
     }
 
     @Test
     void createSubscriberAnswersTheBusLookupAndTheNameClashBeforeTheLimit() {
         String missing = withOtherId(busArn);
         assertError("ResourceNotFoundException", 404, "Event bus " + missing + " does not exist.",
-                () -> service.createSubscriber(subscriber("new", missing, tagsOf(51), null), REGION));
+                () -> service.createSubscriber(subscriber("new", missing, tagsOf(51), null), REGION, UNCHECKED));
         assertError("ResourceAlreadyExistsException", 409, "Resource already exists",
-                () -> service.createSubscriber(subscriber("sub", busArn, tagsOf(51), "other"), REGION));
+                () -> service.createSubscriber(subscriber("sub", busArn, tagsOf(51), "other"), REGION, UNCHECKED));
     }
 
     @Test
     void createSubscriberAnswersTheLimitBeforeTheMismatchOfAnotherNameOnly() {
-        service.createSubscriber(subscriber("first", busArn, "{}", "t1"), REGION);
+        service.createSubscriber(subscriber("first", busArn, "{}", "t1"), REGION, UNCHECKED);
 
         assertError("LimitExceededException", 400, TAG_LIMIT,
-                () -> service.createSubscriber(subscriber("second", busArn, tagsOf(51), "t1"), REGION));
+                () -> service.createSubscriber(subscriber("second", busArn, tagsOf(51), "t1"), REGION, UNCHECKED));
         assertError("IdempotentParameterMismatchException", 409, "ClientToken t1 was used with a different request.",
-                () -> service.createSubscriber(subscriber("first", busArn, tagsOf(51), "t1"), REGION));
+                () -> service.createSubscriber(subscriber("first", busArn, tagsOf(51), "t1"), REGION, UNCHECKED));
     }
 
     @Test

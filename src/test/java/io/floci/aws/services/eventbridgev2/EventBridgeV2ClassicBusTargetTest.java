@@ -111,12 +111,12 @@ class EventBridgeV2ClassicBusTargetTest {
 
     @Test
     void createSubscriber_acceptedClassicBuses() {
-        SubscriberV2 missing = service.createSubscriber(json(request(CLASSIC, "", "")), REGION);
+        SubscriberV2 missing = service.createSubscriber(json(request(CLASSIC, "", "")), REGION, UNCHECKED);
         SubscriberV2 defaultBus = service.createSubscriber(json(request(
-                "arn:aws:events:us-east-1:000000000000:event-bus/default", "", "").replace("\"s\"", "\"d\"")), REGION);
+                "arn:aws:events:us-east-1:000000000000:event-bus/default", "", "").replace("\"s\"", "\"d\"")), REGION, UNCHECKED);
         SubscriberV2 fifo = service.createSubscriber(json(request(CLASSIC, "",
                 ",\"Type\":\"FIFO\",\"Transformer\":{\"Type\":\"RAW\"},\"BatchConfiguration\":{\"MaxBatchSize\":10}")
-                .replace("\"s\"", "\"f\"")), REGION);
+                .replace("\"s\"", "\"f\"")), REGION, UNCHECKED);
 
         assertEquals(CLASSIC, missing.getInvokeConfiguration().path("TargetArn").asString());
         assertEquals("arn:aws:events:us-east-1:000000000000:event-bus/default",
@@ -130,14 +130,14 @@ class EventBridgeV2ClassicBusTargetTest {
             "\"Transformer\":{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\"{% 1 %}\"}}",
             "\"Transformer\":{\"Type\":\"WITH_METADATA\"}"})
     void updateSubscriber_transformerOtherThanRaw_isRefused(String transformer) {
-        SubscriberV2 created = service.createSubscriber(json(request(CLASSIC, "", "")), REGION);
+        SubscriberV2 created = service.createSubscriber(json(request(CLASSIC, "", "")), REGION, UNCHECKED);
 
         assertRefusedUpdate(TRANSFORMER, "{\"SubscriberArn\":\"" + created.getArn() + "\"," + transformer + "}");
     }
 
     @Test
     void updateSubscriber_blockAndMaxBatchSize_areRefused() {
-        SubscriberV2 created = service.createSubscriber(json(request(CLASSIC, "", "")), REGION);
+        SubscriberV2 created = service.createSubscriber(json(request(CLASSIC, "", "")), REGION, UNCHECKED);
 
         assertRefusedUpdate("EventBusV2Parameters is not supported for target " + CLASSIC
                         + ". Expected no target parameters",
@@ -148,13 +148,13 @@ class EventBridgeV2ClassicBusTargetTest {
     }
 
     private void assertRefused(String message, String request) {
-        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(message, e.getMessage());
     }
 
     private void assertRefusedUpdate(String message, String request) {
-        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json(request), REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json(request), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(message, e.getMessage());
     }

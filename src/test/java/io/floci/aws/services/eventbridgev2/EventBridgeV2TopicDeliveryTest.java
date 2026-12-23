@@ -393,7 +393,7 @@ class EventBridgeV2TopicDeliveryTest {
         }).when(snsService).publishBatch(any(), any(), any());
         subscribe(null, null, null);
         service.createSubscriber(json("{\"Name\":\"queue\",\"EventBusArn\":\"" + bus + "\",\"InvokeConfiguration\":"
-                + "{\"TargetArn\":\"" + QUEUE_ARN_PREFIX + "q\",\"RoleArn\":\"" + ROLE + "\"}}"), REGION);
+                + "{\"TargetArn\":\"" + QUEUE_ARN_PREFIX + "q\",\"RoleArn\":\"" + ROLE + "\"}}"), REGION, UNCHECKED);
 
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\","
                 + "\"Detail\":\"{}\"}]}"), REGION, UNCHECKED);
@@ -554,7 +554,7 @@ class EventBridgeV2TopicDeliveryTest {
             request.set("BatchConfiguration", json(batchConfiguration));
         }
         request.putObject("OnFailureConfiguration").put("Arn", QUEUE_ARN_PREFIX + "dead");
-        SubscriberV2 subscriber = service.createSubscriber(request, REGION);
+        SubscriberV2 subscriber = service.createSubscriber(request, REGION, UNCHECKED);
         subscriberArn = subscriber.getArn();
         return subscriber;
     }

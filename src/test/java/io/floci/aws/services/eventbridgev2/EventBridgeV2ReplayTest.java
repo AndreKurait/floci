@@ -301,7 +301,7 @@ class EventBridgeV2ReplayTest {
         assertRefused(message, ",\"PointInTimeConfiguration\":{}");
         assertRefused(message, ",\"StartingPosition\":\"LATEST\",\"PointInTimeConfiguration\":{}");
         AwsException refused = assertThrows(AwsException.class,
-                () -> service.createSubscriber(json(request("s", missingBus, pit("{}"))), REGION));
+                () -> service.createSubscriber(json(request("s", missingBus, pit("{}"))), REGION, UNCHECKED));
         assertEquals("InvalidInputException", refused.getErrorCode());
         assertEquals(message, refused.getMessage());
     }
@@ -314,7 +314,7 @@ class EventBridgeV2ReplayTest {
         assertRefused(message, pit("{\"PointType\":\"FOO\"}"));
         AwsException refused = assertThrows(AwsException.class,
                 () -> service.createSubscriber(json(request("s", missingBus, pit("{\"PointType\":\"FOO\"}"))),
-                        REGION));
+                        REGION, UNCHECKED));
         assertEquals("InvalidInputException", refused.getErrorCode());
         assertEquals(message, refused.getMessage());
     }
@@ -486,7 +486,7 @@ class EventBridgeV2ReplayTest {
     void pointInTime_horizonWithAnEndPoint_accepted() {
         clock.advance(Duration.ofHours(1));
         service.createSubscriber(json(request("s", bus, pit("{\"PointType\":\"HORIZON\",\"EndPoint\":"
-                + seconds(clock.instant()) + "}"))), REGION);
+                + seconds(clock.instant()) + "}"))), REGION, UNCHECKED);
     }
 
     @Test
@@ -525,10 +525,10 @@ class EventBridgeV2ReplayTest {
         String late = createBus("late");
         Instant now = clock.instant();
 
-        service.createSubscriber(json(request("accepted", late, pit(timestamp(now.minusMillis(1), now)))), REGION);
+        service.createSubscriber(json(request("accepted", late, pit(timestamp(now.minusMillis(1), now)))), REGION, UNCHECKED);
 
         AwsException refused = assertThrows(AwsException.class, () -> service.createSubscriber(
-                json(request("refused", late, pit(timestamp(now.minusSeconds(1), now)))), REGION));
+                json(request("refused", late, pit(timestamp(now.minusSeconds(1), now)))), REGION, UNCHECKED));
         assertEquals("InvalidInputException", refused.getErrorCode());
         assertEquals("PointInTimeConfiguration.StartingPoint (2026-12-11T09:59:59.500Z) falls outside the bus's "
                 + "retention window", refused.getMessage());
@@ -880,13 +880,13 @@ class EventBridgeV2ReplayTest {
     }
 
     private void update(String arn, String extra) {
-        service.updateSubscriber(json("{\"SubscriberArn\":\"" + arn + "\"" + extra + "}"), REGION);
+        service.updateSubscriber(json("{\"SubscriberArn\":\"" + arn + "\"" + extra + "}"), REGION, UNCHECKED);
     }
 
     private void replace(String arn, String extra) {
         service.replaceSubscriberSettings(arn, json("{\"InvokeConfiguration\":{\"TargetArn\":\"arn:aws:sqs:" + REGION
                 + ":" + ACCOUNT + ":live\",\"RoleArn\":\"" + ROLE + "\"},\"Transformer\":"
-                + "{\"Type\":\"WITH_METADATA\"}" + extra + "}"), REGION);
+                + "{\"Type\":\"WITH_METADATA\"}" + extra + "}"), REGION, UNCHECKED);
         settle();
     }
 
@@ -897,7 +897,7 @@ class EventBridgeV2ReplayTest {
 
     private void assertRefused(String message, String extra) {
         AwsException refused = assertThrows(AwsException.class,
-                () -> service.createSubscriber(json(request("s", bus, extra)), REGION));
+                () -> service.createSubscriber(json(request("s", bus, extra)), REGION, UNCHECKED));
         assertEquals("InvalidInputException", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
         assertEquals(message, refused.getMessage());
@@ -922,7 +922,7 @@ class EventBridgeV2ReplayTest {
         SubscriberV2 created = service.createSubscriber(json("{\"Name\":\"" + queue + "\",\"EventBusArn\":\""
                 + eventBus + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + target + "\",\"RoleArn\":\""
                 + ROLE + "\"},\"Transformer\":{\"Type\":\"WITH_METADATA\"}" + extra
-                + "}"), REGION);
+                + "}"), REGION, UNCHECKED);
         subscribed.add(created.getArn());
         return created;
     }

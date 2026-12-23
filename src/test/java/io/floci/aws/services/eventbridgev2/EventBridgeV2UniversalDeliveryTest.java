@@ -120,7 +120,7 @@ class EventBridgeV2UniversalDeliveryTest {
         request.putObject("BatchConfiguration").put("MaxBatchSize", maxBatchSize).put("MaxBatchWindowInSeconds", 0);
         request.putObject("RetryPolicy").put("MaxRetryAttempts", maxRetryAttempts);
         request.putObject("OnFailureConfiguration").put("Arn", "arn:aws:sqs:us-east-1:000000000000:dead");
-        return service.createSubscriber(request, REGION);
+        return service.createSubscriber(request, REGION, UNCHECKED);
     }
 
     private SubscriberV2 subscribe(String input) {

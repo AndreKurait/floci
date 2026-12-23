@@ -736,7 +736,7 @@ class EventBridgeV2BusDeliveryTest {
         }
         request.set("RetryPolicy", json(retryPolicy));
         request.putObject("OnFailureConfiguration").put("Arn", "arn:aws:sqs:us-east-1:000000000000:dead");
-        SubscriberV2 subscriber = service.createSubscriber(request, REGION);
+        SubscriberV2 subscriber = service.createSubscriber(request, REGION, UNCHECKED);
         forwarders.add(subscriber.getArn());
         return subscriber;
     }
@@ -749,7 +749,7 @@ class EventBridgeV2BusDeliveryTest {
         invoke.put("TargetArn", "arn:aws:sqs:" + region + ":" + ACCOUNT_ARN_PART + ":down");
         invoke.put("RoleArn", ROLE);
         request.set("Transformer", json("{\"Type\":\"WITH_METADATA\"}"));
-        service.createSubscriber(request, region);
+        service.createSubscriber(request, region, UNCHECKED);
     }
 
     private List<EventBridgeV2Service.PutEventsResult> put(String bus, ObjectNode... entries) {

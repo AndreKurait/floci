@@ -1402,7 +1402,7 @@ class EventBridgeV2QueueRetryTest {
             request.set("BatchConfiguration", json(batchConfiguration));
         }
         request.putObject("OnFailureConfiguration").put("Arn", QUEUE_ARN_PREFIX + deadLetterName);
-        return service.createSubscriber(request, REGION);
+        return service.createSubscriber(request, REGION, UNCHECKED);
     }
 
     private List<EventBridgeV2Service.PutEventsResult> put(ObjectNode... entries) {

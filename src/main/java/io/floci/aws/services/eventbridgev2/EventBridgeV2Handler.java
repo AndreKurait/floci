@@ -67,10 +67,10 @@ public class EventBridgeV2Handler {
             case "DeleteEventBus" -> handleDeleteEventBus(request, region);
             case "ListEventBuses" -> handleListEventBuses(request, region);
             case "UpdateEventBus" -> handleUpdateEventBus(request, region, authorization);
-            case "CreateSubscriber" -> handleCreateSubscriber(request, region);
+            case "CreateSubscriber" -> handleCreateSubscriber(request, region, authorization);
             case "DescribeSubscriber" -> handleDescribeSubscriber(request, region);
             case "ListSubscribers" -> handleListSubscribers(request, region);
-            case "UpdateSubscriber" -> handleUpdateSubscriber(request, region);
+            case "UpdateSubscriber" -> handleUpdateSubscriber(request, region, authorization);
             case "DeleteSubscriber" -> handleDeleteSubscriber(request, region);
             case "CreateEventSource" -> handleCreateEventSource(request, region, Caller.signer(authorization));
             case "DescribeEventSource" -> handleDescribeEventSource(request, region);
@@ -182,15 +182,15 @@ public class EventBridgeV2Handler {
         return Response.ok(response).build();
     }
 
-    private Response handleCreateSubscriber(JsonNode request, String region) {
-        SubscriberV2 subscriber = service.createSubscriber(request, region);
+    private Response handleCreateSubscriber(JsonNode request, String region, String authorization) {
+        SubscriberV2 subscriber = service.createSubscriber(request, region, busKeys.by(Caller.signer(authorization)));
         ObjectNode response = subscriberIdentity(subscriber);
         response.put("CreationTime", epochSeconds(subscriber.getCreationTime()));
         return Response.ok(response).build();
     }
 
-    private Response handleUpdateSubscriber(JsonNode request, String region) {
-        SubscriberV2 subscriber = service.updateSubscriber(request, region);
+    private Response handleUpdateSubscriber(JsonNode request, String region, String authorization) {
+        SubscriberV2 subscriber = service.updateSubscriber(request, region, busKeys.by(Caller.signer(authorization)));
         ObjectNode response = subscriberIdentity(subscriber);
         response.put("LastModifiedTime", epochSeconds(subscriber.getLastModifiedTime()));
         return Response.ok(response).build();

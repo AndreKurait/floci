@@ -1114,7 +1114,7 @@ class EventBridgeV2LambdaRetryTest {
         if (deadLetter) {
             request.putObject("OnFailureConfiguration").put("Arn", DEAD_LETTER_QUEUE_PREFIX + deadLetterName);
         }
-        return service.createSubscriber(request, REGION);
+        return service.createSubscriber(request, REGION, UNCHECKED);
     }
 
     private List<EventBridgeV2Service.PutEventsResult> put(ObjectNode... entries) {

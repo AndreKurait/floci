@@ -18,6 +18,8 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.EventBridgeV2Exception;
 import software.amazon.awssdk.services.eventbridgev2.model.PutEventsResponse;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -50,6 +52,8 @@ class EventBridgeV2BusKeyIamIntegrationTest {
     private static final String RE_ENCRYPT_TO = "kms:ReEncryptTo";
     private static final String DECRYPT = "kms:Decrypt";
     private static final String ENCRYPT = "kms:Encrypt";
+    private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/EventBusDelivery";
+    private static final String PASS_ROLE = "iam:PassRole";
     private static final List<String> CREATE_ACTIONS = List.of(DESCRIBE_KEY, GENERATE_DATA_KEY, RE_ENCRYPT_FROM,
             RE_ENCRYPT_TO, DECRYPT);
 
@@ -63,6 +67,7 @@ class EventBridgeV2BusKeyIamIntegrationTest {
     private EventBridgeV2Client caller;
     private String user;
     private final List<String> buses = new ArrayList<>();
+    private final List<String> subscribers = new ArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -76,6 +81,7 @@ class EventBridgeV2BusKeyIamIntegrationTest {
 
     @AfterEach
     void tearDown() {
+        subscribers.forEach(arn -> root.deleteSubscriber(request -> request.subscriberArn(arn)));
         buses.forEach(arn -> root.deleteEventBus(request -> request.eventBusArn(arn)));
         root.close();
         caller.close();
@@ -171,6 +177,40 @@ class EventBridgeV2BusKeyIamIntegrationTest {
     private void move(String arn, String key) {
         caller.updateEventBus(request -> request.eventBusArn(arn)
                 .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key)));
+    }
+
+    @Test
+    void creatingAndUpdatingASubscriberOnABusUnderACustomerManagedKeyNeedsTheKeyDecrypt() {
+        String key = key();
+        String bus = root.createEventBus(request -> request.name(uniqueName("bus-"))
+                .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key))).eventBusArn();
+        buses.add(bus);
+        String target = queueArn();
+
+        allow(statement("Allow", "kms:*", "*"), statement("Deny", DECRYPT, key), statement("Allow", PASS_ROLE, "*"));
+        assertDenied(DECRYPT, () -> subscribe(bus, target));
+        allow(statement("Allow", DECRYPT, key), statement("Allow", PASS_ROLE, "*"));
+        String subscriber = subscribe(bus, target);
+
+        allow(statement("Allow", "kms:*", "*"), statement("Deny", DECRYPT, key), statement("Allow", PASS_ROLE, "*"));
+        assertDenied(DECRYPT, () -> caller.updateSubscriber(request -> request.subscriberArn(subscriber)));
+        allow(statement("Allow", DECRYPT, key), statement("Allow", PASS_ROLE, "*"));
+        caller.updateSubscriber(request -> request.subscriberArn(subscriber));
+    }
+
+    private String subscribe(String bus, String target) {
+        String arn = caller.createSubscriber(request -> request.name(uniqueName("sub-")).eventBusArn(bus)
+                .invokeConfiguration(invoke -> invoke.targetArn(target).roleArn(ROLE))).subscriberArn();
+        subscribers.add(arn);
+        return arn;
+    }
+
+    private String queueArn() {
+        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            String url = sqs.createQueue(request -> request.queueName(uniqueName("sub-target-"))).queueUrl();
+            return sqs.getQueueAttributes(request -> request.queueUrl(url)
+                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+        }
     }
 
     private String create(String name, String key) {

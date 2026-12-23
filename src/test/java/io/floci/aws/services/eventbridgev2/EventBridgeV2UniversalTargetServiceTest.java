@@ -110,7 +110,7 @@ class EventBridgeV2UniversalTargetServiceTest {
     }
 
     private AwsException refusal(ObjectNode request) {
-        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(request, REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(request, REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
         return e;
@@ -134,7 +134,7 @@ class EventBridgeV2UniversalTargetServiceTest {
         ObjectNode request = sendMessage();
         parameters(request).put("InvocationTimeoutSeconds", "5");
 
-        SubscriberV2 created = service.createSubscriber(request, REGION);
+        SubscriberV2 created = service.createSubscriber(request, REGION, UNCHECKED);
         SubscriberV2 described = service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"),
                 REGION);
 
@@ -255,7 +255,7 @@ class EventBridgeV2UniversalTargetServiceTest {
         assertRefused("Expression must end with '%}' with no trailing spaces",
                 universal("aws-sdk:sqs:sendMessage", "{% {} %} "));
         assertTrue(message(universal("aws-sdk:sqs:sendMessage", "{% 1 + %}")).startsWith("Invalid JSONata syntax: "));
-        service.createSubscriber(universal("aws-sdk:sqs:sendMessage", "{% {} %}"), REGION);
+        service.createSubscriber(universal("aws-sdk:sqs:sendMessage", "{% {} %}"), REGION, UNCHECKED);
     }
 
     @ParameterizedTest
@@ -425,7 +425,7 @@ class EventBridgeV2UniversalTargetServiceTest {
 
     @Test
     void updateSubscriber_aUniversalTarget_isCheckedLikeCreate() {
-        SubscriberV2 created = service.createSubscriber(sendMessage(), REGION);
+        SubscriberV2 created = service.createSubscriber(sendMessage(), REGION, UNCHECKED);
         String arn = created.getArn();
 
         assertEquals(BATCH_REFUSAL, updateMessage("{\"SubscriberArn\":\"" + arn
@@ -443,17 +443,17 @@ class EventBridgeV2UniversalTargetServiceTest {
 
     @Test
     void updateSubscriber_aUniversalTargetBatch_replacesTheStoredOne() {
-        SubscriberV2 created = service.createSubscriber(sendMessage(), REGION);
+        SubscriberV2 created = service.createSubscriber(sendMessage(), REGION, UNCHECKED);
 
         SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
-                + "\",\"BatchConfiguration\":{\"MaxBatchSize\":500,\"MaxBatchWindowInSeconds\":300}}"), REGION);
+                + "\",\"BatchConfiguration\":{\"MaxBatchSize\":500,\"MaxBatchWindowInSeconds\":300}}"), REGION, UNCHECKED);
 
         assertEquals(500, updated.getBatchConfiguration().path("MaxBatchSize").asInt());
         assertEquals(invoke(sendMessage()), updated.getInvokeConfiguration());
     }
 
     private String updateMessage(String request) {
-        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json(request), REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json(request), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         return e.getMessage();
     }

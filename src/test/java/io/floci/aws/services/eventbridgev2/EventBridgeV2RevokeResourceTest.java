@@ -601,7 +601,7 @@ class EventBridgeV2RevokeResourceTest {
         SubscriberV2 described = service.createSubscriber(json("{\"Name\":\"with\",\"EventBusArn\":\"" + bus
                 + "\",\"Description\":\"d\",\"InvokeConfiguration\":{\"TargetArn\":\"" + QUEUE
                 + "\",\"RoleArn\":\"" + ROLE + "\"},\"FilterConfiguration\":{\"Filters\":[{\"Scope\":"
-                + "\"DATA\",\"Pattern\":\"{}\"}]}}"), REGION);
+                + "\"DATA\",\"Pattern\":\"{}\"}]}}"), REGION, UNCHECKED);
         SubscriberV2 plain = subscriber("without", bus);
         revoke(described.getArn());
         revoke(plain.getArn());
@@ -716,7 +716,7 @@ class EventBridgeV2RevokeResourceTest {
     private SubscriberV2 subscriber(String name, String eventBusArn) {
         return service.createSubscriber(json("{\"Name\":\"" + name + "\",\"EventBusArn\":\"" + eventBusArn
                 + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + QUEUE + "\",\"RoleArn\":\"" + ROLE + "\"}}"),
-                REGION);
+                REGION, UNCHECKED);
     }
 
     private SubscriberV2 subscriber(String arn) {

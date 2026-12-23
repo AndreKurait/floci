@@ -1198,7 +1198,7 @@ class EventBridgeV2EventSourcesTest {
     @Test
     void aBusWithSubscribersAndEventSourcesNamesBoth() {
         service.createSubscriber(json("{\"Name\":\"s\",\"EventBusArn\":\"" + bus + "\",\"InvokeConfiguration\":"
-                + "{\"TargetArn\":\"arn:aws:sqs:us-east-1:000000000000:q\",\"RoleArn\":\"" + ROLE + "\"}}"), REGION);
+                + "{\"TargetArn\":\"arn:aws:sqs:us-east-1:000000000000:q\",\"RoleArn\":\"" + ROLE + "\"}}"), REGION, UNCHECKED);
         service.createEventSource(create("hook", bus, STATIC_AUTH), REGION);
         AwsException e = assertThrows(AwsException.class, () -> service.deleteEventBus(bus, REGION));
         assertEquals("The event bus cannot be deleted because it has subscribers and event sources that are not "
@@ -1208,7 +1208,7 @@ class EventBridgeV2EventSourcesTest {
     @Test
     void aBusWithOnlySubscribersKeepsTheExistingMessage() {
         service.createSubscriber(json("{\"Name\":\"s\",\"EventBusArn\":\"" + bus + "\",\"InvokeConfiguration\":"
-                + "{\"TargetArn\":\"arn:aws:sqs:us-east-1:000000000000:q\",\"RoleArn\":\"" + ROLE + "\"}}"), REGION);
+                + "{\"TargetArn\":\"arn:aws:sqs:us-east-1:000000000000:q\",\"RoleArn\":\"" + ROLE + "\"}}"), REGION, UNCHECKED);
         AwsException e = assertThrows(AwsException.class, () -> service.deleteEventBus(bus, REGION));
         assertEquals("Event bus orders still has subscribers; delete them first.", e.getMessage());
     }

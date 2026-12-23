@@ -142,13 +142,13 @@ class EventsV2CfnProvisionerTest {
 
     @Test
     void aSubscriberIsCreatedAndSetsRefAndEveryAttribute() throws Exception {
-        when(service.createSubscriber(any(), eq(REGION))).thenReturn(subscriber("large", "LATEST"));
+        when(service.createSubscriber(any(), eq(REGION), any())).thenReturn(subscriber("large", "LATEST"));
         StackResource r = resource(EventsV2CfnProvisioner.SUBSCRIBER);
 
         provisioner.provision(r, json(subscriberProperties(",\"ResumePosition\":\"LATEST\"")), ctx(null));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).createSubscriber(request.capture(), eq(REGION));
+        verify(service).createSubscriber(request.capture(), eq(REGION), any());
         assertEquals("DATA", request.getValue().path("FilterConfiguration").path("Filters").path(0).path("Scope").asString());
         assertFalse(request.getValue().has("ResumePosition"), "the resource type ignores ResumePosition on create");
         assertEquals(SUBSCRIBER, r.getPhysicalId());
@@ -161,27 +161,27 @@ class EventsV2CfnProvisionerTest {
     @Test
     void anUpdateKeepingTheSubscribersIdentityChangesItInPlace() throws Exception {
         when(service.findSubscriber(SUBSCRIBER, REGION)).thenReturn(Optional.of(subscriber("large", "LATEST")));
-        when(service.replaceSubscriberSettings(eq(SUBSCRIBER), any(), eq(REGION)))
+        when(service.replaceSubscriberSettings(eq(SUBSCRIBER), any(), eq(REGION), any()))
                 .thenReturn(subscriber("large", "LATEST"));
 
         provisioner.provision(resource(EventsV2CfnProvisioner.SUBSCRIBER),
                 json(subscriberProperties(",\"ResumePosition\":\"LATEST\"")), ctx(SUBSCRIBER));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).replaceSubscriberSettings(eq(SUBSCRIBER), request.capture(), eq(REGION));
+        verify(service).replaceSubscriberSettings(eq(SUBSCRIBER), request.capture(), eq(REGION), any());
         assertEquals("LATEST", request.getValue().path("ResumePosition").asString());
-        verify(service, never()).createSubscriber(any(), anyString());
+        verify(service, never()).createSubscriber(any(), anyString(), any());
     }
 
     @Test
     void anUpdateChangingTheSubscribersNameCreatesItAndLeavesTheOldOneToTheCleanup() throws Exception {
         when(service.findSubscriber(SUBSCRIBER, REGION)).thenReturn(Optional.of(subscriber("large", "LATEST")));
-        when(service.createSubscriber(any(), eq(REGION))).thenReturn(subscriber("renamed", "LATEST"));
+        when(service.createSubscriber(any(), eq(REGION), any())).thenReturn(subscriber("renamed", "LATEST"));
 
         provisioner.provision(resource(EventsV2CfnProvisioner.SUBSCRIBER),
                 json(subscriberProperties("").replace("\"large\"", "\"renamed\"")), ctx(SUBSCRIBER));
 
-        verify(service).createSubscriber(any(), eq(REGION));
+        verify(service).createSubscriber(any(), eq(REGION), any());
         verify(service, never()).deleteSubscriber(anyString(), anyString());
     }
 
@@ -189,27 +189,27 @@ class EventsV2CfnProvisionerTest {
     @Test
     void anUpdateChangingTheSubscribersTargetReplacesIt() throws Exception {
         when(service.findSubscriber(SUBSCRIBER, REGION)).thenReturn(Optional.of(subscriber("large", "LATEST")));
-        when(service.createSubscriber(any(), eq(REGION))).thenReturn(subscriber("large", "LATEST"));
+        when(service.createSubscriber(any(), eq(REGION), any())).thenReturn(subscriber("large", "LATEST"));
 
         provisioner.provision(resource(EventsV2CfnProvisioner.SUBSCRIBER),
                 json(subscriberProperties("").replace(TARGET, TARGET + "-other")), ctx(SUBSCRIBER));
 
-        verify(service, never()).replaceSubscriberSettings(anyString(), any(), anyString());
+        verify(service, never()).replaceSubscriberSettings(anyString(), any(), anyString(), any());
         verify(service).deleteSubscriber(SUBSCRIBER, REGION);
-        verify(service).createSubscriber(any(), eq(REGION));
+        verify(service).createSubscriber(any(), eq(REGION), any());
     }
 
     @Test
     void anUpdateReplacingTheSubscriberUnderItsOwnNameDeletesItBeforeCreatingTheReplacement() throws Exception {
         when(service.findSubscriber(SUBSCRIBER, REGION)).thenReturn(Optional.of(subscriber("large", "LATEST")));
-        when(service.createSubscriber(any(), eq(REGION))).thenReturn(subscriber("large", "LATEST"));
+        when(service.createSubscriber(any(), eq(REGION), any())).thenReturn(subscriber("large", "LATEST"));
 
         provisioner.provision(resource(EventsV2CfnProvisioner.SUBSCRIBER),
                 json(subscriberProperties(",\"Type\":\"FIFO\"")), ctx(SUBSCRIBER));
 
         InOrder order = inOrder(service);
         order.verify(service).deleteSubscriber(SUBSCRIBER, REGION);
-        order.verify(service).createSubscriber(any(), eq(REGION));
+        order.verify(service).createSubscriber(any(), eq(REGION), any());
     }
 
     @Test
@@ -258,12 +258,12 @@ class EventsV2CfnProvisionerTest {
         reset(service);
         when(service.restoreSubscriber(any(), eq(REGION))).thenAnswer(inv -> inv.getArgument(0));
         when(service.findSubscriber(SUBSCRIBER, REGION)).thenReturn(Optional.of(prior));
-        when(service.replaceSubscriberSettings(eq(SUBSCRIBER), any(), eq(REGION))).thenReturn(prior);
+        when(service.replaceSubscriberSettings(eq(SUBSCRIBER), any(), eq(REGION), any())).thenReturn(prior);
         provisioner.provision(r, json(subscriberProperties("")), ctx(SUBSCRIBER));
 
         InOrder order = inOrder(service);
         order.verify(service).restoreSubscriber(any(), eq(REGION));
-        order.verify(service).replaceSubscriberSettings(eq(SUBSCRIBER), any(), eq(REGION));
+        order.verify(service).replaceSubscriberSettings(eq(SUBSCRIBER), any(), eq(REGION), any());
         assertFalse(r.getAttributes().containsKey(EventsV2CfnProvisioner.DELETED_PRIOR_ATTR));
     }
 
@@ -309,7 +309,7 @@ class EventsV2CfnProvisionerTest {
         SubscriberV2 before = subscriber("large", "LATEST");
         before.setDescription("old");
         when(service.findSubscriber(SUBSCRIBER, REGION)).thenReturn(Optional.of(before));
-        when(service.replaceSubscriberSettings(eq(SUBSCRIBER), any(), eq(REGION))).thenAnswer(inv -> {
+        when(service.replaceSubscriberSettings(eq(SUBSCRIBER), any(), eq(REGION), any())).thenAnswer(inv -> {
             before.setDescription("new");
             return before;
         });
@@ -328,7 +328,7 @@ class EventsV2CfnProvisionerTest {
     @Test
     void aSameNameReplacementThatFailsToCreateRecreatesThePriorSubscriber() throws Exception {
         when(service.findSubscriber(SUBSCRIBER, REGION)).thenReturn(Optional.of(subscriber("large", "LATEST")));
-        when(service.createSubscriber(any(), eq(REGION)))
+        when(service.createSubscriber(any(), eq(REGION), any()))
                 .thenThrow(new AwsException("InvalidInputException", "bad target", 400));
         when(service.restoreSubscriber(any(), eq(REGION))).thenAnswer(inv -> inv.getArgument(0));
         StackResource r = resource(EventsV2CfnProvisioner.SUBSCRIBER);
@@ -351,7 +351,7 @@ class EventsV2CfnProvisionerTest {
         SubscriberV2 replacement = subscriber("large", "LATEST");
         replacement.setArn(REPLACEMENT);
         replacement.setType("FIFO");
-        when(service.createSubscriber(any(), eq(REGION))).thenReturn(replacement);
+        when(service.createSubscriber(any(), eq(REGION), any())).thenReturn(replacement);
         StackResource previous = resource(EventsV2CfnProvisioner.SUBSCRIBER);
         previous.setPhysicalId(SUBSCRIBER);
         StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous,
@@ -363,14 +363,14 @@ class EventsV2CfnProvisionerTest {
 
     @Test
     void aPointInTimeGivenAsAStringIsTheEpochSecondsTheApiTakes() throws Exception {
-        when(service.createSubscriber(any(), eq(REGION))).thenReturn(subscriber("large", "POINT_IN_TIME"));
+        when(service.createSubscriber(any(), eq(REGION), any())).thenReturn(subscriber("large", "POINT_IN_TIME"));
 
         provisioner.provision(resource(EventsV2CfnProvisioner.SUBSCRIBER), json(subscriberProperties(
                 ",\"StartingPosition\":\"POINT_IN_TIME\",\"PointInTimeConfiguration\":{\"PointType\":\"TIMESTAMP\","
                         + "\"StartingPoint\":\"1767225600\",\"EndPoint\":1767312000}")), ctx(null));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).createSubscriber(request.capture(), eq(REGION));
+        verify(service).createSubscriber(request.capture(), eq(REGION), any());
         JsonNode pointInTime = request.getValue().path("PointInTimeConfiguration");
         assertTrue(pointInTime.path("StartingPoint").isIntegralNumber(), pointInTime.toString());
         assertEquals(1767225600L, pointInTime.path("StartingPoint").longValue());

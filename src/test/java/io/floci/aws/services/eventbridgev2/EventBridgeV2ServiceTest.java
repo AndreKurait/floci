@@ -265,10 +265,10 @@ class EventBridgeV2ServiceTest {
         String bus = bus("orders");
         SubscriberV2 created = service.createSubscriber(json("{\"Name\":\"s\",\"ClientToken\":\"token-1\","
                 + "\"EventBusArn\":\"" + bus + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + QUEUE + "\","
-                + "\"RoleArn\":\"" + ROLE + "\"},\"Tags\":{\"a\":\"1\",\"b\":\"2\"}}"), REGION);
+                + "\"RoleArn\":\"" + ROLE + "\"},\"Tags\":{\"a\":\"1\",\"b\":\"2\"}}"), REGION, UNCHECKED);
         SubscriberV2 retried = service.createSubscriber(json("{\"Tags\":{\"b\":\"2\",\"a\":\"1\"},"
                 + "\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE + "\",\"TargetArn\":\"" + QUEUE + "\"},"
-                + "\"EventBusArn\":\"" + bus + "\",\"ClientToken\":\"token-1\",\"Name\":\"s\"}"), REGION);
+                + "\"EventBusArn\":\"" + bus + "\",\"ClientToken\":\"token-1\",\"Name\":\"s\"}"), REGION, UNCHECKED);
         assertEquals(created.getArn(), retried.getArn());
     }
 
@@ -446,7 +446,7 @@ class EventBridgeV2ServiceTest {
         String bus = bus("orders");
         SubscriberV2 subscriber = service.createSubscriber(json(subscriberRequest("large-orders", bus,
                 ",\"FilterConfiguration\":{\"Filters\":[{\"Scope\":\"DATA\",\"Pattern\":"
-                        + "\"{\\\"source\\\":[\\\"shop\\\"]}\"}]}")), REGION);
+                        + "\"{\\\"source\\\":[\\\"shop\\\"]}\"}]}")), REGION, UNCHECKED);
 
         assertTrue(subscriber.getArn().matches(
                 "arn:aws:events:us-east-1:000000000000:subscriber/large-orders/[a-z0-9]{25}"), subscriber.getArn());
@@ -461,7 +461,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void createSubscriber_unknownBus_resourceNotFound() {
         AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(subscriberRequest("s",
-                "arn:aws:events:us-east-1:000000000000:event-busv2/none/abcdefghijklmnopqrstuvwxy", "")), REGION));
+                "arn:aws:events:us-east-1:000000000000:event-busv2/none/abcdefghijklmnopqrstuvwxy", "")), REGION, UNCHECKED));
         assertEquals("ResourceNotFoundException", e.getErrorCode());
         assertEquals(404, e.getHttpStatus());
     }
@@ -469,9 +469,9 @@ class EventBridgeV2ServiceTest {
     @Test
     void createSubscriber_existingNameOnTheBus_resourceAlreadyExists() {
         String bus = bus("orders");
-        service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION);
+        service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION, UNCHECKED);
         AwsException e = assertThrows(AwsException.class,
-                () -> service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION));
+                () -> service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION, UNCHECKED));
         assertEquals("ResourceAlreadyExistsException", e.getErrorCode());
         assertEquals("Resource already exists", e.getMessage());
     }
@@ -488,7 +488,7 @@ class EventBridgeV2ServiceTest {
         String bus = bus("orders");
         String request = "{\"Name\":\"s\",\"EventBusArn\":\"" + bus + "\",\"InvokeConfiguration\":"
                 + invoke.replace("QUEUE", QUEUE).replace("ROLE", ROLE) + "}";
-        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
     }
 
@@ -532,7 +532,7 @@ class EventBridgeV2ServiceTest {
         String request = "{\"Name\":\"s\",\"EventBusArn\":\"" + bus + "\",\"InvokeConfiguration\":{\"TargetArn\":\""
                 + QUEUE + "\",\"RoleArn\":\"" + ROLE + "\",\"SqsParameters\":" + parameters + "}}";
 
-        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION, UNCHECKED));
 
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
@@ -550,7 +550,7 @@ class EventBridgeV2ServiceTest {
         String request = "{\"Name\":\"s\",\"EventBusArn\":\"" + bus + "\",\"InvokeConfiguration\":{\"TargetArn\":\""
                 + QUEUE + "\",\"RoleArn\":\"" + ROLE + "\",\"SqsParameters\":" + parameters + "}}";
 
-        service.createSubscriber(json(request), REGION);
+        service.createSubscriber(json(request), REGION, UNCHECKED);
     }
 
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:orders";
@@ -583,7 +583,7 @@ class EventBridgeV2ServiceTest {
     @MethodSource("refusedSnsParameters")
     void createSubscriber_snsParameterThatIsNotAValidExpression_awsMessage(String parameters, String message) {
         AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(
-                targetRequest(TOPIC, "\"SnsParameters\":" + parameters, "")), REGION));
+                targetRequest(TOPIC, "\"SnsParameters\":" + parameters, "")), REGION, UNCHECKED));
 
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(message, e.getMessage());
@@ -597,7 +597,7 @@ class EventBridgeV2ServiceTest {
                 + "\"BinaryValue\":\"AQID\"}}}";
 
         SubscriberV2 created = service.createSubscriber(json(targetRequest(TOPIC, "\"SnsParameters\":" + parameters,
-                "")), REGION);
+                "")), REGION, UNCHECKED);
 
         SubscriberV2 described = service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"),
                 REGION);
@@ -620,7 +620,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void createSubscriber_snsParametersHaveNoDelaySecondsOrSystemAttributesToCheck() {
         service.createSubscriber(json(targetRequest(TOPIC, "\"SnsParameters\":{\"DelaySeconds\":\"{% 1 + %}\","
-                + "\"MessageSystemAttributes\":{\"{% 1 + %}\":{}}}", "")), REGION);
+                + "\"MessageSystemAttributes\":{\"{% 1 + %}\":{}}}", "")), REGION, UNCHECKED);
     }
 
     static Stream<Arguments> maxBatchSizes() {
@@ -635,7 +635,7 @@ class EventBridgeV2ServiceTest {
     void createSubscriber_maxBatchSizeByTarget(String target, int maxBatchSize, boolean accepted) {
         String request = targetRequest(target, "", ",\"BatchConfiguration\":{\"MaxBatchSize\":" + maxBatchSize + "}");
         if (accepted) {
-            service.createSubscriber(json(request), REGION);
+            service.createSubscriber(json(request), REGION, UNCHECKED);
             return;
         }
         int limit = FUNCTION.equals(target) ? 100 : 10;
@@ -657,10 +657,10 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void updateSubscriber_maxBatchSizeOverTheLimitOfTheTarget_refused() {
-        SubscriberV2 created = service.createSubscriber(json(targetRequest(TOPIC, "", "")), REGION);
+        SubscriberV2 created = service.createSubscriber(json(targetRequest(TOPIC, "", "")), REGION, UNCHECKED);
 
         AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
-                + created.getArn() + "\",\"BatchConfiguration\":{\"MaxBatchSize\":11}}"), REGION));
+                + created.getArn() + "\",\"BatchConfiguration\":{\"MaxBatchSize\":11}}"), REGION, UNCHECKED));
 
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals("BatchConfiguration.MaxBatchSize must be between 1 and 10 for this target", e.getMessage());
@@ -669,12 +669,12 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void updateSubscriber_storedMaxBatchSizeOverTheLimitOfTheTarget_doesNotBlockOtherChanges() {
-        SubscriberV2 created = service.createSubscriber(json(targetRequest(QUEUE, "", "")), REGION);
+        SubscriberV2 created = service.createSubscriber(json(targetRequest(QUEUE, "", "")), REGION, UNCHECKED);
         JsonNode stored = json("{\"MaxBatchSize\":100}");
         service.findSubscriber(created.getArn(), REGION).orElseThrow().setBatchConfiguration(stored);
 
         SubscriberV2 stopped = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
-                + "\",\"State\":\"STOPPED\"}"), REGION);
+                + "\",\"State\":\"STOPPED\"}"), REGION, UNCHECKED);
 
         assertEquals("STOPPED", stopped.getState());
         assertEquals(stored, stopped.getBatchConfiguration());
@@ -696,10 +696,10 @@ class EventBridgeV2ServiceTest {
     void createSubscriber_busTarget_isStoredAsGivenWhateverTheRegionAndWhetherTheBusExists() {
         SubscriberV2 other = service.createSubscriber(json(targetRequest(busTarget("eu-west-1", "elsewhere"),
                 busParameters("{\"Metadata\":{\"k\":\"{% ( %}\"},\"SystemMetadata\":{\"EventGroupId\":\"{% %}\"}}"),
-                ",\"BatchConfiguration\":{\"MaxBatchSize\":100}")), REGION);
+                ",\"BatchConfiguration\":{\"MaxBatchSize\":100}")), REGION, UNCHECKED);
         SubscriberV2 sameName = service.createSubscriber(json(targetRequest(
                 ordersBus().substring(0, ordersBus().lastIndexOf('/') + 1) + BUS_REGION_ID,
-                busParameters("{}"), "").replace("\"Name\":\"s\"", "\"Name\":\"t\"")), REGION);
+                busParameters("{}"), "").replace("\"Name\":\"s\"", "\"Name\":\"t\"")), REGION, UNCHECKED);
 
         assertEquals(busTarget("eu-west-1", "elsewhere"), other.getInvokeConfiguration().path("TargetArn").asString());
         assertEquals("{}", sameName.getInvokeConfiguration().path("EventBusV2Parameters").toString());
@@ -786,14 +786,14 @@ class EventBridgeV2ServiceTest {
     void createSubscriber_busTargetExpressionWithoutASyntaxCheck_accepted(String value) {
         service.createSubscriber(json(targetRequest(busTarget(REGION, "other"), busParameters(
                 "{\"Metadata\":{\"k\":\"" + value + "\",\"" + value + "\":\"v\"},"
-                        + "\"SystemMetadata\":{\"DeduplicationId\":\"" + value + "\"}}"), "")), REGION);
+                        + "\"SystemMetadata\":{\"DeduplicationId\":\"" + value + "\"}}"), "")), REGION, UNCHECKED);
     }
 
     @Test
     void createSubscriber_busTargetMaxBatchSize_isUpToOneHundred() {
         String target = busTarget(REGION, "other");
         service.createSubscriber(json(targetRequest(target, "", ",\"BatchConfiguration\":{\"MaxBatchSize\":100}")),
-                REGION);
+                REGION, UNCHECKED);
         assertInvalidInput("BatchConfiguration.MaxBatchSize must be between 1 and 100 for this target",
                 targetRequest(target, "", ",\"BatchConfiguration\":{\"MaxBatchSize\":101}")
                         .replace("\"Name\":\"s\"", "\"Name\":\"t\""));
@@ -801,28 +801,28 @@ class EventBridgeV2ServiceTest {
 
     @Test
     void updateSubscriber_busParameters_areCheckedLikeCreateAndTheBlockMustMatchTheTarget() {
-        SubscriberV2 bus = service.createSubscriber(json(targetRequest(busTarget(REGION, "other"), "", "")), REGION);
+        SubscriberV2 bus = service.createSubscriber(json(targetRequest(busTarget(REGION, "other"), "", "")), REGION, UNCHECKED);
         SubscriberV2 queue = service.createSubscriber(json(targetRequest(QUEUE, "", "")
-                .replace("\"Name\":\"s\"", "\"Name\":\"q\"")), REGION);
+                .replace("\"Name\":\"s\"", "\"Name\":\"q\"")), REGION, UNCHECKED);
 
         AwsException refused = assertThrows(AwsException.class, () -> service.updateSubscriber(json(
                 "{\"SubscriberArn\":\"" + bus.getArn() + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE
-                        + "\",\"EventBusV2Parameters\":{\"DeduplicationConfiguration\":{}}}}"), REGION));
+                        + "\",\"EventBusV2Parameters\":{\"DeduplicationConfiguration\":{}}}}"), REGION, UNCHECKED));
         AwsException mismatch = assertThrows(AwsException.class, () -> service.updateSubscriber(json(
                 "{\"SubscriberArn\":\"" + queue.getArn() + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE
-                        + "\",\"EventBusV2Parameters\":{}}}"), REGION));
+                        + "\",\"EventBusV2Parameters\":{}}}"), REGION, UNCHECKED));
 
         assertEquals("1 validation error detected: Value at '" + DEDUP_PATH + "' failed to satisfy constraint: "
                 + "Member must not be null", refused.getMessage());
         assertEquals("EventBusV2Parameters is not supported for target " + QUEUE + ". Expected SqsParameters",
                 mismatch.getMessage());
         SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + bus.getArn()
-                + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE + "\",\"EventBusV2Parameters\":{}}}"), REGION);
+                + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE + "\",\"EventBusV2Parameters\":{}}}"), REGION, UNCHECKED);
         assertEquals(busTarget(REGION, "other"), updated.getInvokeConfiguration().path("TargetArn").asString());
     }
 
     private void assertInvalidInput(String message, String request) {
-        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(message, e.getMessage());
     }
@@ -875,7 +875,7 @@ class EventBridgeV2ServiceTest {
         String bus = bus("orders");
 
         AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(subscriberRequest("s",
-                bus, ",\"Transformer\":" + transformer)), REGION));
+                bus, ",\"Transformer\":" + transformer)), REGION, UNCHECKED));
 
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
@@ -889,7 +889,7 @@ class EventBridgeV2ServiceTest {
 
         SubscriberV2 subscriber = service.createSubscriber(json(subscriberRequest("s", bus("orders"),
                 ",\"Transformer\":{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\""
-                        + expression + "\"}}")), REGION);
+                        + expression + "\"}}")), REGION, UNCHECKED);
 
         assertEquals(expression, subscriber.getTransformer().path("JsonataConfiguration").path("Expression")
                 .asString());
@@ -899,7 +899,7 @@ class EventBridgeV2ServiceTest {
     void createSubscriber_jsonataTransformer_isStoredAndDescribedAsGiven() {
         SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus("orders"),
                 ",\"Transformer\":{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":"
-                        + "\"{% $events.Data.detail %}\"}}")), REGION);
+                        + "\"{% $events.Data.detail %}\"}}")), REGION, UNCHECKED);
 
         EventBridgeV2Handler handler = new EventBridgeV2Handler(service, MAPPER, mock(OpenFormatDecoder.class),
                 new EventBusV2KeyAuthorizer(mock(ForwardedRequestAuthorizer.class)));
@@ -913,11 +913,11 @@ class EventBridgeV2ServiceTest {
     @Test
     void updateSubscriber_toAJsonataTransformer_replacesTheTransformer() {
         SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus("orders"),
-                ",\"Transformer\":{\"Type\":\"WITH_METADATA\"}")), REGION);
+                ",\"Transformer\":{\"Type\":\"WITH_METADATA\"}")), REGION, UNCHECKED);
 
         SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
                 + "\",\"Transformer\":{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":"
-                + "\"{% 'x' %}\"}}}"), REGION);
+                + "\"{% 'x' %}\"}}}"), REGION, UNCHECKED);
 
         assertEquals("JSONATA", updated.getTransformer().path("Type").asString());
         assertEquals("{% 'x' %}", updated.getTransformer().path("JsonataConfiguration").path("Expression").asString());
@@ -926,7 +926,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void deleteEventBus_withASubscriber_resourceInUse() {
         String bus = bus("orders");
-        SubscriberV2 subscriber = service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION);
+        SubscriberV2 subscriber = service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION, UNCHECKED);
         AwsException e = assertThrows(AwsException.class, () -> service.deleteEventBus(bus, REGION));
         assertEquals("ResourceInUseException", e.getErrorCode());
         service.deleteSubscriber(subscriber.getArn(), REGION);
@@ -938,7 +938,7 @@ class EventBridgeV2ServiceTest {
     void restoreSubscriberPutsADeletedSubscriberBackUnderItsOwnArn() {
         String bus = bus("orders");
         SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus, ",\"Description\":\"d\"")),
-                REGION);
+                REGION, UNCHECKED);
         service.deleteSubscriber(created.getArn(), REGION);
 
         service.restoreSubscriber(created, REGION);
@@ -953,10 +953,10 @@ class EventBridgeV2ServiceTest {
     void restoreSubscriberPutsBackSettingsAnUpdateChangedInPlace() throws Exception {
         String bus = bus("orders");
         SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus, ",\"Description\":\"old\"")),
-                REGION);
+                REGION, UNCHECKED);
         SubscriberV2 before = snapshot(created, SubscriberV2.class);
         service.replaceSubscriberSettings(created.getArn(), json(subscriberRequest("s", bus,
-                ",\"Description\":\"new\"")), REGION);
+                ",\"Description\":\"new\"")), REGION, UNCHECKED);
 
         service.restoreSubscriber(before, REGION);
 
@@ -1003,9 +1003,9 @@ class EventBridgeV2ServiceTest {
     @Test
     void restoreSubscriber_nameTakenByAnotherSubscriber_resourceAlreadyExists() {
         String bus = bus("orders");
-        SubscriberV2 deleted = service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION);
+        SubscriberV2 deleted = service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION, UNCHECKED);
         service.deleteSubscriber(deleted.getArn(), REGION);
-        service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION);
+        service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION, UNCHECKED);
 
         AwsException e = assertThrows(AwsException.class, () -> service.restoreSubscriber(deleted, REGION));
         assertEquals("ResourceAlreadyExistsException", e.getErrorCode());
@@ -1031,7 +1031,7 @@ class EventBridgeV2ServiceTest {
     void createSubscriberStoresAPointInTimeAsEpochSeconds() {
         SubscriberV2 subscriber = service.createSubscriber(json(subscriberRequest("s", bus("orders"),
                 ",\"StartingPosition\":\"POINT_IN_TIME\",\"PointInTimeConfiguration\":{\"PointType\":\"TIMESTAMP\","
-                        + "\"StartingPoint\":1793188800.05,\"EndPoint\":1793188800.1}")), REGION);
+                        + "\"StartingPoint\":1793188800.05,\"EndPoint\":1793188800.1}")), REGION, UNCHECKED);
 
         JsonNode pointInTime = subscriber.getPointInTimeConfiguration();
         assertTrue(pointInTime.path("StartingPoint").isNumber());
@@ -1045,18 +1045,18 @@ class EventBridgeV2ServiceTest {
         String bus = bus("orders");
         AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(subscriberRequest("s",
                 bus, ",\"StartingPosition\":\"POINT_IN_TIME\",\"PointInTimeConfiguration\":{\"PointType\":"
-                        + "\"TIMESTAMP\",\"StartingPoint\":\"2026-01-01T00:00:00Z\"}")), REGION));
+                        + "\"TIMESTAMP\",\"StartingPoint\":\"2026-01-01T00:00:00Z\"}")), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
     }
 
     @Test
     void updateSubscriberStoresANewSubscriberAndLeavesTheOneAReaderHeldUnchanged() {
         SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus("orders"),
-                ",\"Description\":\"d\"")), REGION);
+                ",\"Description\":\"d\"")), REGION, UNCHECKED);
         SubscriberV2 held = service.findSubscriber(created.getArn(), REGION).orElseThrow();
 
         service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\",\"State\":\"STOPPED\","
-                + "\"Description\":\"changed\"}"), REGION);
+                + "\"Description\":\"changed\"}"), REGION, UNCHECKED);
 
         assertEquals("d", held.getDescription());
         assertEquals(EventBridgeV2Service.RUNNING, held.getState());
@@ -1071,9 +1071,9 @@ class EventBridgeV2ServiceTest {
         String bus = bus("orders");
         SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus,
                 ",\"Description\":\"d\",\"FilterConfiguration\":{\"Filters\":[{\"Scope\":\"DATA\","
-                        + "\"Pattern\":\"{\\\"source\\\":[\\\"a\\\"]}\"}]}")), REGION);
+                        + "\"Pattern\":\"{\\\"source\\\":[\\\"a\\\"]}\"}]}")), REGION, UNCHECKED);
         SubscriberV2 updated = service.replaceSubscriberSettings(created.getArn(),
-                json(subscriberRequest("s", bus, ",\"State\":\"STOPPED\"")), REGION);
+                json(subscriberRequest("s", bus, ",\"State\":\"STOPPED\"")), REGION, UNCHECKED);
         assertNull(updated.getDescription());
         assertNull(updated.getFilterConfiguration());
         assertEquals("STOPPED", updated.getState());
@@ -1084,11 +1084,11 @@ class EventBridgeV2ServiceTest {
     void replaceSubscriberSettings_invalidSetting_leavesTheSubscriberAsItWas() {
         String bus = bus("orders");
         SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus, ",\"Description\":\"d\"")),
-                REGION);
+                REGION, UNCHECKED);
 
         AwsException e = assertThrows(AwsException.class, () -> service.replaceSubscriberSettings(created.getArn(),
                 json(subscriberRequest("s", bus, ",\"Description\":\"changed\",\"State\":\"STOPPED\","
-                        + "\"RetryPolicy\":{\"MaxRetryAttempts\":999}")), REGION));
+                        + "\"RetryPolicy\":{\"MaxRetryAttempts\":999}")), REGION, UNCHECKED));
 
         assertEquals("InvalidInputException", e.getErrorCode());
         SubscriberV2 unchanged = service.findSubscriber(created.getArn(), REGION).orElseThrow();
@@ -1114,12 +1114,12 @@ class EventBridgeV2ServiceTest {
         String bus = bus("orders");
         SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus,
                 ",\"Description\":\"d\",\"Tags\":{\"team\":\"orders\"},\"FilterConfiguration\":{\"Filters\":[{"
-                        + "\"Scope\":\"DATA\",\"Pattern\":\"{\\\"source\\\":[\\\"a\\\"]}\"}]}")), REGION);
+                        + "\"Scope\":\"DATA\",\"Pattern\":\"{\\\"source\\\":[\\\"a\\\"]}\"}]}")), REGION, UNCHECKED);
         Instant createdAt = created.getCreationTime();
 
         SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
                 + "\",\"State\":\"STOPPED\",\"InvokeConfiguration\":{\"RoleArn\":"
-                + "\"arn:aws:iam::000000000000:role/Other\",\"SqsParameters\":{\"MessageGroupId\":\"g\"}}}"), REGION);
+                + "\"arn:aws:iam::000000000000:role/Other\",\"SqsParameters\":{\"MessageGroupId\":\"g\"}}}"), REGION, UNCHECKED);
 
         assertEquals("STOPPED", updated.getState());
         assertEquals("d", updated.getDescription());
@@ -1136,11 +1136,11 @@ class EventBridgeV2ServiceTest {
     void updateSubscriber_invalidSetting_leavesTheSubscriberAsItWas() {
         String bus = bus("orders");
         SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus, ",\"Description\":\"d\"")),
-                REGION);
+                REGION, UNCHECKED);
 
         AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
                 + created.getArn() + "\",\"Description\":\"changed\",\"RetryPolicy\":{\"MaxRetryAttempts\":999}}"),
-                REGION));
+                REGION, UNCHECKED));
 
         assertEquals("InvalidInputException", e.getErrorCode());
         SubscriberV2 unchanged = service.findSubscriber(created.getArn(), REGION).orElseThrow();
@@ -1153,22 +1153,22 @@ class EventBridgeV2ServiceTest {
             "\"InvokeConfiguration\":{\"RoleArn\":\"arn:aws:iam::000000000000:role/r\",\"TargetArn\":\"" + QUEUE + "\"}",
             "\"FilterConfiguration\":{\"Filters\":[{\"Scope\":\"DATA\",\"Pattern\":\"{\\\"a\\\":[{\\\"wildcard\\\":\\\"*\\\"}]}\"}]}"})
     void updateSubscriber_invalidRequest_invalidInput(String member) {
-        SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus("orders"), "")), REGION);
+        SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus("orders"), "")), REGION, UNCHECKED);
         AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
-                + created.getArn() + "\"," + member + "}"), REGION));
+                + created.getArn() + "\"," + member + "}"), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
     }
 
     @Test
     void updateSubscriber_unknown_resourceNotFound() {
         AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":"
-                + "\"arn:aws:events:us-east-1:000000000000:subscriber/s/abcdefghijklmnopqrstuvwxy\"}"), REGION));
+                + "\"arn:aws:events:us-east-1:000000000000:subscriber/s/abcdefghijklmnopqrstuvwxy\"}"), REGION, UNCHECKED));
         assertEquals("ResourceNotFoundException", e.getErrorCode());
     }
 
     @Test
     void describeSubscriberFindsASubscriberByItsArn() {
-        SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus("orders"), "")), REGION);
+        SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus("orders"), "")), REGION, UNCHECKED);
         assertEquals("s", service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION)
                 .getName());
         AwsException absent = assertThrows(AwsException.class, () -> service.describeSubscriber(json("{}"), REGION));
@@ -1180,9 +1180,9 @@ class EventBridgeV2ServiceTest {
         String orders = bus("orders");
         String billing = bus("billing");
         for (String name : List.of("orders-b", "orders-a", "audit")) {
-            service.createSubscriber(json(subscriberRequest(name, orders, "")), REGION);
+            service.createSubscriber(json(subscriberRequest(name, orders, "")), REGION, UNCHECKED);
         }
-        service.createSubscriber(json(subscriberRequest("orders-c", billing, "")), REGION);
+        service.createSubscriber(json(subscriberRequest("orders-c", billing, "")), REGION, UNCHECKED);
 
         PaginatedResult<SubscriberV2> first = service.listSubscribers(json("{\"EventBusArn\":\"" + orders
                 + "\",\"NamePrefix\":\"orders\",\"MaxResults\":1}"), REGION);
@@ -1209,7 +1209,7 @@ class EventBridgeV2ServiceTest {
                 ",\"FilterConfiguration\":{\"Filters\":[{\"Scope\":\"DATA\",\"Pattern\":"
                         + "\"{\\\"detail\\\":{\\\"total\\\":[{\\\"numeric\\\":[\\\">\\\",500]}]}}\"},"
                         + "{\"Scope\":\"SYSTEM_METADATA\",\"Pattern\":\"{\\\"aws:Source\\\":[\\\"shop\\\"]}\"}]}")),
-                REGION);
+                REGION, UNCHECKED);
 
         List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(json("{\"EventBusArn\":\"" + bus
                 + "\",\"Entries\":[{\"Source\":\"shop\",\"DetailType\":\"Order Placed\",\"Detail\":\"{\\\"total\\\":750}\"},"
@@ -1290,7 +1290,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void putEvents_twoEntries_getDifferentGeneratedIds() {
         String bus = bus("orders");
-        service.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
+        service.createSubscriber(json(subscriberRequest("all", bus, "")), REGION, UNCHECKED);
 
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
                 + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
@@ -1334,7 +1334,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void putEventsSkipsAStoppedSubscriberAndRefusesAMalformedDetailAlone() {
         String bus = bus("orders");
-        service.createSubscriber(json(subscriberRequest("s", bus, ",\"State\":\"STOPPED\"")), REGION);
+        service.createSubscriber(json(subscriberRequest("s", bus, ",\"State\":\"STOPPED\"")), REGION, UNCHECKED);
 
         List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(json("{\"EventBusArn\":\"" + bus
                 + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"not json\"},"
@@ -1348,7 +1348,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void putEvents_malformedTime_failsTheRequestWithoutUsingASequenceNumber() {
         String bus = bus("orders");
-        service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION);
+        service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION, UNCHECKED);
 
         AwsException e = assertThrows(AwsException.class, () -> service.putEvents(json("{\"EventBusArn\":\"" + bus
                 + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
@@ -1391,7 +1391,7 @@ class EventBridgeV2ServiceTest {
     @Test
     void concurrentPutEventsDeliverInSequenceOrder() throws Exception {
         String bus = bus("orders");
-        service.createSubscriber(json(subscriberRequest("fifo", bus, ",\"Type\":\"FIFO\"")), REGION);
+        service.createSubscriber(json(subscriberRequest("fifo", bus, ",\"Type\":\"FIFO\"")), REGION, UNCHECKED);
         List<Long> delivered = Collections.synchronizedList(new ArrayList<>());
         doAnswer(invocation -> {
             List<PublishedEvent> events = invocation.getArgument(1);
@@ -1796,9 +1796,9 @@ class EventBridgeV2ServiceTest {
     @Test
     void putRawEventsOfJsonDeliversTheParsedDataAndTheTextAsSent() {
         String bus = bus("orders");
-        SubscriberV2 raw = service.createSubscriber(json(subscriberRequest("raw", bus, "")), REGION);
+        SubscriberV2 raw = service.createSubscriber(json(subscriberRequest("raw", bus, "")), REGION, UNCHECKED);
         SubscriberV2 withMetadata = service.createSubscriber(json(subscriberRequest("meta", bus,
-                ",\"Transformer\":{\"Type\":\"WITH_METADATA\"}")), REGION);
+                ",\"Transformer\":{\"Type\":\"WITH_METADATA\"}")), REGION, UNCHECKED);
 
         List<EventBridgeV2Service.PutEventsResult> results = service.putRawEvents(rawRequest(bus, "",
                 RawEntries.of("{\"n\":1.50}".getBytes(StandardCharsets.UTF_8), "application/json")
@@ -1817,9 +1817,9 @@ class EventBridgeV2ServiceTest {
     @Test
     void putRawEventsOfBytesDeliversTheBase64TextAndNullForEmptyBytes() {
         String bus = bus("orders");
-        SubscriberV2 raw = service.createSubscriber(json(subscriberRequest("raw", bus, "")), REGION);
+        SubscriberV2 raw = service.createSubscriber(json(subscriberRequest("raw", bus, "")), REGION, UNCHECKED);
         SubscriberV2 withMetadata = service.createSubscriber(json(subscriberRequest("meta", bus,
-                ",\"Transformer\":{\"Type\":\"WITH_METADATA\"}")), REGION);
+                ",\"Transformer\":{\"Type\":\"WITH_METADATA\"}")), REGION, UNCHECKED);
 
         service.putRawEvents(rawRequest(bus, "",
                 RawEntries.of(new byte[] {1, 2, 3}, "application/octet-stream"),
@@ -2168,7 +2168,7 @@ class EventBridgeV2ServiceTest {
 
     private List<PublishedEvent> putAndCapture(EventBridgeV2Service target, String extraEntryMembers) {
         String bus = target.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
-        target.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
+        target.createSubscriber(json(subscriberRequest("all", bus, "")), REGION, UNCHECKED);
         target.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\","
                 + "\"DetailType\":\"t\",\"Detail\":\"{}\"" + extraEntryMembers + "}]}"), REGION, UNCHECKED);
         ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
@@ -2196,7 +2196,7 @@ class EventBridgeV2ServiceTest {
 
     private String busWithSubscriber(String name) {
         String bus = bus(name);
-        service.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
+        service.createSubscriber(json(subscriberRequest("all", bus, "")), REGION, UNCHECKED);
         return bus;
     }
 

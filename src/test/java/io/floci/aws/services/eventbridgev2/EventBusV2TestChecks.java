@@ -16,6 +16,10 @@ public final class EventBusV2TestChecks {
         @Override
         public void publish(String keyIdentifier, String busArn) {
         }
+
+        @Override
+        public void subscriber(String keyIdentifier, String busArn) {
+        }
     };
 
     private EventBusV2TestChecks() {
