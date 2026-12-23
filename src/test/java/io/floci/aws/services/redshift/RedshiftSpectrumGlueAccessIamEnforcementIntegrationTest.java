@@ -36,10 +36,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * With IAM enforcement on, Redshift Spectrum reads the Glue catalog as the external schema's role: each read needs the
- * role's own permission on the catalog, the database and the table, named as Glue stores them, and is refused before
- * Glue answers. The statements run on a backend that only records its SQL, so no container is needed: a query the role's
- * Glue permissions allow goes on to the role's S3 permissions, which it has none of.
+ * With IAM enforcement on, Redshift Spectrum reads and changes the Glue catalog as the external schema's role: each
+ * call needs the role's own permission on the catalog, the database and the table, named as Glue stores them, and is
+ * refused before Glue answers. The statements run on a backend that only records its SQL, so no container is needed: a
+ * query the role's Glue permissions allow goes on to the role's S3 permissions, which it has none of.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -151,15 +151,46 @@ class RedshiftSpectrumGlueAccessIamEnforcementIntegrationTest {
     }
 
     @Test
-    void changingTheSchemaNeedsTheReadsEachStatementMakes() {
+    void eachChangeOfTheCatalogNeedsItsOwnPermission() {
         allow(databaseStatement("glue:GetDatabase"));
         preparation.prepare(createSchema(database), session, backend);
+        String createTable = "CREATE EXTERNAL TABLE lake.added (id INT) STORED AS TEXTFILE "
+                + "LOCATION 's3://spectrum-glue-access/added/'";
+        String addPartition = "ALTER TABLE lake.daily ADD PARTITION (day='1') "
+                + "LOCATION 's3://spectrum-glue-access/daily/1/'";
+        String dropTable = "DROP TABLE lake.events";
 
-        assertRefused("ALTER TABLE lake.daily ADD PARTITION (day='1') LOCATION 's3://bucket/1/'", "glue:GetTable");
-        assertRefused("DROP TABLE lake.events", "glue:GetTable");
-        assertRefused("DROP TABLE IF EXISTS lake.no_such_table", "glue:GetTable");
+        assertRefused(createTable, "glue:CreateTable");
+        assertRefused(addPartition, "glue:GetTable");
+        assertRefused(dropTable, "glue:DeleteTable");
+        assertRefused("DROP TABLE IF EXISTS lake.no_such_table", "glue:DeleteTable");
         assertRefused("DROP SCHEMA lake RESTRICT", "glue:GetTables");
-        assertEquals("events", glue.getTable(database, "events").getName());
+        allow(tableStatement("glue:GetTable", "daily"));
+        assertRefused(addPartition, "glue:BatchCreatePartition");
+        assertEquals(List.of("daily", "events"),
+                glue.getTables(database).stream().map(Table::getName).sorted().toList());
+        assertTrue(glue.getPartitions(database, "daily").isEmpty());
+
+        allow(tableStatement("glue:CreateTable", "added"), tableStatement("glue:DeleteTable", "events"),
+                tableStatement("glue:GetTable", "daily"), tableStatement("glue:BatchCreatePartition", "daily"));
+        assertTrue(preparation.prepare(createTable, session, backend));
+        assertTrue(preparation.prepare(addPartition, session, backend));
+        assertTrue(preparation.prepare(dropTable, session, backend));
+        assertEquals(List.of("added", "daily"),
+                glue.getTables(database).stream().map(Table::getName).sorted().toList());
+        assertEquals(1, glue.getPartitions(database, "daily").size());
+    }
+
+    @Test
+    void creatingTheDatabaseWithTheSchemaNeedsCreateDatabase() {
+        glue.deleteDatabase(database);
+        String create = createSchema(database) + " CREATE EXTERNAL DATABASE IF NOT EXISTS";
+        allow(databaseStatement("glue:GetDatabase"));
+        assertRefused(create, "glue:CreateDatabase");
+
+        allow(databaseStatement("glue:GetDatabase"), databaseStatement("glue:CreateDatabase"));
+        assertTrue(preparation.prepare(create, session, backend));
+        assertEquals(database.toLowerCase(Locale.ROOT), glue.getDatabase(database).getName());
     }
 
     private void assertRefused(String sql, String action) {
