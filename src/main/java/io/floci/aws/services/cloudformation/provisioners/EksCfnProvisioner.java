@@ -20,8 +20,10 @@ import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.RemoteNetworkConfig;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
+import io.floci.aws.services.eks.model.RollbackConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.aws.services.eks.model.ZonalShiftConfig;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -69,16 +71,16 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     /** Every attribute {@code publishNodegroup} writes for a nodegroup. */
     private static final List<String> NODEGROUP_ATTRIBUTES = List.of("Id", "ClusterName", "NodegroupName", "Arn");
     private static final String SNAPSHOT_ATTR = CfnRollback.EKS_CLUSTER_UPDATE_SNAPSHOT_ATTR;
-    /** The cluster properties updateInPlace applies through UpdateClusterConfig, besides Tags. */
+    /** The cluster properties updateInPlace applies, besides Tags. */
     private static final Set<String> CLUSTER_APPLIED =
             Set.of("ResourcesVpcConfig", "Logging", "AccessConfig", "UpgradePolicy", "ComputeConfig", "StorageConfig",
                     "KubernetesNetworkConfig", "DeletionProtection", "ZonalShiftConfig", "RemoteNetworkConfig",
-                    "ControlPlaneScalingConfig");
+                    "ControlPlaneScalingConfig", "Version", "Force", "RollbackConfig");
     private static final String NODEGROUP_SNAPSHOT_ATTR = CfnRollback.EKS_NODEGROUP_UPDATE_SNAPSHOT_ATTR;
     /** The nodegroup properties updateNodegroupInPlace applies through EksService.updateNodeGroup, besides Tags. */
     private static final Set<String> NODEGROUP_APPLIED =
             Set.of("ScalingConfig", "Labels", "Taints", "UpdateConfig", "NodeRepairConfig", "WarmPoolConfig", "Version",
-                    "ReleaseVersion", "LaunchTemplate");
+                    "ReleaseVersion", "LaunchTemplate", "ForceUpdateEnabled");
     /** UpdateConfig's counts, which the registry types as numbers and EKS as integers. */
     private static final Set<String> UPDATE_CONFIG_COUNTS = Set.of("MaxUnavailable", "MaxUnavailablePercentage");
     // The tag keys the last deployment resolved, reserved ones included, as Ec2Tags.recordKeys records
@@ -277,9 +279,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * Tags, the endpoint access members of ResourcesVpcConfig, AccessConfig.AuthenticationMode and the other
      * properties of {@link #CLUSTER_APPLIED} are applied, and only when the template's value differs from the live
      * cluster's.
-     * EksService has no UpdateClusterVersion, so a changed Version is accepted with a warning and not applied. The
-     * snapshot holds, and the rollback restores, only the config families the update changes, taken from the same
-     * read the request is computed from.
+     * The snapshot holds, and the rollback restores, only the config families the update changes, taken from the same
+     * read the request is computed from. A rollback leaves a changed Version, as EKS's user guide says of a failed
+     * stack update: the cluster is not rolled back to the version before.
      */
     private void updateInPlace(StackResource r, JsonNode props, ProvisionContext ctx, Cluster live,
                                PropertyChanges changes) {
@@ -288,11 +290,18 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         Cluster current = currentOr(live);
         UpdateClusterConfigRequest configRequest = configRequest(props, ctx, changes, current);
         UpgradePolicy unstoredPolicy = unstoredPolicy(props, ctx, changes, current);
+        UpdateClusterVersionRequest versionRequest = versionRequest(props, ctx, changes, current);
+        // A policy of STANDARD can need the newer version first, and the way back to an older version EXTENDED.
+        boolean versionFirst = versionRequest != null && configRequest != null && configRequest.upgradePolicy() != null
+                && UpgradePolicy.STANDARD.equals(configRequest.upgradePolicy().supportType());
         updateTagsInPlace(r, props, ctx, live.getArn(), live.getTags(), live.getName(), TAG_KEYS_ATTR, SNAPSHOT_ATTR,
                 () -> publish(r, live), true, snapshot -> {
                     snapshot.put("name", live.getName());
                     snapshotConfig(snapshot, current, configRequest);
                 }, () -> {
+                    if (versionFirst) {
+                        eksService.updateClusterVersion(live.getName(), versionRequest);
+                    }
                     if (configRequest != null) {
                         applyConfig(live.getName(), configRequest);
                         // The endpoint a stack reads follows the endpoint access the update set.
@@ -301,7 +310,24 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     if (unstoredPolicy != null) {
                         eksService.restoreClusterConfig(live.getName(), null, null, null, unstoredPolicy);
                     }
+                    if (versionRequest != null && !versionFirst) {
+                        eksService.updateClusterVersion(live.getName(), versionRequest);
+                    }
                 });
+    }
+
+    /**
+     * The UpdateClusterVersion request for a changed Version, with the template's Force and RollbackConfig, or null
+     * when it did not change, the template dropped it or the cluster is on it already. Force and RollbackConfig say
+     * how a version changes, so a change to one of them alone sends nothing.
+     */
+    private static UpdateClusterVersionRequest versionRequest(JsonNode props, ProvisionContext ctx,
+                                                              PropertyChanges changes, Cluster live) {
+        String version = createSetting(props, "Version", ctx, new TypeReference<>() { });
+        Boolean force = createSetting(props, "Force", ctx, new TypeReference<>() { });
+        RollbackConfig rollback = createSetting(props, "RollbackConfig", ctx, new TypeReference<>() { });
+        return version == null || !changed(changes, "Version", ctx) || version.equals(live.getVersion()) ? null
+                : new UpdateClusterVersionRequest(version, null, force, rollback);
     }
 
     /**
@@ -851,6 +877,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setVersion(nodegroupSetting(props, "Version", ctx, new TypeReference<>() { }));
         request.setReleaseVersion(nodegroupSetting(props, "ReleaseVersion", ctx, new TypeReference<>() { }));
         request.setLaunchTemplate(nodegroupSetting(props, "LaunchTemplate", ctx, new TypeReference<>() { }));
+        // Only its type is checked: it lets an update pass over pods that can't be drained, and floci drains none.
+        readSetting(NODEGROUP, props, "ForceUpdateEnabled", ctx);
     }
 
     /**
@@ -928,7 +956,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * The update AWS makes for the properties it does not replace on: the nodegroup keeps its name. Tags and the
      * settings of UpdateNodegroupConfig and UpdateNodegroupVersion are applied, each only when the template's value
      * changed: CloudFormation's reference names no value a dropped one returns to, so it stays as it is.
-     * ForceUpdateEnabled has nothing to force, as floci drains no node, and is accepted with a warning.
+     * ForceUpdateEnabled goes with a version update and has nothing to force, as floci drains no node.
      */
     private void updateNodegroupInPlace(StackResource r, JsonNode props, ProvisionContext ctx, Nodegroup live,
                                         PropertyChanges changes) {

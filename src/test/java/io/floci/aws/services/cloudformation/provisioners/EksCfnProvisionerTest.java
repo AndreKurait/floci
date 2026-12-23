@@ -20,14 +20,17 @@ import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.eks.model.RemoteNetworkConfig;
 import io.floci.aws.services.eks.model.RemoteNetworkConfig.RemoteNetwork;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
+import io.floci.aws.services.eks.model.RollbackConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.aws.services.eks.model.ZonalShiftConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -48,6 +51,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -181,6 +185,52 @@ class EksCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
         verify(eks).restoreDeletionProtection("prod", true);
         verify(eks, never()).restoreClusterConfig(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aChangedVersionIsSentWithItsForceAndRollbackConfigAndStaysAfterARollback() throws Exception {
+        // Catches: a version that never reaches the cluster, one sent for another property's change, a policy sent
+        // when the version it allows is not there yet, and a stack rollback that moves the version back.
+        Cluster live = new Cluster();
+        live.setName("prod");
+        live.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        live.setVersion("1.31");
+        live.setUpgradePolicy(new UpgradePolicy("EXTENDED"));
+        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(live);
+        when(eks.describeCluster("prod")).thenReturn(live);
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+        JsonNode before = props(PROD_ROLE + "\"Version\": \"1.31\"}");
+        provisioner.provision(r, before, ctx());
+
+        JsonNode modifiers = props(PROD_ROLE + "\"Version\": \"1.31\", \"Force\": true, "
+                + "\"RollbackConfig\": {\"TimeoutMinutes\": 120}}");
+        provisioner.provision(r, modifiers, update(before, modifiers));
+        JsonNode dropped = props(PROD_ROLE + "\"Force\": true}");
+        provisioner.provision(r, dropped, update(before, dropped));
+        verify(eks, never()).updateClusterVersion(any(), any());
+
+        JsonNode up = props(PROD_ROLE + "\"Version\": \"1.32\", "
+                + "\"UpgradePolicy\": {\"SupportType\": \"STANDARD\"}}");
+        provisioner.provision(r, up, update(before, up));
+        InOrder upgrade = inOrder(eks);
+        upgrade.verify(eks).updateClusterVersion("prod", new UpdateClusterVersionRequest("1.32", null, null, null));
+        upgrade.verify(eks).updateClusterConfig("prod",
+                new UpdateClusterConfigRequest(null, null, null, new UpgradePolicy("STANDARD"), null));
+        live.setVersion("1.32");
+        assertTrue(provisioner.rollbackUpdate(r));
+        provisioner.provision(r, up, update(before, up));
+        verify(eks, times(1)).updateClusterVersion(any(), any());
+
+        live.setUpgradePolicy(new UpgradePolicy("STANDARD"));
+        JsonNode back = props(PROD_ROLE + "\"Version\": \"1.31\", \"Force\": \"true\", "
+                + "\"RollbackConfig\": {\"TimeoutMinutes\": \"240\"}, "
+                + "\"UpgradePolicy\": {\"SupportType\": \"EXTENDED\"}}");
+        provisioner.provision(r, back, update(up, back));
+        InOrder rollback = inOrder(eks);
+        rollback.verify(eks).updateClusterConfig("prod",
+                new UpdateClusterConfigRequest(null, null, null, new UpgradePolicy("EXTENDED"), null));
+        rollback.verify(eks).updateClusterVersion("prod",
+                new UpdateClusterVersionRequest("1.31", null, true, new RollbackConfig(240)));
     }
 
     @Test
@@ -644,7 +694,7 @@ class EksCfnProvisionerTest {
                 + "\"Taints\": [{\"Key\": \"a\", \"Effect\": \"NO_EXECUTE\"}]}");
         provisioner.provision(r, before, ctx());
 
-        JsonNode dropped = props(kept + "\"Labels\": {\"team\": \"a\"}}");
+        JsonNode dropped = props(kept + "\"Labels\": {\"team\": \"a\"}, \"ForceUpdateEnabled\": \"true\"}");
         provisioner.provision(r, dropped, nodegroupUpdate(before, dropped));
         verify(eks, never()).updateNodeGroup(any(), any(), any());
 

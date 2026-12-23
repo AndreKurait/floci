@@ -229,6 +229,57 @@ class CloudFormationEksIntegrationTest {
         }
     }
 
+    @Test
+    void aClusterAndItsNodegroupGoToTheNextVersionWithTheStackAndTheClusterStaysThereAfterARollback() {
+        // Catches: a version that never reaches the cluster, a nodegroup updated before its cluster, and a stack
+        // rollback that reports the cluster on a version EKS leaves behind.
+        String stack = "cfn-eks-ver-" + Long.toString(System.nanoTime(), 36);
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(client, stack, versionStack("1.31", "", false), "CREATE_COMPLETE");
+            String[] names = physicalId(client, stack, "Subject").split("/");
+            CfnStackWaits.updateStack(client, stack, versionStack("1.32", "", false), "UPDATE_COMPLETE");
+            assertVersions(names, "1.32", "1.32");
+
+            CfnStackWaits.updateStack(client, stack, versionStack("1.33", "", true), "UPDATE_ROLLBACK_COMPLETE");
+            assertVersions(names, "1.33", "1.32");
+            CfnStackWaits.updateStack(client, stack, versionStack("1.33", "", false), "UPDATE_COMPLETE");
+            assertVersions(names, "1.33", "1.33");
+
+            // The nodegroup is on 1.33 when the cluster goes back, which only Force passes over.
+            CfnStackWaits.updateStack(client, stack, versionStack("1.32", "", false), "UPDATE_ROLLBACK_COMPLETE");
+            assertVersions(names, "1.33", "1.33");
+            CfnStackWaits.updateStack(client, stack, versionStack("1.32", ", \"Force\": true, \"RollbackConfig\":"
+                    + " {\"TimeoutMinutes\": 120}", false), "UPDATE_COMPLETE");
+            assertVersions(names, "1.32", "1.32");
+
+            String base = "/clusters/" + names[0] + "/updates";
+            List<String> ids = given().get(base).jsonPath().getList("updateIds");
+            assertEquals(List.of("VersionUpdate", "VersionUpdate", "VersionRollback"), ids.stream()
+                    .map(id -> given().get(base + "/" + id).jsonPath().getString("update.type")).toList());
+        } finally {
+            CfnStackWaits.deleteStack(stack);
+        }
+    }
+
+    private static void assertVersions(String[] names, String cluster, String nodegroup) {
+        String base = "/clusters/" + names[0];
+        assertEquals(cluster, given().get(base).jsonPath().getString("cluster.version"));
+        assertEquals(nodegroup, given().get(base + "/node-groups/" + names[1]).jsonPath()
+                .getString("nodegroup.version"));
+    }
+
+    private static String versionStack(String version, String clusterSettings, boolean fails) {
+        String cluster = "\"Cluster\": {\"Type\": \"AWS::EKS::Cluster\", \"Properties\": {\"RoleArn\":"
+                + " \"arn:aws:iam::000000000000:role/eks-cluster-role\", \"Version\": \"" + version + "\""
+                + clusterSettings + "}}";
+        String template = subjectStack(cluster, "", "AWS::EKS::Nodegroup", "\"ClusterName\": {\"Ref\": \"Cluster\"},"
+                + " \"NodeRole\": \"arn:aws:iam::000000000000:role/eks-node-role\", \"Subnets\": [\"subnet-aaaa1111\"],"
+                + " \"Version\": \"" + version + "\", \"ForceUpdateEnabled\": true");
+        return fails ? template.substring(0, template.length() - 2)
+                + CfnStackWaits.failingResourceAfter("Subject") + "}}" : template;
+    }
+
     /** The nodegroup's sizes, with those of its Auto Scaling group, its label and its launch template version. */
     private static void assertSettings(JsonPath nodegroup, List<Integer> sizes, String team, String templateVersion) {
         assertEquals(sizes, List.of(nodegroup.getInt("nodegroup.scalingConfig.minSize"),

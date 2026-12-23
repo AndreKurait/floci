@@ -878,7 +878,8 @@ ALB is made and its address written, but its listener serves no traffic until th
 
 - A property the template drops stays as it is. A label or taint that `Labels` or `Taints` no longer lists is removed.
 - A version read from the template, as `Fn::GetAtt` `LatestVersionNumber`, is followed when only the launch template changes.
-- `ForceUpdateEnabled` is ignored, as no node is drained.
+- `Version` and `ReleaseVersion` can change together with other properties, which AWS's reference says they can't.
+- `ForceUpdateEnabled` changes nothing, as no node is drained.
 
 ### Launch template user data execution
 
@@ -1541,6 +1542,11 @@ update.
   support.
 - `rollbackConfig.timeoutMinutes` is 120 to 10080. No rollback in Floci takes that long, so it changes nothing else.
 - Floci has no cluster insights, so an upgrade is never refused for one.
+
+`AWS::EKS::Cluster` changes `Version` in the same way, with the template's `Force` and `RollbackConfig`; a change to
+one of these two alone does nothing. A `Version` the template drops stays as it is. A stack update that fails later
+leaves the cluster on the new version, as on AWS: a stack rollback does not roll a cluster's version back. To go back,
+update the stack with the lower version.
 
 When `--version` is omitted, the cluster version defaults to `1.29` and the container image resolution uses `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` (`rancher/k3s:v1.36.0-k3s1` by default). When a version is explicitly requested, it maps to the corresponding pinned image or template.
 
