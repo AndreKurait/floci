@@ -5632,6 +5632,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 if (sets && "/authorizationType".equals(path) && value.isEmpty()) {
                     throw new AwsException("BadRequestException", path + " must not be empty", 400);
                 }
+                if (sets && "/authorizationType".equals(path)) {
+                    requireMethodAuthorizationType(value);
+                }
                 if (sets) {
                     if ("/authorizationType".equals(path)) {
                         nextAuthType = value;
@@ -5714,7 +5717,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                         method.setAuthorizationScopes(parseAuthorizationScopes(value));
                     }
                 } else if ("/authorizationType".equals(path)) {
-                    requireMethodAuthorizationType(value);
                     method.setAuthorizationType(value);
                 } else if ("/apiKeyRequired".equals(path)) {
                     method.setApiKeyRequired(Boolean.parseBoolean(value));
