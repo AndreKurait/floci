@@ -160,7 +160,7 @@ AWS::Events::ApiDestination	own
 AWS::Events::Archive	own
 AWS::Events::Connection	own
 AWS::Events::EventBus	own
-AWS::Events::EventBusPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::Events::EventBusPolicy	replay
 AWS::Events::Rule	own
 AWS::EventsV2::EventBus	own
 AWS::EventsV2::ResourcePolicy	own
