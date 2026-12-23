@@ -527,6 +527,12 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "page": FIREHOSE + "API_SnowflakeRoleConfiguration.html",
          "entry": "Firehose-Type-SnowflakeRoleConfiguration-SnowflakeRole",
          "says": r"The Snowflake role you wish to configure"},
+        # A Lambda processor's parameter named RoleArn holds the role Firehose invokes the transform function as.
+        {"type": "ProcessorParameter", "member": "ParameterValue", "reads": "namesRole",
+         "page": FIREHOSE + "API_ProcessorParameter.html",
+         "entry": "Firehose-Type-ProcessorParameter-ParameterValue", "says": r"The parameter value\.",
+         "when": {"member": "ParameterName", "value": "RoleArn",
+                  "entry": "Firehose-Type-ProcessorParameter-ParameterName"}},
     ),
     "glue": (
         {"type": "KinesisStreamingSourceOptions", "member": "RoleArn", "reads": "passesNone",

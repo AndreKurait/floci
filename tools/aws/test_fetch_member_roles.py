@@ -1117,6 +1117,10 @@ def test_the_vendored_sources_hold_exactly_the_declared_members():
     # An RDS option setting's Value names a role where its Name is IAM_ROLE_ARN, by the SQL Server Audit page's table.
     assert [(item["type"], item["member"], item["when"]) for item in vendored["members"]] == [
         ("OptionSetting", "Value", {"Name": "IAM_ROLE_ARN"})]
+    # A Firehose processor's parameter holds a role where it is the one the API reference lists as RoleArn.
+    vendored = json.loads(f.output("firehose").read_text(encoding="utf-8"))
+    assert [(item["type"], item["member"], item["when"]) for item in vendored["members"] if "when" in item] == [
+        ("ProcessorParameter", "ParameterValue", {"ParameterName": "RoleArn"})]
 
 
 SETTING_PAGE = API + "API_Setting.html"
