@@ -768,6 +768,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         this.clock = clock;
         this.restoreCompletionDelaySeconds = Math.max(0, restoreCompletionDelaySeconds);
         this.requestEndpoints = requestEndpoints;
+        registerLegacyOwners(bucketStore, objectStore);
         S3HistoryKeys.migrate(objectStore);
         if (!inMemory) {
             try {
@@ -779,6 +780,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
     }
 
+
+    /**
+     * Neither a bucket nor an object names its account (a bucket's ARN has none), and S3 kept one account before
+     * accounts existed. So every bucket and object stored under a key with no account prefix is the default
+     * account's, and each store moves such entries there when it loads instead of leaving them for whichever
+     * account reaches them first.
+     */
+    private static void registerLegacyOwners(StorageBackend<String, Bucket> buckets,
+                                             StorageBackend<String, S3Object> objects) {
+        AccountAwareStorageBackend.registerLegacyOwner(buckets, bucket -> null);
+        AccountAwareStorageBackend.registerLegacyOwner(objects, object -> null);
+    }
 
     /** A read-only native bucket receipt. It is valid only for the captured local export lifetime. */
     public record LogExportDestination(String accountId, String region, String bucketName,
