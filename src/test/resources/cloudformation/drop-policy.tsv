@@ -210,8 +210,10 @@ AWS::EC2::Subnet	AssignIpv6AddressOnCreation	default:false
 AWS::EC2::Subnet	AvailabilityZone	create-only	a drop is read as no preference and the subnet is kept
 AWS::EC2::Subnet	AvailabilityZoneId	create-only	a drop is read as no preference and the subnet is kept
 AWS::EC2::Subnet	CidrBlock	create-only	a drop never matches the stored block, so the subnet is replaced
+AWS::EC2::Subnet	EnableDns64	keep:no AWS page gives a value a drop returns to, so the stored setting stays
 AWS::EC2::Subnet	Ipv6CidrBlock	keep:the association cannot be removed here, so a drop on a subnet that has one is refused
 AWS::EC2::Subnet	MapPublicIpOnLaunch	default:false
+AWS::EC2::Subnet	PrivateDnsNameOptionsOnLaunch	keep:no AWS page gives a value a drop returns to, so the stored settings stay
 AWS::EC2::Subnet	Tags	clear	only the keys the stack wrote
 AWS::EC2::Subnet	VpcId	create-only	a drop is refused
 AWS::ECS::Service	AvailabilityZoneRebalancing	keep:an update that does not name it keeps the stored value, as AWS defaults it to the existing one

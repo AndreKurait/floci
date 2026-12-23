@@ -163,7 +163,7 @@
     "fixed": {"VpcId": {"Ref": "V"}, "CidrBlock": "10.6.1.0/24"},
     "extra": {"V": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.6.0.0/16"}}},
     "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"MapPublicIpOnLaunch": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "PrivateDnsNameOptionsOnLaunch": {"EnableResourceNameDnsARecord": true, "HostnameType": "resource-name"}}
+    "b": {"MapPublicIpOnLaunch": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "EnableDns64": true, "PrivateDnsNameOptionsOnLaunch": {"EnableResourceNameDnsARecord": true, "HostnameType": "resource-name"}}
   },
   "ScalableTarget": {
     "type": "AWS::ApplicationAutoScaling::ScalableTarget",

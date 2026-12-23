@@ -296,6 +296,73 @@ class Ec2NetworkCfnProvisionerTest {
     }
 
     @Test
+    void subnetAppliesEnableDns64AndThePrivateDnsNameOptionsOnLaunch() {
+        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull(), isNull())).thenReturn(subnet());
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("EnableDns64", true);
+        props.putObject("PrivateDnsNameOptionsOnLaunch").put("HostnameType", "resource-name")
+                .put("EnableResourceNameDnsARecord", true).put("EnableResourceNameDnsAAAARecord", false);
+
+        provisioner.provision(resource("AWS::EC2::Subnet", "Subnet"), props, ctx());
+
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableDns64", "true");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "privateDnsHostnameTypeOnLaunch", "resource-name");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsARecordOnLaunch", "true");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsAAAARecordOnLaunch", "false");
+    }
+
+    @Test
+    void subnetPrivateDnsNameOptionsOnLaunchAppliesOnlyTheMembersTheTemplateNames() {
+        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull(), isNull())).thenReturn(subnet());
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24");
+        props.putObject("PrivateDnsNameOptionsOnLaunch").put("EnableResourceNameDnsARecord", true);
+
+        provisioner.provision(resource("AWS::EC2::Subnet", "Subnet"), props, ctx());
+
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsARecordOnLaunch", "true");
+        verify(ec2, times(1)).modifySubnetAttribute(any(), any(), any(), any());
+    }
+
+    @Test
+    void anUpdateOfTheDnsSettingsOfAKeptSubnetIsRolledBack() {
+        Subnet kept = subnet();
+        kept.setEnableDns64(false);
+        kept.setPrivateDnsHostnameTypeOnLaunch("ip-name");
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(kept));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID,
+                Map.of("SubnetId", SUBNET_ID, "VpcId", VPC_ID, "AvailabilityZone", "us-east-1a"));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZone", "us-east-1a").put("EnableDns64", true);
+        props.putObject("PrivateDnsNameOptionsOnLaunch").put("HostnameType", "resource-name")
+                .put("EnableResourceNameDnsAAAARecord", false);
+
+        provisioner.provision(r, props, ctx(SUBNET_ID));
+
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableDns64", "true");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "privateDnsHostnameTypeOnLaunch", "resource-name");
+        // The service object is a mock result, so the settings read as before; undo what changed only.
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "enableDns64", "false");
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "privateDnsHostnameTypeOnLaunch", "ip-name");
+        verify(ec2, times(1)).modifySubnetAttribute(REGION, SUBNET_ID, "enableResourceNameDnsAAAARecordOnLaunch", "false");
+    }
+
+    @Test
+    void anUpdateThatDropsTheDnsSettingsLeavesTheSubnetAsItIs() {
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnet()));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID,
+                Map.of("SubnetId", SUBNET_ID, "VpcId", VPC_ID, "AvailabilityZone", "us-east-1a"));
+        ObjectNode before = mapper.createObjectNode().put("EnableDns64", true);
+        before.putObject("PrivateDnsNameOptionsOnLaunch").put("HostnameType", "resource-name");
+
+        provisioner.provision(r, mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZone", "us-east-1a"), ctx(SUBNET_ID, before));
+
+        verify(ec2, never()).modifySubnetAttribute(any(), any(), any(), any());
+    }
+
+    @Test
     void internetGatewaySetsItsIdAttribute() {
         InternetGateway igw = new InternetGateway();
         igw.setInternetGatewayId(IGW_ID);

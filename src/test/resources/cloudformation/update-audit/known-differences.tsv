@@ -66,6 +66,9 @@ Stage	ba	apigateway-stages.canarySettings	open: no AWS page says what dropping i
 Stage	ba	apigateway-stages.clientCertificateId	open: no AWS page says what dropping it does
 Stream	both	kinesis-streams.shards	the shards that were split or merged stay until their records expire
 StreamMode	ab	kinesis-streams.shards	a stream keeps its shards when it becomes on demand
+Subnet	ba	ec2-subnets.enableDns64	open: no AWS page says what dropping it does
+Subnet	ba	ec2-subnets.enableResourceNameDnsARecordOnLaunch	open: no AWS page says what dropping it does
+Subnet	ba	ec2-subnets.privateDnsHostnameTypeOnLaunch	open: no AWS page says what dropping it does
 Subscription	ba	sns-subscriptions.Attributes	an empty or default value is written instead of none
 Table	ab	dynamodb-tables.warm	warm throughput does not go down
 Table	ba	dynamodb-tables.kinesisStreamingDestinations	a disabled destination stays listed

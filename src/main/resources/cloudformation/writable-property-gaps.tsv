@@ -118,7 +118,6 @@ AWS::EC2::Route	CoreNetworkArn	accepted and ignored
 AWS::EC2::Route	LocalGatewayId	accepted and ignored
 AWS::EC2::Route	OdbNetworkArn	accepted and ignored
 AWS::EC2::Route	VpcEndpointId	accepted and ignored
-AWS::EC2::Subnet	EnableDns64	accepted and ignored
 AWS::EC2::Subnet	EnableLniAtDeviceIndex	accepted and ignored
 AWS::EC2::Subnet	Ipv4IpamPoolId	accepted and ignored
 AWS::EC2::Subnet	Ipv4NetmaskLength	accepted and ignored
@@ -126,7 +125,6 @@ AWS::EC2::Subnet	Ipv6IpamPoolId	accepted and ignored
 AWS::EC2::Subnet	Ipv6Native	accepted and ignored
 AWS::EC2::Subnet	Ipv6NetmaskLength	accepted and ignored
 AWS::EC2::Subnet	OutpostArn	accepted and ignored
-AWS::EC2::Subnet	PrivateDnsNameOptionsOnLaunch	accepted and ignored
 AWS::EC2::VPC	Ipv4IpamPoolId	accepted and ignored
 AWS::EC2::VPC	Ipv4NetmaskLength	accepted and ignored
 AWS::EC2::VPC	VpcEncryptionControl	accepted and ignored

@@ -219,6 +219,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 disassociateFromInstance(region, entityId);
             }
         }
+        if (prior.has("subnetAttributes")) {
+            prior.get("subnetAttributes").properties().forEach(attribute ->
+                    ec2Service.modifySubnetAttribute(region, entityId, attribute.getKey(),
+                            JsonNodes.asText(attribute.getValue())));
+        }
         if (prior.has("mapPublicIpOnLaunch")) {
             ec2Service.modifySubnetAttribute(region, entityId, "mapPublicIpOnLaunch", JsonNodes.asText(prior.get("mapPublicIpOnLaunch")));
         }
@@ -553,6 +558,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String mapPublicIpOnLaunch = ctx.resolveOptional(props, "MapPublicIpOnLaunch");
         String ipv6Cidr = ctx.resolveOptionalWritten(props, "Ipv6CidrBlock");
         String assignIpv6 = ctx.resolveOptionalWritten(props, "AssignIpv6AddressOnCreation");
+        Boolean enableDns64 = ctx.resolveOptionalBoolean(props, "EnableDns64");
+        JsonNode dnsNames = props != null && props.hasNonNull("PrivateDnsNameOptionsOnLaunch")
+                ? ctx.engine().resolveNode(props.get("PrivateDnsNameOptionsOnLaunch")) : null;
         require(SUBNET, "VpcId", vpcId);
         // VpcId, CidrBlock and zone selectors are createOnly: unchanged, the subnet is kept and
         // only MapPublicIpOnLaunch is applied; changed, a new subnet replaces it.
@@ -602,7 +610,43 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), "assignIpv6AddressOnCreation",
                         desiredAssignIpv6);
             }
+            // Dropping these leaves the subnet as it is: no AWS page gives a value a drop returns to.
+            setSubnetAttribute(r, subnet, reuse, ctx, "enableDns64", enableDns64 == null ? null : enableDns64.toString(),
+                    String.valueOf(subnet.isEnableDns64()));
+            if (dnsNames != null && dnsNames.isObject()) {
+                setSubnetAttribute(r, subnet, reuse, ctx, "privateDnsHostnameTypeOnLaunch",
+                        ctx.resolveOptionalWritten(dnsNames, "HostnameType"), subnet.getPrivateDnsHostnameTypeOnLaunch());
+                Boolean aRecord = ctx.resolveOptionalBoolean(dnsNames, "EnableResourceNameDnsARecord");
+                setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsARecordOnLaunch",
+                        aRecord == null ? null : aRecord.toString(),
+                        String.valueOf(subnet.isEnableResourceNameDnsARecordOnLaunch()));
+                Boolean aaaaRecord = ctx.resolveOptionalBoolean(dnsNames, "EnableResourceNameDnsAAAARecord");
+                setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsAAAARecordOnLaunch",
+                        aaaaRecord == null ? null : aaaaRecord.toString(),
+                        String.valueOf(subnet.isEnableResourceNameDnsAAAARecordOnLaunch()));
+            }
         });
+    }
+
+    /**
+     * Applies one ModifySubnetAttribute setting. On a reused subnet whose value changes, the value
+     * it has now is recorded first, so a rollback puts it back.
+     */
+    private void setSubnetAttribute(StackResource r, Subnet subnet, boolean reuse, ProvisionContext ctx,
+                                    String attribute, String desired, String current) {
+        if (desired == null) {
+            return;
+        }
+        if (reuse && ctx.isUpdate() && !desired.equals(current)) {
+            ObjectNode prior = inPlacePrior(r, subnet.getSubnetId(), ctx);
+            ObjectNode attributes = prior.has("subnetAttributes")
+                    ? (ObjectNode) prior.get("subnetAttributes") : prior.putObject("subnetAttributes");
+            if (!attributes.has(attribute)) {
+                attributes.put(attribute, current);
+            }
+            writeInPlacePrior(r, prior);
+        }
+        ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), attribute, desired);
     }
 
     /** A blank zone id is no preference, as CreateSubnet reads it; any other must be the subnet's own. */
