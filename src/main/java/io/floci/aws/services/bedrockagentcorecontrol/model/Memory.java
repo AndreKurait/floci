@@ -3,6 +3,7 @@ package io.floci.aws.services.bedrockagentcorecontrol.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -25,6 +26,9 @@ public class Memory {
     private Instant updatedAt;
     private String accountId;
     private String clientToken;
+    private JsonNode indexedKeys;
+    private JsonNode namespaceKeys;
+    private JsonNode streamDeliveryResources;
     private volatile Map<String, String> tags = new HashMap<>();
 
     public String getMemoryId() {
@@ -113,6 +117,30 @@ public class Memory {
 
     public void setClientToken(String clientToken) {
         this.clientToken = clientToken;
+    }
+
+    public JsonNode getIndexedKeys() {
+        return indexedKeys;
+    }
+
+    public void setIndexedKeys(JsonNode indexedKeys) {
+        this.indexedKeys = indexedKeys;
+    }
+
+    public JsonNode getNamespaceKeys() {
+        return namespaceKeys;
+    }
+
+    public void setNamespaceKeys(JsonNode namespaceKeys) {
+        this.namespaceKeys = namespaceKeys;
+    }
+
+    public JsonNode getStreamDeliveryResources() {
+        return streamDeliveryResources;
+    }
+
+    public void setStreamDeliveryResources(JsonNode streamDeliveryResources) {
+        this.streamDeliveryResources = streamDeliveryResources;
     }
 
     public Map<String, String> getTags() {

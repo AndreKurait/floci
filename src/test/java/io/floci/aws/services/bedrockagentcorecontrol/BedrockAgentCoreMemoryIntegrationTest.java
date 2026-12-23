@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -18,6 +20,7 @@ import static org.hamcrest.Matchers.nullValue;
 class BedrockAgentCoreMemoryIntegrationTest {
 
     private static String memoryId;
+    private static String settingsMemoryId;
 
     @Test
     @Order(1)
@@ -130,5 +133,86 @@ class BedrockAgentCoreMemoryIntegrationTest {
                     .body("{\"name\":\"memBad" + v + "\",\"eventExpiryDuration\":" + v + "}")
                     .when().post("/memories/create").then().statusCode(400);
         }
+    }
+
+    @Test
+    @Order(8)
+    void createMemoryStoresAndReturnsItsSettings() {
+        settingsMemoryId = given().contentType("application/json")
+                .body("""
+                        {
+                          "name": "settingsMemory",
+                          "eventExpiryDuration": 30,
+                          "indexedKeys": [{"key": "tier", "type": "STRING"}],
+                          "namespaceKeys": [{"key": "team", "validation": {"allowedValues": ["a-b_c", "d"]}}],
+                          "streamDeliveryResources": {"resources": [{"kinesis": {
+                              "dataStreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/records",
+                              "contentConfigurations": [{"type": "MEMORY_RECORDS", "level": "FULL_CONTENT"}]}}]}
+                        }""")
+                .when().post("/memories/create")
+                .then().statusCode(202)
+                .body("memory.indexedKeys[0].key", equalTo("tier"))
+                .extract().path("memory.id");
+
+        given().when().get("/memories/" + settingsMemoryId + "/details")
+                .then().statusCode(200)
+                .body("memory.indexedKeys[0].key", equalTo("tier"))
+                .body("memory.indexedKeys[0].type", equalTo("STRING"))
+                .body("memory.namespaceKeys[0].key", equalTo("team"))
+                .body("memory.namespaceKeys[0].validation.allowedValues", hasItem("a-b_c"))
+                .body("memory.streamDeliveryResources.resources[0].kinesis.dataStreamArn",
+                        equalTo("arn:aws:kinesis:us-east-1:000000000000:stream/records"))
+                .body("memory.streamDeliveryResources.resources[0].kinesis.contentConfigurations[0].level",
+                        equalTo("FULL_CONTENT"));
+    }
+
+    @Test
+    @Order(9)
+    void updateMemoryAddsIndexedKeysAndReplacesNamespaceKeys() {
+        given().contentType("application/json")
+                .body("""
+                        {
+                          "addIndexedKeys": [{"key": "tier", "type": "NUMBER"}, {"key": "region", "type": "STRING"}],
+                          "namespaceKeys": [{"key": "env"}]
+                        }""")
+                .when().put("/memories/" + settingsMemoryId + "/update")
+                .then().statusCode(202);
+
+        given().when().get("/memories/" + settingsMemoryId + "/details")
+                .then().statusCode(200)
+                .body("memory.indexedKeys.key", equalTo(List.of("tier", "region")))
+                .body("memory.indexedKeys[0].type", equalTo("STRING"))
+                .body("memory.namespaceKeys.key", equalTo(List.of("env")))
+                .body("memory.streamDeliveryResources.resources[0].kinesis.contentConfigurations[0].type",
+                        equalTo("MEMORY_RECORDS"));
+    }
+
+    @Test
+    @Order(10)
+    void updateMemoryRefusesASettingOutsideTheApiLimitsAndChangesNothing() {
+        given().contentType("application/json")
+                .body("""
+                        {"description": "should-not-stick", "addIndexedKeys": [{"key": "x", "type": "DATE"}]}""")
+                .when().put("/memories/" + settingsMemoryId + "/update")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", containsString("addIndexedKeys[0].type"));
+
+        given().when().get("/memories/" + settingsMemoryId + "/details")
+                .then().statusCode(200)
+                .body("memory.description", nullValue())
+                .body("memory.indexedKeys.key", equalTo(List.of("tier", "region")));
+    }
+
+    @Test
+    @Order(11)
+    void createMemoryRefusesASettingOutsideTheApiLimits() {
+        given().contentType("application/json")
+                .body("""
+                        {"name": "badNamespace", "eventExpiryDuration": 30, "namespaceKeys": [{"key": "actorId"}]}""")
+                .when().post("/memories/create")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", containsString("namespaceKeys[0].key"));
     }
 }

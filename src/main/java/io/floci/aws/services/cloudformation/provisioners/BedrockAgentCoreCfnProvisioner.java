@@ -9,6 +9,7 @@ import io.floci.aws.services.bedrockagentcorecontrol.AgentRuntimeSettings;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService.EndpointLocation;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
+import io.floci.aws.services.bedrockagentcorecontrol.MemorySettings;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
@@ -57,6 +58,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * runtime and each version, through the same service call as the API; a value the API refuses fails
  * the resource.
  *
+ * <p>A memory's {@code IndexedKeys}, {@code NamespaceKeys} and {@code StreamDeliveryResources} are
+ * stored the same way. The API never removes a declared indexed key, so an update that drops one
+ * leaves it indexed and only adds keys the template names; the namespace keys and the stream
+ * delivery configuration are replaced by what the template declares.
+ *
  * <p>Template properties the emulated service has no model for are accepted and warned about by
  * name, rather than failing the stack; the template is still valid CloudFormation.
  */
@@ -72,8 +78,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Template properties the backing service does not store. The runtime's capacity provider, CPU
      * configurations, hooks, platform version, resource configurations and workload identity
-     * template, and the memory's strategies, indexed keys, namespace keys and stream delivery
-     * have no representation in the emulated control plane.
+     * template, and the memory's strategies, have no representation in the emulated control plane.
      */
     private static final Set<String> RUNTIME_NOT_STORED = Set.of("CapacityProviderConfiguration",
             "CpuConfigurations", "HooksConfiguration", "PlatformVersion", "ResourceConfigurations",
@@ -81,8 +86,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     /** The lifecycle timeouts are integers, which a template may write as text or resolve from a parameter. */
     private static final ApiShapeConverter.Rules LIFECYCLE_RULES = new ApiShapeConverter.Rules(Map.of(), Set.of(),
             Set.of("IdleRuntimeSessionTimeout", "MaxLifetime"), true);
-    private static final Set<String> MEMORY_NOT_STORED = Set.of("IndexedKeys", "MemoryStrategies",
-            "NamespaceKeys", "StreamDeliveryResources");
+    private static final Set<String> MEMORY_NOT_STORED = Set.of("MemoryStrategies");
     private static final Set<String> WARNED_NOT_STORED = ConcurrentHashMap.newKeySet();
 
     /**
@@ -335,12 +339,23 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         warnNotStored(MEMORY, props, MEMORY_NOT_STORED);
 
+        MemorySettings declared = new MemorySettings(apiList(props, "IndexedKeys", ctx),
+                apiList(props, "NamespaceKeys", ctx), apiShape(props, "StreamDeliveryResources", ctx));
+
         Memory prior = ctx.isUpdate() ? findMemory(ctx.priorPhysicalId(), region) : null;
         if (prior != null && name.equals(prior.getName())
                 && Objects.equals(encryptionKeyArn, prior.getEncryptionKeyArn())) {
+            // A declared indexed key is never removed, so what the memory indexes afterwards is what it
+            // indexed before plus the keys the template adds.
+            MemorySettings settings = new MemorySettings(
+                    MemorySettings.mergeIndexedKeys(prior.getIndexedKeys(), declared.indexedKeys()),
+                    declared.namespaceKeys(), declared.streamDeliveryResources());
             boolean configurationChanged = !(Objects.equals(description, prior.getDescription())
                     && eventExpiryDuration.equals(prior.getEventExpiryDuration())
-                    && Objects.equals(executionRoleArn, prior.getMemoryExecutionRoleArn()));
+                    && Objects.equals(executionRoleArn, prior.getMemoryExecutionRoleArn())
+                    && Objects.equals(settings.indexedKeys(), prior.getIndexedKeys())
+                    && Objects.equals(settings.namespaceKeys(), prior.getNamespaceKeys())
+                    && Objects.equals(settings.streamDeliveryResources(), prior.getStreamDeliveryResources()));
             String arn = memoryService.arn(prior, region);
             Map<String, String> priorTags = memoryService.getTagsByArn(region, arn);
             if (configurationChanged || !priorTags.equals(tags)) {
@@ -350,6 +365,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     configuration.put("description", prior.getDescription());
                     configuration.put("eventExpiryDuration", prior.getEventExpiryDuration());
                     configuration.put("memoryExecutionRoleArn", prior.getMemoryExecutionRoleArn());
+                    configuration.set("indexedKeys", prior.getIndexedKeys());
+                    configuration.set("namespaceKeys", prior.getNamespaceKeys());
+                    configuration.set("streamDeliveryResources", prior.getStreamDeliveryResources());
                 }
                 snapshot.set("tags", MAPPER.valueToTree(priorTags));
                 writeInPlacePrior(r, snapshot);
@@ -357,7 +375,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
                 Memory memory = configurationChanged
                         ? memoryService.update(prior.getMemoryId(), description, eventExpiryDuration,
-                                executionRoleArn, true, region)
+                                executionRoleArn, settings, true, region)
                         : prior;
                 reconcileMemoryTags(arn, tags, region);
                 publishMemory(r, memory, region);
@@ -365,7 +383,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         } else {
             // CreateMemory stores the tags with the memory, so there is no step after it to undo.
             publishMemory(r, memoryService.create(name, eventExpiryDuration, description, encryptionKeyArn,
-                    executionRoleArn, tags, null, region), region);
+                    executionRoleArn, declared, tags, null, region), region);
         }
     }
 
@@ -550,7 +568,11 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     ObjectNode configuration = (ObjectNode) prior.get("memory");
                     memory = memoryService.update(entityId, text(configuration, "description"),
                             JsonNodes.asInt(configuration.get("eventExpiryDuration"), 0),
-                            text(configuration, "memoryExecutionRoleArn"), true, region);
+                            text(configuration, "memoryExecutionRoleArn"),
+                            new MemorySettings(node(configuration, "indexedKeys"),
+                                    node(configuration, "namespaceKeys"),
+                                    node(configuration, "streamDeliveryResources")),
+                            true, region);
                 }
                 if (prior.has("tags")) {
                     reconcileMemoryTags(memoryService.arn(memory, region), stringMap(prior.get("tags")), region);

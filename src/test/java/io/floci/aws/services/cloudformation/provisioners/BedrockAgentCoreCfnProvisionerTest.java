@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrockagentcorecontrol.AgentRuntimeSettings;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
+import io.floci.aws.services.bedrockagentcorecontrol.MemorySettings;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
@@ -428,7 +429,8 @@ class BedrockAgentCoreCfnProvisionerTest {
         when(memories.get(MEMORY_ID, REGION)).thenReturn(prior);
         when(memories.arn(any(), eq(REGION))).thenReturn(MEMORY_ARN);
         when(memories.getTagsByArn(REGION, MEMORY_ARN)).thenReturn(new HashMap<>(Map.of("team", "agents")));
-        when(memories.update(eq(MEMORY_ID), any(), anyInt(), any(), anyBoolean(), eq(REGION))).thenReturn(prior);
+        when(memories.update(eq(MEMORY_ID), any(), anyInt(), any(), any(MemorySettings.class), anyBoolean(), eq(REGION)))
+                .thenReturn(prior);
         doThrow(new AwsException("ThrottlingException", "slow down", 429))
                 .when(memories).untagByArn(eq(REGION), eq(MEMORY_ARN), eq(List.of("team")));
         ObjectNode props = mapper.createObjectNode();
@@ -441,11 +443,115 @@ class BedrockAgentCoreCfnProvisionerTest {
 
         // The template dropped the description and the role, so the update cleared them; the
         // restore puts both back with the prior expiry, before the engine discards this attempt.
-        verify(memories).update(MEMORY_ID, null, 45, null, true, REGION);
-        verify(memories).update(MEMORY_ID, "one", 30, ROLE_ARN, true, REGION);
+        verify(memories).update(MEMORY_ID, null, 45, null, MemorySettings.NONE, true, REGION);
+        verify(memories).update(MEMORY_ID, "one", 30, ROLE_ARN, MemorySettings.NONE, true, REGION);
         verify(memories).tagByArn(REGION, MEMORY_ARN, Map.of("team", "agents"));
         assertFalse(r.getAttributes().containsKey(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR));
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    private static final String MEMORY_STREAM_ARN = "arn:aws:kinesis:us-east-1:000000000000:stream/records";
+
+    private ObjectNode memoryPropsWithSettings(String indexedKeys, String namespaceKeys, boolean stream) {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "mem");
+        props.put("EventExpiryDuration", 30);
+        if (indexedKeys != null) {
+            props.set("IndexedKeys", json(indexedKeys));
+        }
+        if (namespaceKeys != null) {
+            props.set("NamespaceKeys", json(namespaceKeys));
+        }
+        if (stream) {
+            props.set("StreamDeliveryResources", json("{\"Resources\":[{\"Kinesis\":{\"DataStreamArn\":\""
+                    + MEMORY_STREAM_ARN + "\",\"ContentConfigurations\":[{\"Type\":\"MEMORY_RECORDS\","
+                    + "\"Level\":\"METADATA_ONLY\"}]}}]}"));
+        }
+        return props;
+    }
+
+    private static final String MEMORY_STREAM_API = "{\"resources\":[{\"kinesis\":{\"dataStreamArn\":\""
+            + MEMORY_STREAM_ARN + "\",\"contentConfigurations\":[{\"type\":\"MEMORY_RECORDS\","
+            + "\"level\":\"METADATA_ONLY\"}]}}]}";
+
+    private Memory memoryWithSettings() {
+        Memory prior = memory(null, null);
+        prior.setIndexedKeys(json("[{\"key\":\"tier\",\"type\":\"STRING\"}]"));
+        prior.setNamespaceKeys(json("[{\"key\":\"team\"}]"));
+        prior.setStreamDeliveryResources(json(MEMORY_STREAM_API));
+        when(memories.getByArn(REGION, MEMORY_ARN)).thenReturn(prior);
+        when(memories.arn(any(), eq(REGION))).thenReturn(MEMORY_ARN);
+        when(memories.getTagsByArn(REGION, MEMORY_ARN)).thenReturn(new HashMap<>());
+        when(memories.update(eq(MEMORY_ID), any(), anyInt(), any(), any(MemorySettings.class), anyBoolean(),
+                eq(REGION))).thenReturn(prior);
+        return prior;
+    }
+
+    @Test
+    void aCreatedMemoryCarriesItsIndexedKeysNamespaceKeysAndStreamDeliveryInTheApiShape() {
+        Memory created = memory(null, null);
+        when(memories.create(any(), any(), any(), any(), any(), any(MemorySettings.class), any(), any(), eq(REGION)))
+                .thenReturn(created);
+        when(memories.arn(any(), eq(REGION))).thenReturn(MEMORY_ARN);
+        StackResource r = resource("AWS::BedrockAgentCore::Memory");
+
+        provisioner.provision(r, memoryPropsWithSettings("[{\"Key\":\"tier\",\"Type\":\"STRING\"}]",
+                "[{\"Key\":\"team\",\"Validation\":{\"AllowedValues\":[\"a\",\"b\"]}}]", true), ctx(null));
+
+        ArgumentCaptor<MemorySettings> settings = ArgumentCaptor.forClass(MemorySettings.class);
+        verify(memories).create(eq("mem"), eq(30), isNull(), isNull(), isNull(), settings.capture(), anyMap(),
+                isNull(), eq(REGION));
+        assertEquals(json("[{\"key\":\"tier\",\"type\":\"STRING\"}]"), settings.getValue().indexedKeys());
+        assertEquals(json("[{\"key\":\"team\",\"validation\":{\"allowedValues\":[\"a\",\"b\"]}}]"),
+                settings.getValue().namespaceKeys());
+        assertEquals(json(MEMORY_STREAM_API), settings.getValue().streamDeliveryResources());
+    }
+
+    @Test
+    void anUpdateAddsTheNewIndexedKeysAndReplacesTheNamespaceKeysAndStreamDelivery() {
+        memoryWithSettings();
+        StackResource r = resource("AWS::BedrockAgentCore::Memory");
+        r.setPhysicalId(MEMORY_ARN);
+
+        provisioner.provision(r, memoryPropsWithSettings("[{\"Key\":\"region\",\"Type\":\"NUMBER\"}]",
+                "[{\"Key\":\"env\"}]", false), ctx(MEMORY_ARN));
+
+        ArgumentCaptor<MemorySettings> settings = ArgumentCaptor.forClass(MemorySettings.class);
+        verify(memories).update(eq(MEMORY_ID), isNull(), eq(30), isNull(), settings.capture(), eq(true), eq(REGION));
+        assertEquals(json("[{\"key\":\"tier\",\"type\":\"STRING\"},{\"key\":\"region\",\"type\":\"NUMBER\"}]"),
+                settings.getValue().indexedKeys());
+        assertEquals(json("[{\"key\":\"env\"}]"), settings.getValue().namespaceKeys());
+        assertNull(settings.getValue().streamDeliveryResources(), "a stream the template drops is cleared");
+    }
+
+    @Test
+    void anIndexedKeyTheTemplateDropsStaysIndexedAndChangesNothing() {
+        memoryWithSettings();
+        StackResource r = resource("AWS::BedrockAgentCore::Memory");
+        r.setPhysicalId(MEMORY_ARN);
+
+        provisioner.provision(r, memoryPropsWithSettings(null, "[{\"Key\":\"team\"}]", true), ctx(MEMORY_ARN));
+
+        verify(memories, never()).update(any(), any(), any(), any(), any(MemorySettings.class), anyBoolean(), any());
+        assertFalse(r.getAttributes().containsKey(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR));
+    }
+
+    @Test
+    void aFailedMemoryUpdateRestoresTheSettingsTheMemoryHad() {
+        Memory prior = memoryWithSettings();
+        when(memories.getTagsByArn(REGION, MEMORY_ARN)).thenReturn(new HashMap<>(Map.of("team", "agents")));
+        doThrow(new AwsException("ThrottlingException", "slow down", 429))
+                .when(memories).untagByArn(eq(REGION), eq(MEMORY_ARN), eq(List.of("team")));
+        StackResource r = resource("AWS::BedrockAgentCore::Memory");
+        r.setPhysicalId(MEMORY_ARN);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r,
+                memoryPropsWithSettings("[{\"Key\":\"region\",\"Type\":\"NUMBER\"}]", null, false),
+                ctx(MEMORY_ARN)));
+
+        verify(memories).update(MEMORY_ID, null, 30, null,
+                new MemorySettings(prior.getIndexedKeys(), prior.getNamespaceKeys(),
+                        prior.getStreamDeliveryResources()), true, REGION);
     }
 
     @Test

@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService.MemoryDeleted;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
@@ -9,6 +10,8 @@ import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -27,6 +30,8 @@ class BedrockAgentCoreMemoryServiceTest {
     private static final String REGION = "us-east-1";
     private static final String KEY_ARN = "arn:aws:kms:us-east-1:000000000000:key/mem-key";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/mem-role";
+    private static final String STREAM_ARN = "arn:aws:kinesis:us-east-1:000000000000:stream/mem-stream";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final MutableClock clock = new MutableClock();
     private BedrockAgentCoreMemoryService service;
@@ -88,13 +93,142 @@ class BedrockAgentCoreMemoryServiceTest {
     @Test
     void updateReplacingOmittedClearsNullDescriptionAndRole() {
         Memory memory = create("replMemory");
-        service.update(memory.getMemoryId(), null, 45, null, true, REGION);
+        service.update(memory.getMemoryId(), null, 45, null, MemorySettings.NONE, true, REGION);
 
         Memory after = service.get(memory.getMemoryId(), REGION);
         assertEquals(45, after.getEventExpiryDuration());
         assertNull(after.getDescription());
         assertNull(after.getMemoryExecutionRoleArn());
         assertEquals(KEY_ARN, after.getEncryptionKeyArn(), "the encryption key is not updatable, so it stays");
+    }
+
+    private static JsonNode json(String text) {
+        return MAPPER.readTree(text);
+    }
+
+    private static MemorySettings settings(String indexedKeys, String namespaceKeys, String streamDelivery) {
+        return new MemorySettings(indexedKeys == null ? null : json(indexedKeys),
+                namespaceKeys == null ? null : json(namespaceKeys),
+                streamDelivery == null ? null : json(streamDelivery));
+    }
+
+    private static final String STREAM_DELIVERY = "{\"resources\":[{\"kinesis\":{\"dataStreamArn\":\""
+            + STREAM_ARN + "\",\"contentConfigurations\":[{\"type\":\"MEMORY_RECORDS\","
+            + "\"level\":\"FULL_CONTENT\"}]}}]}";
+
+    private Memory createWith(MemorySettings settings) {
+        return service.create("setMemory", 30, null, null, null, settings, Map.of(), null, REGION);
+    }
+
+    private void assertRefused(MemorySettings settings, String member) {
+        AwsException e = assertThrows(AwsException.class, () -> createWith(settings));
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("ValidationException", e.getErrorCode());
+        assertTrue(e.getMessage().contains(member), e.getMessage());
+        assertTrue(service.list(null, null, REGION).items().isEmpty(), "a refused create stores nothing");
+    }
+
+    @Test
+    void createStoresAndReturnsTheMemorySettings() {
+        MemorySettings given = settings("[{\"key\":\"tier\",\"type\":\"STRING\"}]",
+                "[{\"key\":\"team\",\"validation\":{\"allowedValues\":[\"a-b_c\",\"d\"],"
+                        + "\"regexPattern\":\"[a-z]+\"}}]", STREAM_DELIVERY);
+        Memory memory = createWith(given);
+
+        Memory fetched = service.get(memory.getMemoryId(), REGION);
+        assertEquals(given.indexedKeys(), fetched.getIndexedKeys());
+        assertEquals(given.namespaceKeys(), fetched.getNamespaceKeys());
+        assertEquals(given.streamDeliveryResources(), fetched.getStreamDeliveryResources());
+    }
+
+    @Test
+    void createWithoutSettingsStoresNone() {
+        Memory memory = createWith(MemorySettings.NONE);
+        assertNull(memory.getIndexedKeys());
+        assertNull(memory.getNamespaceKeys());
+        assertNull(memory.getStreamDeliveryResources());
+    }
+
+    @Test
+    void createRefusesValuesOutsideTheApiLimits() {
+        assertRefused(settings("[{\"key\":\"tier\",\"type\":\"DATE\"}]", null, null), "indexedKeys[0].type");
+        assertRefused(settings("[]", null, null), "indexedKeys");
+        assertRefused(settings("[{\"key\":\"bad!\",\"type\":\"STRING\"}]", null, null),
+                "indexedKeys[0].key");
+        assertRefused(settings(null, "[{\"key\":\"actorId\"}]", null), "namespaceKeys[0].key");
+        assertRefused(settings(null, "[{\"key\":\"Team\"}]", null), "namespaceKeys[0].key");
+        assertRefused(settings(null, "[{\"key\":\"team\",\"validation\":{\"allowedValues\":[\"A\"]}}]", null),
+                "namespaceKeys[0].validation.allowedValues[0]");
+        assertRefused(settings(null, null, "{\"resources\":[{\"kinesis\":{\"dataStreamArn\":\"not-an-arn\","
+                + "\"contentConfigurations\":[{\"type\":\"MEMORY_RECORDS\"}]}}]}"),
+                "streamDeliveryResources.resources[0].kinesis.dataStreamArn");
+        assertRefused(settings(null, null, "{\"resources\":[{\"kinesis\":{\"dataStreamArn\":\"" + STREAM_ARN
+                + "\",\"contentConfigurations\":[{\"type\":\"SUMMARIES\"}]}}]}"),
+                "contentConfigurations[0].type");
+    }
+
+    @Test
+    void updateAddsIndexedKeysAndNeverRemovesOne() {
+        Memory memory = createWith(settings("[{\"key\":\"tier\",\"type\":\"STRING\"}]", null, null));
+        service.update(memory.getMemoryId(), null, null, null,
+                settings("[{\"key\":\"tier\",\"type\":\"NUMBER\"},{\"key\":\"region\",\"type\":\"STRING\"}]",
+                        null, null), false, REGION);
+
+        assertEquals(json("[{\"key\":\"tier\",\"type\":\"STRING\"},{\"key\":\"region\",\"type\":\"STRING\"}]"),
+                service.get(memory.getMemoryId(), REGION).getIndexedKeys());
+    }
+
+    @Test
+    void updateReplacesNamespaceKeysAndStreamDeliveryOnlyWhenGiven() {
+        Memory memory = createWith(settings(null, "[{\"key\":\"team\"}]", STREAM_DELIVERY));
+
+        service.update(memory.getMemoryId(), "other", null, null, MemorySettings.NONE, false, REGION);
+        Memory untouched = service.get(memory.getMemoryId(), REGION);
+        assertEquals(json("[{\"key\":\"team\"}]"), untouched.getNamespaceKeys());
+        assertEquals(json(STREAM_DELIVERY), untouched.getStreamDeliveryResources());
+
+        service.update(memory.getMemoryId(), null, null, null,
+                settings(null, "[{\"key\":\"env\"}]", "{\"resources\":[]}"), false, REGION);
+        Memory replaced = service.get(memory.getMemoryId(), REGION);
+        assertEquals(json("[{\"key\":\"env\"}]"), replaced.getNamespaceKeys());
+        assertEquals(json("{\"resources\":[]}"), replaced.getStreamDeliveryResources());
+    }
+
+    @Test
+    void refusedUpdateOfSettingsAppliesNothing() {
+        Memory memory = createWith(settings("[{\"key\":\"tier\",\"type\":\"STRING\"}]",
+                "[{\"key\":\"team\"}]", null));
+        AwsException e = assertThrows(AwsException.class, () -> service.update(memory.getMemoryId(), "should-not-stick",
+                null, null, settings("[{\"key\":\"region\",\"type\":\"STRING\"}]", "[{\"key\":\"sessionId\"}]", null),
+                false, REGION));
+        assertEquals(400, e.getHttpStatus());
+        assertTrue(e.getMessage().contains("namespaceKeys[0].key"), e.getMessage());
+
+        Memory after = service.get(memory.getMemoryId(), REGION);
+        assertNull(after.getDescription());
+        assertEquals(json("[{\"key\":\"tier\",\"type\":\"STRING\"}]"), after.getIndexedKeys());
+        assertEquals(json("[{\"key\":\"team\"}]"), after.getNamespaceKeys());
+    }
+
+    @Test
+    void updateNamesAddIndexedKeysWhenItRefusesThem() {
+        Memory memory = createWith(MemorySettings.NONE);
+        AwsException e = assertThrows(AwsException.class, () -> service.update(memory.getMemoryId(), null, null, null,
+                settings("[{\"key\":\"tier\",\"type\":\"DATE\"}]", null, null), false, REGION));
+        assertTrue(e.getMessage().contains("addIndexedKeys[0].type"), e.getMessage());
+    }
+
+    @Test
+    void updateReplacingOmittedStoresTheSettingsExactlyAsGiven() {
+        Memory memory = createWith(settings("[{\"key\":\"tier\",\"type\":\"STRING\"}]",
+                "[{\"key\":\"team\"}]", STREAM_DELIVERY));
+
+        service.update(memory.getMemoryId(), null, 45, null,
+                settings("[{\"key\":\"region\",\"type\":\"NUMBER\"}]", null, null), true, REGION);
+        Memory after = service.get(memory.getMemoryId(), REGION);
+        assertEquals(json("[{\"key\":\"region\",\"type\":\"NUMBER\"}]"), after.getIndexedKeys());
+        assertNull(after.getNamespaceKeys());
+        assertNull(after.getStreamDeliveryResources());
     }
 
     @Test

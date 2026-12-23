@@ -35,6 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>The fourth stack carries a runtime's lifecycle, request header and filesystem settings through
  * create, an in-place change, a refused value that rolls back, and an update that drops them.
+ *
+ * <p>The fifth stack does the same for a memory's indexed keys, namespace keys and stream delivery.
  */
 @QuarkusTest
 class CloudFormationBedrockAgentCoreIntegrationTest {
@@ -47,6 +49,7 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
     private static final String ROLLBACK_STACK = "cfn-bedrock-agentcore-rollback";
     private static final String CREATE_ONLY_STACK = "cfn-bedrock-agentcore-create-only";
     private static final String SETTINGS_STACK = "cfn-bedrock-agentcore-settings";
+    private static final String MEMORY_SETTINGS_STACK = "cfn-bedrock-agentcore-memory-settings";
     private static final String CONTAINER_URI = "000000000000.dkr.ecr.us-east-1.amazonaws.com/cfn-agent:latest";
 
     private static final String TEMPLATE = """
@@ -270,6 +273,39 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
                 """.formatted(maxLifetime);
     }
 
+    /** A memory whose indexed keys, namespace keys and stream delivery are the given property lines, or none. */
+    private static String memorySettingsTemplate(String settingProperties) {
+        return """
+                {
+                  "Resources": {
+                    "Memory": {
+                      "Type": "AWS::BedrockAgentCore::Memory",
+                      "Properties": {
+                        "Name": "cfn_settings_memory",
+                        "EventExpiryDuration": 30%s
+                      }
+                    }
+                  },
+                  "Outputs": {
+                    "MemoryId": {"Value": {"Fn::GetAtt": ["Memory", "MemoryId"]}}
+                  }
+                }
+                """.formatted(settingProperties);
+    }
+
+    private static String memorySettingProperties(String indexedKeys, String namespaceKey, boolean stream) {
+        return """
+                ,
+                "IndexedKeys": [%s],
+                "NamespaceKeys": [{"Key": "%s", "Validation": {"AllowedValues": ["a-b_c", "d"]}}]%s
+                """.formatted(indexedKeys, namespaceKey, stream ? """
+                ,
+                "StreamDeliveryResources": {"Resources": [{"Kinesis": {
+                  "DataStreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/records",
+                  "ContentConfigurations": [{"Type": "MEMORY_RECORDS", "Level": "FULL_CONTENT"}]}}]}
+                """ : "");
+    }
+
     private static String descriptionProperty(String description) {
         return description == null ? "" : ",\n\"Description\": \"" + description + "\"";
     }
@@ -491,6 +527,56 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
         cloudFormation(SETTINGS_STACK, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(SETTINGS_STACK);
         describeRuntime(runtimeId).statusCode(404);
+    }
+
+    @Test
+    void memoryIndexedKeysNamespaceKeysAndStreamDeliveryAreStoredChangedRolledBackAndCleared() {
+        String tier = "{\"Key\": \"tier\", \"Type\": \"STRING\"}";
+        String region = "{\"Key\": \"region\", \"Type\": \"NUMBER\"}";
+        cloudFormation(MEMORY_SETTINGS_STACK, "CreateStack",
+                memorySettingsTemplate(memorySettingProperties(tier, "team", true)));
+        String memoryId = outputs(MEMORY_SETTINGS_STACK, "CREATE_COMPLETE").get("MemoryId");
+        describeMemory(memoryId).statusCode(200)
+                .body("memory.indexedKeys.key", contains("tier"))
+                .body("memory.indexedKeys[0].type", equalTo("STRING"))
+                .body("memory.namespaceKeys[0].key", equalTo("team"))
+                .body("memory.namespaceKeys[0].validation.allowedValues", contains("a-b_c", "d"))
+                .body("memory.streamDeliveryResources.resources[0].kinesis.dataStreamArn",
+                        equalTo("arn:aws:kinesis:us-east-1:000000000000:stream/records"))
+                .body("memory.streamDeliveryResources.resources[0].kinesis.contentConfigurations[0].level",
+                        equalTo("FULL_CONTENT"));
+
+        // An added key is indexed next to the first, and the namespace keys are the new declaration.
+        cloudFormation(MEMORY_SETTINGS_STACK, "UpdateStack",
+                memorySettingsTemplate(memorySettingProperties(tier + ", " + region, "env", true)));
+        assertEquals(memoryId, outputs(MEMORY_SETTINGS_STACK, "UPDATE_COMPLETE").get("MemoryId"));
+        describeMemory(memoryId).statusCode(200)
+                .body("memory.indexedKeys.key", contains("tier", "region"))
+                .body("memory.namespaceKeys.key", contains("env"));
+
+        // A value the API refuses fails the update, and the memory keeps the settings it had.
+        cloudFormation(MEMORY_SETTINGS_STACK, "UpdateStack",
+                memorySettingsTemplate(memorySettingProperties(tier + ", " + region, "actorId", true)));
+        outputs(MEMORY_SETTINGS_STACK, "UPDATE_ROLLBACK_COMPLETE");
+        String reason = CfnStackWaits.failedResourceReason(MEMORY_SETTINGS_STACK, CFN_AUTH);
+        assertTrue(reason.contains("namespaceKeys[0].key"), reason);
+        describeMemory(memoryId).statusCode(200)
+                .body("memory.indexedKeys.key", contains("tier", "region"))
+                .body("memory.namespaceKeys.key", contains("env"))
+                .body("memory.streamDeliveryResources.resources[0].kinesis.contentConfigurations[0].type",
+                        equalTo("MEMORY_RECORDS"));
+
+        // The API never removes an indexed key, so one the template drops stays; the other two settings clear.
+        cloudFormation(MEMORY_SETTINGS_STACK, "UpdateStack", memorySettingsTemplate(""));
+        outputs(MEMORY_SETTINGS_STACK, "UPDATE_COMPLETE");
+        describeMemory(memoryId).statusCode(200)
+                .body("memory.indexedKeys.key", contains("tier", "region"))
+                .body("memory", not(hasKey("namespaceKeys")))
+                .body("memory", not(hasKey("streamDeliveryResources")));
+
+        cloudFormation(MEMORY_SETTINGS_STACK, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(MEMORY_SETTINGS_STACK);
+        describeMemory(memoryId).statusCode(404);
     }
 
     private static void cloudFormation(String stack, String action, String template) {

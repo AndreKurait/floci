@@ -243,6 +243,15 @@ changing stored tags. An empty map is valid; keys omitted from a request stay un
   `UpdateMemory` applies `description`, `eventExpiryDuration`, and
   `memoryExecutionRoleArn`. As in AWS, memory tags are returned only by
   `ListTagsForResource`, never embedded in the `memory` response shape.
+- `CreateMemory` also stores `indexedKeys`, `namespaceKeys` and `streamDeliveryResources`, and
+  `GetMemory` returns them. `UpdateMemory` adds the keys of `addIndexedKeys` to the indexed keys
+  (a declared key is never removed), replaces the namespace keys and the stream delivery
+  configuration when the request carries them, and leaves them alone otherwise. A value outside
+  the API's limits is a `ValidationException`: 1 to 10 indexed keys of up to 128 characters with the type
+  `STRING`, `STRINGLIST` or `NUMBER`, at most 5 namespace keys (lowercase alphanumerics, not
+  `memoryStrategyId`, `actorId` or `sessionId`) with up to 10 allowed values each, and at most one
+  Kinesis stream with a single `MEMORY_RECORDS` content configuration. The stream ARN is checked for its shape only:
+  nothing is delivered, and the memory's role is not checked against it.
 
 ## CloudFormation
 
@@ -279,7 +288,7 @@ does for any custom-named resource that would need replacing. Deleting the stack
 Properties the emulated control plane has no model for are accepted rather than failing the stack,
 logged at `WARN` and named in the resource's stack event: the runtime's `CapacityProviderConfiguration`, `CpuConfigurations`,
 `HooksConfiguration`, `PlatformVersion`, `ResourceConfigurations` and `WorkloadIdentityTemplateArn`; and the memory's
-`MemoryStrategies`, `IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources`.
+`MemoryStrategies`.
 
 A runtime's `LifecycleConfiguration`, `RequestHeaderConfiguration` and `FilesystemConfigurations` are stored in the API's
 camelCase shape and returned by `GetAgentRuntime`, per version, like the other configuration. `CreateAgentRuntime` and
@@ -287,6 +296,12 @@ camelCase shape and returned by `GetAgentRuntime`, per version, like the other c
 `ValidationException` (a lifetime or idle timeout of 60 to 1209600 seconds, 1 to 20 header names, at most 5 filesystems
 with a `/mnt/<name>` mount path). An update that omits them clears them, and a template's string-typed
 lifecycle numbers are stored as numbers. The filesystem's access point or volume is stored as given: nothing is mounted.
+
+A memory's `IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources` are stored in the API's camelCase shape and returned by
+`GetMemory`, through the same service call as `CreateMemory` and `UpdateMemory`, so a value the API refuses fails the resource
+and an in-place update that fails is rolled back onto the previous settings. As the API never removes an indexed key,
+an update that drops one from the template leaves it indexed; the namespace keys and stream delivery are the template's
+whole declaration, so dropping them clears them.
 
 ## Examples
 

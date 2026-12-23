@@ -71,7 +71,7 @@ public class BedrockAgentCoreMemoryController {
             Integer expiry = req.hasNonNull("eventExpiryDuration") ? JsonNodes.asInt(req.get("eventExpiryDuration"), 0) : null;
             Memory memory = service.create(text(req, "name"), expiry, text(req, "description"),
                     text(req, "encryptionKeyArn"), text(req, "memoryExecutionRoleArn"),
-                    stringMap(req.get("tags")), text(req, "clientToken"), region);
+                    settings(req, "indexedKeys"), stringMap(req.get("tags")), text(req, "clientToken"), region);
             return Response.status(202).entity(wrapped(memory, region)).build();
         } catch (Exception e) {
             return error(e, "creating memory");
@@ -98,7 +98,7 @@ public class BedrockAgentCoreMemoryController {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
             Integer expiry = req.hasNonNull("eventExpiryDuration") ? JsonNodes.asInt(req.get("eventExpiryDuration"), 0) : null;
             Memory memory = service.update(id, text(req, "description"), expiry,
-                    text(req, "memoryExecutionRoleArn"), region);
+                    text(req, "memoryExecutionRoleArn"), settings(req, "addIndexedKeys"), false, region);
             return Response.status(202).entity(wrapped(memory, region)).build();
         } catch (Exception e) {
             return error(e, "updating memory");
@@ -168,9 +168,29 @@ public class BedrockAgentCoreMemoryController {
         if (memory.getMemoryExecutionRoleArn() != null) {
             node.put("memoryExecutionRoleArn", memory.getMemoryExecutionRoleArn());
         }
+        if (memory.getIndexedKeys() != null) {
+            node.set("indexedKeys", memory.getIndexedKeys());
+        }
+        if (memory.getNamespaceKeys() != null) {
+            node.set("namespaceKeys", memory.getNamespaceKeys());
+        }
+        if (memory.getStreamDeliveryResources() != null) {
+            node.set("streamDeliveryResources", memory.getStreamDeliveryResources());
+        }
         putInstant(node, "createdAt", memory.getCreatedAt());
         putInstant(node, "updatedAt", memory.getUpdatedAt());
         return out;
+    }
+
+    /** The settings a request carries; {@code indexedKeysMember} is the member that names the keys to index. */
+    private static MemorySettings settings(JsonNode req, String indexedKeysMember) {
+        return new MemorySettings(member(req, indexedKeysMember), member(req, "namespaceKeys"),
+                member(req, "streamDeliveryResources"));
+    }
+
+    private static JsonNode member(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value == null || value.isNull() || value.isMissingNode() ? null : value;
     }
 
     private static void putInstant(ObjectNode node, String field, Instant instant) {

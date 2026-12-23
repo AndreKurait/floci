@@ -80,6 +80,13 @@ public class BedrockAgentCoreMemoryService {
     public Memory create(String name, Integer eventExpiryDuration, String description,
                          String encryptionKeyArn, String memoryExecutionRoleArn,
                          Map<String, String> tags, String clientToken, String region) {
+        return create(name, eventExpiryDuration, description, encryptionKeyArn, memoryExecutionRoleArn,
+                MemorySettings.NONE, tags, clientToken, region);
+    }
+
+    public Memory create(String name, Integer eventExpiryDuration, String description,
+                         String encryptionKeyArn, String memoryExecutionRoleArn, MemorySettings settings,
+                         Map<String, String> tags, String clientToken, String region) {
         if (clientToken != null) {
             Optional<Memory> replay = storage.scan(k -> k.startsWith(keyPrefix(region))).stream()
                     .filter(m -> clientToken.equals(m.getClientToken()))
@@ -95,6 +102,7 @@ public class BedrockAgentCoreMemoryService {
             throw new AwsException("ValidationException", "eventExpiryDuration is required", 400);
         }
         validateExpiry(eventExpiryDuration);
+        settings.validate("indexedKeys");
         Instant now = Instant.now();
         String id = sanitize(name) + "-" + BedrockAgentCoreControllerSupport.randomAlphanumeric(10);
         Memory memory = new Memory();
@@ -105,6 +113,9 @@ public class BedrockAgentCoreMemoryService {
         memory.setEventExpiryDuration(eventExpiryDuration);
         memory.setEncryptionKeyArn(encryptionKeyArn);
         memory.setMemoryExecutionRoleArn(memoryExecutionRoleArn);
+        memory.setIndexedKeys(settings.indexedKeys());
+        memory.setNamespaceKeys(settings.namespaceKeys());
+        memory.setStreamDeliveryResources(settings.streamDeliveryResources());
         memory.setCreatedAt(now);
         memory.setUpdatedAt(now);
         memory.setAccountId(regionResolver.getAccountId());
@@ -125,21 +136,25 @@ public class BedrockAgentCoreMemoryService {
     /** UpdateMemory on the API: a null field is left as it is, as on AWS. */
     public Memory update(String id, String description, Integer eventExpiryDuration,
                          String memoryExecutionRoleArn, String region) {
-        return update(id, description, eventExpiryDuration, memoryExecutionRoleArn, false, region);
+        return update(id, description, eventExpiryDuration, memoryExecutionRoleArn, MemorySettings.NONE, false,
+                region);
     }
 
     /**
-     * Updates a memory from arguments that are its whole declared configuration when
-     * {@code replaceOmitted} is true: a null description or execution role then clears the stored
-     * one, which the API call leaves alone.
+     * Updates a memory. On the API a settings member the request omits is left as it is, a namespace key list or
+     * stream delivery configuration replaces the stored one, and the indexed keys are added to the stored ones, which
+     * the API never removes. When {@code replaceOmitted} is true the arguments are the whole declared configuration:
+     * each of the three settings is stored exactly as given, an omitted one cleared, so an update can be put back.
      */
     public Memory update(String id, String description, Integer eventExpiryDuration,
-                         String memoryExecutionRoleArn, boolean replaceOmitted, String region) {
+                         String memoryExecutionRoleArn, MemorySettings settings, boolean replaceOmitted,
+                         String region) {
         // Validate all inputs before mutating: get() returns the live stored object,
         // so a throw after the first setter would leave a partially applied update.
         if (eventExpiryDuration != null) {
             validateExpiry(eventExpiryDuration);
         }
+        settings.validate(replaceOmitted ? "indexedKeys" : "addIndexedKeys");
         synchronized (memoryWrites) {
             Memory memory = get(id, region);
             if (description != null || replaceOmitted) {
@@ -150,6 +165,19 @@ public class BedrockAgentCoreMemoryService {
             }
             if (memoryExecutionRoleArn != null || replaceOmitted) {
                 memory.setMemoryExecutionRoleArn(memoryExecutionRoleArn);
+            }
+            if (replaceOmitted) {
+                memory.setIndexedKeys(settings.indexedKeys());
+                memory.setNamespaceKeys(settings.namespaceKeys());
+                memory.setStreamDeliveryResources(settings.streamDeliveryResources());
+            } else {
+                memory.setIndexedKeys(MemorySettings.mergeIndexedKeys(memory.getIndexedKeys(), settings.indexedKeys()));
+                if (settings.namespaceKeys() != null) {
+                    memory.setNamespaceKeys(settings.namespaceKeys());
+                }
+                if (settings.streamDeliveryResources() != null) {
+                    memory.setStreamDeliveryResources(settings.streamDeliveryResources());
+                }
             }
             memory.setUpdatedAt(Instant.now());
             storage.put(key(region, id), memory);
