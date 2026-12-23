@@ -1,14 +1,17 @@
 package io.floci.aws.services.kinesisanalytics;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
@@ -19,6 +22,7 @@ import io.floci.aws.services.kinesisanalytics.model.ApplicationStatus;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.kinesisanalytics.model.SnapshotStatus;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -42,6 +46,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -55,7 +60,7 @@ import java.util.regex.Pattern;
  * {@code READY}.
  */
 @ApplicationScoped
-public class KinesisAnalyticsV2Service implements StoredResourceArns {
+public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(KinesisAnalyticsV2Service.class);
 
@@ -91,6 +96,8 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
      * so the restore never undoes a stop, and no other start or stop runs on the cluster it is starting.
      */
     private final StripedLocks.Typed<ReentrantLock> storedApplicationLocks = new StripedLocks.Typed<>(256, ReentrantLock::new);
+    // What starts or removes an application's cluster is inside, so that a reset or a purge can wait for it.
+    ResetGate gate = new ResetGate("Managed Service for Apache Flink");
 
     @Inject
     public KinesisAnalyticsV2Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -206,11 +213,10 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
                                               Map<String, Map<String, String>> environmentProperties,
                                               Boolean snapshotsEnabled,
                                               FlinkApplication.VpcConfiguration vpcConfiguration, String region) {
-        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
-            return createApplicationLocked(applicationName, runtimeEnvironment, serviceExecutionRole,
-                    applicationDescription, applicationMode, codeS3Bucket, codeS3Key, codeS3ObjectVersion,
-                    parallelism, tags, environmentProperties, snapshotsEnabled, vpcConfiguration, region);
-        }
+        return changeCluster(applicationName, region, () -> createApplicationLocked(applicationName,
+                runtimeEnvironment, serviceExecutionRole, applicationDescription, applicationMode, codeS3Bucket,
+                codeS3Key, codeS3ObjectVersion, parallelism, tags, environmentProperties, snapshotsEnabled,
+                vpcConfiguration, region));
     }
 
     private FlinkApplication createApplicationLocked(String applicationName, String runtimeEnvironment,
@@ -328,9 +334,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     }
 
     public FlinkApplication startApplication(String applicationName, String region) {
-        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
-            return startApplicationLocked(applicationName, region);
-        }
+        return changeCluster(applicationName, region, () -> startApplicationLocked(applicationName, region));
     }
 
     private FlinkApplication startApplicationLocked(String applicationName, String region) {
@@ -393,9 +397,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     }
 
     public FlinkApplication stopApplication(String applicationName, String region) {
-        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
-            return stopApplicationLocked(applicationName, region);
-        }
+        return changeCluster(applicationName, region, () -> stopApplicationLocked(applicationName, region));
     }
 
     private FlinkApplication stopApplicationLocked(String applicationName, String region) {
@@ -535,9 +537,10 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     }
 
     public void deleteApplication(String applicationName, Instant createTimestamp, String region) {
-        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+        changeCluster(applicationName, region, () -> {
             deleteApplicationLocked(applicationName, createTimestamp, region);
-        }
+            return null;
+        });
     }
 
     private void deleteApplicationLocked(String applicationName, Instant createTimestamp, String region) {
@@ -889,9 +892,12 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
                     break;
                 }
                 FlinkApplication app = restoring.app();
-                try {
+                try (ResetGate.Pass pass = restoring.pass()) {
                     String region = regionResolver.regionOf(app.getApplicationArn());
-                    RequestScopes.runAs(restoring.accountId(), region, () -> restoreApplication(restoring));
+                    pass.call(() -> {
+                        RequestScopes.runAs(restoring.accountId(), region, () -> restoreApplication(restoring));
+                        return null;
+                    });
                 } catch (FlinkContainerManager.ShuttingDownException e) {
                     LOG.debugv("Kinesis Analytics V2 application {0} not restored: {1}", app.getApplicationName(),
                             e.getMessage());
@@ -931,7 +937,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
                 app.setApplicationStatus(ApplicationStatus.STARTING);
             }
             putApplication(app);
-            return new RestoringApplication(accountId, key, app);
+            return new RestoringApplication(accountId, key, app, gate.enter(accountId));
         }
     }
 
@@ -1065,6 +1071,58 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
         return List.copyOf(applications.values());
     }
 
+    @Override
+    public void checkReset() {
+        gate.close();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes every account's clusters, and their savepoints volumes as a delete does, while the applications still
+     * name them. An application whose container or volume stays is kept and fails the reset, which can then run again.
+     */
+    @Override
+    public void beforeReset() {
+        if (config.services().kinesisAnalytics().mock()) {
+            return;
+        }
+        ContainerTeardowns.stopForReset(AccountAwareStorageBackend.entriesInEveryAccount(storage,
+                regionResolver.getDefaultAccountId(), key -> true), entry -> {
+            // Under the lock every writer of the application takes, so that none works on its cluster meanwhile and
+            // each finds no application afterwards.
+            try (Hold ignored = hold(storedApplicationLock(entry.accountId(), entry.key()))) {
+                containerManager.removeApplicationForReset(entry.value());
+                AccountAwareStorageBackend.deleteInRecordAccount(storage, entry.accountId(), entry.key());
+            }
+        });
+        containerManager.removeContainersForReset();
+    }
+
+    @Override
+    public void clear() {
+        gate.openAccounts();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
+    }
+
+    /** Removes the clusters of the account's applications, and their savepoints volumes as a delete does. */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (config.services().kinesisAnalytics().mock()) {
+            return;
+        }
+        gate.closeAccount(accountId);
+        AccountPurgeable.purgeEach(AccountAwareStorageBackend.readAllInAccount(storage, accountId, key -> true),
+                containerManager::removeApplication);
+    }
+
     private Optional<FlinkApplication> storedApplication(String accountId, String key) {
         if (storage instanceof AccountAwareStorageBackend<FlinkApplication> aware) {
             return aware.getForAccount(accountId, key);
@@ -1098,6 +1156,15 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
         return storedApplicationLock(regionResolver.getAccountId(), applicationKey(region, applicationName));
     }
 
+    /** Does work that may start or remove the application's cluster, under its lock, unless a reset keeps it out. */
+    private <T> T changeCluster(String applicationName, String region, Supplier<T> work) {
+        return gate.call(regionResolver.getAccountId(), () -> {
+            try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+                return work.get();
+            }
+        });
+    }
+
     /**
      * Runs {@code change} on the application as it is stored now, under its lock: a write that found the application
      * before it was deleted finds none and writes nothing.
@@ -1111,8 +1178,11 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
         }
     }
 
-    /** An application the restore brings back, with the account and key it is stored under. */
-    private record RestoringApplication(String accountId, String key, FlinkApplication app) {
+    /**
+     * An application the restore brings back, with the account and key it is stored under. Its pass is held from the
+     * start of the restore, so that a reset waits for the applications not reached yet too.
+     */
+    private record RestoringApplication(String accountId, String key, FlinkApplication app, ResetGate.Pass pass) {
     }
 
     private String restoringKey(FlinkApplication app) {

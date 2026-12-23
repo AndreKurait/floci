@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ForeignVolumeException;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
@@ -47,6 +48,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Properties;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -498,6 +500,103 @@ class FlinkContainerManagerTest {
         assertNull(app.getContainerId());
     }
 
+    // Catches: an application taken for removed while one of its containers or its savepoints is still there.
+    @Test
+    void removingAnApplicationThrowsWhileAContainerOrItsVolumeStays() {
+        when(storage.mode()).thenReturn("memory");
+        FlinkApplication app = keptApplication("kept");
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict("tm-survivor", null);
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict(eq("jm-survivor"), any());
+        doThrow(new IllegalStateException("volume in use")).doNothing()
+                .when(lifecycleManager).removeOwnedVolumeStrict("savepoints-of-kept");
+
+        assertThrows(IllegalStateException.class, () -> manager.removeApplication(app));
+        verify(lifecycleManager, never()).stopAndRemoveStrict(eq("jm-survivor"), any());
+        assertThrows(IllegalStateException.class, () -> manager.removeApplication(app));
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+        assertThrows(IllegalStateException.class, () -> manager.removeApplication(app));
+        manager.removeApplication(app);
+
+        verify(lifecycleManager, times(2)).removeOwnedVolumeStrict("savepoints-of-kept");
+        assertEquals("jm-survivor", app.getContainerId());
+        manager.stopAll();
+        verify(lifecycleManager, never()).stopAndRemove(anyString(), any());
+    }
+
+    // Catches: a container no record names left behind, or one that is not this Floci's removed for its name.
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRemovedApplicationsContainersAreLookedForByNameAndLabels() {
+        when(lifecycleManager.isDockerReachable()).thenReturn(true);
+        String name = "floci-aws-kinesisanalytics-arn-aws-kinesisanalytics-us-west-2-000000000000-application-ready";
+        ArgumentCaptor<Predicate<Map<String, String>>> labels = ArgumentCaptor.forClass(Predicate.class);
+        when(lifecycleManager.flociCreatedContainerId(eq(name + "-tm"), labels.capture()))
+                .thenReturn(Optional.of("left-tm"));
+        when(lifecycleManager.flociCreatedContainerId(eq(name), any())).thenReturn(Optional.of("left-jm"));
+
+        manager.removeApplication(application("ready"));
+
+        InOrder order = Mockito.inOrder(lifecycleManager);
+        order.verify(lifecycleManager).stopAndRemoveStrict("left-tm", null);
+        order.verify(lifecycleManager).stopAndRemoveStrict("left-jm", null);
+        Map<String, String> fromBefore = ContainerStorageHelper.resourceIdentityLabels("kinesisanalytics", "ready",
+                "000000000000", "us-west-2");
+        Map<String, String> another = new LinkedHashMap<>(fromBefore);
+        another.put(ContainerStorageHelper.OWNER_LABEL, "another-floci");
+        assertTrue(labels.getValue().test(fromBefore));
+        assertFalse(labels.getValue().test(another));
+        assertFalse(labels.getValue().test(Map.of()));
+    }
+
+    // Catches: a cluster of this process given up for want of Docker, a reset that fails for one that is not, or a
+    // cluster no record names left running.
+    @Test
+    void aResetGivesUpOnlyWhatThisProcessDoesNotRunAndRemovesTheRest() {
+        when(storage.mode()).thenReturn("memory");
+        FlinkApplication kept = keptApplication("kept");
+        when(lifecycleManager.givesUpForReset(anyString(), eq(false))).thenReturn(true);
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict("tm-survivor", null);
+        FlinkApplication earlier = codeApplication("earlier");
+        earlier.setContainerId("of-an-earlier-run");
+
+        manager.removeApplicationForReset(earlier);
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any());
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+
+        assertThrows(IllegalStateException.class, () -> manager.removeApplicationForReset(kept));
+        manager.removeContainersForReset();
+        manager.removeContainersForReset();
+        verify(lifecycleManager, times(2)).stopAndRemoveStrict("tm-survivor", null);
+        verify(lifecycleManager, times(1)).stopAndRemoveStrict(eq("jm-survivor"), any());
+    }
+
+    // Catches: a purge that never finishes for an application that never ran where there is no Docker.
+    @Test
+    void withoutDockerOnlyAnApplicationWithoutAClusterIsTakenForRemoved() {
+        when(storage.mode()).thenReturn("memory");
+        manager.removeApplication(application("ready"));
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+
+        FlinkApplication ran = application("ran");
+        ran.setContainerId("jm-old");
+        doThrow(new IllegalStateException("no daemon")).when(lifecycleManager).stopAndRemoveStrict("jm-old", null);
+        assertThrows(IllegalStateException.class, () -> manager.removeApplication(ran));
+    }
+
+    /** An application whose running cluster this process kept, as after a restart. */
+    private FlinkApplication keptApplication(String name) {
+        survivingContainers("floci-aws-", "running");
+        when(flinkRest.isRestUp("http://jm:8081")).thenReturn(true);
+        when(flinkRest.jobState("http://jm:8081", "job-1")).thenReturn("RUNNING");
+        FlinkApplication app = codeApplication(name);
+        app.setDockerVolumeName("savepoints-of-" + name);
+        assertTrue(manager.adoptRunningCluster(app));
+        return app;
+    }
+
     /** An application with code whose record names the cluster it ran on: its REST endpoint and job. */
     private FlinkApplication codeApplication(String name) {
         FlinkApplication app = application(name);
@@ -584,7 +683,8 @@ class FlinkContainerManagerTest {
                 "io.floci.service", "kinesisanalytics",
                 "io.floci.resource-id", "my-app",
                 "io.floci.account", "000000000000",
-                "io.floci.region", "us-east-1"));
+                "io.floci.region", "us-east-1",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)));
         verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"));
     }
 

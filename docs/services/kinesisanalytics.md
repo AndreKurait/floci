@@ -190,6 +190,18 @@ when Floci stops has what survives of its cluster removed at the next start, and
 While Docker refuses to remove that cluster, the application stays `STOPPING` and the next start
 tries again.
 
+### State reset
+
+`POST /_floci/state/reset` removes the Flink clusters of every account's applications, and their
+savepoints volumes as `DeleteApplication` does, before the applications go. While it runs,
+`CreateApplication`, `StartApplication`, `StopApplication` and `DeleteApplication` answer
+`ServiceUnavailable` (503). It waits up to 15 seconds for those under way, and for applications coming
+back after a restart, and answers 503 when they take longer. When a container or volume cannot be
+removed the reset fails, keeps that application and the rest of the state, and can be sent again. The
+containers and volume of an earlier run of Floci are left behind, with a warning in the log, when no
+Docker daemon answers. Closing an account with Organizations removes its applications' clusters and
+volumes the same way.
+
 ### CloudWatch Logs format
 
 The JobManager and TaskManager are started with a `log4j-console.properties` that makes every log

@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
@@ -13,10 +14,12 @@ import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.kinesisanalytics.model.SnapshotStatus;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.StateResets;
 import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.InOrder;
@@ -29,6 +32,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -47,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -1556,6 +1561,151 @@ class KinesisAnalyticsV2ServiceTest {
         assertEquals(ApplicationStatus.RUNNING,
                 store.getForAccount("000000000000", "us-east-1/mock").orElseThrow().getApplicationStatus());
         Mockito.verifyNoInteractions(manager);
+    }
+
+    // Catches: a reset that forgets the applications and leaves their clusters and volumes behind.
+    @Test
+    void aResetRemovesEveryAccountsClustersBeforeTheWipe() {
+        AccountAwareStorageBackend<FlinkApplication> store = AccountAwareStorageBackend.inMemory("000000000000");
+        FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
+        KinesisAnalyticsV2Service real = buildService(false, manager, store);
+        FlinkApplication own = real.createApplication("own", "FLINK-1_18", ROLE, null, null);
+        real.startApplication("own");
+        store.putForAccount("111111111111", "eu-west-1/other",
+                storedApplication("other", "111111111111", "eu-west-1", ApplicationStatus.READY));
+
+        reset(real, store, () -> {
+            Mockito.verify(manager).removeApplicationForReset(named("own"));
+            Mockito.verify(manager).removeApplicationForReset(named("other"));
+            Mockito.verify(manager).removeContainersForReset();
+            for (Executable change : List.<Executable>of(
+                    () -> real.createApplication("late", "FLINK-1_18", ROLE, null, null),
+                    () -> real.startApplication("own"),
+                    () -> real.stopApplication("own"),
+                    () -> real.deleteApplication("own", own.getCreateTimestamp()))) {
+                assertEquals("ServiceUnavailable", assertThrows(AwsException.class, change).getErrorCode());
+            }
+            // Not kept out, but it finds no application to write back.
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                    () -> real.updateApplication("own", 1L, null)).getErrorCode());
+        });
+
+        assertTrue(store.scanAllAccounts().isEmpty());
+        real.createApplication("own", "FLINK-1_18", ROLE, null, null);
+        assertEquals(ApplicationStatus.STARTING, real.startApplication("own").getApplicationStatus());
+    }
+
+    // Catches: an application forgotten although its cluster or its volume is still there.
+    @Test
+    void anApplicationThatCannotBeRemovedFailsTheResetAndStaysForTheNextOne() {
+        AccountAwareStorageBackend<FlinkApplication> store = AccountAwareStorageBackend.inMemory("000000000000");
+        FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
+        KinesisAnalyticsV2Service real = buildService(false, manager, store);
+        for (String name : List.of("stuck", "gone")) {
+            store.putForAccount("000000000000", "us-east-1/" + name,
+                    storedApplication(name, "000000000000", "us-east-1", ApplicationStatus.RUNNING));
+        }
+        Mockito.doThrow(new IllegalStateException("volume in use")).doNothing()
+                .when(manager).removeApplicationForReset(named("stuck"));
+
+        assertThrows(IllegalStateException.class, () -> reset(real, store, () -> fail("the storage is kept")));
+
+        assertEquals(List.of("stuck"),
+                store.scanAllAccounts().stream().map(FlinkApplication::getApplicationName).toList());
+        reset(real, store, () -> { });
+        Mockito.verify(manager, Mockito.times(1)).removeApplicationForReset(named("gone"));
+        Mockito.verify(manager, Mockito.times(2)).removeApplicationForReset(named("stuck"));
+        assertTrue(store.scanAllAccounts().isEmpty());
+    }
+
+    // Catches: a cluster the restore brings up after the reset has looked for what there is to remove.
+    @Test
+    void aResetIsRefusedWhileApplicationsAreStillRestored() throws Exception {
+        AccountAwareStorageBackend<FlinkApplication> store = AccountAwareStorageBackend.inMemory("000000000000");
+        FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
+        KinesisAnalyticsV2Service real = buildService(false, manager, store);
+        real.gate = new ResetGate("Managed Service for Apache Flink", Duration.ofMillis(50));
+        store.putForAccount("000000000000", "us-east-1/first",
+                storedApplication("first", "000000000000", "us-east-1", ApplicationStatus.RUNNING));
+        store.putForAccount("111111111111", "eu-west-1/second",
+                storedApplication("second", "111111111111", "eu-west-1", ApplicationStatus.RUNNING));
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Mockito.doAnswer(start -> {
+            starting.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(manager).startCluster(Mockito.any());
+        CompletableFuture<Void> restore = real.restorePersistedRuntime();
+        assertTrue(starting.await(10, TimeUnit.SECONDS));
+
+        assertEquals("ServiceUnavailable", assertThrows(AwsException.class,
+                () -> reset(real, store, () -> fail("the storage is kept"))).getErrorCode());
+        Mockito.verify(manager, Mockito.never()).removeApplicationForReset(Mockito.any());
+        release.countDown();
+        restore.get(10, TimeUnit.SECONDS);
+        reset(real, store, () -> { });
+
+        Mockito.verify(manager, Mockito.times(2)).removeApplicationForReset(Mockito.any());
+        assertTrue(store.scanAllAccounts().isEmpty());
+    }
+
+    @Test
+    void aResetLooksForNoClustersOfMockApplications() {
+        AccountAwareStorageBackend<FlinkApplication> store = AccountAwareStorageBackend.inMemory("000000000000");
+        FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
+        KinesisAnalyticsV2Service mocked = buildService(true, manager, store);
+        store.putForAccount("000000000000", "us-east-1/mock",
+                storedApplication("mock", "000000000000", "us-east-1", ApplicationStatus.RUNNING));
+
+        reset(mocked, store, () -> { });
+
+        Mockito.verifyNoInteractions(manager);
+        assertTrue(store.scanAllAccounts().isEmpty());
+    }
+
+    // Catches: a purge that takes another account's clusters, or a start of the closed account that comes after it.
+    @Test
+    void aPurgeRemovesTheAccountsClustersAndRefusesNewOnesUntilAReset() {
+        AccountAwareStorageBackend<FlinkApplication> store = AccountAwareStorageBackend.inMemory("000000000000");
+        FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
+        KinesisAnalyticsV2Service real = buildService(false, manager, store);
+        real.createApplication("first", "FLINK-1_18", ROLE, null, null);
+        real.createApplication("second", "FLINK-1_18", ROLE, null, null);
+        store.putForAccount("111111111111", "eu-west-1/other",
+                storedApplication("other", "111111111111", "eu-west-1", ApplicationStatus.RUNNING));
+        Mockito.doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(manager).removeApplication(named("first"));
+
+        assertThrows(IllegalStateException.class, () -> real.purgeAccount("000000000000"));
+        assertEquals("first", real.describeApplication("first").getApplicationName());
+        real.purgeAccount("000000000000");
+
+        Mockito.verify(manager, Mockito.times(2)).removeApplication(named("first"));
+        Mockito.verify(manager, Mockito.times(2)).removeApplication(named("second"));
+        Mockito.verify(manager, Mockito.never()).removeApplication(named("other"));
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> real.startApplication("second")).getErrorCode());
+        Mockito.verify(manager, Mockito.never()).startCluster(Mockito.any());
+        reset(real, store, () -> { });
+        assertEquals(ApplicationStatus.READY,
+                real.createApplication("late", "FLINK-1_18", ROLE, null, null).getApplicationStatus());
+    }
+
+    private static FlinkApplication named(String name) {
+        return Mockito.argThat(app -> app != null && name.equals(app.getApplicationName()));
+    }
+
+    /** Resets the state, with {@code atTheWipe} run before the storage goes. */
+    private static void reset(KinesisAnalyticsV2Service service, AccountAwareStorageBackend<FlinkApplication> store,
+                              Runnable atTheWipe) {
+        StorageFactory factory = Mockito.mock(StorageFactory.class);
+        Mockito.doAnswer(wipe -> {
+            atTheWipe.run();
+            store.clear();
+            return null;
+        }).when(factory).clearAll();
+        StateResets.reset(factory, service);
     }
 
     /** An application stored in {@code account} and {@code region} whose record names the cluster it ran on. */

@@ -191,8 +191,8 @@ public class FlinkContainerManager implements ShutdownHook {
                 .withLogRotation()
                 .withPushedLogs()
                 .withJavaTrustStore()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "kinesisanalytics", app.getApplicationName(),
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(
+                        config, "kinesisanalytics", app.getApplicationName(),
                         app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region))
                 .inVpcOf(app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region, null,
                         app.getVpcConfiguration() == null ? null : app.getVpcConfiguration().subnetIds());
@@ -263,8 +263,8 @@ public class FlinkContainerManager implements ShutdownHook {
                     .withNetworkMode("container:" + jm.containerId())
                     .withLogRotation()
                     .withJavaTrustStore()
-                    .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                            "kinesisanalytics", app.getApplicationName(),
+                    .withLabels(ContainerStorageHelper.ownedIdentityLabels(
+                            config, "kinesisanalytics", app.getApplicationName(),
                             app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region))
                     .build();
             try {
@@ -727,6 +727,72 @@ public class FlinkContainerManager implements ShutdownHook {
             }
         }
         forgetCluster(app);
+    }
+
+    /**
+     * Removes an application's cluster, and its savepoints volume as a delete does, or throws while one of them may
+     * still be there: what is known of the containers is then kept for the next try. Both containers are looked for
+     * under the application's names too, as a stop that Docker did not carry out leaves them there unrecorded.
+     */
+    public void removeApplication(FlinkApplication app) {
+        String key = runtimeKey(app);
+        String name = containerName(app);
+        String volume = resolveVolumeName(app);
+        String trackedTaskManager = taskManagerIds.get(key);
+        String trackedJobManager = containerIds.get(key);
+        if (trackedTaskManager == null && trackedJobManager == null && app.getTaskManagerContainerId() == null
+                && app.getContainerId() == null && !lifecycleManager.isDockerReachable()) {
+            // Nothing says whether an application that is not running ever ran, which is when it got its volume.
+            LOG.warnv("No Docker daemon answers, so the savepoints volume of application {0} was not looked for."
+                    + " If it exists, remove it yourself: docker volume rm {1}", app.getApplicationName(), volume);
+            return;
+        }
+        removeTracked(key);
+        // The TaskManager first, as stopCluster does: it shares the JobManager's network namespace.
+        removeUntracked(app.getTaskManagerContainerId(), trackedTaskManager, name + "-tm");
+        removeUntracked(app.getContainerId(), trackedJobManager, name);
+        ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager, volume);
+    }
+
+    /** As {@link #removeApplication}, unless a reset gives up the cluster of an earlier run of Floci. */
+    public void removeApplicationForReset(FlinkApplication app) {
+        String key = runtimeKey(app);
+        boolean held = containerIds.containsKey(key) || taskManagerIds.containsKey(key);
+        if (!lifecycleManager.givesUpForReset(containerName(app), held)) {
+            removeApplication(app);
+        }
+    }
+
+    /** Removes the clusters this process still runs, for a reset, once those of the stored applications are gone. */
+    public void removeContainersForReset() {
+        Set<String> runtimeKeys = new HashSet<>(taskManagerIds.keySet());
+        runtimeKeys.addAll(containerIds.keySet());
+        ContainerTeardowns.stopForReset(List.copyOf(runtimeKeys), this::removeTracked);
+    }
+
+    private void removeTracked(String key) {
+        String tmId = taskManagerIds.get(key);
+        if (tmId != null) {
+            lifecycleManager.stopAndRemoveStrict(tmId, null);
+            taskManagerIds.remove(key, tmId);
+        }
+        String jmId = containerIds.get(key);
+        if (jmId != null) {
+            lifecycleManager.stopAndRemoveStrict(jmId, logStreams.get(key));
+            containerIds.remove(key, jmId);
+            logStreams.remove(key);
+        }
+        pendingJars.remove(key);
+        submissionFailed.remove(key);
+    }
+
+    /** Removes the container a record names, unless that was the tracked one, and one Floci made under the name. */
+    private void removeUntracked(String recorded, String tracked, String name) {
+        if (recorded != null && !recorded.equals(tracked)) {
+            lifecycleManager.stopAndRemoveStrict(recorded, null);
+        }
+        ContainerStorageHelper.adoptableContainerId(config, lifecycleManager, name, "kinesisanalytics")
+                .ifPresent(unrecorded -> lifecycleManager.stopAndRemoveStrict(unrecorded, null));
     }
 
     private static void forgetCluster(FlinkApplication app) {
