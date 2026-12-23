@@ -17456,8 +17456,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeLaunchTemplates(region, ids, names, filterList(filters));
     }
 
+    /**
+     * The filter names DescribeLaunchTemplates documents, with "launch-template-id" and "tag-value", which the matcher
+     * has always honoured. A name outside this set is refused, because the matcher would otherwise have answered it
+     * for every launch template.
+     */
+    static final Set<String> DESCRIBE_LAUNCH_TEMPLATES_FILTER_NAMES = Set.of(
+            "create-time", "launch-template-id", "launch-template-name", "tag-key", "tag-value");
+
     List<LaunchTemplate> describeLaunchTemplates(String region, List<String> ids, List<String> names,
                                                  List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_LAUNCH_TEMPLATES_FILTER_NAMES);
         if (!names.isEmpty() || !ids.isEmpty()) {
             List<LaunchTemplate> regionTemplates =
                     matchingLaunchTemplates(region, List.of(), List.of(), List.of());
@@ -23525,9 +23534,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeAddresses(region, allocationIds, filterList(filters));
     }
 
+    /**
+     * The filter names DescribeAddresses documents, with "domain" and "tag-value", which the matcher has always
+     * honoured. A name outside this set is refused, because the matcher would otherwise have answered it for every
+     * address.
+     */
+    static final Set<String> DESCRIBE_ADDRESSES_FILTER_NAMES = Set.of(
+            "allocation-id", "association-id", "domain", "instance-id", "network-border-group",
+            "network-interface-id", "network-interface-owner-id", "private-ip-address", "public-ip",
+            "tag-key", "tag-value");
+
     List<Address> describeAddresses(String region, List<String> allocationIds,
                                     List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_ADDRESSES_FILTER_NAMES);
         List<Address> candidates = addresses.scan(k -> true).stream()
                 .filter(a -> a.getRegion().equals(region))
                 .filter(a -> allocationIds.isEmpty() || allocationIds.contains(a.getAllocationId()))
@@ -24355,7 +24375,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return switch (filterName) {
                 case "launch-template-id" -> matchesValue(values, lt.getLaunchTemplateId());
                 case "launch-template-name" -> matchesValue(values, lt.getLaunchTemplateName());
-                default -> true;
+                case "create-time" -> lt.getCreateTime() != null
+                        && matchesValue(values, ISO_FMT.format(lt.getCreateTime()));
+                default -> false;
             };
         }
         if (resource instanceof VpcEndpoint endpoint) {
@@ -24516,9 +24538,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 default -> false;
             };
         }
-        // These are the AWS-documented DescribeAddresses filters this store can back with
-        // real data; network-interface-owner-id is omitted because Address has no such field and
-        // fabricating one would be its own wrong answer.
         if (resource instanceof Address addr) {
             return switch (filterName) {
                 case "allocation-id" -> matchesValue(values, addr.getAllocationId());
@@ -24533,7 +24552,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         && matchesValue(values, addr.getNetworkInterfaceId());
                 case "private-ip-address" -> addr.getPrivateIpAddress() != null
                         && matchesValue(values, addr.getPrivateIpAddress());
-                default -> true;
+                // The owner is read from the interface the address is associated with, so an address
+                // with no interface record to read it from never matches.
+                case "network-interface-owner-id" -> {
+                    NetworkInterface holder = getNetworkInterface(region, addr.getNetworkInterfaceId());
+                    yield holder != null && holder.getOwnerId() != null && matchesValue(values, holder.getOwnerId());
+                }
+                default -> false;
             };
         }
         if (resource instanceof SpotInstanceRequest sir) {
@@ -24571,7 +24596,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "key-name" -> matchesValue(values, keyPair.getKeyName());
                 case "fingerprint" -> matchesValue(values, keyPair.getKeyFingerprint());
                 case "key-type" -> matchesValue(values, keyTypeOf(keyPair));
-                default -> true;
+                default -> false;
             };
         }
         return true;
