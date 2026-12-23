@@ -249,6 +249,23 @@ class ResourceCreationTest {
         assertFalse(creation.startedEvery());
     }
 
+    @Test
+    void anInterruptThatArrivesAsAResourceEndsStartsNothingElse() {
+        // On the run's own thread, the resource has ended before the run can wait and see the interrupt there.
+        ResourceCreation<String> creation = new ResourceCreation<>(List.of("a", "b"), Map.of("b", Set.of("a")), 8,
+                () -> false, failures::incrementAndGet, Runnable::run, Supplier::get);
+
+        assertEquals(List.of(), creation.run(id -> {
+            events.add(id);
+            Thread.currentThread().interrupt();
+            return null;
+        }));
+
+        assertTrue(Thread.interrupted());
+        assertEquals(List.of("a"), events);
+        assertFalse(creation.startedEvery());
+    }
+
     private static void sleep() {
         try {
             TimeUnit.MILLISECONDS.sleep(100);

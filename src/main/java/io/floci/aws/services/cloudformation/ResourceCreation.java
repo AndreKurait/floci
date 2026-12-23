@@ -92,6 +92,11 @@ final class ResourceCreation<R> {
         }
         synchronized (this) {
             while (true) {
+                // A resource that ends as the interrupt arrives can wake the wait below in its place, which leaves the
+                // interrupt pending.
+                if (Thread.interrupted()) {
+                    shutDown();
+                }
                 String next = nextToStart();
                 if (next != null) {
                     start(next, create);
@@ -101,10 +106,7 @@ final class ResourceCreation<R> {
                     try {
                         wait();
                     } catch (InterruptedException e) {
-                        // The operation is being shut down. What has started still has to end before its stack is read.
-                        interrupted = true;
-                        stopped = true;
-                        creating.forEach(Thread::interrupt);
+                        shutDown();
                     }
                 }
             }
@@ -150,6 +152,16 @@ final class ResourceCreation<R> {
     private synchronized void count(int change) {
         active += change;
         notifyAll();
+    }
+
+    /**
+     * Ends the run when its operation is shut down: no other resource starts, and what has started still has to end
+     * before its stack is read. Caller holds the monitor.
+     */
+    private void shutDown() {
+        interrupted = true;
+        stopped = true;
+        creating.forEach(Thread::interrupt);
     }
 
     // Caller holds the monitor.
