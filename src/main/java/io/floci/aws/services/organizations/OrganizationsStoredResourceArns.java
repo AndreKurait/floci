@@ -23,6 +23,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class OrganizationsStoredResourceArns implements StoredResourceArns {
 
+    private static final String DESCRIBE_HANDSHAKE = "organizations:DescribeHandshake";
+
     private final OrganizationsService organizations;
     private final RegionResolver regionResolver;
 
@@ -70,5 +72,16 @@ public class OrganizationsStoredResourceArns implements StoredResourceArns {
     @Override
     public boolean reachedInItsAccount(String arn, String accountId) {
         return organizations.handshakeSentTo(arn, accountId);
+    }
+
+    /**
+     * A handshake invites the account that reads it: a party to it, as DescribeHandshake lets the invitee read it
+     * beside the management account that sent it, so the invitee's own policies decide, the root of its account
+     * allowed and an IAM identity by what it grants, and no policy of the organization is asked. An account that is
+     * no party to the handshake is judged across accounts, the organization's resource policy deciding beside its own.
+     */
+    @Override
+    public boolean ownedByCaller(String action, String arn, String accountId) {
+        return DESCRIBE_HANDSHAKE.equals(action) && organizations.handshakeAddressedTo(arn, accountId);
     }
 }

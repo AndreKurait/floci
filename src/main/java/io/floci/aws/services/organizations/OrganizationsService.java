@@ -1407,14 +1407,27 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
      * handshake being no action a delegation policy grants.
      */
     public boolean handshakeSentTo(String arn, String accountId) {
+        return heldHandshake(arn).filter(handshake -> isRecipient(handshake, accountId)).isPresent();
+    }
+
+    /**
+     * Whether {@code arn} names a handshake, held in the management account the ARN names, that names
+     * {@code accountId} as its invitee ({@link #isInvitee}), the one account besides the management account that sent
+     * it that DescribeHandshake lets read it. Any other account, a member of the organization included, is no party
+     * to it.
+     */
+    public boolean handshakeAddressedTo(String arn, String accountId) {
+        return heldHandshake(arn).filter(handshake -> isInvitee(handshake, accountId)).isPresent();
+    }
+
+    private Optional<Handshake> heldHandshake(String arn) {
         String[] path = AwsArnUtils.resourceIfArnFor(arn, "organizations")
                 .map(resource -> resource.split("/", -1)).orElse(new String[0]);
         if (path.length != 4 || !OrganizationsResourceType.HANDSHAKE.stem().equals(path[0])) {
-            return false;
+            return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(handshakes, AwsArnUtils.parse(arn).accountId(), path[3])
-                .filter(handshake -> arn.equals(handshake.getArn()) && isRecipient(handshake, accountId))
-                .isPresent();
+                .filter(handshake -> arn.equals(handshake.getArn()));
     }
 
     /**

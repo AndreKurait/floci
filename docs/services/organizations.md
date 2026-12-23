@@ -190,8 +190,12 @@ invitation by email naming none, each member for one enabling all features). An 
 resources belong to its management account, so a member's request on one is judged across accounts,
 the organization's resource policy (`PutResourcePolicy`) deciding beside the member's own policies.
 That policy gives only the actions the Organizations User Guide lists for a delegation policy, so a
-handshake's recipient accepts or declines it on its own policies alone, whatever the policy grants,
-while describing it, one of the listed actions, is judged across accounts like any other. `TagResource`, `UntagResource` and `ListTagsForResource`, and the calls naming a
+handshake's recipient accepts or declines it on its own policies alone, whatever the policy grants.
+The account an invitation names describes it on its own policies alone too, the root of that account
+allowed and an IAM identity by what it grants, as it is a party to the handshake beside the management
+account that sent it. Any other account describing a handshake, a member of the organization included,
+is judged across accounts like any other request on the organization's resources, the resource policy
+deciding beside its own. `TagResource`, `UntagResource` and `ListTagsForResource`, and the calls naming a
 parent or a target by its id (`ListChildren`, `ListPoliciesForTarget`), are checked on `*`, and
 `AttachPolicy` and `DetachPolicy` on the policy alone, as the generated table reads them. An
 `aws:ResourceTag` condition reads the tags Floci keeps on an account, root, OU, policy or resource
