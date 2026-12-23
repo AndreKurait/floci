@@ -82,6 +82,8 @@ AWS::CodeDeploy::DeploymentGroup	own
 AWS::CodePipeline::CustomActionType	none:no property is updated in place
 AWS::CodePipeline::Pipeline	unchecked:replaying the previous properties is not checked yet
 AWS::CodePipeline::Webhook	unchecked:replaying the previous properties is not checked yet
+AWS::Cognito::IdentityPool	own
+AWS::Cognito::IdentityPoolRoleAttachment	own
 AWS::Cognito::UserPool	own
 AWS::Cognito::UserPoolClient	own
 AWS::Cognito::UserPoolDomain	none:the update keeps a property the template drops

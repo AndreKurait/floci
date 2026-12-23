@@ -16,6 +16,9 @@ AWS::CloudFront::Function	FunctionMetadata	accepted and ignored
 AWS::CloudTrail::Trail	AggregationConfigurations	accepted and ignored
 AWS::CloudTrail::Trail	InsightSelectors	accepted and ignored
 AWS::CloudTrail::Trail	RecursiveLogging	accepted and ignored; recursive logging is not implemented
+AWS::Cognito::IdentityPool	CognitoEvents	accepted and ignored, as Floci has no Cognito Sync
+AWS::Cognito::IdentityPool	CognitoStreams	accepted and ignored, as Floci has no Cognito Sync
+AWS::Cognito::IdentityPool	PushSync	accepted and ignored, as Floci has no Cognito Sync
 AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and ignored
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
 AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored
