@@ -478,21 +478,17 @@ class ProvisionedConcurrencyPoolTest {
 
     /** A pool whose environments start in the background, once a launch of another service, which is going on, is over. */
     private CountDownLatch startInBackground(int maxEnvironments) throws InterruptedException {
-        AtomicLong now = new AtomicLong();
-        LaunchActivity activity = new LaunchActivity(now::get);
+        LaunchActivity activity = new LaunchActivity();
         pool.shutdown();
         pool = new ProvisionedConcurrencyPool(launcher, functions, aliases, storage, Clock.systemUTC(), 4, 0, false, 15,
                 new LambdaConcurrencyLimiter(), Executors.newSingleThreadScheduledExecutor(), DeadlineWaits.SYSTEM,
-                maxEnvironments, new BackgroundLaunches(activity, DeadlineWaits.SYSTEM, 8));
+                maxEnvironments, new BackgroundLaunches(activity, System::nanoTime, 8));
         CountDownLatch launching = new CountDownLatch(1);
         CountDownLatch over = new CountDownLatch(1);
-        Thread.ofVirtual().start(() -> {
-            activity.track(() -> {
-                launching.countDown();
-                return assertDoesNotThrow(() -> over.await(30, TimeUnit.SECONDS));
-            });
-            now.addAndGet(BackgroundLaunches.QUIET_NANOS);
-        });
+        Thread.ofVirtual().start(() -> activity.track(() -> {
+            launching.countDown();
+            return assertDoesNotThrow(() -> over.await(30, TimeUnit.SECONDS));
+        }));
         assertTrue(launching.await(5, TimeUnit.SECONDS));
         return over;
     }

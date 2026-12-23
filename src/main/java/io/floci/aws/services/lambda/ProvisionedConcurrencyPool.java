@@ -616,8 +616,12 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                         launchingAllocations.add(allocation);
                         activeLaunches++;
                         try {
-                            workers.execute(background == null ? () -> initialize(allocation, fn)
-                                    : () -> initializeInBackground(allocation, fn));
+                            if (background == null) {
+                                workers.execute(() -> initialize(allocation, fn));
+                            } else {
+                                background.submit(() -> initialize(allocation, fn), () -> isOutdated(allocation),
+                                        () -> dropLaunch(allocation));
+                            }
                         } catch (RejectedExecutionException failure) {
                             finishedLaunching(allocation);
                             activeLaunches--;
@@ -800,16 +804,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
         }
     }
 
-    /** Initializes the environment once no launch that somebody waits for holds it up, unless nobody wants it by then. */
-    private void initializeInBackground(Allocation allocation, LambdaFunction fn) {
-        try (BackgroundLaunches.Turn turn = background.await(() -> isOutdated(allocation))) {
-            if (turn != null) {
-                initialize(allocation, fn);
-                return;
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+    private void dropLaunch(Allocation allocation) {
         synchronized (lock) {
             finishedLaunching(allocation);
             activeLaunches--;

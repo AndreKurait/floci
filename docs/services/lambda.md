@@ -1117,9 +1117,9 @@ shows with the function's first call.
 (`FLOCI_SERVICES_LAMBDA_PROVISIONED_CONCURRENCY_IN_BACKGROUND`) lets no stack wait for the
 environments that do start. A configuration is `READY` as soon as it is put, and reports its number
 as with the limit. The environments start behind every other container launch, whichever service it
-is for: once Floci has launched nothing else for two seconds, after two minutes at the latest, a
-few at a time and in the order in which the configurations were put. As many start as the local
-warm-pool capacity has room for. A call that comes before
+is for: each begins at a moment without another launch, after two minutes at the latest, and lets
+other launches go first with everything it asks Docker for. A few start at a time, in the order in
+which the configurations were put. As many start as the local warm-pool capacity has room for. A call that comes before
 one has started, starts an environment as any other call does. An environment that cannot start or
 initialize is logged and not started again, and the configuration stays `READY`. A restart of
 Floci starts the environments in the same way. Together with the limit, a function gets a warm

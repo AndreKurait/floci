@@ -857,11 +857,11 @@ class DockerClientProducerTest {
     /** Launches in the background learn from {@link LaunchActivity#PROCESS} whether others are going on. */
     @Test
     void dockerClient_tellsOfTheLaunchesOfContainers() throws IOException {
-        List<Boolean> quiet = new CopyOnWriteArrayList<>();
+        List<Boolean> underWay = new CopyOnWriteArrayList<>();
         HttpServer daemon = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         daemon.createContext("/", exchange -> {
             if (exchange.getRequestURI().getPath().endsWith("/start")) {
-                quiet.add(LaunchActivity.PROCESS.quietFor(0));
+                underWay.add(LaunchActivity.PROCESS.isUnderWay());
             }
             exchange.sendResponseHeaders(204, -1);
             exchange.close();
@@ -879,7 +879,7 @@ class DockerClientProducerTest {
             daemon.stop(0);
         }
 
-        assertEquals(List.of(false), quiet);
+        assertEquals(List.of(true), underWay);
     }
 
     @Test
