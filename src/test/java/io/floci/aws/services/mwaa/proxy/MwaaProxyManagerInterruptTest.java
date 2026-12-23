@@ -51,7 +51,7 @@ class MwaaProxyManagerInterruptTest {
             failure = assertThrows(RuntimeException.class, () -> manager.startProxy("env1", port, "127.0.0.1", 1,
                     (environmentName, token) -> false, command -> new ContainerExec.Result(0, "", "", false),
                     (environmentName, token) -> false, new MwaaWebProxy.AirflowAccount("admin", "pw", "2.10.5"),
-                    () -> null));
+                    null, () -> null));
         } finally {
             // Read and cleared here, so the interrupt reaches no other test on this thread.
             interrupted = Thread.interrupted();

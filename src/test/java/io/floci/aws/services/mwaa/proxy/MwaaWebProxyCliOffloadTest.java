@@ -80,7 +80,7 @@ class MwaaWebProxyCliOffloadTest {
         };
 
         MwaaWebProxy proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", backend.actualPort(),
-                (environmentName, token) -> true, slowExecutor, (environmentName, token) -> false, NO_ACCOUNT);
+                (environmentName, token) -> true, slowExecutor, (environmentName, token) -> false, NO_ACCOUNT, null);
         int proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
 
@@ -150,7 +150,7 @@ class MwaaWebProxyCliOffloadTest {
             return new ContainerExec.Result(0, "", "", false);
         };
         MwaaWebProxy proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", 1,
-                (environmentName, token) -> true, slowExecutor, (environmentName, token) -> false, NO_ACCOUNT);
+                (environmentName, token) -> true, slowExecutor, (environmentName, token) -> false, NO_ACCOUNT, null);
         int proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
 
@@ -196,7 +196,7 @@ class MwaaWebProxyCliOffloadTest {
             throw new IllegalStateException("exec timed out in container abc123");
         };
         MwaaWebProxy proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", 1,
-                (environmentName, token) -> true, failingExecutor, (environmentName, token) -> false, NO_ACCOUNT);
+                (environmentName, token) -> true, failingExecutor, (environmentName, token) -> false, NO_ACCOUNT, null);
         int proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
 

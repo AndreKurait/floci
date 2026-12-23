@@ -8,6 +8,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.mwaa.MwaaEnvironmentManager;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.vertx.core.Future;
+import io.vertx.core.MultiMap;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.WorkerExecutor;
@@ -63,6 +64,9 @@ import java.util.regex.Pattern;
  * cookie Amazon MWAA's REST API guide has clients send to {@code /api/v1}. On Airflow 3 the same guide moves the
  * login to {@code POST /pluginsv2/aws_mwaa/login}, answered with {@code 200} and Airflow's API token in the
  * {@code _token} cookie, which clients send to {@code /api/v2} as a bearer token.
+ *
+ * <p>With IAM Identity Center on, users sign in through {@link IdentityCenterLogin} only: the guide keeps the token
+ * login for environments without it.
  */
 public class MwaaWebProxy {
 
@@ -72,7 +76,7 @@ public class MwaaWebProxy {
     private static final String AIRFLOW_LOGIN_PATH = "/login/";
     private static final String LOGIN_PATH_V3 = "/pluginsv2/aws_mwaa/login";
     private static final String AIRFLOW_TOKEN_PATH = "/auth/token";
-    private static final String TOKEN_COOKIE = "_token";
+    static final String TOKEN_COOKIE = "_token";
     private static final String API_ROOT = "/api/v1";
     private static final String API_ROOT_V3 = "/api/v2";
     /** Amazon MWAA ends an InvokeRestApi call after 10 seconds and fails one whose response exceeds 6 MB. */
@@ -98,6 +102,8 @@ public class MwaaWebProxy {
     private final WorkerExecutor cliWorkers;
 
     private final Duration restApiTimeout;
+    /** {@code null} for an environment without IAM Identity Center. */
+    private final IdentityCenterLogin identityCenterLogin;
 
     /** One server per address, all on one port. */
     private List<HttpServer> servers = List.of();
@@ -105,14 +111,15 @@ public class MwaaWebProxy {
 
     public MwaaWebProxy(String environmentName, Vertx vertx, String backendHost, int backendPort,
                         TokenValidator cliTokenValidator, CliExecutor cliExecutor,
-                        TokenValidator webTokenValidator, AirflowAccount airflowAccount) {
+                        TokenValidator webTokenValidator, AirflowAccount airflowAccount,
+                        IdentityCenterSignIn identityCenter) {
         this(environmentName, vertx, backendHost, backendPort, cliTokenValidator, cliExecutor, webTokenValidator,
-                airflowAccount, REST_API_TIMEOUT);
+                airflowAccount, identityCenter, REST_API_TIMEOUT);
     }
 
     MwaaWebProxy(String environmentName, Vertx vertx, String backendHost, int backendPort,
                  TokenValidator cliTokenValidator, CliExecutor cliExecutor, TokenValidator webTokenValidator,
-                 AirflowAccount airflowAccount, Duration restApiTimeout) {
+                 AirflowAccount airflowAccount, IdentityCenterSignIn identityCenter, Duration restApiTimeout) {
         this.environmentName = environmentName;
         this.vertx = vertx;
         this.backendHost = backendHost;
@@ -123,6 +130,8 @@ public class MwaaWebProxy {
         this.airflowAccount = airflowAccount;
         this.restApiTimeout = restApiTimeout;
         this.airflow3 = MwaaEnvironmentManager.isAirflow3(airflowAccount.airflowVersion());
+        this.identityCenterLogin = identityCenter == null ? null : new IdentityCenterLogin(vertx, environmentName,
+                identityCenter, () -> airflowToken(new AirflowCall()), this::tokenCookie);
         this.cliWorkers = vertx.createSharedWorkerExecutor(CLI_WORKER_POOL_NAME, CLI_WORKER_POOL_SIZE);
     }
 
@@ -199,7 +208,7 @@ public class MwaaWebProxy {
             handleCli(req);
         } else if (req.method() == HttpMethod.POST && (airflow3 ? LOGIN_PATH_V3 : LOGIN_PATH).equals(req.path())) {
             handleLogin(req);
-        } else {
+        } else if (identityCenterLogin == null || !identityCenterLogin.handle(req)) {
             forward(req);
         }
     }
@@ -234,6 +243,12 @@ public class MwaaWebProxy {
     }
 
     private void handleLogin(HttpServerRequest req) {
+        if (identityCenterLogin != null) {
+            req.response().setStatusCode(403)
+                    .putHeader("Content-Type", "application/json")
+                    .end("{\"message\":\"This environment's users sign in with IAM Identity Center\"}");
+            return;
+        }
         req.setExpectMultipart(true);
         req.endHandler(ignored -> {
             String token = req.getFormAttribute("token");
@@ -492,8 +507,12 @@ public class MwaaWebProxy {
     }
 
     private void forward(HttpServerRequest req) {
-        req.bodyHandler(body -> HttpRelay.forward(client, req, body, backendHost, backendPort,
-                HttpRelay.endToEnd(req.headers())));
+        MultiMap headers = HttpRelay.endToEnd(req.headers());
+        if (identityCenterLogin != null && !identityCenterLogin.isSignedIn(req)) {
+            // Airflow then answers as it does anyone who is not signed in, and its UI leads to the sign-in.
+            headers.remove("Cookie").remove("Authorization");
+        }
+        req.bodyHandler(body -> HttpRelay.forward(client, req, body, backendHost, backendPort, headers));
     }
 
     static String extractBearerToken(String authorizationHeader) {

@@ -44,7 +44,7 @@ class MwaaLegacyOwnerTest extends LegacyOwnerContract {
     @Override
     protected void start(StorageFactory stores) {
         service = new MwaaService(stores, mock(EmulatorConfig.class), regions, null, null, null, null, null, null,
-                null, null, Runnable::run, Clock.systemUTC());
+                null, null, null, Runnable::run, Clock.systemUTC());
     }
 
     @Test
