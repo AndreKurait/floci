@@ -52,7 +52,8 @@ class AwsIncludeProcessorTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final S3Service s3Service = mock(S3Service.class);
-    private final AwsIncludeProcessor processor = new AwsIncludeProcessor(mapper, s3Service);
+    private final AwsIncludeProcessor processor = new AwsIncludeProcessor(mapper,
+            CfnResourceAccesses.uncheckedDocuments(s3Service));
 
     private void stubSnippet(String bucket, String key, String content) {
         S3Object object = new S3Object();
@@ -137,7 +138,7 @@ class AwsIncludeProcessorTest {
                 Type: AWS::S3::Bucket
             """);
 
-        JsonNode merged = processor.mergeIncludes(template);
+        JsonNode merged = processor.mergeIncludes(template, "us-east-1");
 
         // CloudFormationService.executeTemplate tells a real merge apart from a no-op one by
         // comparing this return value's reference against the one it passed in; a copy here, even
@@ -151,7 +152,7 @@ class AwsIncludeProcessorTest {
         stubMeasuredFragment();
         JsonNode template = new CloudFormationYamlParser(mapper).parse(blockForm());
 
-        JsonNode merged = processor.mergeIncludes(template);
+        JsonNode merged = processor.mergeIncludes(template, "us-east-1");
 
         assertNotSame(template, merged,
                 "a template whose Fn::Transform/AWS::Include was actually merged must not come back "
@@ -490,7 +491,7 @@ class AwsIncludeProcessorTest {
                         Location: %s
             """.formatted(LOCATION, secondLocation);
 
-        JsonNode merged = processor.mergeIncludes(new CloudFormationYamlParser(mapper).parse(template));
+        JsonNode merged = processor.mergeIncludes(new CloudFormationYamlParser(mapper).parse(template), "us-east-1");
         JsonNode first = merged.at("/Resources/OrdersStateMachine/Properties/DefinitionSubstitutions");
         JsonNode second = merged.at("/Resources/InventoryStateMachine/Properties/DefinitionSubstitutions");
 

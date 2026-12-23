@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -19,9 +20,10 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Reads what a template keeps in Amazon S3 for a resource, such as an API's OpenAPI document, for who the stack
- * operation acts as ({@link CfnResourceAccess}): it needs {@code s3:GetObject} on the object, or
- * {@code s3:GetObjectVersion} for a version, and the use of the object's AWS KMS key, as its own GetObject does.
+ * Reads a template, a stack policy and what a template keeps in Amazon S3, such as an API's OpenAPI document, for who
+ * the stack operation acts as, or the caller of a request that runs none ({@link CfnResourceAccess}): it needs
+ * {@code s3:GetObject} on the object, or {@code s3:GetObjectVersion} for a version, and the use of the object's AWS KMS
+ * key, as its own GetObject does.
  */
 @ApplicationScoped
 public class CfnS3Documents {
@@ -74,7 +76,8 @@ public class CfnS3Documents {
         String key = location.key();
         String version = location.version();
         if (!access.enforces()) {
-            return new String(s3.getObject(bucket, key, version).getData(), StandardCharsets.UTF_8);
+            S3Object object = version == null ? s3.getObject(bucket, key) : s3.getObject(bucket, key, version);
+            return new String(object.getData(), StandardCharsets.UTF_8);
         }
         String action = S3ObjectActions.forVersion("s3:GetObject", version);
         String object = S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key);

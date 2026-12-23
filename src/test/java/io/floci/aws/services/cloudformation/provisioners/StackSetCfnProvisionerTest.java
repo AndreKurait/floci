@@ -91,7 +91,7 @@ class StackSetCfnProvisionerTest {
 
     @Test
     void createsTheStackSetWithTheRolesItDeclares() {
-        when(cfn.resolveTemplateBody(any(), any())).thenReturn(TEMPLATE);
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
         when(stackSets.createStackSet(anyString(), anyString(), any(), any(), any(), any(), anyString(), anyBoolean(),
                 anyBoolean(), anyBoolean(), any(), any())).thenReturn(stackSet());
         ObjectNode props = properties().put("AdministrationRoleARN", ADMINISTRATOR).put("ExecutionRoleName", "Executor");
@@ -107,7 +107,7 @@ class StackSetCfnProvisionerTest {
 
     @Test
     void createsTheStackSetWithNoRoleWhenNoneIsDeclared() {
-        when(cfn.resolveTemplateBody(any(), any())).thenReturn(TEMPLATE);
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
         when(stackSets.createStackSet(anyString(), anyString(), any(), any(), any(), any(), anyString(), anyBoolean(),
                 anyBoolean(), anyBoolean(), any(), any())).thenReturn(stackSet());
 
@@ -119,7 +119,7 @@ class StackSetCfnProvisionerTest {
 
     @Test
     void anUpdatePassesTheRolesItDeclaresAndNoneForARoleItLeavesOut() {
-        when(cfn.resolveTemplateBody(any(), any())).thenReturn(TEMPLATE);
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
         StackResource declaring = provisioned();
 
         provisioner.provision(declaring, properties().put("AdministrationRoleARN", ADMINISTRATOR)
@@ -137,7 +137,7 @@ class StackSetCfnProvisionerTest {
 
     @Test
     void aBlankRoleWrittenIntoTheTemplateIsPassedOnForTheServiceToRefuse() {
-        when(cfn.resolveTemplateBody(any(), any())).thenReturn(TEMPLATE);
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
         when(stackSets.createStackSet(anyString(), anyString(), any(), any(), any(), any(), anyString(), anyBoolean(),
                 anyBoolean(), anyBoolean(), any(), eq(""))).thenThrow(
                         new AwsException("ValidationError", "ExecutionRoleName must be between 1 and 64 characters", 400));
@@ -150,7 +150,7 @@ class StackSetCfnProvisionerTest {
 
     @Test
     void anUpdatePassesTheOperationPreferencesItDeclares() {
-        when(cfn.resolveTemplateBody(any(), any())).thenReturn(TEMPLATE);
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
         StackResource declaring = provisioned();
         ObjectNode props = properties();
         props.putObject("OperationPreferences").put("RegionConcurrencyType", "PARALLEL")
@@ -174,7 +174,7 @@ class StackSetCfnProvisionerTest {
 
     @Test
     void emptyOperationPreferencesAreLeftOutOfTheOperation() {
-        when(cfn.resolveTemplateBody(any(), any())).thenReturn(TEMPLATE);
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
         ObjectNode props = properties();
         props.putObject("OperationPreferences");
 
@@ -186,7 +186,7 @@ class StackSetCfnProvisionerTest {
 
     @Test
     void aFailureToleranceThatIsNotAnIntegerIsRefused() {
-        when(cfn.resolveTemplateBody(any(), any())).thenReturn(TEMPLATE);
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
         ObjectNode props = properties();
         props.putObject("OperationPreferences").put("FailureToleranceCount", "many");
 

@@ -2,12 +2,11 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.services.s3.S3Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
-import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.function.Function;
@@ -28,14 +27,13 @@ class AwsIncludeProcessor {
 
     static final String AWS_INCLUDE = "AWS::Include";
     private static final String FN_TRANSFORM = "Fn::Transform";
-    private static final String S3_SCHEME = "s3://";
 
     private final ObjectMapper objectMapper;
-    private final S3Service s3Service;
+    private final CfnS3Documents documents;
 
-    AwsIncludeProcessor(ObjectMapper objectMapper, S3Service s3Service) {
+    AwsIncludeProcessor(ObjectMapper objectMapper, CfnS3Documents documents) {
         this.objectMapper = objectMapper;
-        this.s3Service = s3Service;
+        this.documents = documents;
     }
 
     /**
@@ -51,9 +49,9 @@ class AwsIncludeProcessor {
      * merge apart from a no-op one, and a copy here even for a no-op merge would make every caller
      * treat an untouched template as changed.
      */
-    JsonNode mergeIncludes(JsonNode template) {
+    JsonNode mergeIncludes(JsonNode template, String region) {
         return mergeIncludes(template, CloudFormationService.resolveDefaultParameters(template, Map.of()),
-                "", "", "", "", name -> null);
+                region, "", "", "", name -> null);
     }
 
     JsonNode mergeIncludes(JsonNode template, Map<String, String> parameters, String region,
@@ -113,8 +111,8 @@ class AwsIncludeProcessor {
                 Map.of(), Map.of(), Map.of(), CloudFormationService.templateMappings(root),
                 objectMapper, importValueResolver);
         String location = describeLocation(transform, engine);
-        S3Location s3Location = parseS3Location(location);
-        JsonNode snippet = fetchSnippet(s3Location, location);
+        CfnS3Documents.Location s3Location = parseS3Location(location);
+        JsonNode snippet = fetchSnippet(s3Location, location, region);
 
         if (!snippet.isObject()) {
             throw new AwsException("ValidationError",
@@ -201,10 +199,9 @@ class AwsIncludeProcessor {
         return false;
     }
 
-    private JsonNode fetchSnippet(S3Location location, String rawLocation) {
+    private JsonNode fetchSnippet(CfnS3Documents.Location location, String rawLocation, String region) {
         try {
-            byte[] data = s3Service.getObject(location.bucket(), location.key()).getData();
-            return new CloudFormationYamlParser(objectMapper).parse(new String(data, StandardCharsets.UTF_8));
+            return new CloudFormationYamlParser(objectMapper).parse(documents.read(location, region));
         } catch (AwsException e) {
             throw new AwsException(e.getErrorCode(),
                     "Unable to read AWS::Include snippet at " + rawLocation + ": " + e.getMessage(),
@@ -215,17 +212,9 @@ class AwsIncludeProcessor {
         }
     }
 
-    private record S3Location(String bucket, String key) {}
-
-    private S3Location parseS3Location(String location) {
-        if (location.startsWith(S3_SCHEME)) {
-            String withoutScheme = location.substring(S3_SCHEME.length());
-            int slash = withoutScheme.indexOf('/');
-            if (slash > 0 && slash < withoutScheme.length() - 1) {
-                return new S3Location(withoutScheme.substring(0, slash), withoutScheme.substring(slash + 1));
-            }
-        }
-        throw new AwsException("ValidationError",
-                "Fn::Transform AWS::Include Location must be an s3://bucket/key URI, got " + location, 400);
+    private static CfnS3Documents.Location parseS3Location(String location) {
+        return CfnS3Documents.Location.of(StringNode.valueOf(location)).orElseThrow(() -> new AwsException(
+                "ValidationError", "Fn::Transform AWS::Include Location must be an s3://bucket/key URI, got "
+                + location, 400));
     }
 }

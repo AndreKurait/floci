@@ -122,7 +122,7 @@ public class CloudFormationQueryHandler {
             case "ListStackResources" -> listStackResources(params, region);
             case "GetTemplate" -> getTemplate(params, region);
             case "GetTemplateSummary" -> getTemplateSummary(params, region);
-            case "ValidateTemplate" -> validateTemplate(params);
+            case "ValidateTemplate" -> validateTemplate(params, region);
             case "ListStacks" -> listStacks(params, region);
             case "ListExports" -> listExports(params, region);
             case "SetStackPolicy" -> setStackPolicy(params, region);
@@ -130,10 +130,10 @@ public class CloudFormationQueryHandler {
             case "DescribeStackResource" -> describeStackResource(params, region);
             case "DescribeOrganizationsAccess" -> describeOrganizationsAccess();
             case "ActivateOrganizationsAccess" -> activateOrganizationsAccess();
-            case "CreateStackSet" -> createStackSet(params);
+            case "CreateStackSet" -> createStackSet(params, region);
             case "DescribeStackSet" -> describeStackSet(params, region);
             case "ListStackSets" -> listStackSets();
-            case "UpdateStackSet" -> updateStackSet(params);
+            case "UpdateStackSet" -> updateStackSet(params, region);
             case "DeleteStackSet" -> deleteStackSet(params);
             case "CreateStackInstances" -> createStackInstances(params, region);
             case "ListStackInstances" -> listStackInstances(params);
@@ -189,7 +189,7 @@ public class CloudFormationQueryHandler {
         List<String> resourceTypes = resourceTypes(params);
         Map<String, String> tags = extractTags(params);
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
-                params.getFirst("StackPolicyURL"), " to be applied after stack creation");
+                params.getFirst("StackPolicyURL"), " to be applied after stack creation", region);
 
         boolean terminationProtection = Boolean.parseBoolean(params.getFirst("EnableTerminationProtection"));
         ChangeSet initial = cfnService.createChangeSetForCreateStack(stackName, "initial-create",
@@ -237,7 +237,7 @@ public class CloudFormationQueryHandler {
         List<String> resourceTypes = resourceTypes(params);
         Map<String, String> tags = extractTags(params);
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
-                params.getFirst("StackPolicyURL"), " to be applied after stack update");
+                params.getFirst("StackPolicyURL"), " to be applied after stack update", region);
 
         String changeSetName = "update-" + UUID.randomUUID().toString().substring(0, 8);
         ChangeSet cs = usePreviousTemplate
@@ -766,9 +766,9 @@ public class CloudFormationQueryHandler {
 
     // ── ValidateTemplate ──────────────────────────────────────────────────────
 
-    private Response validateTemplate(MultivaluedMap<String, String> params) {
+    private Response validateTemplate(MultivaluedMap<String, String> params, String region) {
         try {
-            cfnService.validateTemplate(params.getFirst("TemplateBody"), params.getFirst("TemplateURL"));
+            cfnService.validateTemplate(params.getFirst("TemplateBody"), params.getFirst("TemplateURL"), region);
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -1124,11 +1124,12 @@ public class CloudFormationQueryHandler {
         }
     }
 
-    private Response createStackSet(MultivaluedMap<String, String> params) {
+    private Response createStackSet(MultivaluedMap<String, String> params, String region) {
         try {
             StackSet ss = stackSetService.createStackSet(
                     params.getFirst("StackSetName"),
-                    cfnService.resolveTemplateBody(params.getFirst("TemplateBody"), params.getFirst("TemplateURL")),
+                    cfnService.resolveTemplateBody(params.getFirst("TemplateBody"), params.getFirst("TemplateURL"),
+                            region),
                     extractParameters(params),
                     extractList(params, "Capabilities.member."),
                     extractTags(params),
@@ -1221,7 +1222,7 @@ public class CloudFormationQueryHandler {
         return Response.ok(xml.build()).type("text/xml").build();
     }
 
-    private Response updateStackSet(MultivaluedMap<String, String> params) {
+    private Response updateStackSet(MultivaluedMap<String, String> params, String region) {
         try {
             String stackSetName = params.getFirst("StackSetName");
             StackSet current = stackSetService.describeStackSet(stackSetName);
@@ -1229,7 +1230,8 @@ public class CloudFormationQueryHandler {
                     cfnService.parametersWithDefaults(current.getTemplateBody(), current.getParameters());
             StackSetOperation op = stackSetService.updateStackSet(
                     stackSetName,
-                    cfnService.resolveTemplateBody(params.getFirst("TemplateBody"), params.getFirst("TemplateURL")),
+                    cfnService.resolveTemplateBody(params.getFirst("TemplateBody"), params.getFirst("TemplateURL"),
+                            region),
                     extractParameters(params, previousParameters),
                     extractList(params, "Capabilities.member."),
                     extractTags(params),
