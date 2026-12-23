@@ -163,6 +163,29 @@ class Ec2TerminatedInstanceRetentionTest {
     }
 
     @Test
+    void aFailedLaunchGivesItsVolumesBackBeforeAnythingReadsThem() throws Exception {
+        EmulatorConfig config = config(dir, true, true);
+        Instance launching = instance("i-failed", InstanceState.pending(), null);
+        launching.setOwnerId(ACCOUNT);
+        launching.setSubnetId("subnet-failed");
+        launching.setPrivateIpAddress("10.0.0.10");
+        seed(config, ACCOUNT, launching);
+        seedVolume("vol-goes", "i-failed", true);
+        seedVolume("vol-stays", "i-failed", false);
+        seedVolume("vol-of-another", "i-other", true);
+        Ec2ContainerManager manager = quietManager();
+        service(config, manager, Clock.fixed(NOW, ZoneOffset.UTC)).restoreMetadataRegistrations();
+
+        assertTrue(manager.cancelLaunch(launching));
+
+        assertNull(persistedRecord(dir, "ec2-volumes.json", "vol-goes"));
+        JsonNode kept = persistedRecord(dir, "ec2-volumes.json", "vol-stays");
+        assertEquals("available", kept.path("state").asString());
+        assertEquals(0, kept.path("attachments").size());
+        assertEquals("in-use", persistedRecord(dir, "ec2-volumes.json", "vol-of-another").path("state").asString());
+    }
+
+    @Test
     void aFailureRemovingOneInstanceDoesNotBlockTheOthersAndIsReportedToTheCaller() throws Exception {
         seed(config(dir, true, true), ACCOUNT,
                 terminated("i-good-1", NOW.minus(Duration.ofHours(2))),
@@ -342,12 +365,20 @@ class Ec2TerminatedInstanceRetentionTest {
     }
 
     private Ec2Service service(EmulatorConfig config, Clock clock) {
-        return new Ec2Service(config, mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
+        return service(config, mock(Ec2ContainerManager.class), clock);
+    }
+
+    private Ec2Service service(EmulatorConfig config, Ec2ContainerManager manager, Clock clock) {
+        return new Ec2Service(config, manager, mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
                 StorageFactories.open(config, "persistent"), clock);
     }
 
     private void seedVolume(String volumeId, String instanceId) {
+        seedVolume(volumeId, instanceId, false);
+    }
+
+    private void seedVolume(String volumeId, String instanceId, boolean deleteOnTermination) {
         StorageFactory factory = StorageFactories.open(config(dir, true, true), "persistent");
         try {
             AccountAwareStorageBackend<Volume> store = factory.create(
@@ -360,6 +391,7 @@ class Ec2TerminatedInstanceRetentionTest {
             attachment.setInstanceId(instanceId);
             attachment.setDevice("/dev/sdf");
             attachment.setState("attached");
+            attachment.setDeleteOnTermination(deleteOnTermination);
             volume.getAttachments().add(attachment);
             store.put(REGION + "::" + volumeId, volume);
         } finally {

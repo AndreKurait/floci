@@ -670,6 +670,8 @@ for the owning account, region and group. Notifications coalesce, each group rem
 serialized, and up to four groups can progress concurrently. A ten-second repair
 sweep covers changes without a local notification. Readiness still requires the
 actual EC2 state; a successful mutation response does not imply capacity is ready.
+An instance that ends before it runs, because its container could not start, is replaced by the
+next sweep, so a launch that keeps failing is tried again every ten seconds rather than at once.
 
 ### Group metrics
 

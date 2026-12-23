@@ -2015,7 +2015,10 @@ public class Ec2ContainerManager {
         this.persister = persister;
     }
 
-    /** Told when an instance's network namespace comes up and when it goes, and when a new instance has booted. */
+    /**
+     * Told when an instance's network namespace comes up and when it goes, and when a new instance has booted or could
+     * not be launched.
+     */
     interface NamespaceListener {
 
         /**
@@ -2035,6 +2038,10 @@ public class Ec2ContainerManager {
 
         /** A new instance runs, and its user data has run. */
         default void booted(Instance instance) {
+        }
+
+        /** A new instance ended before it ran, and its container is gone. Told again when it is cancelled again. */
+        default void launchFailed(Instance instance) {
         }
     }
 
@@ -2420,26 +2427,30 @@ public class Ec2ContainerManager {
         persist(instance);
         if (cleanup == null) {
             releaseGpuDevicesAtTheEnd(instance);
+            launchFailed(instance);
             return;
         }
         try {
-            completeFailedLaunchCleanup(cleanup);
+            if (completeFailedLaunchCleanup(cleanup)) {
+                launchFailed(instance);
+            }
         } catch (RuntimeException failure) {
             startTerminationRetries();
             throw failure;
         }
     }
 
-    private void completeFailedLaunchCleanup(FailedLaunchCleanup cleanup) {
+    /** Whether this call finished the cleanup, which another may have finished before or a retry has still to. */
+    private boolean completeFailedLaunchCleanup(FailedLaunchCleanup cleanup) {
         synchronized (cleanup) {
             String instanceId = cleanup.instance().getInstanceId();
             if (failedLaunchCleanups.get(instanceId) != cleanup) {
-                return;
+                return false;
             }
             Instance instance = cleanup.instance();
             if (!finishFailedLaunch(instance, cleanup)) {
                 startTerminationRetries();
-                return;
+                return false;
             }
             if (cleanup.confirmNamespace()) {
                 synchronized (instance) {
@@ -2448,7 +2459,20 @@ public class Ec2ContainerManager {
                 }
                 persist(instance);
             }
-            failedLaunchCleanups.remove(instanceId, cleanup);
+            return failedLaunchCleanups.remove(instanceId, cleanup);
+        }
+    }
+
+    /** Tells that a launch failed, once nothing of its container is left to use what the launch made. */
+    private void launchFailed(Instance instance) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.launchFailed(instance);
+        } catch (Exception e) {
+            LOG.warnv("Error after the failed launch of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
         }
     }
 
@@ -2529,8 +2553,11 @@ public class Ec2ContainerManager {
         try {
             serviceNetworkRetryExecutor.execute(() -> {
                 try {
-                    RequestScopes.runAs(cleanup.accountId(), cleanup.region(),
-                            () -> completeFailedLaunchCleanup(cleanup));
+                    RequestScopes.runAs(cleanup.accountId(), cleanup.region(), () -> {
+                        if (completeFailedLaunchCleanup(cleanup)) {
+                            launchFailed(cleanup.instance());
+                        }
+                    });
                 } catch (RuntimeException failure) {
                     LOG.debugv(failure, "Failed EC2 launch {0} still needs cleanup", cleanup.instance().getInstanceId());
                 } finally {
