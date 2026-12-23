@@ -19,7 +19,6 @@ Hook	ba	autoscaling-lifecycle-hooks.roleArn	open: no AWS page says what dropping
 LaunchTemplate	both	ec2-launch-templates.versions	an update makes a new version
 LoadBalancer	ba	elbv2-load-balancers.<R>.attributes	open: no AWS page says what dropping it does
 ManagedPolicy	both	iam-policies.versions	an update makes a new version
-Model	ba	apigateway-models.description	gap: a dropped Description stays
 Pipe	ba	pipes	open: no AWS page says what dropping it does
 PrefixList	both	ec2-managed-prefix-lists	an update makes new versions
 PrefixListSize	both	ec2-managed-prefix-lists.state	the state names the last change

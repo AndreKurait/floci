@@ -949,6 +949,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 ops.add(replacePatchOp("/schema", schema));
             }
             apiGatewayService.updateModel(region, apiId, name, ops);
+            // A description the previous template declared and this one drops is removed; one nobody
+            // declared, set on the model outside the stack, stays. The snapshot above restores it on rollback.
+            if (description == null && ctx.previouslyDeclared("Description")) {
+                apiGatewayService.clearModelDescription(region, apiId, name);
+            }
         } else {
             Map<String, Object> req = new HashMap<>();
             req.put("name", name);

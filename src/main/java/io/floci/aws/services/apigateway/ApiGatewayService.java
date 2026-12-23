@@ -3187,6 +3187,16 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         modelStore.put(modelKey(region, apiId, modelName), model);
     }
 
+    /**
+     * Removes a model's description, which a patch cannot express: its replace takes a value. For a
+     * CloudFormation update whose template drops the description.
+     */
+    public void clearModelDescription(String region, String apiId, String modelName) {
+        Model model = getModel(region, apiId, modelName);
+        model.setDescription(null);
+        modelStore.put(modelKey(region, apiId, modelName), model);
+    }
+
     public String getModelTemplate(String region, String apiId, String modelName) {
         getRestApi(region, apiId);
         Model model = getModel(region, apiId, modelName);

@@ -934,6 +934,51 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void modelDescriptionTheUpdateDropsIsRemoved() throws Exception {
+        when(api.getModel("us-east-1", "api-1", "Item")).thenReturn(new Model());
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json"}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "old"}
+                """)));
+
+        verify(api).clearModelDescription("us-east-1", "api-1", "Item");
+    }
+
+    @Test
+    void modelDescriptionNobodyDeclaredSurvivesAnUpdate() throws Exception {
+        when(api.getModel("us-east-1", "api-1", "Item")).thenReturn(new Model());
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json"}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json"}
+                """)));
+
+        verify(api, never()).clearModelDescription(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void modelDescriptionTheUpdateKeepsDeclaringIsPatchedNotCleared() throws Exception {
+        when(api.getModel("us-east-1", "api-1", "Item")).thenReturn(new Model());
+        StackResource r = resource("AWS::ApiGateway::Model", "Item");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "new"}
+                """), ctx("Item", props("""
+                {"RestApiId": "api-1", "Name": "Item", "ContentType": "application/json",
+                 "Description": "old"}
+                """)));
+
+        verify(api, never()).clearModelDescription(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void modelReplacementUnderItsOwnNameIsRefused() throws Exception {
         StackResource r = resource("AWS::ApiGateway::Model", "Item");
 
