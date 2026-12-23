@@ -366,12 +366,16 @@ public class KinesisService implements ResourceProvider {
      * The key the stream an ARN names is encrypted under, read in the account and Region the ARN names rather than the
      * caller's: the key id, alias name or key or alias ARN {@code StartStreamEncryption} or {@code CreateStream} was
      * given. Empty when there is no such stream or it is not encrypted with a KMS key.
+     *
+     * <p>This runs before the request that named the stream, so it reads a stream stored under its pre-account key in
+     * place and leaves it there: moving it would write to the stream before the key's check of the caller has decided
+     * the request.
      */
     public Optional<String> findStreamKey(String streamArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(streamArn);
         String key = regionKey(arn.region(), arn.resourceId());
         Optional<KinesisStream> stream = store instanceof AccountAwareStorageBackend<KinesisStream> aware
-                ? aware.getForAccountMigratingLegacy(arn.accountId(), key,
+                ? aware.getForAccountWithLegacyKeys(arn.accountId(), key, List.of(),
                         stored -> streamArn.equals(stored.getStreamArn()))
                 : store.get(key);
         return stream.filter(stored -> streamArn.equals(stored.getStreamArn()))
