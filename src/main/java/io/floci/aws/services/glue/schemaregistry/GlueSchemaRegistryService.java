@@ -48,6 +48,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.entriesInEveryAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
 
@@ -81,6 +82,7 @@ public class GlueSchemaRegistryService {
     private final RegionResolver regionResolver;
     private final Clock clock;
 
+    // Both by versionsKey: the version IDs of one account's schema.
     private final Map<String, NavigableMap<Long, String>> versionByNumber = new ConcurrentHashMap<>();
     private final Map<String, Map<String, String>> versionByDefinitionHash = new ConcurrentHashMap<>();
 
@@ -254,7 +256,7 @@ public class GlueSchemaRegistryService {
 
         schemaStore.put(schemaKey, schema);
         versionStore.put(version.getSchemaVersionId(), version);
-        indexVersion(schemaKey, version);
+        indexVersion(versionsKey(schema), version);
         LOG.infov("Created Glue Schema {0}/{1} (version 1: {2})",
                 registry.getRegistryName(), schemaName, version.getSchemaVersionId());
         return new SchemaWithFirstVersion(schema, version);
@@ -329,7 +331,8 @@ public class GlueSchemaRegistryService {
 
         String schemaKey = schemaKey(schema);
         String hash = canonicalHash(definition, dataFormat);
-        Map<String, String> hashIndex = versionByDefinitionHash.computeIfAbsent(schemaKey, k -> new ConcurrentHashMap<>());
+        Map<String, String> hashIndex = versionByDefinitionHash.computeIfAbsent(versionsKey(schema),
+                k -> new ConcurrentHashMap<>());
         String existingId = hashIndex.get(hash);
         if (existingId != null) {
             return versionStore.get(existingId)
@@ -344,7 +347,7 @@ public class GlueSchemaRegistryService {
                             + ", registryName=" + schemaId.getRegistryName() + ")", 400);
         }
 
-        List<String> existingDefs = orderedDefinitions(schemaKey);
+        List<String> existingDefs = orderedDefinitions(versionsKey(schema));
         SchemaCompatibilityChecker.Result compat =
                 SchemaCompatibilityChecker.check(schema.getCompatibility(), existingDefs, definition, dataFormat);
         if (!compat.compatible()) {
@@ -369,7 +372,7 @@ public class GlueSchemaRegistryService {
 
         schemaStore.put(schemaKey, schema);
         versionStore.put(version.getSchemaVersionId(), version);
-        indexVersion(schemaKey, version);
+        indexVersion(versionsKey(schema), version);
         LOG.infov("Registered Glue Schema version {0}/{1} v{2} ({3})",
                 schema.getRegistryName(), schema.getSchemaName(), nextVersion, version.getSchemaVersionId());
         return version;
@@ -385,7 +388,7 @@ public class GlueSchemaRegistryService {
         }
         Schema schema = resolveSchema(schemaId, region);
         String schemaKey = schemaKey(schema);
-        NavigableMap<Long, String> byNumber = versionByNumber.get(schemaKey);
+        NavigableMap<Long, String> byNumber = versionByNumber.get(versionsKey(schema));
         if (byNumber == null || byNumber.isEmpty()) {
             throw new AwsException("EntityNotFoundException", "No schema versions for " + schemaKey, 400);
         }
@@ -420,8 +423,7 @@ public class GlueSchemaRegistryService {
     }
 
     private List<SchemaVersion> sortedSchemaVersions(Schema schema) {
-        String key = schemaKey(schema);
-        NavigableMap<Long, String> byNumber = versionByNumber.get(key);
+        NavigableMap<Long, String> byNumber = versionByNumber.get(versionsKey(schema));
         if (byNumber == null || byNumber.isEmpty()) {
             return List.of();
         }
@@ -439,7 +441,7 @@ public class GlueSchemaRegistryService {
             throw new AwsException("InvalidInputException", "Versions expression is required", 400);
         }
         Schema schema = resolveSchema(schemaId, region);
-        String key = schemaKey(schema);
+        String key = versionsKey(schema);
         NavigableMap<Long, String> byNumber = versionByNumber.get(key);
         if (byNumber == null) {
             byNumber = new ConcurrentSkipListMap<>();
@@ -746,7 +748,7 @@ public class GlueSchemaRegistryService {
                     dataFormat = currentFormat;
                     continue;
                 }
-                Map<String, String> hashIndex = versionByDefinitionHash.get(schemaKey);
+                Map<String, String> hashIndex = versionByDefinitionHash.get(versionsKey(schema));
                 String id = hashIndex != null ? hashIndex.get(hash) : null;
                 if (id == null) {
                     throw new AwsException("EntityNotFoundException",
@@ -960,8 +962,8 @@ public class GlueSchemaRegistryService {
         return new String[] { tail.substring(0, slash), tail.substring(slash + 1) };
     }
 
-    private List<String> orderedDefinitions(String schemaKey) {
-        NavigableMap<Long, String> byNumber = versionByNumber.get(schemaKey);
+    private List<String> orderedDefinitions(String versionsKey) {
+        NavigableMap<Long, String> byNumber = versionByNumber.get(versionsKey);
         if (byNumber == null) {
             return List.of();
         }
@@ -1013,17 +1015,17 @@ public class GlueSchemaRegistryService {
         if (checkpointVersionNumber < 1) {
             throw new AwsException("InvalidInputException", "Schema checkpoint version must be at least 1", 400);
         }
-        String key = schemaKey(schema);
-        NavigableMap<Long, String> byNumber = versionByNumber.get(key);
+        NavigableMap<Long, String> byNumber = versionByNumber.get(versionsKey(schema));
         if (byNumber == null || !byNumber.containsKey(checkpointVersionNumber)) {
             throw new AwsException("EntityNotFoundException",
-                    "Schema version " + checkpointVersionNumber + " not found for " + key, 400);
+                    "Schema version " + checkpointVersionNumber + " not found for " + schemaKey(schema), 400);
         }
     }
 
     private int deleteSchemaByKey(String key, Schema schema) {
         int versionsDeleted = 0;
-        NavigableMap<Long, String> byNumber = versionByNumber.get(key);
+        String versionsKey = versionsKey(schema);
+        NavigableMap<Long, String> byNumber = versionByNumber.get(versionsKey);
         if (byNumber != null) {
             for (String versionId : new ArrayList<>(byNumber.values())) {
                 versionStore.delete(versionId);
@@ -1031,8 +1033,8 @@ public class GlueSchemaRegistryService {
                 versionsDeleted++;
             }
         }
-        versionByNumber.remove(key);
-        versionByDefinitionHash.remove(key);
+        versionByNumber.remove(versionsKey);
+        versionByDefinitionHash.remove(versionsKey);
         schemaStore.delete(key);
         return versionsDeleted;
     }
@@ -1056,32 +1058,43 @@ public class GlueSchemaRegistryService {
                         "Schema not found for version: " + version.getSchemaVersionId(), 400));
     }
 
-    private void indexVersion(String schemaKey, SchemaVersion version) {
+    private void indexVersion(String versionsKey, SchemaVersion version) {
         versionByNumber
-                .computeIfAbsent(schemaKey, k -> new ConcurrentSkipListMap<>())
+                .computeIfAbsent(versionsKey, k -> new ConcurrentSkipListMap<>())
                 .put(version.getVersionNumber(), version.getSchemaVersionId());
         String hash = canonicalHash(version.getSchemaDefinition(), version.getDataFormat());
         versionByDefinitionHash
-                .computeIfAbsent(schemaKey, k -> new ConcurrentHashMap<>())
+                .computeIfAbsent(versionsKey, k -> new ConcurrentHashMap<>())
                 .putIfAbsent(hash, version.getSchemaVersionId());
     }
 
     private void rebuildVersionIndexes() {
         versionByNumber.clear();
         versionByDefinitionHash.clear();
-        Map<String, String> arnToSchemaKey = new HashMap<>();
-        for (Schema s : schemaStore.scan(k -> true)) {
-            arnToSchemaKey.put(s.getSchemaArn(), schemaKey(s));
+        String defaultAccount = regionResolver.getDefaultAccountId();
+        Map<String, String> versionsKeys = new HashMap<>();
+        for (AccountEntry<Schema> s : entriesInEveryAccount(schemaStore, defaultAccount, k -> true)) {
+            versionsKeys.put(s.accountId() + "/" + s.value().getSchemaArn(), versionsKey(s.accountId(), s.value()));
         }
-        List<SchemaVersion> versions = new ArrayList<>(versionStore.scan(k -> true));
-        versions.sort(Comparator.comparing(SchemaVersion::getVersionNumber));
-        for (SchemaVersion v : versions) {
-            String schemaKey = arnToSchemaKey.get(v.getSchemaArn());
-            if (schemaKey == null) {
+        List<AccountEntry<SchemaVersion>> versions = new ArrayList<>(
+                entriesInEveryAccount(versionStore, defaultAccount, k -> true));
+        versions.sort(Comparator.comparing(v -> v.value().getVersionNumber()));
+        for (AccountEntry<SchemaVersion> v : versions) {
+            String versionsKey = versionsKeys.get(v.accountId() + "/" + v.value().getSchemaArn());
+            if (versionsKey == null) {
                 continue;
             }
-            indexVersion(schemaKey, v);
+            indexVersion(versionsKey, v.value());
         }
+    }
+
+    /** What a schema of the request's account has its versions indexed under. */
+    private String versionsKey(Schema schema) {
+        return versionsKey(regionResolver.getAccountId(), schema);
+    }
+
+    private String versionsKey(String accountId, Schema schema) {
+        return accountId + "/" + schemaKey(schema);
     }
 
     private static String canonicalHash(String definition, String dataFormat) {
