@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
@@ -38,7 +39,7 @@ import java.util.function.Supplier;
  * the rule's region named by {@code DeadLetterConfig}, with the AWS dead-letter message attributes.
  */
 @ApplicationScoped
-public class TargetDispatcher implements Resettable {
+public class TargetDispatcher implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(TargetDispatcher.class);
 
@@ -108,6 +109,16 @@ public class TargetDispatcher implements Resettable {
         generation.incrementAndGet();
         pending.clear();
         metrics.reset();
+    }
+
+    /**
+     * Drops the retries of the account's rules and what their metrics counted. An attempt under way may still queue a
+     * retry, which finds its rule gone.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        pending.removeIf(delivery -> accountId.equals(AwsArnUtils.accountOrDefault(delivery.ruleArn(), null)));
+        metrics.purgeAccount(accountId);
     }
 
     /** Counts a rule that an event matched, as triggered, in the AWS/Events metrics. */

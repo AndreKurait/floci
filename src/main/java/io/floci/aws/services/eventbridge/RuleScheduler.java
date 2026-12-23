@@ -1,6 +1,8 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
@@ -23,7 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 @ApplicationScoped
-public class RuleScheduler implements Resettable {
+public class RuleScheduler implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(RuleScheduler.class);
 
@@ -69,6 +71,16 @@ public class RuleScheduler implements Resettable {
 
     public void clear() {
         scheduleContexts.keySet().forEach(this::stopScheduler);
+    }
+
+    /** Stops the timers of the account's schedule rules. */
+    @Override
+    public void purgeAccount(String accountId) {
+        for (String ruleArn : scheduleContexts.keySet()) {
+            if (accountId.equals(AwsArnUtils.accountOrDefault(ruleArn, null))) {
+                stopScheduler(ruleArn);
+            }
+        }
     }
 
     public void startScheduler(String ruleArn, String scheduleExpr, 

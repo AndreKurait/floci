@@ -87,8 +87,6 @@ services.emrserverless.EmrServerlessAppUis	to do: application UI grants and hist
 services.emrserverless.EmrServerlessJobRunService	to do: running job runs
 services.emrserverless.EmrServerlessSessionService	to do: session servers
 services.emrserverless.EmrServerlessSparkRunner	to do: driver and executor containers
-services.eventbridge.RuleScheduler	to do: schedule rule timers
-services.eventbridge.TargetDispatcher	to do: target deliveries waiting for a retry
 services.eventbridgev2.EventBridgeV2DeduplicationSweepScheduler	no account state: a sweep over stored records
 services.eventbridgev2.EventBridgeV2EventSources	to do: webhook deduplication entries
 services.eventbridgev2.EventBridgeV2Service	to do: deliveries waiting in bus and subscriber queues
