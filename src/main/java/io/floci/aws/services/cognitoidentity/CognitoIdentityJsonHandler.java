@@ -91,7 +91,7 @@ public class CognitoIdentityJsonHandler {
 
             case "SetIdentityPoolRoles" -> {
                 cognitoIdentityService.setIdentityPoolRoles(text(request, "IdentityPoolId"),
-                        request.hasNonNull("Roles") ? stringMap(request.get("Roles")) : null,
+                        strictStringMap(request.get("Roles"), "Roles"),
                         request.get("RoleMappings"), region);
                 yield Response.ok(objectMapper.createObjectNode()).build();
             }

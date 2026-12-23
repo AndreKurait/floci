@@ -254,6 +254,24 @@ class CognitoIdentityIntegrationTest {
     }
 
     @Test
+    @Order(9)
+    void setIdentityPoolRolesRefusesRolesThatAreNoMapAndKeepsTheEarlierOnes() {
+        action("SetIdentityPoolRoles").body("{\"IdentityPoolId\": \"" + identityPoolId + "\", \"Roles\": []}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("SerializationException"));
+
+        action("GetIdentityPoolRoles").body("{\"IdentityPoolId\": \"" + identityPoolId + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Roles.authenticated", equalTo("arn:aws:iam::000000000000:role/authenticated"));
+    }
+
+    @Test
     @Order(10)
     void tagRoundTrip() {
         action("TagResource")
