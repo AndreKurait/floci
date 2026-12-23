@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestSourceAddress;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -47,7 +48,6 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
-import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.core.CurrentRequestManager;
 
@@ -190,11 +190,11 @@ public class CloudFrontServingController {
     @GET
     @Path("/{proxy:.*}")
     public Response get(@PathParam("distId") String distId, @PathParam("proxy") String proxy,
-                        @Context HttpHeaders headers, @Context UriInfo uriInfo) {
+                        @Context HttpHeaders headers) {
         HttpServerRequest request = currentVertxRequest.getCurrent().request();
         String rawViewerPath = rawViewerPath(request.uri());
         return serve(distId, rawViewerPath, decodedViewerPath(rawViewerPath),
-                uriInfo.getRequestUri().getScheme(),
+                RequestTransport.scheme(request),
                 RequestHost.of(request),
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION),
                 request.getHeader("Origin"), "GET", null, null,
@@ -204,11 +204,11 @@ public class CloudFrontServingController {
     @HEAD
     @Path("/{proxy:.*}")
     public Response head(@PathParam("distId") String distId, @PathParam("proxy") String proxy,
-                         @Context HttpHeaders headers, @Context UriInfo uriInfo) {
+                         @Context HttpHeaders headers) {
         HttpServerRequest request = currentVertxRequest.getCurrent().request();
         String rawViewerPath = rawViewerPath(request.uri());
         return serve(distId, rawViewerPath, decodedViewerPath(rawViewerPath),
-                uriInfo.getRequestUri().getScheme(),
+                RequestTransport.scheme(request),
                 RequestHost.of(request),
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION),
                 request.getHeader("Origin"), "HEAD", null, null,
@@ -218,11 +218,11 @@ public class CloudFrontServingController {
     @OPTIONS
     @Path("/{proxy:.*}")
     public Response options(@PathParam("distId") String distId, @PathParam("proxy") String proxy,
-                            @Context HttpHeaders headers, @Context UriInfo uriInfo) {
+                            @Context HttpHeaders headers) {
         HttpServerRequest request = currentVertxRequest.getCurrent().request();
         String rawViewerPath = rawViewerPath(request.uri());
         return serve(distId, rawViewerPath, decodedViewerPath(rawViewerPath),
-                uriInfo.getRequestUri().getScheme(),
+                RequestTransport.scheme(request),
                 RequestHost.of(request),
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION),
                 request.getHeader("Origin"), "OPTIONS",
@@ -235,40 +235,40 @@ public class CloudFrontServingController {
     @Path("/{proxy:.*}")
     @Consumes(MediaType.WILDCARD)
     public Response post(@PathParam("distId") String distId, @PathParam("proxy") String proxy,
-                         @Context HttpHeaders headers, @Context UriInfo uriInfo, InputStream body) {
-        return serveWithBody(distId, "POST", headers, uriInfo, body);
+                         @Context HttpHeaders headers, InputStream body) {
+        return serveWithBody(distId, "POST", headers, body);
     }
 
     @PUT
     @Path("/{proxy:.*}")
     @Consumes(MediaType.WILDCARD)
     public Response put(@PathParam("distId") String distId, @PathParam("proxy") String proxy,
-                        @Context HttpHeaders headers, @Context UriInfo uriInfo, InputStream body) {
-        return serveWithBody(distId, "PUT", headers, uriInfo, body);
+                        @Context HttpHeaders headers, InputStream body) {
+        return serveWithBody(distId, "PUT", headers, body);
     }
 
     @PATCH
     @Path("/{proxy:.*}")
     @Consumes(MediaType.WILDCARD)
     public Response patch(@PathParam("distId") String distId, @PathParam("proxy") String proxy,
-                          @Context HttpHeaders headers, @Context UriInfo uriInfo, InputStream body) {
-        return serveWithBody(distId, "PATCH", headers, uriInfo, body);
+                          @Context HttpHeaders headers, InputStream body) {
+        return serveWithBody(distId, "PATCH", headers, body);
     }
 
     @DELETE
     @Path("/{proxy:.*}")
     @Consumes(MediaType.WILDCARD)
     public Response delete(@PathParam("distId") String distId, @PathParam("proxy") String proxy,
-                           @Context HttpHeaders headers, @Context UriInfo uriInfo, InputStream body) {
-        return serveWithBody(distId, "DELETE", headers, uriInfo, body);
+                           @Context HttpHeaders headers, InputStream body) {
+        return serveWithBody(distId, "DELETE", headers, body);
     }
 
     private Response serveWithBody(String distId, String method, HttpHeaders headers,
-                                   UriInfo uriInfo, InputStream body) {
+                                   InputStream body) {
         HttpServerRequest request = currentVertxRequest.getCurrent().request();
         String rawViewerPath = rawViewerPath(request.uri());
         return serve(distId, rawViewerPath, decodedViewerPath(rawViewerPath),
-                uriInfo.getRequestUri().getScheme(),
+                RequestTransport.scheme(request),
                 RequestHost.of(request),
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION),
                 request.getHeader("Origin"), method, null, null,
@@ -473,7 +473,7 @@ public class CloudFrontServingController {
             Distribution distribution,
             io.vertx.core.http.HttpServerRequest request,
             String rawViewerPath) {
-        String scheme = request.scheme() != null ? request.scheme() : "https";
+        String scheme = RequestTransport.scheme(request);
         String host = RequestHost.of(request);
         if (host == null || host.isBlank()) {
             host = distribution.getDomainName();
@@ -1158,7 +1158,7 @@ public class CloudFrontServingController {
                 return null;
             }
             String policy = CloudFrontRequestRouter.matchViewerProtocolPolicy(config, normalized);
-            if (!"https".equalsIgnoreCase(request.scheme())
+            if (!RequestTransport.isSecure(request)
                     && ("https-only".equals(policy) || "redirect-to-https".equals(policy))) {
                 return null;
             }
@@ -1172,7 +1172,7 @@ public class CloudFrontServingController {
             if (origin == null || CloudFrontRequestRouter.isS3Origin(origin)) {
                 return null;
             }
-            String viewerScheme = request.scheme();
+            String viewerScheme = RequestTransport.scheme(request);
             String forwardUri = CloudFrontRequestRouter.resolveForwardUri(
                     origin.getOriginPath(), rawViewerPath, config.getDefaultRootObject());
             CloudFrontOriginRequestBuilder.OriginRequest originRequest =

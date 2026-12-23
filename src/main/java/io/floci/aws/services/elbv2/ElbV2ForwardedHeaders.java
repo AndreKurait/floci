@@ -1,5 +1,6 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.core.common.RequestTransport;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.SocketAddress;
@@ -30,7 +31,7 @@ record ElbV2ForwardedHeaders(SocketAddress client, boolean secure, int listenerP
     /** Behind the TLS proxy, {@code client} is the address the proxy accepted the connection from. */
     static ElbV2ForwardedHeaders of(HttpServerRequest req, SocketAddress client, int listenerPort, String xffMode,
                                     boolean xffClientPort) {
-        return new ElbV2ForwardedHeaders(client, req.isSSL(), listenerPort, xffMode, xffClientPort);
+        return new ElbV2ForwardedHeaders(client, RequestTransport.isSecure(req), listenerPort, xffMode, xffClientPort);
     }
 
     /** Sets the headers on {@code outbound}, which may already hold a copy of {@code inbound}. */

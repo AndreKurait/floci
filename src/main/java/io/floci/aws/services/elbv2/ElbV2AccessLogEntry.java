@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.tls.SniHostNames;
 import io.floci.aws.core.common.tls.TlsCipherSuiteNames;
 import io.vertx.core.MultiMap;
@@ -165,7 +166,7 @@ final class ElbV2AccessLogEntry {
     /** The entry, made as the response to the client has been sent or, for a WebSocket, the connection closed. */
     ElbV2AccessLogRecord record() {
         HttpServerResponse response = request.response();
-        boolean secure = request.isSSL();
+        boolean secure = RequestTransport.isSecure(request);
         SSLSession session = secure ? request.sslSession() : null;
         String location = "redirect".equals(action) ? response.headers().get("Location") : null;
         return new ElbV2AccessLogRecord(type(secure), Instant.now(), loadBalancerId, client, target,
