@@ -5671,7 +5671,7 @@ class DynamoDbServiceTest {
                 DynamoDbS3Access.unchecked(s3));
         assertEquals(start.plusSeconds(90).getEpochSecond(), started.getStartTime());
         assertTrue(started.getImportArn().startsWith("arn:aws:dynamodb:us-east-1:000000000000:table/Users/import/"
-                + start.plusSeconds(90).toEpochMilli() + "-"), started.getImportArn());
+                + String.format("%014d", start.plusSeconds(90).toEpochMilli()) + "-"), started.getImportArn());
     }
 
     @Test
