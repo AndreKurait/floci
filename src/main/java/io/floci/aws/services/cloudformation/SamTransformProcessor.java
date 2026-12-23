@@ -2154,7 +2154,13 @@ class SamTransformProcessor {
         SamRestApiAuth auth = new SamRestApiAuth(objectMapper, properties.path("Auth"), parameters);
         events.apply(logicalId, properties, apiProps,
                 routes.stream().filter(route -> logicalId.equals(route.apiId())).toList(), auth, policyStage);
+        SamRestApiDocument document = new SamRestApiDocument(objectMapper, logicalId, apiProps.path("Body"),
+                parameters);
+        // Before Auth, which guards the OPTIONS operations as well unless it is told not to.
+        document.addCors(properties.path("Cors"));
         auth.apply(apiProps.path("Body"), policyStage);
+        document.addGatewayResponses(properties.path("GatewayResponses"));
+        document.addModels(properties.path("Models"));
         auth.functionsToPermit().forEach((authorizer, functionArn) -> passThrough(source, addInvokePermission(
                 logicalId + sanitize(authorizer) + "AuthorizerPermission", functionArn, logicalId,
                 ExecuteApiResourceType.AUTHORIZER.resource("*"), resources)));
