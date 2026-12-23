@@ -24,7 +24,7 @@ import java.util.Optional;
 /**
  * Opt-in local endpoint that returns one SigV4 derived signing key (kSigning, or kService when
  * allowed) for a session this Floci issued, so a verifier outside Floci can check that session's
- * signatures. The secret access key is never returned. Only the one configured caller may call it,
+ * signatures. The secret access key is never returned. Only the callers the settings name may call it,
  * SigV4-signed with signing name {@code floci}; nothing on this path is logged.
  */
 @Singleton
@@ -46,7 +46,7 @@ public class DerivedSigningKeyController {
     @Inject
     public DerivedSigningKeyController(DerivedSigningKeyEndpoint endpoint, IamService iam,
                                        IssuedSessionVerifier verifier, CurrentVertxRequest currentVertxRequest) {
-        this(endpoint, new DerivedSigningKeyCallerAuthenticator(iam), new DerivedSigningKeyService(verifier),
+        this(endpoint, new DerivedSigningKeyCallerAuthenticator(iam, verifier), new DerivedSigningKeyService(verifier),
                 currentVertxRequest, Clock.systemUTC());
     }
 

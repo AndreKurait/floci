@@ -54,6 +54,12 @@ public class DerivedSigningKeyEndpoint {
                 if (resolved == null) {
                     resolved = DerivedSigningKeySettings.from(keys, config.services().iam().enabled(),
                             name -> catalog.byCredentialScope(name).isPresent());
+                    if (!resolved.callerRoles().isEmpty() && !(config.auth().validateSignatures()
+                            && config.services().iam().enforcementEnabled())) {
+                        throw DerivedSigningKeySettings.invalid("caller-roles", "requires floci.auth.validate-signatures"
+                                + " and floci.services.iam.enforcement-enabled, because without them anyone who reaches"
+                                + " Floci can get a session of such a role");
+                    }
                     settings = resolved;
                     LOG.infov("Derived signing key endpoint enabled: {0} regions, {1} services, levels {2}",
                             resolved.regions().size(), resolved.services().size(), new TreeSet<>(resolved.levels()));

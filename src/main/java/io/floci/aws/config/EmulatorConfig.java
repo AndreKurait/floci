@@ -2192,7 +2192,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * Opt-in endpoint that returns SigV4 derived signing keys (never secrets) for sessions this
-         * Floci issued, to one configured caller. See {@code DerivedSigningKeyController}.
+         * Floci issued, to the configured callers. See {@code DerivedSigningKeyController}.
          */
         DerivedSigningKeysConfig derivedSigningKeys();
 
@@ -2257,11 +2257,17 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("false")
         boolean enabled();
 
-        /** The one access key ID allowed to call the endpoint; never an IAM-store key. */
+        /** An access key ID allowed to call the endpoint; never an IAM-store key. */
         Optional<String> callerAccessKeyId();
 
         /** File holding that caller's secret access key (owner-only permissions). */
         Optional<String> callerSecretAccessKeyFile();
+
+        /**
+         * Roles whose sessions may call the endpoint, beside that caller or instead of it: role ARNs whose role name
+         * may hold {@code *} and {@code ?}, for a name CloudFormation generates.
+         */
+        Optional<List<String>> callerRoles();
 
         /** Exact regions a key may be derived for. */
         Optional<List<String>> allowedRegions();
