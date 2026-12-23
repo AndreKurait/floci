@@ -1559,7 +1559,7 @@ Nested launch-template tags follow AWS's case-sensitive check: `aws:` is rejecte
 | Action | Description |
 |--------|-------------|
 | CreateInternetGateway | Creates an internet gateway. |
-| DescribeInternetGateways | Lists or returns stored internet gateways. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeInternetGateways | Lists or returns stored internet gateways. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. Every documented filter name is answered from what the gateway stores (`attachment.state`, `attachment.vpc-id`, `internet-gateway-id`, `owner-id`, `tag:<key>`, `tag-key`); a name AWS does not document is refused with `InvalidParameterValue` instead of matching every gateway. |
 | DeleteInternetGateway | Deletes an internet gateway. Fails with `DependencyViolation` while the gateway is still attached to a VPC; detach it first. |
 | AttachInternetGateway | Attaches an internet gateway to a VPC. |
 | DetachInternetGateway | Detaches an internet gateway from a VPC. |
@@ -1572,7 +1572,7 @@ Nested launch-template tags follow AWS's case-sensitive check: `aws:` is rejecte
 | Action | Description |
 |--------|-------------|
 | CreateRouteTable | Creates a route table in a VPC. |
-| DescribeRouteTables | Lists or returns stored route tables. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
+| DescribeRouteTables | Lists or returns stored route tables. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from what the table stores: the `association.*` names from its associations, the `route.*` names from its routes (`route.origin` from how the route was added, `route.state` as `DescribeRouteTables` reports it), `owner-id`, `route-table-id`, `vpc-id` and the tag names. A name AWS does not document is refused with `InvalidParameterValue` instead of matching every route table. |
 | DeleteRouteTable | Deletes a route table from the local EC2 store. |
 | AssociateRouteTable | Associates a route table with a subnet. |
 | DisassociateRouteTable | Removes a route table association. |
@@ -1998,7 +1998,7 @@ Not checked: security groups and network ACLs. MemoryDB clusters stored before F
 | Action | Description |
 |--------|-------------|
 | CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
-| DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
+| DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from what the gateway stores (`nat-gateway-id`, `state`, `subnet-id`, `vpc-id`, `tag:<key>`, `tag-key`), and so is `connectivity-type`, which AWS does not list; any other name is refused with `InvalidParameterValue` instead of matching every gateway. |
 | DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID; listener notifications derive blackhole state from committed gateway state. Other routes stay unchanged. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
 `CreateRoute` and `ReplaceRoute` reject missing, deleted, other-account or other-region NAT gateway

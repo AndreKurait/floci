@@ -18941,9 +18941,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeInternetGateways(region, igwIds, filterList(filters));
     }
 
+    /**
+     * The filter names DescribeInternetGateways documents, with "tag-value", which the matcher has always
+     * honoured. A name outside this set is refused, because the matcher would otherwise have answered it for every
+     * gateway.
+     */
+    static final Set<String> DESCRIBE_INTERNET_GATEWAYS_FILTER_NAMES = Set.of(
+            "attachment.state", "attachment.vpc-id", "internet-gateway-id", "owner-id", "tag-key", "tag-value");
+
     List<InternetGateway> describeInternetGateways(String region, List<String> igwIds,
                                                    List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_INTERNET_GATEWAYS_FILTER_NAMES);
         for (String igwId : igwIds) {
             if (internetGateways.get(key(region, igwId)).isEmpty()) {
                 throw new AwsException("InvalidInternetGatewayID.NotFound",
@@ -20201,9 +20210,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeRouteTables(accountId, region, routeTableIds, filterList(filters));
     }
 
+    /**
+     * The filter names DescribeRouteTables documents, with "tag-value", which the matcher has always honoured. A name
+     * outside this set is refused, because the matcher would otherwise have answered it for every route table.
+     */
+    static final Set<String> DESCRIBE_ROUTE_TABLES_FILTER_NAMES = Set.of(
+            "association.gateway-id", "association.main", "association.route-table-association-id",
+            "association.route-table-id", "association.subnet-id", "owner-id", "route-table-id",
+            "route.destination-cidr-block", "route.destination-ipv6-cidr-block", "route.destination-prefix-list-id",
+            "route.egress-only-internet-gateway-id", "route.gateway-id", "route.instance-id", "route.nat-gateway-id",
+            "route.network-interface-id", "route.origin", "route.state", "route.transit-gateway-id",
+            "route.vpc-peering-connection-id", "tag-key", "tag-value", "vpc-id");
+
     List<RouteTable> describeRouteTables(String accountId, String region, List<String> routeTableIds,
                                          List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_ROUTE_TABLES_FILTER_NAMES);
         String safeAccount = accountId != null ? accountId : callerAccountId();
         List<RouteTable> accountRouteTables = routeTables instanceof AccountAwareStorageBackend<RouteTable> aware
                 ? aware.scanForAccount(safeAccount, k -> true)
@@ -22686,9 +22708,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeNatGateways(region, natGatewayIds, filterList(filters));
     }
 
+    /**
+     * The filter names DescribeNatGateways documents, with "connectivity-type" and "tag-value", which the matcher has
+     * always honoured. A name outside this set is refused, because the matcher would otherwise have answered it for
+     * every gateway.
+     */
+    static final Set<String> DESCRIBE_NAT_GATEWAYS_FILTER_NAMES = Set.of(
+            "connectivity-type", "nat-gateway-id", "state", "subnet-id", "tag-key", "tag-value", "vpc-id");
+
     List<NatGateway> describeNatGateways(String region, List<String> natGatewayIds,
                                          List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_NAT_GATEWAYS_FILTER_NAMES);
         if (!natGatewayIds.isEmpty()) {
             for (String natGatewayId : natGatewayIds) {
                 getRequiredNatGateway(region, natGatewayId);
@@ -24174,7 +24205,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "internet-gateway-id" -> matchesValue(values, igw.getInternetGatewayId());
                 case "attachment.vpc-id" -> igw.getAttachments().stream()
                         .anyMatch(a -> matchesValue(values, a.getVpcId()));
-                default -> true;
+                case "attachment.state" -> igw.getAttachments().stream()
+                        .anyMatch(a -> a.getState() != null && matchesValue(values, a.getState()));
+                case "owner-id" -> igw.getOwnerId() != null && matchesValue(values, igw.getOwnerId());
+                default -> false;
             };
         }
         if (resource instanceof EgressOnlyInternetGateway eigw) {
@@ -24211,7 +24245,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(r -> r.getNetworkInterfaceId() != null && matchesValue(values, r.getNetworkInterfaceId()));
                 case "route.transit-gateway-id" -> rt.getRoutes().stream()
                         .anyMatch(r -> r.getTransitGatewayId() != null && matchesValue(values, r.getTransitGatewayId()));
-                default -> true;
+                case "association.route-table-id" -> rt.getAssociations().stream()
+                        .anyMatch(a -> a.getRouteTableId() != null && matchesValue(values, a.getRouteTableId()));
+                case "owner-id" -> rt.getOwnerId() != null && matchesValue(values, rt.getOwnerId());
+                case "route.destination-cidr-block" -> rt.getRoutes().stream()
+                        .anyMatch(r -> r.getDestinationCidrBlock() != null
+                                && matchesValue(values, r.getDestinationCidrBlock()));
+                case "route.egress-only-internet-gateway-id" -> rt.getRoutes().stream()
+                        .anyMatch(r -> r.getEgressOnlyInternetGatewayId() != null
+                                && matchesValue(values, r.getEgressOnlyInternetGatewayId()));
+                case "route.gateway-id" -> rt.getRoutes().stream()
+                        .anyMatch(r -> r.getGatewayId() != null && matchesValue(values, r.getGatewayId()));
+                case "route.nat-gateway-id" -> rt.getRoutes().stream()
+                        .anyMatch(r -> r.getNatGatewayId() != null && matchesValue(values, r.getNatGatewayId()));
+                case "route.origin" -> rt.getRoutes().stream()
+                        .anyMatch(r -> r.getOrigin() != null && matchesValue(values, r.getOrigin()));
+                case "route.state" -> rt.getRoutes().stream()
+                        .anyMatch(r -> r.getState() != null && matchesValue(values, r.getState()));
+                case "route.vpc-peering-connection-id" -> rt.getRoutes().stream()
+                        .anyMatch(r -> r.getVpcPeeringConnectionId() != null
+                                && matchesValue(values, r.getVpcPeeringConnectionId()));
+                default -> false;
             };
         }
         if (resource instanceof LaunchTemplate lt) {
@@ -24247,7 +24301,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "vpc-id" -> matchesValue(values, natGateway.getVpcId());
                 case "state" -> matchesValue(values, natGateway.getState());
                 case "connectivity-type" -> matchesValue(values, natGateway.getConnectivityType());
-                default -> true;
+                default -> false;
             };
         }
         if (resource instanceof Volume vol) {
