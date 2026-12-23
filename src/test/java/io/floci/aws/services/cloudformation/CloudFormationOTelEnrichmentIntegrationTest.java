@@ -91,6 +91,36 @@ class CloudFormationOTelEnrichmentIntegrationTest {
     }
 
     @Test
+    void theTagSettingIsAppliedChangedAndKeptWhenTheTemplateDropsIt() {
+        String region = "eu-south-1";
+        String stack = "cfn-otel-enrichment-" + UUID.randomUUID();
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                Region.of(region))) {
+            try {
+                CfnStackWaits.createStack(cfn, stack, template("""
+                        "EnableTagEnrichment": false""", ""), "CREATE_COMPLETE");
+                assertFalse(tagEnrichment(region), "the template's setting is stored on create");
+
+                CfnStackWaits.updateStack(cfn, stack, template("""
+                        "EnableTagEnrichment": true""", ""), "UPDATE_COMPLETE");
+                assertTrue(tagEnrichment(region), "an update changes it in place");
+
+                CfnStackWaits.updateStack(cfn, stack, template("""
+                        "IncludeFilters": [{"Namespace": "AWS/SQS"}]""", ""), "UPDATE_COMPLETE");
+                assertTrue(tagEnrichment(region), "a template that drops the property keeps the stored value");
+
+                CfnStackWaits.updateStack(cfn, stack, template("""
+                        "IncludeFilters": [{"Namespace": "AWS/SQS"}],
+                        "EnableTagEnrichment": false""", CfnStackWaits.failingResourceAfter("Enrichment")),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertTrue(tagEnrichment(region), "a failed update puts the previous setting back");
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
     void aFilterReadingAReplacedResourceTakesItsNewValue() {
         String region = "ap-southeast-3";
         String stack = "cfn-otel-enrichment-" + UUID.randomUUID();
@@ -309,6 +339,16 @@ class CloudFormationOTelEnrichmentIntegrationTest {
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("no " + status + " event for " + logicalId + ": " + events));
         assertTrue(reason.contains(expected), "reason " + reason + " lacks " + expected);
+    }
+
+    /** The tag setting the running enrichment stores, which the SDK's response does not model. */
+    private static boolean tagEnrichment(String region) {
+        return given().contentType("application/x-amz-json-1.0")
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20261204/" + region
+                        + "/monitoring/aws4_request, SignedHeaders=host, Signature=abc")
+                .header("X-Amz-Target", "GraniteServiceVersion20100801.GetOTelEnrichment")
+                .body("{}").post("/")
+                .then().statusCode(200).extract().path("EnableTagEnrichment");
     }
 
     private static Response telemetryStatus(String region) {

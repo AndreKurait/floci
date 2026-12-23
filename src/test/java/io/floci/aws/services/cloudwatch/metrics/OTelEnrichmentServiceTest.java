@@ -244,14 +244,14 @@ class OTelEnrichmentServiceTest {
                 filter("AWS/SQS", "NumberOfMessagesReceived"));
         assertThrows(AwsException.class, () -> service.update(REGION, stored, null, null));
 
-        OTelEnrichment restored = service.restore(REGION, stored, List.of(filter("AWS/SQS")));
+        OTelEnrichment restored = service.restore(REGION, stored, List.of(filter("AWS/SQS")), true);
 
         assertEquals(List.of("AWS/SQS", "AWS/SQS"), namespaces(restored.includeFilters()));
         assertEquals(List.of("AWS/SQS"), namespaces(restored.excludeFilters()));
-        assertFalse(restored.enableTagEnrichment(), "the tag setting is kept");
+        assertTrue(restored.enableTagEnrichment(), "the tag setting is put back too");
         assertEquals(restored, service.get(REGION).orElseThrow());
         service.stop(REGION);
-        assertThrows(AwsException.class, () -> service.restore(REGION, stored, null),
+        assertThrows(AwsException.class, () -> service.restore(REGION, stored, null, true),
                 "there is no enrichment to put filters back on once it is stopped");
     }
 

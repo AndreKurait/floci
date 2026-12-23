@@ -22,15 +22,18 @@ import java.util.Set;
  * Provisions {@code AWS::CloudWatch::OTelEnrichment}, "a singleton resource": "only one OTelEnrichment resource can
  * exist per AWS account. Creating the resource starts enrichment, and deleting it stops enrichment." The
  * filters change "without interrupting enrichment. CloudFormation applies the change by calling
- * UpdateOTelEnrichment", which replaces both lists as a pair, so a list an update drops is cleared. The resource has no
- * tag setting, so enrichment starts with resource tag enrichment, its default, and "Before creating this resource, you
- * must enable resource tags on telemetry for your account."
+ * UpdateOTelEnrichment", which replaces both lists as a pair, so a list an update drops is cleared.
+ * {@code EnableTagEnrichment} is true when a create omits it, and "Removing this property from the template does not
+ * change the stored value; to change it, set it to true or false", so an update that drops it keeps the setting.
+ * "Before creating this resource, you must enable resource tags on telemetry for your account", which a create with
+ * tag enrichment on (its default) is refused without.
  *
  * <p>{@code Ref} and {@code AccountId} are the account, and {@code Status} is {@code RUNNING}, the resource schema
  * spelling the API's {@code Running} in upper case. A create while enrichment already runs fails as CloudFormation's
  * handlers fail a create of a resource that exists. An in-place update keeps the filters it replaced, and a stack
  * rollback puts them back as {@code UpdateOTelEnrichment} replaces them, as CloudFormation rolls back by updating to
- * the previous properties, without refusing filters a rule added since they were written would refuse.
+ * the previous properties, tag setting included, without refusing filters a rule added since they were written would
+ * refuse.
  */
 @ApplicationScoped
 public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvisioner {
@@ -38,6 +41,7 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
     private static final String TYPE = "AWS::CloudWatch::OTelEnrichment";
     private static final String SNAPSHOT = CfnRollback.OTEL_ENRICHMENT_UPDATE_SNAPSHOT_ATTR;
     private static final String RUNNING = "RUNNING";
+    private static final String TAG_ENRICHMENT = "EnableTagEnrichment";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final OTelEnrichmentService enrichments;
@@ -61,20 +65,22 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
         JsonNode resolved = CfnPropertyTypes.readValidated(TYPE, props, ctx.engine());
         List<MetricStreamFilter> include = selectors(resolved, "IncludeFilters");
         List<MetricStreamFilter> exclude = selectors(resolved, "ExcludeFilters");
+        Boolean tags = ctx.resolveOptionalBoolean(props, TAG_ENRICHMENT);
         String region = ctx.region();
         if (ctx.isUpdate()) {
             PropertyChanges changes = ctx.changes(TYPE, props);
             OTelEnrichment running = enrichments.get(region).orElse(null);
             // A filter whose Ref reads a resource this update replaces is UNCHANGED in the template, yet resolves to
-            // a new value, so the resolved filters are compared with the running ones as well.
-            boolean updates = !changes.added().isEmpty() || !changes.changed().isEmpty()
-                    || !changes.dropped().isEmpty() || !applies(running, include, exclude);
+            // a new value, so the resolved filters are compared with the running ones as well. The tag setting is
+            // compared with the stored one alone: a dropped one is kept, and a changed one may already be stored.
+            boolean updates = filtersDiffer(changes.added()) || filtersDiffer(changes.changed())
+                    || filtersDiffer(changes.dropped()) || !applies(running, include, exclude, tags);
             String snapshot = snapshot(region, updates ? running : null);
             if (updates) {
-                enrichments.update(region, include, exclude, null);
+                enrichments.update(region, include, exclude, tags);
             }
             resource.getAttributes().put(SNAPSHOT, snapshot);
-        } else if (enrichments.startIfStopped(region, include, exclude, null).isEmpty()) {
+        } else if (enrichments.startIfStopped(region, include, exclude, tags).isEmpty()) {
             throw CfnExceptions.alreadyExists(TYPE, ctx.accountId());
         }
         resource.setPhysicalId(ctx.accountId());
@@ -98,11 +104,20 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
         return selectors;
     }
 
-    /** Whether {@code running} applies exactly {@code include} and {@code exclude}, each in its order. */
+    /** Whether {@code names} include a property other than the tag setting. */
+    private static boolean filtersDiffer(Set<String> names) {
+        return names.stream().anyMatch(name -> !TAG_ENRICHMENT.equals(name));
+    }
+
+    /**
+     * Whether {@code running} applies exactly {@code include} and {@code exclude}, each in its order, and the tag
+     * setting {@code tags} when the template declares one.
+     */
     private static boolean applies(OTelEnrichment running, List<MetricStreamFilter> include,
-                                   List<MetricStreamFilter> exclude) {
+                                   List<MetricStreamFilter> exclude, Boolean tags) {
         return running != null && comparable(running.includeFilters()).equals(comparable(include))
-                && comparable(running.excludeFilters()).equals(comparable(exclude));
+                && comparable(running.excludeFilters()).equals(comparable(exclude))
+                && (tags == null || tags == running.enableTagEnrichment());
     }
 
     /** Each selector as its namespace and metric names, the filter type having no equality of its own. */
@@ -129,8 +144,8 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
     }
 
     /**
-     * Puts back the filters the failed update replaced, without the checks a new request gets, as they were accepted
-     * when written; an update that changed nothing has nothing to undo.
+     * Puts back the filters and the tag setting the failed update replaced, without the checks a new request gets, as
+     * they were accepted when written; an update that changed nothing has nothing to undo.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -144,7 +159,7 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
             if (prior.isObject()) {
                 OTelEnrichment previous = MAPPER.treeToValue(prior, OTelEnrichment.class);
                 enrichments.restore(JsonNodes.asText(snapshot.path("region")), previous.includeFilters(),
-                        previous.excludeFilters());
+                        previous.excludeFilters(), previous.enableTagEnrichment());
             }
         } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read OTel enrichment rollback state", error);

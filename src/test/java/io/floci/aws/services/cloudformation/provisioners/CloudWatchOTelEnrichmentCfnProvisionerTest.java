@@ -102,7 +102,7 @@ class CloudWatchOTelEnrichmentCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
 
         ArgumentCaptor<List<MetricStreamFilter>> restored = filters();
-        verify(enrichments).restore(eq(REGION), restored.capture(), eq(List.of()));
+        verify(enrichments).restore(eq(REGION), restored.capture(), eq(List.of()), eq(true));
         assertEquals(List.of("AWS/Lambda[]"), render(restored.getValue()));
         verify(enrichments).update(eq(REGION), any(), any(), isNull());
         assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
@@ -124,7 +124,7 @@ class CloudWatchOTelEnrichmentCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
 
         ArgumentCaptor<List<MetricStreamFilter>> restored = filters();
-        verify(enrichments).restore(eq(REGION), restored.capture(), eq(List.of()));
+        verify(enrichments).restore(eq(REGION), restored.capture(), eq(List.of()), eq(true));
         assertEquals(List.of("AWS/Lambda[Errors]", "AWS/Lambda[Throttles]"), render(restored.getValue()));
     }
 
@@ -184,6 +184,79 @@ class CloudWatchOTelEnrichmentCfnProvisionerTest {
         assertEquals("Model validation failed (#/IncludeFilters: expected maximum item count: 100, found: 101)",
                 assertThrows(AwsException.class,
                         () -> provisioner.provision(resource(), tooMany, standalone(null, null))).getMessage());
+        verify(enrichments, never()).startIfStopped(anyString(), any(), any(), any());
+    }
+
+    @Test
+    void aCreateStartsEnrichmentWithTheTagSettingTheTemplateSets() {
+        JsonNode untagged = json("""
+                {"EnableTagEnrichment": false}""");
+        when(enrichments.startIfStopped(eq(REGION), any(), any(), eq(false)))
+                .thenReturn(Optional.of(enrichment(List.of())));
+
+        provisioner.provision(resource(), untagged, standalone(null, null));
+
+        verify(enrichments).startIfStopped(eq(REGION), eq(List.of()), eq(List.of()), eq(false));
+    }
+
+    @Test
+    void anUpdateChangingTheTagSettingWritesItAndARollbackPutsTheStoredOneBack() {
+        JsonNode before = json("""
+                {"EnableTagEnrichment": true}""");
+        JsonNode after = json("""
+                {"EnableTagEnrichment": false}""");
+        when(enrichments.get(REGION)).thenReturn(Optional.of(enrichment(List.of())));
+        StackResource resource = resource();
+
+        provisioner.provision(resource, after, standalone(ACCOUNT, before));
+
+        verify(enrichments).update(eq(REGION), eq(List.of()), eq(List.of()), eq(false));
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(enrichments).restore(eq(REGION), eq(List.of()), eq(List.of()), eq(true));
+    }
+
+    @Test
+    void anUpdateToTheTagSettingAlreadyStoredWritesNothing() {
+        JsonNode before = json("""
+                {"EnableTagEnrichment": true}""");
+        JsonNode after = json("""
+                {"EnableTagEnrichment": false}""");
+        when(enrichments.get(REGION)).thenReturn(Optional.of(new OTelEnrichment(List.of(), List.of(), false,
+                Instant.EPOCH, Instant.EPOCH)));
+
+        provisioner.provision(resource(), after, standalone(ACCOUNT, before));
+
+        verify(enrichments, never()).update(anyString(), any(), any(), any());
+    }
+
+    /** "Removing this property from the template does not change the stored value", so the setting stays put. */
+    @Test
+    void anUpdateDroppingTheTagSettingKeepsTheStoredOne() {
+        JsonNode before = json("""
+                {"EnableTagEnrichment": false}""");
+        JsonNode filtered = json("""
+                {"IncludeFilters": [{"Namespace": "AWS/SQS"}], "EnableTagEnrichment": false}""");
+        JsonNode filteredWithoutTags = json("""
+                {"IncludeFilters": [{"Namespace": "AWS/SQS"}]}""");
+        when(enrichments.get(REGION)).thenReturn(Optional.of(new OTelEnrichment(List.of(), List.of(), false,
+                Instant.EPOCH, Instant.EPOCH)));
+
+        provisioner.provision(resource(), json("{}"), standalone(ACCOUNT, before));
+        verify(enrichments, never()).update(anyString(), any(), any(), any());
+
+        provisioner.provision(resource(), filteredWithoutTags, standalone(ACCOUNT, filtered));
+        verify(enrichments).update(eq(REGION), any(), eq(List.of()), isNull());
+    }
+
+    @Test
+    void aTagSettingThatIsNotABooleanIsRefusedBeforeEnrichmentStarts() {
+        JsonNode malformed = json("""
+                {"EnableTagEnrichment": "maybe"}""");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), malformed, standalone(null, null)));
+
+        assertEquals("InvalidRequest", refused.getErrorCode());
         verify(enrichments, never()).startIfStopped(anyString(), any(), any(), any());
     }
 

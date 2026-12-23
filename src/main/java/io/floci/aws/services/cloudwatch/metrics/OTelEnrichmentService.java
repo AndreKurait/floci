@@ -123,14 +123,14 @@ public class OTelEnrichmentService implements Resettable {
     }
 
     /**
-     * Puts back filters the enrichment running in {@code region} held before, as {@link #update} replaces them, keeping
-     * its tag setting. They were accepted when they were written, so they are not validated again: filters that
-     * predate a rule added since must still be restorable, or a CloudFormation rollback would fail on the very
-     * enrichment it is putting back.
+     * Puts back the filters and the tag setting the enrichment running in {@code region} held before, as
+     * {@link #update} replaces them. They were accepted when they were written, so they are not validated again:
+     * filters that predate a rule added since must still be restorable, or a CloudFormation rollback would fail on
+     * the very enrichment it is putting back.
      */
     public synchronized OTelEnrichment restore(String region, List<MetricStreamFilter> includeFilters,
-                                               List<MetricStreamFilter> excludeFilters) {
-        return replaceFilters(region, includeFilters, excludeFilters, null);
+                                               List<MetricStreamFilter> excludeFilters, boolean enableTagEnrichment) {
+        return replaceFilters(region, includeFilters, excludeFilters, enableTagEnrichment);
     }
 
     private OTelEnrichment replaceFilters(String region, List<MetricStreamFilter> includeFilters,

@@ -1310,12 +1310,13 @@ stop drops the configuration, and a stop while stopped changes nothing. While st
 `UpdatedAt` and `EnableTagEnrichment`, an empty filter list being left out.
 
 CloudFormation's `AWS::CloudWatch::OTelEnrichment` starts enrichment when it is created and stops it
-when it is deleted. The resource has no tag setting, so enrichment starts with resource tag enrichment,
-and resource tags for telemetry must run first: an `AWS::ObservabilityAdmin::TelemetryEnrichment` in the
-same template starts it, with a `DependsOn` to order the two. A change to the filters updates them in
+when it is deleted. `EnableTagEnrichment` is `true` when the template omits it, and a later template
+that drops it leaves the stored value as it is. Enrichment with resource tags needs resource tags for
+telemetry to run first: an `AWS::ObservabilityAdmin::TelemetryEnrichment` in the same template starts
+it, with a `DependsOn` to order the two. A change to the filters or the setting updates them in
 place as `UpdateOTelEnrichment` does, so a list the template drops is cleared, and a stack update that
-fails puts the previous filters back, without the checks a new request gets, since they were accepted
-when written. The resource is one per account and Region: `Ref` and
+fails puts the previous filters and setting back, without the checks a new request gets, since they were
+accepted when written. The resource is one per account and Region: `Ref` and
 `AccountId` return the account ID, `Status` returns `RUNNING`, and a create while enrichment already
 runs fails with `AlreadyExists`, as CloudFormation's resource handler contract requires of a create.
 The resource schema's model validation comes first and fails with `InvalidRequest`: more than 100
