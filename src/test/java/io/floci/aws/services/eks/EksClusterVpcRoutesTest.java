@@ -391,6 +391,23 @@ class EksClusterVpcRoutesTest {
                 List.of("10.100.0.0/16"), List.of("172.17.0.1", "172.19.0.1")), 30);
     }
 
+    /** The node is on its cluster's network and its VPC's, and Docker's resolver answers a container name from either. */
+    @Test
+    void aContainerNameOfFlocisHasBothItsAddressesGuarded() {
+        when(dockerHost.resolve()).thenReturn("floci");
+        when(ec2.vpcNetworkName(any(), any(), eq("vpc-1"))).thenReturn(Optional.of("vpc-net"));
+        when(dockerHost.attachedAddressOn("vpc-net")).thenReturn(Optional.of("10.0.0.2"));
+        when(firewall.addressesOf("floci", CONTAINER_ID, null)).thenReturn(List.of("172.18.0.2"));
+        found("");
+        tables(throughInstance("10.0.0.0/24"));
+
+        manager.configureVpcRoutes(cluster, CONTAINER_ID);
+
+        verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
+                List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.0.0.0/24", "172.18.0.10")),
+                List.of("10.0.0.0/24"), List.of("172.18.0.2", "10.0.0.2"), List.of("10.0.0.2")), 30);
+    }
+
     @Test
     void aFailedLookupChangesNoRoute() {
         when(firewall.addressesOf("host.docker.internal", CONTAINER_ID, null))

@@ -6097,8 +6097,9 @@ public class EksClusterManager
             List<EksVpcRouteProgramming.VpcRouteEntry> entries, Set<String> legacyRoutes, String containerId,
             List<String> flociInVpc) {
         Optional<Boolean> resolvesThroughFloci = nodeResolvesThroughFloci(containerId);
+        String dockerHost = dockerHostResolver.resolve();
         Set<String> hosts = new LinkedHashSet<>();
-        hosts.add(dockerHostResolver.resolve());
+        hosts.add(dockerHost);
         if (!resolvesThroughFloci.orElse(false)) {
             hosts.add(endpointHost(false));
         }
@@ -6115,6 +6116,11 @@ public class EksClusterManager
                 addresses.add("");
             }
             addresses.addAll(found);
+        }
+        if (!VpcRoutes.isValidIpv4Address(dockerHost) && !DOCKER_HOST_NAME.equalsIgnoreCase(dockerHost)) {
+            // A container name: the node is on its cluster's network and its VPC's, and Docker's resolver can give it
+            // Floci's address on either.
+            addresses.addAll(flociInVpc);
         }
         return EksVpcRouteProgramming.script(entries, legacyRoutes, addresses, flociInVpc);
     }

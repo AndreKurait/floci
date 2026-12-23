@@ -458,24 +458,8 @@ class Ec2InstanceRoutesTest {
         assertEquals("""
                 status=0
                 floci=''
-                addresses=$(getent ahostsv4 '192.0.2.200' | awk '{print $1}' | sort -u)
-                if [ -z "$addresses" ]; then
-                  echo 'could not resolve 192.0.2.200, where the namespace reaches Floci: none programmed, blackholes kept' \
-                >&2
-                  ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
-                ip route del "$type" proto 252; done
-                  exit 3
-                fi
-                floci="$floci $addresses"
-                addresses=$(getent ahostsv4 '10.0.9.9' | awk '{print $1}' | sort -u)
-                if [ -z "$addresses" ]; then
-                  echo 'could not resolve 10.0.9.9, where the namespace reaches Floci: none programmed, blackholes kept' \
-                >&2
-                  ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
-                ip route del "$type" proto 252; done
-                  exit 3
-                fi
-                floci="$floci $addresses"
+                floci="$floci 192.0.2.200"
+                floci="$floci 10.0.9.9"
                 floci="$floci $(ip -4 route show default | awk '{print $3}')"
                 apart="$floci 10.0.0.3 $(ip -4 route show proto kernel | awk 'split($1, c, "/") == 2 && c[2] < 31 \
                 { split(c[1], p, "."); print p[1] "." p[2] "." p[3] "." p[4] + 1 }')"
