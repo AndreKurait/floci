@@ -814,9 +814,11 @@ class ProvisionedConcurrencyPoolTest {
         assertSame(first.handle, pool.acquire(version, "live"));
         pool.delete(REGION, "example", "live", ACCOUNT);
         assertEquals(0, first.stops.get());
+        assertTrue(pool.hasEnvironments(version));
         assertThrows(AwsException.class, this::get);
         assertTrue(pool.release(first.handle, false));
         assertEquals(1, first.stops.get());
+        assertFalse(pool.hasEnvironments(version));
     }
 
     @Test
@@ -882,9 +884,11 @@ class ProvisionedConcurrencyPoolTest {
         put(1);
         Environment first = launched();
         pool.delete(REGION, "example", "live", ACCOUNT);
+        assertTrue(pool.hasEnvironments(version));
         launcher.launchGate.complete(null);
         await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> first.stops.get() == 1);
+        await().atMost(Duration.ofSeconds(5)).until(() -> !pool.hasEnvironments(version));
         assertThrows(AwsException.class, this::get);
     }
 

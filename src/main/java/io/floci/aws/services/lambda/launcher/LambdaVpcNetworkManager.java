@@ -62,16 +62,19 @@ public class LambdaVpcNetworkManager {
         this.vpcNetworks = vpcNetworks;
     }
 
+    /** Whether the environments of {@code function} get a network interface each, which its security groups apply to. */
+    boolean protects(LambdaFunction function) {
+        return firewall.enabled()
+                && !(ids(function, "SubnetIds").isEmpty() && ids(function, "SecurityGroupIds").isEmpty());
+    }
+
     Optional<Attachment> prepare(LambdaFunction function, String resourceId, String runtimeHost, int runtimePort,
                                  DockerFlags flags) {
-        if (!firewall.enabled()) {
+        if (!protects(function)) {
             return Optional.empty();
         }
         List<String> subnets = ids(function, "SubnetIds");
         List<String> groupIds = ids(function, "SecurityGroupIds");
-        if (subnets.isEmpty() && groupIds.isEmpty()) {
-            return Optional.empty();
-        }
         if (subnets.isEmpty() || groupIds.isEmpty()) {
             throw new IllegalStateException("Persisted Lambda VPC configuration needs subnets and security groups");
         }

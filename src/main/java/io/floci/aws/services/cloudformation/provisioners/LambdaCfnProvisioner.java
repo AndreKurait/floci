@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
@@ -27,6 +28,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -38,6 +40,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.LongSupplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -70,20 +73,35 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     private static final int LAMBDA_DEFAULT_EPHEMERAL_STORAGE_MB = 512;
     private static final String LAMBDA_DEFAULT_TRACING_MODE = "PassThrough";
 
+    /** How long a deletion waits for the function's network interfaces, past the 15 minutes its last call can take. */
+    private static final Duration INTERFACES_TIMEOUT = Duration.ofMinutes(20);
+    private static final Duration INTERFACES_POLL = Duration.ofMillis(250);
+
     private final LambdaService lambdaService;
     private final LambdaLayerService lambdaLayerService;
     private final S3Service s3Service;
     private final EmulatorConfig config;
     private final CfnOperationCaller operationCaller;
+    private final LongSupplier nanoTime;
+    private final Sleeper sleeper;
 
     @Inject
     public LambdaCfnProvisioner(LambdaService lambdaService, LambdaLayerService lambdaLayerService,
                                 S3Service s3Service, EmulatorConfig config, CfnOperationCaller operationCaller) {
+        this(lambdaService, lambdaLayerService, s3Service, config, operationCaller, System::nanoTime, Thread::sleep);
+    }
+
+    /** For tests that put the wait for a deleted function on a timeline they control. */
+    LambdaCfnProvisioner(LambdaService lambdaService, LambdaLayerService lambdaLayerService,
+                         S3Service s3Service, EmulatorConfig config, CfnOperationCaller operationCaller,
+                         LongSupplier nanoTime, Sleeper sleeper) {
         this.lambdaService = lambdaService;
         this.lambdaLayerService = lambdaLayerService;
         this.s3Service = s3Service;
         this.config = config;
         this.operationCaller = operationCaller;
+        this.nanoTime = nanoTime;
+        this.sleeper = sleeper;
     }
 
     @Override
@@ -1022,14 +1040,36 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * Deletes the function and waits until the network interfaces of its environments are gone, for which the delete
+     * handler of AWS::Lambda::Function needs {@code ec2:DescribeNetworkInterfaces}. A call that still runs keeps them,
+     * and the security groups, subnets and VPC that the stack deletes next cannot go before they do.
+     */
     private void deleteLambdaFunctionSafe(String functionName, String region) {
+        LambdaFunction function;
         try {
+            function = lambdaService.getFunction(region, functionName);
             lambdaService.deleteFunction(region, functionName);
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
             }
             LOG.debugv("Lambda function already gone, treating as deleted: {0}", functionName);
+            return;
+        }
+        long started = nanoTime.getAsLong();
+        while (lambdaService.holdsNetworkInterfaces(function)) {
+            if (nanoTime.getAsLong() - started >= INTERFACES_TIMEOUT.toNanos()) {
+                throw new AwsException("ValidationError", "The network interfaces of Lambda function " + functionName
+                        + " were still in use " + INTERFACES_TIMEOUT.toMinutes() + " minutes after its deletion", 400);
+            }
+            try {
+                sleeper.sleep(INTERFACES_POLL);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AwsException("ValidationError", "Interrupted while waiting for the network interfaces of "
+                        + "Lambda function " + functionName, 400);
+            }
         }
     }
 
