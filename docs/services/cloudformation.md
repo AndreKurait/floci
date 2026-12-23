@@ -1337,6 +1337,9 @@ is not configurable: an `ExecutionRoleName` is accepted and not applied, and the
 both permission models. An operation started with no access key, such as the automatic deployment of a
 service-managed stack set, reads as no one and is refused.
 
+Deleting an instance runs as the same role: a check made while its resources are removed is made against the
+role's grants, not the administrator's.
+
 Two reads are decided by the caller where AWS decides them by the execution role. A parameter read, or a
 change set previewed, while the request is served is decided as the request's caller even when the stack has
 an execution role.

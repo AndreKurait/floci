@@ -35,13 +35,20 @@ public final class CloudFormationServiceFixture {
 
     static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
             StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher) {
+        return create(dispatcher, s3Service, clock, storageFactory, eventPublisher,
+                mock(GetStackOutputRoleAuthorizer.class));
+    }
+
+    static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
+            StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher,
+            GetStackOutputRoleAuthorizer stackOutputRoles) {
         ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
         return new CloudFormationService(dispatcher, s3Service, mock(CfnReadAccess.class),
-                mock(GetStackOutputRoleAuthorizer.class), new CfnDynamicReferences(null, objectMapper),
+                stackOutputRoles, new CfnDynamicReferences(null, objectMapper),
                 objectMapper, config, regionResolver, clock, storageFactory, eventPublisher,
                 new WaitConditionSignals());
     }

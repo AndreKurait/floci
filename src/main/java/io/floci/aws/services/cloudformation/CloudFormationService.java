@@ -811,6 +811,13 @@ public class CloudFormationService implements ResourceProvider {
         return RequestScopes.callAs(accountId, region, () -> CloudFormationExecutionScope.call(instance, work));
     }
 
+    /** Who an operation on a stack is made for: the identity it runs as when it runs as one, else its request's caller. */
+    private ExecutionIdentity operationCaller(String accountId, String region) {
+        String partition = AwsRegions.partitionFor(region);
+        return CloudFormationExecutionScope.checked()
+                .orElseGet(() -> stackOutputRoles.captureCaller(accountId, partition));
+    }
+
     private ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
                                       String templateBody, String templateUrl,
                                       Map<String, String> parameters, List<String> capabilities,
@@ -3006,8 +3013,12 @@ public class CloudFormationService implements ResourceProvider {
         return deleteStack(stackName, retainResources, region, currentAccount(), roleArn, clientRequestToken);
     }
 
+    /**
+     * Deletes a StackSet instance's stack in {@code accountId}, as the instance: the resources are removed as the
+     * target account's execution role, not as the administrator who asked ({@link #asStackSetInstance}).
+     */
     public Future<?> deleteStack(String stackName, String region, String accountId) {
-        return deleteStack(stackName, List.of(), region, accountId);
+        return asStackSetInstance(accountId, region, () -> deleteStack(stackName, List.of(), region, accountId));
     }
 
     /**
@@ -3096,7 +3107,7 @@ public class CloudFormationService implements ResourceProvider {
                 // Keep the deferred request's role, token and identity separate from the running execution.
                 ExecutionIdentity identity = stackOutputRoles.executionIdentity(
                         selectedRole, accountId, existing.getStackId(), AwsRegions.partitionFor(region),
-                        stackOutputRoles.captureCaller(accountId, AwsRegions.partitionFor(region)));
+                        operationCaller(accountId, region));
                 deferredDeletes.putIfAbsent(existing.getStackId(),
                         new DeferredDelete(retain, selectedRole, clientRequestToken, identity));
                 waitConditionSignals.cancel(existing.getStackId());
@@ -3110,7 +3121,7 @@ public class CloudFormationService implements ResourceProvider {
             try {
                 ExecutionIdentity identity = stackOutputRoles.executionIdentity(
                         selectedRole, accountId, existing.getStackId(), AwsRegions.partitionFor(region),
-                        stackOutputRoles.captureCaller(accountId, AwsRegions.partitionFor(region)));
+                        operationCaller(accountId, region));
                 submitted[0] = submitOperation(identity, () -> RequestScopes.runAs(accountId, region, () -> {
                     publishStackStatus(existing, "DELETE_IN_PROGRESS", USER_INITIATED);
                     deleteStackResources(existing, retain, region, accountId);
