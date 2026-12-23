@@ -172,6 +172,7 @@ import io.floci.aws.services.cloudformation.provisioners.SesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesEventDestinationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesReceiptRuleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SignerCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SignerProfilePermissionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SnsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SqsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmAssociationCfnProvisioner;
@@ -483,6 +484,8 @@ final class CfnProvisionerFixture {
             }
             if (signerService != null) {
                 discovered.add(new SignerCfnProvisioner(signerService));
+                discovered.add(new SignerProfilePermissionCfnProvisioner(signerService,
+                        CfnResourceAccesses.unchecked()));
             }
             if (stepFunctionsService != null) {
                 discovered.add(new StepFunctionsActivityCfnProvisioner(stepFunctionsService));

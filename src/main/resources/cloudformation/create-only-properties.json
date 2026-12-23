@@ -1346,6 +1346,13 @@
     "Type",
     "NamespaceId"
   ],
+  "AWS::Signer::ProfilePermission": [
+    "Action",
+    "Principal",
+    "ProfileName",
+    "ProfileVersion",
+    "StatementId"
+  ],
   "AWS::Signer::SigningProfile": [
     "ProfileName",
     "PlatformId",

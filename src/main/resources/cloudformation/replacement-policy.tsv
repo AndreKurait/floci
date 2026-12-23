@@ -283,6 +283,7 @@ AWS::ServiceDiscovery::HttpNamespace	engine
 AWS::ServiceDiscovery::PrivateDnsNamespace	engine
 AWS::ServiceDiscovery::PublicDnsNamespace	engine
 AWS::ServiceDiscovery::Service	engine
+AWS::Signer::ProfilePermission	engine
 AWS::Signer::SigningProfile	engine
 AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.

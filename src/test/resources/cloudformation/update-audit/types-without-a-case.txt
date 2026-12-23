@@ -157,6 +157,7 @@ AWS::SecretsManager::RotationSchedule
 AWS::SecretsManager::SecretTargetAttachment
 AWS::ServiceDiscovery::HttpNamespace
 AWS::ServiceDiscovery::PublicDnsNamespace
+AWS::Signer::ProfilePermission
 AWS::Signer::SigningProfile
 AWS::StepFunctions::Activity
 AWS::StepFunctions::StateMachineVersion

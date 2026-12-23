@@ -221,7 +221,6 @@ notes:
   AWS::Lambda::Function: Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket
   AWS::Lambda::EventSourceMapping: 'SQS, Kinesis, DynamoDB Streams; mappings to Kafka, Amazon MQ and Amazon DocumentDB are kept but not polled'
   AWS::Lambda::Alias: also what SAM's `AutoPublishAlias` expands into
-  AWS::Signer::SigningProfile: identifiers only; Floci has no Signer API
   AWS::Lambda::EventInvokeConfig: also what a SAM function's `EventInvokeConfig` expands into
   AWS::Lambda::ResourcePolicy: 'full function, version and alias ARNs only, as Lambda takes them; overwrites the target''s existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))'
   AWS::Lambda::WebFunction: control plane only; the endpoint domain does not serve requests yet

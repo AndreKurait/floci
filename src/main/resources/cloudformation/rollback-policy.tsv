@@ -283,6 +283,7 @@ AWS::ServiceDiscovery::HttpNamespace	own
 AWS::ServiceDiscovery::PrivateDnsNamespace	own
 AWS::ServiceDiscovery::PublicDnsNamespace	own
 AWS::ServiceDiscovery::Service	own
+AWS::Signer::ProfilePermission	none:no property is updated in place
 AWS::Signer::SigningProfile	own
 AWS::StepFunctions::Activity	own
 AWS::StepFunctions::StateMachine	own

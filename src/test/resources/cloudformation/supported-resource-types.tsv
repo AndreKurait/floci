@@ -283,6 +283,7 @@ AWS::ServiceDiscovery::HttpNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::PrivateDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::PublicDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::Service	CloudMapCfnProvisioner
+AWS::Signer::ProfilePermission	SignerProfilePermissionCfnProvisioner
 AWS::Signer::SigningProfile	SignerCfnProvisioner
 AWS::StepFunctions::Activity	StepFunctionsActivityCfnProvisioner
 AWS::StepFunctions::StateMachine	StepFunctionsCfnProvisioner
