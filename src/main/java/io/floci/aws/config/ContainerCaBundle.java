@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -216,6 +217,26 @@ public final class ContainerCaBundle {
             return localCa;
         }
         return certificatePem(Files.readString(Path.of(certificate.get()))) + localCa;
+    }
+
+    /**
+     * The certificates the {@code floci.tls.extra-ca-certs} file adds to the bundle, each as a PEM text of its own, for a
+     * machine that installs them in its own trust store. The public roots among them are left out, as such a machine
+     * has them. None with TLS off, when no container gets the bundle either.
+     */
+    public static List<String> extraAnchors(EmulatorConfig config) throws IOException, GeneralSecurityException {
+        Optional<String> file = config.tls().extraCaCerts().filter(path -> !path.isBlank());
+        if (!config.tls().enabled() || file.isEmpty()) {
+            return List.of();
+        }
+        Set<X509Certificate> roots = Set.copyOf(systemRoots());
+        List<String> anchors = new ArrayList<>();
+        for (X509Certificate certificate : certificates(Path.of(file.get()))) {
+            if (!roots.contains(certificate)) {
+                anchors.add(toPem(certificate));
+            }
+        }
+        return anchors;
     }
 
     /** The {@code KEY=value} entries that make each runtime read {@link #CONTAINER_PATH}. */
