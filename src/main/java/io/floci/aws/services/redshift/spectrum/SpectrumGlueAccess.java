@@ -45,6 +45,26 @@ public class SpectrumGlueAccess {
             return new GlueRequest("glue:GetPartitions", inDatabase(database).put("TableName", table));
         }
 
+        static GlueRequest createDatabase(String database) {
+            ObjectNode body = JsonNodeFactory.instance.objectNode();
+            body.putObject("DatabaseInput").put("Name", database);
+            return new GlueRequest("glue:CreateDatabase", body);
+        }
+
+        static GlueRequest createTable(String database, String table) {
+            ObjectNode body = inDatabase(database);
+            body.putObject("TableInput").put("Name", table);
+            return new GlueRequest("glue:CreateTable", body);
+        }
+
+        static GlueRequest deleteTable(String database, String table) {
+            return new GlueRequest("glue:DeleteTable", inDatabase(database).put("Name", table));
+        }
+
+        static GlueRequest batchCreatePartition(String database, String table) {
+            return new GlueRequest("glue:BatchCreatePartition", inDatabase(database).put("TableName", table));
+        }
+
         private static ObjectNode inDatabase(String database) {
             return JsonNodeFactory.instance.objectNode().put("DatabaseName", database);
         }

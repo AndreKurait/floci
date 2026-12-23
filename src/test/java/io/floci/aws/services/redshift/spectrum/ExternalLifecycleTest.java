@@ -72,10 +72,11 @@ class ExternalLifecycleTest {
     }
 
     @Test
-    void aStatementTheRoleMayNotReadTheCatalogForReachesNeitherGlueNorPostgres() {
+    void aStatementTheRoleMayNotMakeInGlueReachesNeitherGlueNorPostgres() {
         doThrow(new SpectrumSqlException("42501", "not authorized")).when(glueAccess)
                 .require(any(), anyString(), any());
         for (String sql : List.of(ADD, "DROP TABLE lake.sales", "DROP TABLE IF EXISTS lake.sales",
+                "CREATE EXTERNAL TABLE lake.other (id INT) STORED AS TEXTFILE LOCATION 's3://bucket/other/'",
                 "CREATE EXTERNAL SCHEMA other FROM DATA CATALOG DATABASE 'analytics' IAM_ROLE '" + BINDING.iamRoleArn()
                         + "' CREATE EXTERNAL DATABASE IF NOT EXISTS")) {
             SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
@@ -83,6 +84,19 @@ class ExternalLifecycleTest {
             assertEquals("42501", error.sqlState());
         }
         verifyNoInteractions(glue, backend, materializer);
+    }
+
+    @Test
+    void creatingTheMissingDatabaseNeedsTheRolesOwnPermission() {
+        when(glue.getDatabase("fresh")).thenThrow(new AwsException("EntityNotFoundException", "gone", 400));
+        doThrow(new SpectrumSqlException("42501", "not authorized")).when(glueAccess)
+                .require(SESSION, BINDING.iamRoleArn(), GlueRequest.createDatabase("fresh"));
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> preparation.prepare(
+                "CREATE EXTERNAL SCHEMA other FROM DATA CATALOG DATABASE 'fresh' IAM_ROLE '" + BINDING.iamRoleArn()
+                        + "' CREATE EXTERNAL DATABASE IF NOT EXISTS", SESSION, backend));
+        assertEquals("42501", error.sqlState());
+        verify(glue, never()).createDatabase(any());
+        verifyNoInteractions(backend);
     }
 
     @Test

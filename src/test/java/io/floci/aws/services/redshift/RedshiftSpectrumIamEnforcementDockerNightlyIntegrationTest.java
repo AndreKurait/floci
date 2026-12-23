@@ -51,7 +51,7 @@ class RedshiftSpectrumIamEnforcementDockerNightlyIntegrationTest {
             "Principal":{"Service":"redshift.amazonaws.com"},"Action":"sts:AssumeRole"}]}""";
     /** What the statements of these tests need of Glue as the role, so that only its other permissions decide them. */
     private static final String GLUE_STATEMENT = """
-            {"Effect":"Allow","Action":["glue:GetDatabase","glue:GetTable"],"Resource":"*"}""";
+            {"Effect":"Allow","Action":["glue:GetDatabase","glue:CreateTable","glue:GetTable"],"Resource":"*"}""";
 
     @Inject
     RedshiftService redshiftService;

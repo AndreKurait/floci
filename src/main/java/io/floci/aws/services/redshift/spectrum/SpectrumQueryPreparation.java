@@ -612,6 +612,8 @@ public class SpectrumQueryPreparation {
             ExternalSchemaBinding binding = bindings.get(table.schemaName());
             try (ExternalCatalogLocks.Guard ignored = catalogLocks.write(binding)) {
                 requireCurrentBinding(session, binding);
+                glueAccess.require(session, binding.iamRoleArn(),
+                        GlueRequest.createTable(binding.glueDatabase(), table.tableName()));
                 glue.createTable(binding.glueDatabase(), GlueTableBuilder.toGlueTable(table));
                 metadata.refresh(backend, session, binding, glueAccess);
             }
@@ -804,8 +806,9 @@ public class SpectrumQueryPreparation {
                                      SpectrumSession session, BackendSql backend) {
         glueAccess.require(session, binding.iamRoleArn(),
                 GlueRequest.getTable(binding.glueDatabase(), statement.tableName()));
+        // It answers for each partition whether it already exists, so the look for duplicates below needs no more.
         glueAccess.require(session, binding.iamRoleArn(),
-                GlueRequest.getPartitions(binding.glueDatabase(), statement.tableName()));
+                GlueRequest.batchCreatePartition(binding.glueDatabase(), statement.tableName()));
         Table table = glue.getTable(binding.glueDatabase(), statement.tableName());
         if (table.getPartitionKeys() == null || table.getPartitionKeys().isEmpty()) {
             throw new SpectrumSqlException("22023", "External table has no partition keys");
@@ -858,8 +861,9 @@ public class SpectrumQueryPreparation {
 
     private void dropTableLocked(ExternalStatement.DropTable statement, ExternalSchemaBinding binding,
                                  SpectrumSession session, BackendSql backend) {
+        // Its answer tells whether the table exists, so the look below needs no more.
         glueAccess.require(session, binding.iamRoleArn(),
-                GlueRequest.getTable(binding.glueDatabase(), statement.tableName()));
+                GlueRequest.deleteTable(binding.glueDatabase(), statement.tableName()));
         boolean exists = true;
         try {
             glue.getTable(binding.glueDatabase(), statement.tableName());
@@ -941,6 +945,7 @@ public class SpectrumQueryPreparation {
                 // Preserve the legacy catalog path for schemas without a Glue database.
                 return false;
             }
+            glueAccess.require(session, schema.iamRoleArn(), GlueRequest.createDatabase(schema.glueDatabase()));
             Database database = new Database();
             database.setName(schema.glueDatabase());
             glue.createDatabase(database);
