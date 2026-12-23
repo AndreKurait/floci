@@ -595,6 +595,14 @@ public class EfsService implements Resettable {
         return response;
     }
 
+    /** Where the file system is replicated to, or empty when it is not the source of a replication configuration. */
+    public Optional<ReplicationDestination> replicationDestination(String region, String sourceFileSystemId) {
+        synchronized (replicationLock) {
+            return replicationStore.get(regionKey(region, sourceFileSystemId))
+                    .map(config -> config.getDestinations().getFirst());
+        }
+    }
+
     public void deleteReplicationConfiguration(String region, String sourceFileSystemId) {
         String fileSystemId = localFileSystemId(region, sourceFileSystemId);
         synchronized (replicationLock) {

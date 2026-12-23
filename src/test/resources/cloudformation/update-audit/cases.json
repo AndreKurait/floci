@@ -519,6 +519,7 @@
   },
   "FileSystem": {
     "type": "AWS::EFS::FileSystem",
+    "fixed": {"ReplicationConfiguration": {"Destinations": [{"Region": "eu-west-1"}]}},
     "a": {"FileSystemTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"FileSystemTags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "BackupPolicy": {"Status": "ENABLED"}, "LifecyclePolicies": [{"TransitionToIA": "AFTER_7_DAYS"}], "ThroughputMode": "provisioned", "ProvisionedThroughputInMibps": 5, "FileSystemProtection": {"ReplicationOverwriteProtection": "DISABLED"}, "FileSystemPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "elasticfilesystem:ClientMount"}]}}
   },

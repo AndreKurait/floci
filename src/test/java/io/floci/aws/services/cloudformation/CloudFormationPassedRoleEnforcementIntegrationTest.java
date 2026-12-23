@@ -79,6 +79,8 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
                 "ClusterJDBCURL":"jdbc:redshift://one.abc123.us-east-1.redshift.amazonaws.com:5439/dev",
                 "Username":"loader","Password":"Loader-Passw0rd",
                 "S3Configuration":{"BucketARN":"arn:aws:s3:::staging","RoleARN":"%3$s"}}"""),
+        FILE_SYSTEM("AWS::EFS::FileSystem", "elasticfilesystem", """
+                "ReplicationConfiguration":{"Destinations":[{"Region":"us-west-2","RoleArn":"%3$s"}]}"""),
         SCHEDULE("AWS::Scheduler::Schedule", "scheduler", """
                 "ScheduleExpression":"rate(1 day)","FlexibleTimeWindow":{"Mode":"OFF"},"Target":{"RoleArn":"%3$s",
                 "Arn":"arn:aws:sqs:us-east-1:%2$s:target"}"""),
@@ -215,7 +217,8 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         String trust = TRUST_EC2.replace("\"ec2.amazonaws.com\"", "[\"ec2.amazonaws.com\",\"lambda.amazonaws.com\","
                 + "\"states.amazonaws.com\",\"ecs-tasks.amazonaws.com\",\"scheduler.amazonaws.com\","
                 + "\"pipes.amazonaws.com\",\"events.amazonaws.com\",\"codebuild.amazonaws.com\","
-                + "\"codepipeline.amazonaws.com\",\"firehose.amazonaws.com\",\"transfer.amazonaws.com\"]");
+                + "\"codepipeline.amazonaws.com\",\"firehose.amazonaws.com\",\"transfer.amazonaws.com\","
+                + "\"elasticfilesystem.amazonaws.com\"]");
         String named = name + "-" + suffix;
         String arn = EnforcementFixtures.createRole(cleanup, port(), account, "/", named, trust, NOTHING);
         iam("CreateInstanceProfile", "InstanceProfileName", named).statusCode(200);

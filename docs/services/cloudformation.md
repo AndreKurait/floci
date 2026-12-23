@@ -318,6 +318,7 @@ A role the template gives to a resource of another service needs
 | `AWS::Scheduler::Schedule` | `RoleArn` of its `Target` | `scheduler.amazonaws.com` |
 | `AWS::EKS::Cluster` | `RoleArn`; `NodeRoleArn` of its `ComputeConfig` | `eks.amazonaws.com`; `ec2.amazonaws.com` |
 | `AWS::EKS::Nodegroup` | `NodeRole` | `eks.amazonaws.com` |
+| `AWS::EFS::FileSystem` | `RoleArn` of the destination in its `ReplicationConfiguration` | `elasticfilesystem.amazonaws.com` |
 
 - It is needed to create the resource and to update it when one of its properties changed, the role itself or not: new
   code or a new image runs as the role too. An instance needs it only for another profile or when it is replaced.

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.efs.EfsException;
 import io.floci.aws.services.efs.EfsService;
@@ -11,6 +12,7 @@ import io.floci.aws.services.efs.model.BackupPolicy;
 import io.floci.aws.services.efs.model.CreateAccessPointRequest;
 import io.floci.aws.services.efs.model.CreateFileSystemRequest;
 import io.floci.aws.services.efs.model.CreateMountTargetRequest;
+import io.floci.aws.services.efs.model.CreateReplicationConfigurationRequest;
 import io.floci.aws.services.efs.model.CreationInfo;
 import io.floci.aws.services.efs.model.DescribeMountTargetsRequest;
 import io.floci.aws.services.efs.model.FileSystem;
@@ -48,8 +50,8 @@ import java.util.Set;
  * and {@code AWS::EFS::AccessPoint}.
  *
  * <p>A file system is reconciled in place for the properties AWS updates without interruption
- * (throughput, backup policy, lifecycle policies, file system policy, replication overwrite
- * protection and tags). A mount target updates its security groups in place and an access point its
+ * (throughput, backup policy, lifecycle policies, file system policy, replication, replication
+ * overwrite protection and tags). A mount target updates its security groups in place and an access point its
  * tags. Every other property is create-only, so a change replaces the resource. An in-place update
  * keeps a snapshot of what it changes on the resource, so a failed stack update can put it back.
  * The displaced entity of a replacement is left to the {@link ReplacementCleanup} record: deleted
@@ -70,10 +72,12 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             new TypeReference<>() { };
 
     private final EfsService efsService;
+    private final EfsCfnReplication replications;
 
     @Inject
     public EfsCfnProvisioner(EfsService efsService) {
         this.efsService = efsService;
+        this.replications = new EfsCfnReplication(efsService);
     }
 
     /**
@@ -83,7 +87,8 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
      */
     private record Desired(ThroughputMode throughputMode, Double provisionedThroughput, String backupStatus,
                            List<LifecyclePolicy> lifecyclePolicies, String policy,
-                           ReplicationOverwriteProtection protection, Map<String, String> tags) {
+                           ReplicationOverwriteProtection protection, EfsCfnReplication.Declared replication,
+                           Map<String, String> tags) {
     }
 
     @Override
@@ -189,6 +194,8 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         String availabilityZone = blankToNull(ctx.resolveOptional(props, "AvailabilityZoneName"));
         Desired desired = desired(props, ctx, availabilityZone != null);
         requireProvisionedThroughput(desired);
+        ctx.passRoles(r, props, Map.of("elasticfilesystem:CreateReplicationConfiguration",
+                desired.replication().request()));
 
         // Encrypted, KmsKeyId, PerformanceMode and AvailabilityZoneName are create-only, so a change
         // to any of them, or a file system that is gone, is a replacement: a new file system is
@@ -200,8 +207,9 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         FileSystem fileSystem;
         if (reuse) {
             fileSystem = prior;
-            r.getAttributes().put(CfnRollback.EFS_FILE_SYSTEM_UPDATE_SNAPSHOT_ATTR,
-                    snapshot(prior, region).toString());
+            ObjectNode snapshot = snapshot(prior, region);
+            snapshot.set("replication", replications.snapshot(region, prior.getFileSystemId(), desired.replication()));
+            r.getAttributes().put(CfnRollback.EFS_FILE_SYSTEM_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         } else {
             if (desired.provisionedThroughput() != null && desired.throughputMode() != ThroughputMode.provisioned) {
                 throw new AwsException("ValidationError",
@@ -542,15 +550,26 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         return new Desired(throughputMode, provisionedThroughput, backupStatus, lifecyclePolicies, policy,
-                protection, ctx.resolveTags(props, "FileSystemTags"));
+                protection, new EfsCfnReplication.Declared(replication(props, ctx.engine()),
+                        ctx.isUpdate() ? replication(ctx.priorProperties(), ctx.priorEngine()) : null),
+                ctx.resolveTags(props, "FileSystemTags"));
+    }
+
+    private static CreateReplicationConfigurationRequest replication(JsonNode props,
+                                                                     CloudFormationTemplateEngine engine) {
+        return EfsCfnReplication.read(resolvedProperty(props, "ReplicationConfiguration", engine));
     }
 
     /** The property resolved through the template, or null when it is absent, null or AWS::NoValue. */
     private static JsonNode resolvedProperty(JsonNode props, String name, ProvisionContext ctx) {
+        return resolvedProperty(props, name, ctx.engine());
+    }
+
+    private static JsonNode resolvedProperty(JsonNode props, String name, CloudFormationTemplateEngine engine) {
         if (props == null || !props.hasNonNull(name)) {
             return null;
         }
-        JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
+        JsonNode resolved = engine.resolveNodeOmittingNoValue(props.get(name));
         return resolved == null || resolved.isMissingNode() || resolved.isNull() ? null : resolved;
     }
 
@@ -577,7 +596,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Drives an existing file system to the template's desired state, and sets what creation does
-     * not take (lifecycle, policy, protection) on a new one. A null member of {@code desired} is
+     * not take (lifecycle, policy, protection, replication) on a new one. A null member of {@code desired} is
      * left alone.
      */
     private void reconcile(String fileSystemId, Desired desired, boolean existing, String region) {
@@ -601,7 +620,10 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
                 efsService.putFileSystemPolicy(region, fileSystemId, desired.policy());
             }
         }
-        if (desired.protection() != null) {
+        // The protection a destination needs turned off reads REPLICATING, and cannot be changed, while it is one.
+        boolean overwritten = existing && desired.protection() == ReplicationOverwriteProtection.DISABLED
+                && replicating(efsService.getFileSystem(region, fileSystemId));
+        if (desired.protection() != null && !overwritten) {
             UpdateFileSystemProtectionRequest protection = new UpdateFileSystemProtectionRequest();
             protection.setReplicationOverwriteProtection(desired.protection());
             efsService.updateFileSystemProtection(region, fileSystemId, protection);
@@ -609,6 +631,12 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         if (existing) {
             reconcileTags(fileSystemId, desired.tags(), region);
         }
+        replications.reconcile(region, fileSystemId, desired.replication());
+    }
+
+    private static boolean replicating(FileSystem fileSystem) {
+        return fileSystem.getFileSystemProtection() != null && fileSystem.getFileSystemProtection()
+                .getReplicationOverwriteProtection() == ReplicationOverwriteProtection.REPLICATING;
     }
 
     /** Drives the tags to the template's set: a dropped key is untagged, as CloudFormation does. */
@@ -688,7 +716,13 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             efsService.deleteFileSystemPolicy(region, fileSystemId);
         }
-        if (snapshot.hasNonNull("protection")) {
+        if (snapshot.has("replication")) {
+            replications.restore(region, fileSystemId, snapshot.get("replication"));
+        }
+        // REPLICATING is not a value to set: the replication gives it, and its source puts the replication back.
+        if (snapshot.hasNonNull("protection") && !replicating(efsService.getFileSystem(region, fileSystemId))
+                && !ReplicationOverwriteProtection.REPLICATING.name().equals(
+                        JsonNodes.asText(snapshot.get("protection")))) {
             UpdateFileSystemProtectionRequest protection = new UpdateFileSystemProtectionRequest();
             protection.setReplicationOverwriteProtection(
                     ReplicationOverwriteProtection.valueOf(JsonNodes.asText(snapshot.get("protection"))));
