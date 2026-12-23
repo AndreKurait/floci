@@ -7,6 +7,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.ContributorInsights;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -32,11 +33,14 @@ final class DynamoDbCfnTableSettings {
     private static final String TABLE = "";
 
     /** A null member is left as it is. */
+    @RegisterForReflection
     record Maximum(Integer read, Integer write) { }
 
+    @RegisterForReflection
     record Insights(boolean enabled, String mode) { }
 
-    /** A null class, and a table or index the maps do not name, is left as it is. */
+    /** A null class, and a table or index the maps do not name, is left as it is. An update keeps the prior ones as JSON. */
+    @RegisterForReflection
     record Settings(String tableClass, Map<String, Maximum> maximums, Map<String, Insights> insights) { }
 
     /** Sends one request and waits until the table takes the next one. */

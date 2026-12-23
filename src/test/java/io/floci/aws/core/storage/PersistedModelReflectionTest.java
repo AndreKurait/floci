@@ -47,28 +47,51 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PersistedModelReflectionTest {
 
     private static final String BASE_PACKAGE = MainSources.BASE_PACKAGE;
+    private static final String PROVISIONERS = BASE_PACKAGE + ".services.cloudformation.provisioners";
 
     @Test
     void persistedTypesAreRegisteredForReflection() throws Exception {
         List<Class<?>> projectClasses = loadProjectClasses();
         assertFalse(projectClasses.isEmpty(), "Project class scan found nothing — scan is broken");
 
-        Set<Class<?>> registered = collectRegistered(projectClasses);
         Set<Class<?>> roots = findPersistenceRoots(projectClasses);
         assertFalse(roots.isEmpty(), "No persistence roots found — root detection is broken");
 
-        Set<Class<?>> reachable = walkReachable(roots);
-        List<String> violations = reachable.stream()
+        List<String> violations = unregistered(roots, projectClasses);
+        assertTrue(violations.isEmpty(), () ->
+                "Types reachable from persisted storage are missing @RegisterForReflection"
+                        + " (native-image persistence breaks on restart without it):\n  "
+                        + String.join("\n  ", violations));
+    }
+
+    /**
+     * A provisioner keeps what a failed update puts back as JSON and reads it with a {@link TypeReference}. In the
+     * native image one that is not registered ends the update with an error, and the stack stays in progress.
+     */
+    @Test
+    void typesThatProvisionersReadBackAreRegisteredForReflection() throws Exception {
+        List<Class<?>> projectClasses = loadProjectClasses();
+        Set<Class<?>> roots = new LinkedHashSet<>();
+        for (Class<?> c : projectClasses) {
+            if (TypeReference.class.isAssignableFrom(c) && PROVISIONERS.equals(c.getPackageName())) {
+                collectProjectTypes(capturedType(c), roots);
+            }
+        }
+        assertFalse(roots.isEmpty(), "No types found that provisioners read back — root detection is broken");
+
+        List<String> violations = unregistered(roots, projectClasses);
+        assertTrue(violations.isEmpty(), () -> "Types that provisioners read from JSON are missing"
+                + " @RegisterForReflection:\n  " + String.join("\n  ", violations));
+    }
+
+    private List<String> unregistered(Set<Class<?>> roots, List<Class<?>> projectClasses) {
+        Set<Class<?>> registered = collectRegistered(projectClasses);
+        return walkReachable(roots).stream()
                 .filter(c -> !c.isInterface())
                 .filter(c -> !registered.contains(c))
                 .map(Class::getName)
                 .sorted()
                 .toList();
-
-        assertTrue(violations.isEmpty(), () ->
-                "Types reachable from persisted storage are missing @RegisterForReflection"
-                        + " (native-image persistence breaks on restart without it):\n  "
-                        + String.join("\n  ", violations));
     }
 
     private List<Class<?>> loadProjectClasses() throws Exception {
