@@ -2911,6 +2911,22 @@ public class ApiGatewayController {
         if (d.getSecurityPolicy() != null) {
             node.put("securityPolicy", d.getSecurityPolicy());
         }
+        if (d.getRoutingMode() != null) {
+            node.put("routingMode", d.getRoutingMode());
+        }
+        if (d.getEndpointAccessMode() != null) {
+            node.put("endpointAccessMode", d.getEndpointAccessMode());
+        }
+        if (d.getOwnershipVerificationCertificateArn() != null) {
+            node.put("ownershipVerificationCertificateArn", d.getOwnershipVerificationCertificateArn());
+        }
+        if (d.getMutualTlsTruststoreUri() != null) {
+            ObjectNode truststore = node.putObject("mutualTlsAuthentication");
+            truststore.put("truststoreUri", d.getMutualTlsTruststoreUri());
+            if (d.getMutualTlsTruststoreVersion() != null) {
+                truststore.put("truststoreVersion", d.getMutualTlsTruststoreVersion());
+            }
+        }
         if (d.getTags() != null && !d.getTags().isEmpty()) {
             ObjectNode tags = node.putObject("tags");
             d.getTags().forEach(tags::put);

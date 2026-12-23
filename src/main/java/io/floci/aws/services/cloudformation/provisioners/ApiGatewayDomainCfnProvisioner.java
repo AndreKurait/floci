@@ -25,10 +25,14 @@ import java.util.Set;
  * reports for the type, {@code <DomainName>|<BasePath>}, with {@code (none)} as the API's spelling
  * of an empty base path.
  *
- * <p>{@code MutualTlsAuthentication}, {@code OwnershipVerificationCertificateArn},
- * {@code EndpointAccessMode}, {@code RoutingMode} and {@code EndpointConfiguration.IpAddressType}
- * are accepted and ignored: nothing in the emulator reads them. The other {@code AWS::ApiGateway::*}
- * types still live in the legacy switch.
+ * <p>{@code RoutingMode}, {@code EndpointAccessMode}, {@code OwnershipVerificationCertificateArn} and
+ * {@code MutualTlsAuthentication} go to the domain as the API takes them, on create and, patched in
+ * place, on update; the domain stores and returns them. They change nothing Floci does: routing rules
+ * are not emulated, so the two routing modes that use them are refused with the API's error, a client
+ * certificate is never checked against the truststore, which is never read, and the strict host check
+ * is not made. A property the template drops keeps its stored value, as the other properties do.
+ * {@code EndpointConfiguration.IpAddressType} is accepted and ignored: nothing in the emulator reads it.
+ * The other {@code AWS::ApiGateway::*} types still live in the legacy switch.
  */
 @ApplicationScoped
 public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
@@ -72,7 +76,9 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
 
     /** The template's view of a domain: the name, and everything that can change without a replacement. */
     private record DomainSpec(String endpointType, String certificateArn, String regionalCertificateArn,
-                              String securityPolicy, Map<String, String> tags) {
+                              String securityPolicy, String routingMode, String endpointAccessMode,
+                              String ownershipVerificationCertificateArn, Map<String, String> mutualTls,
+                              Map<String, String> tags) {
     }
 
     private void provisionDomainName(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -84,6 +90,10 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "CertificateArn"),
                 ctx.resolveOptional(props, "RegionalCertificateArn"),
                 ctx.resolveOptional(props, "SecurityPolicy"),
+                ctx.resolveOptional(props, "RoutingMode"),
+                ctx.resolveOptional(props, "EndpointAccessMode"),
+                ctx.resolveOptional(props, "OwnershipVerificationCertificateArn"),
+                mutualTls(props, ctx),
                 ctx.resolveTags(props, "Tags"));
 
         // DomainName is the schema's only createOnly property: a new name replaces the domain, and
@@ -121,6 +131,34 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         return ctx.engine().resolve(types.get(0));
     }
 
+    /**
+     * The truststore of {@code MutualTlsAuthentication} by the API's key names, or null when the template
+     * has none. A truststore without a URI is refused here: the update path would otherwise leave it out
+     * silently where the create path is refused by the API.
+     */
+    private static Map<String, String> mutualTls(JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull("MutualTlsAuthentication")) {
+            return null;
+        }
+        JsonNode truststore = ctx.engine().resolveNode(props.get("MutualTlsAuthentication"));
+        String uri = resolvedMember(truststore, "TruststoreUri", ctx);
+        if (isBlank(uri)) {
+            throw new IllegalArgumentException(
+                    "AWS::ApiGateway::DomainName MutualTlsAuthentication requires TruststoreUri");
+        }
+        Map<String, String> mutualTls = new LinkedHashMap<>();
+        mutualTls.put("truststoreUri", uri);
+        String version = resolvedMember(truststore, "TruststoreVersion", ctx);
+        if (!isBlank(version)) {
+            mutualTls.put("truststoreVersion", version);
+        }
+        return mutualTls;
+    }
+
+    private static String resolvedMember(JsonNode object, String name, ProvisionContext ctx) {
+        return object != null && object.hasNonNull(name) ? ctx.engine().resolve(object.get(name)) : null;
+    }
+
     private static Map<String, Object> createDomainRequest(String domainName, DomainSpec spec) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("domainName", domainName);
@@ -130,6 +168,12 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         putIfPresent(request, "certificateArn", spec.certificateArn());
         putIfPresent(request, "regionalCertificateArn", spec.regionalCertificateArn());
         putIfPresent(request, "securityPolicy", spec.securityPolicy());
+        putIfPresent(request, "routingMode", spec.routingMode());
+        putIfPresent(request, "endpointAccessMode", spec.endpointAccessMode());
+        putIfPresent(request, "ownershipVerificationCertificateArn", spec.ownershipVerificationCertificateArn());
+        if (spec.mutualTls() != null) {
+            request.put("mutualTlsAuthentication", spec.mutualTls());
+        }
         if (!spec.tags().isEmpty()) {
             request.put("tags", spec.tags());
         }
@@ -142,6 +186,16 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         addReplace(operations, "/regionalCertificateArn",
                 existing.getRegionalCertificateArn(), desired.regionalCertificateArn());
         addReplace(operations, "/securityPolicy", existing.getSecurityPolicy(), desired.securityPolicy());
+        addReplace(operations, "/routingMode", existing.getRoutingMode(), desired.routingMode());
+        addReplace(operations, "/endpointAccessMode", existing.getEndpointAccessMode(), desired.endpointAccessMode());
+        addReplace(operations, "/ownershipVerificationCertificateArn",
+                existing.getOwnershipVerificationCertificateArn(), desired.ownershipVerificationCertificateArn());
+        if (desired.mutualTls() != null) {
+            addReplace(operations, "/mutualTlsAuthentication/truststoreUri",
+                    existing.getMutualTlsTruststoreUri(), desired.mutualTls().get("truststoreUri"));
+            addReplace(operations, "/mutualTlsAuthentication/truststoreVersion",
+                    existing.getMutualTlsTruststoreVersion(), desired.mutualTls().get("truststoreVersion"));
+        }
         if (desired.endpointType() != null
                 && !desired.endpointType().equals(existing.getEndpointConfigurationType())) {
             // The patch path names the type the domain has now; the value names the one it should get.

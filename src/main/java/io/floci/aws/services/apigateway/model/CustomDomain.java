@@ -21,6 +21,11 @@ public class CustomDomain {
     private String endpointConfigurationType; // REGIONAL or EDGE
     private String domainNameStatus; // AVAILABLE, UPDATING, PENDING
     private String securityPolicy;
+    private String routingMode;
+    private String endpointAccessMode;
+    private String ownershipVerificationCertificateArn;
+    private String mutualTlsTruststoreUri;
+    private String mutualTlsTruststoreVersion;
     private Map<String, String> tags;
 
     public CustomDomain() {
@@ -67,6 +72,27 @@ public class CustomDomain {
 
     public String getSecurityPolicy() { return securityPolicy; }
     public void setSecurityPolicy(String securityPolicy) { this.securityPolicy = securityPolicy; }
+
+    public String getRoutingMode() { return routingMode; }
+    public void setRoutingMode(String routingMode) { this.routingMode = routingMode; }
+
+    public String getEndpointAccessMode() { return endpointAccessMode; }
+    public void setEndpointAccessMode(String endpointAccessMode) { this.endpointAccessMode = endpointAccessMode; }
+
+    public String getOwnershipVerificationCertificateArn() { return ownershipVerificationCertificateArn; }
+    public void setOwnershipVerificationCertificateArn(String ownershipVerificationCertificateArn) {
+        this.ownershipVerificationCertificateArn = ownershipVerificationCertificateArn;
+    }
+
+    public String getMutualTlsTruststoreUri() { return mutualTlsTruststoreUri; }
+    public void setMutualTlsTruststoreUri(String mutualTlsTruststoreUri) {
+        this.mutualTlsTruststoreUri = mutualTlsTruststoreUri;
+    }
+
+    public String getMutualTlsTruststoreVersion() { return mutualTlsTruststoreVersion; }
+    public void setMutualTlsTruststoreVersion(String mutualTlsTruststoreVersion) {
+        this.mutualTlsTruststoreVersion = mutualTlsTruststoreVersion;
+    }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }

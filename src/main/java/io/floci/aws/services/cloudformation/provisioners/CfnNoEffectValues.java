@@ -27,9 +27,7 @@ final class CfnNoEffectValues {
     }
 
     static final List<Row> ROWS = List.of(
-            new Row("AWS::EC2::EIP", "Domain", "vpc", CFN + "aws-resource-ec2-eip.html"),
-            new Row("AWS::ApiGateway::DomainName", "EndpointAccessMode", "BASIC",
-                    "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies.html"));
+            new Row("AWS::EC2::EIP", "Domain", "vpc", CFN + "aws-resource-ec2-eip.html"));
 
     private CfnNoEffectValues() {
     }

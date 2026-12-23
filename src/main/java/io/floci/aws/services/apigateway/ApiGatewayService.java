@@ -195,6 +195,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     /** A stage's cache cluster size, in GB, when one is enabled without a size. */
     private static final String DEFAULT_CACHE_CLUSTER_SIZE = "0.5";
     private static final String TLS_1_2 = "TLS_1_2";
+    /** The only routing mode of a REST API custom domain Floci emulates: its base path mappings route. */
+    private static final String BASE_PATH_MAPPING_ONLY = "BASE_PATH_MAPPING_ONLY";
+    /** Every routing mode AWS names for a REST API custom domain. */
+    private static final Set<String> DOMAIN_ROUTING_MODES =
+            Set.of(BASE_PATH_MAPPING_ONLY, "ROUTING_RULE_THEN_BASE_PATH_MAPPING", "ROUTING_RULE_ONLY");
+    private static final Set<String> ENDPOINT_ACCESS_MODES = Set.of("BASIC", "STRICT");
+    /** The domain patch paths that take a value, beside the certificate, security policy and type ones. */
+    private static final Set<String> DOMAIN_VALUED_PATHS = Set.of("/routingMode", "/endpointAccessMode",
+            "/ownershipVerificationCertificateArn", "/mutualTlsAuthentication/truststoreUri",
+            "/mutualTlsAuthentication/truststoreVersion");
+    /** The domain patch paths a {@code remove} operation takes. */
+    private static final Set<String> DOMAIN_REMOVABLE_PATHS = Set.of("/ownershipVerificationCertificateArn",
+            "/mutualTlsAuthentication", "/mutualTlsAuthentication/truststoreUri",
+            "/mutualTlsAuthentication/truststoreVersion");
     /** The API type a mapping to a REST API is stored with, beside a v2 API's protocol type. */
     private static final String REST_API_TYPE = "REST";
     /** What AWS answers for a v2 API mapping call on an edge-optimized domain. */
@@ -3944,6 +3958,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 .orElse(UNSOURCED_REGIONAL_HOSTED_ZONE_ID));
         applyEndpointType(domain, endpointType, region);
         domain.setSecurityPolicy((String) request.getOrDefault("securityPolicy", "TLS_1_2"));
+        applyRequestedDomainSettings(domain, request);
         // Nothing is provisioned behind the domain, so it is usable as soon as it exists.
         domain.setDomainNameStatus("AVAILABLE");
         if (request.get("tags") instanceof Map<?, ?> tags && !tags.isEmpty()) {
@@ -3966,6 +3981,69 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         certificateManager.ensureHost(domainName);
         LOG.infov("Created custom domain {0} in {1}", domainName, region);
         return domain;
+    }
+
+    /**
+     * The settings of a {@code CreateDomainName} request that are stored and returned but change nothing
+     * Floci does: the routing mode, the endpoint access mode, the ownership verification certificate and the
+     * mutual TLS truststore. Requests are never routed by routing rules, no handshake checks a client
+     * certificate against the truststore, which is never read, and STRICT's host and SNI checks are not made.
+     */
+    private static void applyRequestedDomainSettings(CustomDomain domain, Map<String, Object> request) {
+        String routingMode = domainSetting(request, "routingMode");
+        if (routingMode != null) {
+            domain.setRoutingMode(requireSupportedRoutingMode(routingMode));
+        }
+        String endpointAccessMode = domainSetting(request, "endpointAccessMode");
+        if (endpointAccessMode != null) {
+            domain.setEndpointAccessMode(requireEndpointAccessMode(endpointAccessMode));
+        }
+        domain.setOwnershipVerificationCertificateArn(domainSetting(request, "ownershipVerificationCertificateArn"));
+        Object mutualTls = request.get("mutualTlsAuthentication");
+        if (mutualTls != null) {
+            if (!(mutualTls instanceof Map<?, ?> truststore)
+                    || !(truststore.get("truststoreUri") instanceof String uri) || uri.isBlank()) {
+                throw new AwsException("BadRequestException",
+                        "mutualTlsAuthentication needs a truststoreUri", 400);
+            }
+            domain.setMutualTlsTruststoreUri(uri);
+            domain.setMutualTlsTruststoreVersion(truststore.get("truststoreVersion") instanceof String version
+                    && !version.isBlank() ? version : null);
+        }
+    }
+
+    private static String domainSetting(Map<String, Object> request, String key) {
+        Object value = request.get(key);
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof String text)) {
+            throw new AwsException("BadRequestException", "Invalid value for " + key, 400);
+        }
+        return text;
+    }
+
+    /**
+     * A domain is routed by its base path mappings only: routing rules are not emulated, so the two modes
+     * that use them are refused, as the HTTP API's domains refuse any routing mode but their own.
+     */
+    private static String requireSupportedRoutingMode(String routingMode) {
+        if (!DOMAIN_ROUTING_MODES.contains(routingMode)) {
+            throw new AwsException("BadRequestException", "Invalid value for routing mode: " + routingMode, 400);
+        }
+        if (!BASE_PATH_MAPPING_ONLY.equals(routingMode)) {
+            throw new AwsException("BadRequestException",
+                    "Only " + BASE_PATH_MAPPING_ONLY + " routing is supported", 400);
+        }
+        return routingMode;
+    }
+
+    private static String requireEndpointAccessMode(String endpointAccessMode) {
+        if (!ENDPOINT_ACCESS_MODES.contains(endpointAccessMode)) {
+            throw new AwsException("BadRequestException",
+                    "Invalid value for endpoint access mode: " + endpointAccessMode, 400);
+        }
+        return endpointAccessMode;
     }
 
     /**
@@ -4094,6 +4172,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         String newRegionalCertificateArn = domain.getRegionalCertificateArn();
         String newSecurityPolicy = domain.getSecurityPolicy();
         String newEndpointConfigurationType = domain.getEndpointConfigurationType();
+        String newRoutingMode = domain.getRoutingMode();
+        String newEndpointAccessMode = domain.getEndpointAccessMode();
+        String newOwnershipCertificateArn = domain.getOwnershipVerificationCertificateArn();
+        String newTruststoreUri = domain.getMutualTlsTruststoreUri();
+        String newTruststoreVersion = domain.getMutualTlsTruststoreVersion();
         for (Map<String, String> op : patchOperations) {
             if (op == null) {
                 throw new AwsException("BadRequestException", "Invalid patch operation", 400);
@@ -4104,14 +4187,16 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             if (operation == null || path == null) {
                 throw new AwsException("BadRequestException", "Invalid patch operation", 400);
             }
-            if (!"add".equals(operation) && !"replace".equals(operation)) {
+            boolean removal = "remove".equals(operation) && DOMAIN_REMOVABLE_PATHS.contains(path);
+            if (!"add".equals(operation) && !"replace".equals(operation) && !removal) {
                 throw new AwsException("BadRequestException", "Unsupported operation: " + operation, 400);
             }
-            if (value == null && ("add".equals(operation) || "replace".equals(operation))) {
+            if (value == null && !removal) {
                 // Check if value is required for the specific path
                 if ("/certificateName".equals(path) || "/certificateArn".equals(path)
                     || "/regionalCertificateName".equals(path) || "/regionalCertificateArn".equals(path)
-                    || "/securityPolicy".equals(path) || path.startsWith("/endpointConfiguration/types/")) {
+                    || "/securityPolicy".equals(path) || path.startsWith("/endpointConfiguration/types/")
+                    || DOMAIN_VALUED_PATHS.contains(path)) {
                     throw new AwsException("BadRequestException", "Value is required for path: " + path, 400);
                 }
             }
@@ -4126,6 +4211,19 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 newRegionalCertificateArn = value;
             } else if ("/securityPolicy".equals(path)) {
                 newSecurityPolicy = value;
+            } else if ("/routingMode".equals(path)) {
+                newRoutingMode = requireSupportedRoutingMode(value);
+            } else if ("/endpointAccessMode".equals(path)) {
+                newEndpointAccessMode = requireEndpointAccessMode(value);
+            } else if ("/ownershipVerificationCertificateArn".equals(path)) {
+                newOwnershipCertificateArn = removal ? null : value;
+            } else if ("/mutualTlsAuthentication/truststoreUri".equals(path)) {
+                newTruststoreUri = removal ? null : value;
+            } else if ("/mutualTlsAuthentication/truststoreVersion".equals(path)) {
+                newTruststoreVersion = removal ? null : value;
+            } else if ("/mutualTlsAuthentication".equals(path)) {
+                newTruststoreUri = null;
+                newTruststoreVersion = null;
             } else if (path.startsWith("/endpointConfiguration/types/")) {
                 // The path names the type the domain has now; the value names the one it should get.
                 if (!path.equals("/endpointConfiguration/types/" + newEndpointConfigurationType)) {
@@ -4141,6 +4239,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 throw new AwsException("BadRequestException", path + " Invalid request input", 400);
             }
         }
+        if (newTruststoreUri == null && newTruststoreVersion != null) {
+            throw new AwsException("BadRequestException", "mutualTlsAuthentication needs a truststoreUri", 400);
+        }
         if (!Objects.equals(newSecurityPolicy, domain.getSecurityPolicy())) {
             requireMappingsAllowSecurityPolicy(region, domainName, newSecurityPolicy);
         }
@@ -4154,6 +4255,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         domain.setRegionalCertificateName(newRegionalCertificateName);
         domain.setRegionalCertificateArn(newRegionalCertificateArn);
         domain.setSecurityPolicy(newSecurityPolicy);
+        domain.setRoutingMode(newRoutingMode);
+        domain.setEndpointAccessMode(newEndpointAccessMode);
+        domain.setOwnershipVerificationCertificateArn(newOwnershipCertificateArn);
+        domain.setMutualTlsTruststoreUri(newTruststoreUri);
+        domain.setMutualTlsTruststoreVersion(newTruststoreVersion);
         applyEndpointType(domain, newEndpointConfigurationType, region);
         domainStore.put(domainKey, domain);
         return domain;

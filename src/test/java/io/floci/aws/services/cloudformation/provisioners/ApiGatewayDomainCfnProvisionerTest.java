@@ -267,6 +267,119 @@ class ApiGatewayDomainCfnProvisionerTest {
                 List.of(replace("/endpointConfiguration/types/REGIONAL", "EDGE")));
     }
 
+    private ObjectNode domainPropsWithSettings(String routingMode, String accessMode, String ownershipArn,
+                                               String truststoreUri, String truststoreVersion) {
+        ObjectNode props = domainProps(CERTIFICATE_ARN, "TLS_1_2");
+        props.put("RoutingMode", routingMode).put("EndpointAccessMode", accessMode)
+                .put("OwnershipVerificationCertificateArn", ownershipArn);
+        ObjectNode truststore = props.putObject("MutualTlsAuthentication").put("TruststoreUri", truststoreUri);
+        if (truststoreVersion != null) {
+            truststore.put("TruststoreVersion", truststoreVersion);
+        }
+        return props;
+    }
+
+    private static CustomDomain domainWithSettings() {
+        CustomDomain domain = regionalDomain(DOMAIN);
+        domain.setRoutingMode("BASE_PATH_MAPPING_ONLY");
+        domain.setEndpointAccessMode("BASIC");
+        domain.setOwnershipVerificationCertificateArn(CERTIFICATE_ARN);
+        domain.setMutualTlsTruststoreUri("s3://trust/old.pem");
+        domain.setMutualTlsTruststoreVersion("1");
+        return domain;
+    }
+
+    @Test
+    void createSendsTheRoutingModeTheAccessModeTheOwnershipCertificateAndTheTruststore() {
+        when(apiGateway.createDomainName(eq(REGION), anyMap())).thenReturn(regionalDomain(DOMAIN));
+
+        provisioner.provision(resource(DOMAIN_TYPE), domainPropsWithSettings("BASE_PATH_MAPPING_ONLY", "STRICT",
+                RENEWED_CERTIFICATE_ARN, "s3://trust/ca.pem", "v7"), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(apiGateway).createDomainName(eq(REGION), request.capture());
+        assertEquals("BASE_PATH_MAPPING_ONLY", request.getValue().get("routingMode"));
+        assertEquals("STRICT", request.getValue().get("endpointAccessMode"));
+        assertEquals(RENEWED_CERTIFICATE_ARN, request.getValue().get("ownershipVerificationCertificateArn"));
+        assertEquals(Map.of("truststoreUri", "s3://trust/ca.pem", "truststoreVersion", "v7"),
+                request.getValue().get("mutualTlsAuthentication"));
+    }
+
+    @Test
+    void createSendsATruststoreWithoutAVersionAsItIs() {
+        when(apiGateway.createDomainName(eq(REGION), anyMap())).thenReturn(regionalDomain(DOMAIN));
+
+        provisioner.provision(resource(DOMAIN_TYPE), domainPropsWithSettings("BASE_PATH_MAPPING_ONLY", "BASIC",
+                CERTIFICATE_ARN, "s3://trust/ca.pem", null), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(apiGateway).createDomainName(eq(REGION), request.capture());
+        assertEquals(Map.of("truststoreUri", "s3://trust/ca.pem"), request.getValue().get("mutualTlsAuthentication"));
+    }
+
+    @Test
+    void mutualTlsWithoutATruststoreUriIsRejectedBeforeAnyCall() {
+        ObjectNode props = domainProps(CERTIFICATE_ARN, "TLS_1_2");
+        props.putObject("MutualTlsAuthentication").put("TruststoreVersion", "v1");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), props, ctx(DOMAIN)));
+
+        verify(apiGateway, never()).createDomainName(any(), anyMap());
+        verify(apiGateway, never()).updateDomainName(any(), any(), anyList());
+    }
+
+    @Test
+    void updatePatchesTheRoutingModeTheAccessModeTheOwnershipCertificateAndTheTruststore() {
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenReturn(domainWithSettings());
+        when(apiGateway.updateDomainName(eq(REGION), eq(DOMAIN), anyList())).thenReturn(regionalDomain(DOMAIN));
+
+        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), domainPropsWithSettings("BASE_PATH_MAPPING_ONLY",
+                "STRICT", RENEWED_CERTIFICATE_ARN, "s3://trust/new.pem", "2"), ctx(DOMAIN));
+
+        verify(apiGateway).updateDomainName(REGION, DOMAIN, List.of(
+                replace("/endpointAccessMode", "STRICT"),
+                replace("/ownershipVerificationCertificateArn", RENEWED_CERTIFICATE_ARN),
+                replace("/mutualTlsAuthentication/truststoreUri", "s3://trust/new.pem"),
+                replace("/mutualTlsAuthentication/truststoreVersion", "2")));
+    }
+
+    @Test
+    void updateWithTheSameSettingsDoesNotPatch() {
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenReturn(domainWithSettings());
+
+        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), domainPropsWithSettings("BASE_PATH_MAPPING_ONLY",
+                "BASIC", CERTIFICATE_ARN, "s3://trust/old.pem", "1"), ctx(DOMAIN));
+
+        verify(apiGateway, never()).updateDomainName(any(), any(), anyList());
+    }
+
+    @Test
+    void updateThatDropsTheSettingsKeepsTheStoredOnes() {
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenReturn(domainWithSettings());
+
+        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), domainProps(CERTIFICATE_ARN, "TLS_1_2"), ctx(DOMAIN));
+
+        verify(apiGateway, never()).updateDomainName(any(), any(), anyList());
+    }
+
+    @Test
+    void updateGivingTheSettingsToADomainThatHasNoneAddsThem() {
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenReturn(regionalDomain(DOMAIN));
+        when(apiGateway.updateDomainName(eq(REGION), eq(DOMAIN), anyList())).thenReturn(regionalDomain(DOMAIN));
+
+        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), domainPropsWithSettings("BASE_PATH_MAPPING_ONLY",
+                "BASIC", RENEWED_CERTIFICATE_ARN, "s3://trust/ca.pem", null), ctx(DOMAIN));
+
+        verify(apiGateway).updateDomainName(REGION, DOMAIN, List.of(
+                replace("/routingMode", "BASE_PATH_MAPPING_ONLY"),
+                replace("/endpointAccessMode", "BASIC"),
+                replace("/ownershipVerificationCertificateArn", RENEWED_CERTIFICATE_ARN),
+                replace("/mutualTlsAuthentication/truststoreUri", "s3://trust/ca.pem")));
+    }
+
     @Test
     void updateDrivesTagsToTheTemplate() {
         CustomDomain existing = regionalDomain(DOMAIN);

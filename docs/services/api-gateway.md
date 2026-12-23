@@ -527,8 +527,14 @@ partition has no edge-optimized endpoints.
 already has one is a `ConflictException`. While a base path mapping, or an API mapping made through the v2
 API, names a REST API's stage, `DeleteStage` refuses that stage and `DeleteRestApi` refuses the API with a
 `BadRequestException` naming one such domain, the first by name, as AWS does; nothing is deleted. A `PRIVATE` endpoint type is refused: private custom
-domains are not emulated. Mutual TLS, ownership verification certificates, routing modes and
-endpoint access modes are accepted and ignored.
+domains are not emulated. `CreateDomainName` and `UpdateDomainName` store and return the
+`routingMode`, the `endpointAccessMode`, the `ownershipVerificationCertificateArn` and the
+`mutualTlsAuthentication` (`truststoreUri` and `truststoreVersion`), and change nothing else for them.
+Routing rules are not emulated, so the only routing mode taken is `BASE_PATH_MAPPING_ONLY` and the two
+that use routing rules are refused with a `BadRequestException`. The truststore is never read and no
+client certificate is checked against it. The endpoint access mode takes `BASIC` or `STRICT`, and the
+strict checks of the Host header and the SNI are not made. The ownership verification certificate is
+not looked up in ACM.
 
 An ACM certificate a domain names in `certificateArn` or `regionalCertificateArn` is in use while
 the domain exists: ACM lists the domain under `InUseBy` and `DeleteCertificate` returns

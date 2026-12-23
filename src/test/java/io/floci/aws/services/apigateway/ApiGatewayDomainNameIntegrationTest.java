@@ -340,6 +340,130 @@ class ApiGatewayDomainNameIntegrationTest {
     }
 
     @Test
+    void createStoresAndReportsTheRoutingModeTheAccessModeTheOwnershipCertificateAndTheTruststore() {
+        String domain = "settings.apigw-domain-it.example.com";
+        createDomain(settingsBody(domain))
+            .body("routingMode", equalTo("BASE_PATH_MAPPING_ONLY"))
+            .body("endpointAccessMode", equalTo("BASIC"))
+            .body("ownershipVerificationCertificateArn", equalTo(CERTIFICATE_ARN))
+            .body("mutualTlsAuthentication.truststoreUri", equalTo("s3://trust-bucket/ca.pem"))
+            .body("mutualTlsAuthentication.truststoreVersion", equalTo("version-one"));
+
+        given().when().get("/domainnames/" + domain).then()
+            .statusCode(200)
+            .body("routingMode", equalTo("BASE_PATH_MAPPING_ONLY"))
+            .body("endpointAccessMode", equalTo("BASIC"))
+            .body("ownershipVerificationCertificateArn", equalTo(CERTIFICATE_ARN))
+            .body("mutualTlsAuthentication.truststoreUri", equalTo("s3://trust-bucket/ca.pem"))
+            .body("mutualTlsAuthentication.truststoreVersion", equalTo("version-one"));
+
+        deleteDomain(domain);
+    }
+
+    @Test
+    void aDomainCreatedWithoutTheSettingsReportsNone() {
+        String domain = "no-settings.apigw-domain-it.example.com";
+        createDomain("{\"domainName\":\"" + domain + "\"}")
+            .body("$", not(hasKey("routingMode")))
+            .body("$", not(hasKey("endpointAccessMode")))
+            .body("$", not(hasKey("ownershipVerificationCertificateArn")))
+            .body("$", not(hasKey("mutualTlsAuthentication")));
+
+        deleteDomain(domain);
+    }
+
+    @Test
+    void patchReplacesAndRemovesTheSettings() {
+        String domain = "patched-settings.apigw-domain-it.example.com";
+        createDomain(settingsBody(domain));
+
+        patchDomain(domain, """
+                {"op":"replace","path":"/endpointAccessMode","value":"STRICT"},
+                {"op":"replace","path":"/routingMode","value":"BASE_PATH_MAPPING_ONLY"},
+                {"op":"replace","path":"/ownershipVerificationCertificateArn","value":"%s-renewed"},
+                {"op":"replace","path":"/mutualTlsAuthentication/truststoreUri","value":"s3://trust-bucket/new.pem"},
+                {"op":"remove","path":"/mutualTlsAuthentication/truststoreVersion"}
+                """.formatted(CERTIFICATE_ARN))
+            .statusCode(200)
+            .body("endpointAccessMode", equalTo("STRICT"))
+            .body("ownershipVerificationCertificateArn", equalTo(CERTIFICATE_ARN + "-renewed"))
+            .body("mutualTlsAuthentication.truststoreUri", equalTo("s3://trust-bucket/new.pem"))
+            .body("mutualTlsAuthentication", not(hasKey("truststoreVersion")));
+
+        patchDomain(domain, """
+                {"op":"remove","path":"/ownershipVerificationCertificateArn"},
+                {"op":"remove","path":"/mutualTlsAuthentication"}
+                """)
+            .statusCode(200)
+            .body("$", not(hasKey("ownershipVerificationCertificateArn")))
+            .body("$", not(hasKey("mutualTlsAuthentication")))
+            .body("endpointAccessMode", equalTo("STRICT"));
+
+        deleteDomain(domain);
+    }
+
+    @Test
+    void theRoutingModesThatNeedRoutingRulesAreRefused() {
+        String domain = "routing-rules.apigw-domain-it.example.com";
+        for (String mode : List.of("ROUTING_RULE_ONLY", "ROUTING_RULE_THEN_BASE_PATH_MAPPING")) {
+            given().contentType(ContentType.JSON)
+                .body("{\"domainName\":\"" + domain + "\",\"routingMode\":\"" + mode + "\"}")
+                .when().post("/domainnames").then()
+                .statusCode(400)
+                .body("message", equalTo("Only BASE_PATH_MAPPING_ONLY routing is supported"));
+        }
+        given().when().get("/domainnames/" + domain).then().statusCode(404);
+
+        createDomain("{\"domainName\":\"" + domain + "\"}");
+        patchDomain(domain, "{\"op\":\"replace\",\"path\":\"/routingMode\",\"value\":\"ROUTING_RULE_ONLY\"}")
+            .statusCode(400)
+            .body("message", equalTo("Only BASE_PATH_MAPPING_ONLY routing is supported"));
+        given().when().get("/domainnames/" + domain).then()
+            .statusCode(200)
+            .body("$", not(hasKey("routingMode")));
+
+        deleteDomain(domain);
+    }
+
+    @Test
+    void anEndpointAccessModeThatIsNeitherBasicNorStrictIsRefused() {
+        String domain = "access-mode.apigw-domain-it.example.com";
+        given().contentType(ContentType.JSON)
+            .body("{\"domainName\":\"" + domain + "\",\"endpointAccessMode\":\"LENIENT\"}")
+            .when().post("/domainnames").then()
+            .statusCode(400);
+
+        createDomain("{\"domainName\":\"" + domain + "\",\"endpointAccessMode\":\"STRICT\"}");
+        patchDomain(domain, "{\"op\":\"replace\",\"path\":\"/endpointAccessMode\",\"value\":\"LENIENT\"}")
+            .statusCode(400);
+        given().when().get("/domainnames/" + domain).then()
+            .statusCode(200)
+            .body("endpointAccessMode", equalTo("STRICT"));
+
+        deleteDomain(domain);
+    }
+
+    @Test
+    void aTruststoreNeedsItsUri() {
+        String domain = "truststore-uri.apigw-domain-it.example.com";
+        given().contentType(ContentType.JSON)
+            .body("{\"domainName\":\"" + domain + "\",\"mutualTlsAuthentication\":{\"truststoreVersion\":\"v1\"}}")
+            .when().post("/domainnames").then()
+            .statusCode(400)
+            .body("message", equalTo("mutualTlsAuthentication needs a truststoreUri"));
+
+        createDomain("{\"domainName\":\"" + domain + "\"}");
+        patchDomain(domain, "{\"op\":\"add\",\"path\":\"/mutualTlsAuthentication/truststoreVersion\",\"value\":\"v1\"}")
+            .statusCode(400)
+            .body("message", equalTo("mutualTlsAuthentication needs a truststoreUri"));
+        given().when().get("/domainnames/" + domain).then()
+            .statusCode(200)
+            .body("$", not(hasKey("mutualTlsAuthentication")));
+
+        deleteDomain(domain);
+    }
+
+    @Test
     void concurrentMappingCreatesOnOneBasePathAdmitExactlyOne() throws Exception {
         String domain = "mapping-race.apigw-domain-it.example.com";
         service.createDomainName(REGION, Map.of("domainName", domain));
@@ -409,6 +533,23 @@ class ApiGatewayDomainNameIntegrationTest {
     private static ValidatableResponse createDomain(String body) {
         return given().contentType(ContentType.JSON).body(body)
             .when().post("/domainnames").then().statusCode(201);
+    }
+
+    private static String settingsBody(String domain) {
+        return """
+                {"domainName":"%s",
+                 "regionalCertificateArn":"%s",
+                 "endpointConfiguration":{"types":["REGIONAL"]},
+                 "routingMode":"BASE_PATH_MAPPING_ONLY",
+                 "endpointAccessMode":"BASIC",
+                 "ownershipVerificationCertificateArn":"%s",
+                 "mutualTlsAuthentication":{"truststoreUri":"s3://trust-bucket/ca.pem","truststoreVersion":"version-one"}}
+                """.formatted(domain, CERTIFICATE_ARN, CERTIFICATE_ARN);
+    }
+
+    private static ValidatableResponse patchDomain(String domain, String operations) {
+        return given().contentType(ContentType.JSON).body("{\"patchOperations\":[" + operations + "]}")
+            .when().patch("/domainnames/" + domain).then();
     }
 
     private static void deleteDomain(String domain) {
