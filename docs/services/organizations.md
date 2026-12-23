@@ -98,6 +98,7 @@ call `LeaveOrganization`. An account in no organization gets
   The other accounts keep what they stored, across restarts too. AWS keeps the account's CloudTrail
   trails; Floci deletes them with the rest.
 - Floci also ends what the account still has running in these services:
+    - Aurora DSQL: the databases and roles of its clusters
     - DMS: replication tasks
 - If a service cannot delete what it keeps outside its storage, Floci logs the failure, the account
   stays a closed member of its organization with its stored data, and the next check tries again.

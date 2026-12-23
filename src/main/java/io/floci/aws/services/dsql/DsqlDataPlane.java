@@ -138,30 +138,47 @@ public class DsqlDataPlane {
             onGone.run();
             return;
         }
+        endService(cluster);
+        inBackground("dsql-stop-" + cluster.getIdentifier(), () -> {
+            if (remove(cluster, failed, persistPendingRoles)) {
+                onGone.run();
+            }
+        });
+    }
+
+    /**
+     * As {@link #deprovision}, on the calling thread: returns once the cluster's database, its data and its roles are
+     * gone, or {@code false} when they could not be removed.
+     */
+    boolean deprovisionNow(DsqlCluster cluster, boolean failed, Consumer<List<String>> persistPendingRoles) {
+        if (mock) {
+            return true;
+        }
+        endService(cluster);
+        return remove(cluster, failed, persistPendingRoles);
+    }
+
+    private void endService(DsqlCluster cluster) {
         synchronized (routes) {
             wanted.remove(cluster.getArn());
             running.remove(cluster.getArn());
             endpoint.unregister(cluster);
         }
-        inBackground("dsql-stop-" + cluster.getIdentifier(), () -> {
-            List<String> roles;
-            try {
-                roles = databases.rolesToDrop(cluster);
-            } catch (SQLException | RuntimeException e) {
-                LOG.warnv(e, "The roles of DSQL cluster {0} could not be listed", cluster.getIdentifier());
-                if (failed && finishesAnyway(cluster)) {
-                    onGone.run();
-                }
-                return;
-            }
-            if (!roles.isEmpty()) {
-                cluster.setPendingBackendRoles(roles);
-                persistPendingRoles.accept(roles);
-            }
-            if (stop(cluster, true) || (failed && finishesAnyway(cluster))) {
-                onGone.run();
-            }
-        });
+    }
+
+    private boolean remove(DsqlCluster cluster, boolean failed, Consumer<List<String>> persistPendingRoles) {
+        List<String> roles;
+        try {
+            roles = databases.rolesToDrop(cluster);
+        } catch (SQLException | RuntimeException e) {
+            LOG.warnv(e, "The roles of DSQL cluster {0} could not be listed", cluster.getIdentifier());
+            return failed && finishesAnyway(cluster);
+        }
+        if (!roles.isEmpty()) {
+            cluster.setPendingBackendRoles(roles);
+            persistPendingRoles.accept(roles);
+        }
+        return stop(cluster, true) || (failed && finishesAnyway(cluster));
     }
 
     /** Whether a FAILED cluster's deletion finishes although its server was not cleaned up. */
