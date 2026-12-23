@@ -7,6 +7,7 @@ import io.floci.aws.services.eks.EksAddonService;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AddonHealth;
+import io.floci.aws.services.eks.model.AddonIssue;
 import io.floci.aws.services.eks.model.AddonPodIdentityAssociation;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
@@ -66,6 +67,22 @@ class EksAddonCfnProvisionerTest {
         verify(installer, times(2)).describe(cluster, "vpc-cni");
         assertEquals("c|vpc-cni", resource.getPhysicalId());
         assertEquals("arn:vpc-cni", resource.getAttributes().get("Arn"));
+    }
+
+    @Test
+    void anAddonThatFailedFailsItsResourceWithItsReason() {
+        // Catches: a stack complete with an add-on that was not installed.
+        Addon failed = new Addon("arn:vpc-cni", "vpc-cni", "v1", "c", "CREATE_FAILED", new AddonHealth(List.of(
+                new AddonIssue("ConfigurationConflict", "conflicts found", List.of("aws-node")))), 1, 1, null, null,
+                Map.of(), List.of(), "aws", "eks");
+        when(installer.describe(cluster, "vpc-cni")).thenReturn(failed);
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource, template("vpc-cni", ""), standalone(null, null)));
+
+        assertEquals("NotStabilized", failure.getErrorCode());
+        assertTrue(failure.getMessage().endsWith("it is CREATE_FAILED. [Issue(Code=ConfigurationConflict, "
+                + "Message=conflicts found, ResourceIds=[aws-node])]"), failure.getMessage());
     }
 
     @Test

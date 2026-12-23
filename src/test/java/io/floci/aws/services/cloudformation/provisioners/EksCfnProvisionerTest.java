@@ -10,6 +10,7 @@ import io.floci.aws.services.eks.model.BlockStorage;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
+import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
@@ -21,6 +22,7 @@ import io.floci.aws.services.eks.model.KubeSchedulerConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.Nodegroup;
+import io.floci.aws.services.eks.model.NodegroupStatus;
 import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.eks.model.RemoteNetworkConfig;
 import io.floci.aws.services.eks.model.RemoteNetworkConfig.RemoteNetwork;
@@ -82,7 +84,7 @@ class EksCfnProvisionerTest {
 
     @Test
     void clusterRefIsItsNameAndItPublishesTheResolvableReadOnlyAttributes() throws Exception {
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         created.setEndpoint("https://prod.eks.amazonaws.com");
@@ -113,7 +115,7 @@ class EksCfnProvisionerTest {
     @Test
     void aTagsOnlyUpdateRollsBackNoClusterConfig() throws Exception {
         // A tags-only update saves no cluster config, so its rollback writes none back over another caller's.
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(created);
@@ -136,7 +138,7 @@ class EksCfnProvisionerTest {
 
     @Test
     void aDroppedUpgradePolicyReturnsTheClusterToExtendedSupportAndARollbackRestoresIt() throws Exception {
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(created);
@@ -164,7 +166,7 @@ class EksCfnProvisionerTest {
     @Test
     void aClusterIsCreatedWithItsDeletionProtectionAndAnUpdateTurnsItOffUntilItRollsBack() throws Exception {
         // Catches: a protection the template turns off that stays on, and one a rolled back update leaves off.
-        Cluster live = new Cluster();
+        Cluster live = activeCluster();
         live.setName("prod");
         live.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(live);
@@ -196,7 +198,7 @@ class EksCfnProvisionerTest {
     void aChangedVersionIsSentWithItsForceAndRollbackConfigAndStaysAfterARollback() throws Exception {
         // Catches: a version that never reaches the cluster, one sent for another property's change, a policy sent
         // when the version it allows is not there yet, and a stack rollback that moves the version back.
-        Cluster live = new Cluster();
+        Cluster live = activeCluster();
         live.setName("prod");
         live.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         live.setVersion("1.31");
@@ -242,7 +244,7 @@ class EksCfnProvisionerTest {
     void zonalShiftHybridNodeNetworksAndTheControlPlaneTierFollowTheTemplateAndARollback() throws Exception {
         // Catches: a setting the template changes that is not sent, dropped networks that stay, another dropped
         // setting that is reset, and a rollback that leaves the update's values.
-        Cluster live = new Cluster();
+        Cluster live = activeCluster();
         live.setName("prod");
         live.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(live);
@@ -288,7 +290,7 @@ class EksCfnProvisionerTest {
     void theControlPlaneSettingsFollowTheTemplateAndARollback() throws Exception {
         // Catches: a setting the template names that is not sent, a dropped one that is reset, and a rollback that
         // leaves the update's values.
-        Cluster live = new Cluster();
+        Cluster live = activeCluster();
         live.setName("prod");
         live.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(live);
@@ -333,7 +335,7 @@ class EksCfnProvisionerTest {
 
     @Test
     void aRollbackRestoresTheSubnetsAndSecurityGroupsTheUpdateChanged() throws Exception {
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         ResourcesVpcConfig vpc = new ResourcesVpcConfig();
@@ -367,7 +369,7 @@ class EksCfnProvisionerTest {
 
     /** A cluster with subnets, groups and endpoint access as {@code vpc}, created and ready to be updated. */
     private StackResource clusterWithVpc(ResourcesVpcConfig vpc, JsonNode before) throws Exception {
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         created.setResourcesVpcConfig(vpc);
@@ -493,7 +495,7 @@ class EksCfnProvisionerTest {
 
     @Test
     void aClusterCreatedWithAutoModeAsksForItsComputeStorageAndLoadBalancing() throws Exception {
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(created);
@@ -511,7 +513,7 @@ class EksCfnProvisionerTest {
 
     @Test
     void anUpdateTurningAutoModeOnSendsItsThreeMembersAndARollbackRestoresTheConfigurationBefore() throws Exception {
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         created.setKubernetesNetworkConfig(new KubernetesNetworkConfig());
@@ -579,7 +581,7 @@ class EksCfnProvisionerTest {
             "\"KubernetesNetworkConfig\": {\"ElasticLoadBalancing\": {\"Enabled\": true}}"})
     void anUpdateTurningOnOneCapabilityAloneIsRefusedAsUpdateClusterConfigRefusesIt(String capability)
             throws Exception {
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         created.setKubernetesNetworkConfig(new KubernetesNetworkConfig());
@@ -602,7 +604,7 @@ class EksCfnProvisionerTest {
 
     /** A cluster the stack created, now running EKS Auto Mode with both built-in pools. */
     private StackResource autoModeCluster() throws Exception {
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(created);
@@ -619,7 +621,7 @@ class EksCfnProvisionerTest {
 
     @Test
     void anUnrelatedUpdateStoresThePolicyTheTemplateDeclaresForAClusterThatHoldsNone() throws Exception {
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(created);
@@ -652,7 +654,7 @@ class EksCfnProvisionerTest {
 
     @Test
     void absentClusterNameIsGeneratedFromStackAndLogicalId() throws Exception {
-        Cluster created = new Cluster();
+        Cluster created = activeCluster();
         created.setName("my-stack-Control-abc123");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/generated");
         when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(created);
@@ -668,11 +670,7 @@ class EksCfnProvisionerTest {
 
     @Test
     void nodegroupRefIsTheCompositeIdAndItStoresNamesForDelete() throws Exception {
-        Nodegroup created = new Nodegroup();
-        created.setNodegroupName("workers");
-        created.setClusterName("prod");
-        created.setNodegroupArn("arn:aws:eks:us-east-1:000000000000:nodegroup/prod/workers/uuid");
-        when(eks.createNodeGroup(eq("prod"), any(Nodegroup.class))).thenReturn(created);
+        when(eks.createNodeGroup(eq("prod"), any(Nodegroup.class))).thenReturn(workers());
 
         StackResource r = resource("AWS::EKS::Nodegroup", "Workers");
         provisioner.provision(r, props("""
@@ -799,7 +797,78 @@ class EksCfnProvisionerTest {
         workers.setNodegroupName("workers");
         workers.setClusterName("prod");
         workers.setNodegroupArn("arn:aws:eks:us-east-1:000000000000:nodegroup/prod/workers/uuid");
+        workers.setStatus(NodegroupStatus.ACTIVE);
         return workers;
+    }
+
+    private static Cluster activeCluster() {
+        Cluster cluster = new Cluster();
+        cluster.setStatus(ClusterStatus.ACTIVE);
+        return cluster;
+    }
+
+    @Test
+    void aClusterIsCompleteOnceItsControlPlaneAnswers() {
+        // Catches: a cluster reported complete while it starts, with an empty certificate authority in its outputs.
+        Cluster starting = activeCluster();
+        starting.setName("prod");
+        starting.setStatus(ClusterStatus.CREATING);
+        starting.setCertificateAuthority(new CertificateAuthority(""));
+        Cluster ready = starting.copy();
+        ready.setStatus(ClusterStatus.ACTIVE);
+        ready.setCertificateAuthority(new CertificateAuthority("LS0t"));
+        when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(starting);
+        when(eks.describeCluster("prod")).thenReturn(starting, ready);
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+
+        provisioner.provision(r, props(PROD_ROLE + "\"Version\": \"1.33\"}"), ctx());
+
+        verify(eks, times(2)).describeCluster("prod");
+        assertEquals("LS0t", r.getAttributes().get("CertificateAuthorityData"));
+        verify(eks, never()).deleteCluster(any());
+    }
+
+    @Test
+    void aClusterThatFailedFailsItsResourceWithItsReasonAndIsDeleted() {
+        // Catches: a stack complete with a cluster that never came up, or one that fails without saying why.
+        Cluster failed = activeCluster();
+        failed.setName("prod");
+        failed.fail("The control plane never became ready: its node exited with code 1");
+        when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(failed);
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props(PROD_ROLE + "\"Version\": \"1.33\"}"), ctx()));
+
+        assertEquals("NotStabilized", failure.getErrorCode());
+        assertEquals("Resource of type 'AWS::EKS::Cluster' with identifier 'prod' did not stabilize: it is FAILED. "
+                + "[Issue(Code=InternalFailure, Message=The control plane never became ready: its node exited with "
+                + "code 1, ResourceIds=[prod])]", failure.getMessage());
+        verify(eks).deleteCluster("prod");
+    }
+
+    @Test
+    void aNodegroupIsCompleteOnceItIsActiveAndFailsWithTheReasonItGives() {
+        // Catches: a node group reported complete while its node is replaced, or after its user data failed.
+        Nodegroup creating = workers();
+        creating.setStatus(NodegroupStatus.CREATING);
+        Nodegroup failed = workers();
+        failed.setStatus(NodegroupStatus.CREATE_FAILED);
+        failed.setHealth(Map.of("issues", List.of(Map.of("code", "NodeCreationFailure", "message", "exit 1",
+                "resourceIds", List.of("workers")))));
+        when(eks.createNodeGroup(eq("prod"), any(Nodegroup.class))).thenReturn(creating);
+        when(eks.describeNodeGroup("prod", "workers")).thenReturn(creating, workers(), failed);
+
+        provisioner.provision(resource("AWS::EKS::Nodegroup", "Workers"), props(NODES + "\"DiskSize\": 20}"), ctx());
+        verify(eks, times(2)).describeNodeGroup("prod", "workers");
+        verify(eks, never()).deleteNodeGroup(any(), any());
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::EKS::Nodegroup", "Workers"), props(NODES + "\"DiskSize\": 20}"), ctx()));
+        assertEquals("Resource of type 'AWS::EKS::Nodegroup' with identifier 'prod/workers' did not stabilize: it is "
+                + "CREATE_FAILED. [Issue(Code=NodeCreationFailure, Message=exit 1, ResourceIds=[workers])]",
+                failure.getMessage());
+        verify(eks).deleteNodeGroup("prod", "workers");
     }
 
     private ProvisionContext nodegroupUpdate(JsonNode before, JsonNode after) {

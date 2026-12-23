@@ -437,7 +437,8 @@ class EksEncryptionLoggingIntegrationTest {
         String name = createClusterFrom("it-delete-protected-" + UUID.randomUUID(), ",\"deletionProtection\":true");
         try {
             given().when().get("/clusters/" + name).then().statusCode(200)
-                    .body("cluster.deletionProtection", equalTo(true));
+                    .body("cluster.deletionProtection", equalTo(true))
+                    .body("cluster.health.issues", equalTo(List.of()));
             given().when().delete("/clusters/" + name).then().statusCode(400)
                     .body("__type", equalTo("InvalidRequestException"))
                     .body("message", equalTo("Cluster " + name + " cannot be deleted while DeletionProtection is enabled."));

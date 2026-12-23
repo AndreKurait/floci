@@ -61,6 +61,9 @@ public class Cluster {
     @JsonProperty("status")
     private ClusterStatus status;
 
+    @JsonProperty("health")
+    private ClusterHealth health;
+
     @JsonProperty("certificateAuthority")
     private CertificateAuthority certificateAuthority;
 
@@ -337,6 +340,16 @@ public class Cluster {
     public ClusterStatus getStatus() { return status; }
     public void setStatus(ClusterStatus status) { this.status = status; }
 
+    public ClusterHealth getHealth() { return health == null ? new ClusterHealth(List.of()) : health; }
+    public void setHealth(ClusterHealth health) { this.health = health; }
+
+    /** Marks the cluster FAILED, and reports {@code reason} as the issue of its health. */
+    public void fail(String reason) {
+        status = ClusterStatus.FAILED;
+        health = new ClusterHealth(List.of(new ClusterIssue("InternalFailure", reason,
+                name == null ? List.of() : List.of(name))));
+    }
+
     public CertificateAuthority getCertificateAuthority() { return certificateAuthority; }
     public void setCertificateAuthority(CertificateAuthority certificateAuthority) { this.certificateAuthority = certificateAuthority; }
 
@@ -425,6 +438,7 @@ public class Cluster {
         c.logging = this.logging;
         c.encryptionConfig = this.encryptionConfig;
         c.status = this.status;
+        c.health = this.health;
         c.certificateAuthority = this.certificateAuthority;
         c.identity = this.identity;
         c.platformVersion = this.platformVersion;

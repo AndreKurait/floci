@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -86,9 +87,8 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The cluster {@code name} once it is not coming up any more. A cluster of the same stack is reported complete
-     * while its control plane still starts, and takes no member before it is active; one that ends in another state is
-     * returned as it is, for the service to refuse.
+     * The cluster {@code name} once it is not coming up any more. One the stack only names may still start, and takes
+     * no member before it is active; one that ends in another state is returned as it is, for the service to refuse.
      */
     Cluster settledCluster(String name) {
         return settled("cluster " + name, () -> eks().describeCluster(name),
@@ -115,11 +115,39 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * {@code made}, a resource of {@code type} that EKS answered a create with, once it is ACTIVE, which is when
+     * CloudFormation reports it complete. One that ends in another status fails with the issues its health gives.
+     */
+    static <T> T active(String type, String id, T made, Supplier<T> read, Function<T, Object> status,
+                        Function<T, Object> health) {
+        T done = settled(type.substring(type.lastIndexOf(':') + 1) + " " + id, made, read,
+                state -> "CREATING".equals(String.valueOf(status.apply(state))));
+        String reached = String.valueOf(status.apply(done));
+        if (!"ACTIVE".equals(reached)) {
+            throw new AwsException("NotStabilized", "Resource of type '" + type + "' with identifier '" + id
+                    + "' did not stabilize: it is " + reached + "." + issues(health.apply(done)), 400);
+        }
+        return done;
+    }
+
+    /** The issues of a resource's health, worded as CloudFormation shows them; empty when it gives none. */
+    private static String issues(Object health) {
+        List<String> issues = MAPPER.valueToTree(health).path("issues").valueStream()
+                .map(issue -> "Issue(Code=" + text(issue, "code") + ", Message=" + text(issue, "message")
+                        + ", ResourceIds=" + texts(issue, "resourceIds") + ")").toList();
+        return issues.isEmpty() ? "" : " " + issues;
+    }
+
     /** What {@code read} answers for {@code what} once {@code changing} no longer holds of it. */
     static <T> T settled(String what, Supplier<T> read, Predicate<T> changing) {
+        return settled(what, read.get(), read, changing);
+    }
+
+    private static <T> T settled(String what, T first, Supplier<T> read, Predicate<T> changing) {
         Instant deadline = Instant.now().plus(TIMEOUT);
+        T state = first;
         while (true) {
-            T state = read.get();
             if (!changing.test(state)) {
                 return state;
             }
@@ -133,6 +161,7 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted waiting for the EKS " + what, e);
             }
+            state = read.get();
         }
     }
 

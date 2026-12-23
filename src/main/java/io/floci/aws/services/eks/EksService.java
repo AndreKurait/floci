@@ -286,7 +286,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             if (isClusterDeleting(accountId, cluster) || findClusterForAccount(accountId, key).isEmpty()) {
                 return;
             }
-            cluster.setStatus(ClusterStatus.FAILED);
+            cluster.fail("The control plane never became ready: its node exited with code " + exitCode);
             putClusterForAccount(accountId, cluster);
         }
         LOG.errorv("EKS cluster {0} is FAILED: its k3s node exited (code {1}) before its control plane was ever "
@@ -421,7 +421,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         + "violates the AWS charset and could alias another account''s Docker "
                         + "resources. Delete it and recreate it under a valid name.",
                         cluster.getName(), entry.accountId());
-                cluster.setStatus(ClusterStatus.FAILED);
+                cluster.fail("The cluster's stored name is not one EKS takes");
                 putClusterForAccount(entry.accountId(), cluster);
                 settleRestoredNodeGroups(entry.accountId(), cluster);
                 continue;
@@ -446,7 +446,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 } else {
                     LOG.errorv("Failed to restore k3s container for EKS cluster {0}: {1}",
                             cluster.getName(), e.getMessage());
-                    cluster.setStatus(ClusterStatus.FAILED);
+                    cluster.fail("The control plane could not be restored: " + e.getMessage());
                 }
             }
             putClusterForAccount(entry.accountId(), cluster);
@@ -1245,7 +1245,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     }
                 } catch (Exception e) {
                     LOG.errorv("Failed to start k3s container for cluster {0}: {1}", name, e.getMessage());
-                    cluster.setStatus(ClusterStatus.FAILED);
+                    cluster.fail("The control plane could not start: " + e.getMessage());
                 }
             }
 
@@ -3235,7 +3235,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             // Set only now, as for a capacity change: before the swap the poller would verify the old container.
             cluster.setFinalizePending(true);
         } catch (RuntimeException e) {
-            cluster.setStatus(ClusterStatus.FAILED);
+            cluster.fail("The node could not be replaced after the cluster's " + setting + " changed: "
+                    + e.getMessage());
             LOG.errorv("EKS cluster {0} could not recover after its {1} changed: {2}", cluster.getName(), setting,
                     e.getMessage());
         }
@@ -3267,7 +3268,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 currentCluster.setFinalizePending(true);
             } catch (RuntimeException e) {
                 currentCluster.setNodeInstanceType(previousType);
-                currentCluster.setStatus(ClusterStatus.FAILED);
+                currentCluster.fail("The node could not be replaced for the capacity of node group " + nodegroupName
+                        + ": " + e.getMessage());
                 nodeGroup.setStatus(NodegroupStatus.CREATE_FAILED);
                 nodeGroup.setHealth(failedNodeGroupHealth(nodegroupName, e.getMessage()));
                 LOG.errorv("EKS cluster {0} could not recover after node capacity change: {1}",
@@ -3348,9 +3350,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             } else if (cluster.getStatus() == ClusterStatus.CREATING) {
                 awaitNodes(capacityKey(accountId, clusterKey), nodeGroup.getNodegroupName());
                 continue;
+            } else if (cluster.getStatus() == ClusterStatus.FAILED) {
+                nodeGroup.setStatus(NodegroupStatus.CREATE_FAILED);
+                nodeGroup.setHealth(failedNodeGroupHealth(nodeGroup.getNodegroupName(),
+                        "The control plane of cluster " + cluster.getName() + " could not be restored"));
             } else {
-                nodeGroup.setStatus(cluster.getStatus() == ClusterStatus.FAILED
-                        ? NodegroupStatus.CREATE_FAILED : NodegroupStatus.ACTIVE);
+                nodeGroup.setStatus(NodegroupStatus.ACTIVE);
             }
             putNodeGroupForAccount(accountId, nodeGroupKey(clusterKey, nodeGroup.getNodegroupName()), nodeGroup);
         }

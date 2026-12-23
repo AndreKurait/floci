@@ -6,6 +6,7 @@ import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.FargateProfile;
+import io.floci.aws.services.eks.model.FargateProfileStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -34,6 +35,7 @@ class EksFargateProfileCfnProvisionerTest {
     private final EksService eks = mock(EksService.class);
     private final EksFargateProfileCfnProvisioner provisioner = new EksFargateProfileCfnProvisioner(eks);
     private final StackResource resource = ProvisionContexts.resource(TYPE, "Profile");
+    private FargateProfileStatus status = FargateProfileStatus.ACTIVE;
 
     @BeforeEach
     void setUp() {
@@ -44,6 +46,7 @@ class EksFargateProfileCfnProvisionerTest {
         when(eks.describeFargateProfile(eq("c"), anyString())).thenAnswer(call -> {
             FargateProfile profile = new FargateProfile();
             profile.setFargateProfileArn("arn:" + call.getArgument(1));
+            profile.setStatus(status);
             return profile;
         });
     }
@@ -63,6 +66,18 @@ class EksFargateProfileCfnProvisionerTest {
 
         provisioner.provision(resource, template("", "jobs", "v2"), standalone(first, template("", "apps", "v2")));
         assertNotEquals(first, resource.getPhysicalId());
+    }
+
+    @Test
+    void aProfileThatFailedFailsItsResourceAndIsDeleted() {
+        // Catches: a stack complete with a profile that runs no pod.
+        status = FargateProfileStatus.CREATE_FAILED;
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource,
+                template("\"FargateProfileName\": \"p\", ", "apps", "v1"), standalone(null, null)));
+
+        assertEquals("Resource of type 'AWS::EKS::FargateProfile' with identifier 'c/p' did not stabilize: it is "
+                + "CREATE_FAILED.", failure.getMessage());
+        verify(eks).deleteFargateProfile("c", "p");
     }
 
     @Test
