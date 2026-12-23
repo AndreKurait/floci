@@ -8,10 +8,13 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -286,6 +289,70 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
             .formParam("Action", "DeleteStack").formParam("StackName", stackName)
         .when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
+    }
+
+    /**
+     * Two equal rules of a stack are one rule, which stays while a resource names it. The group is outside the stack, so
+     * nothing but the stack's rule resources takes the rule off it.
+     */
+    @Test
+    void aRuleStaysOnItsGroupWhileAResourceOfTheStackNamesIt() {
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
+        cleanup.register(ec2::close);
+        CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        cleanup.register(cfn::close);
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String groupId = createSecurityGroup("twins-sg-" + suffix);
+        cleanup.register(() -> ec2.deleteSecurityGroup(request -> request.groupId(groupId)));
+        String stackName = "cfn-sgrules-twins-" + suffix;
+        cleanup.register(() -> deleteStackIfPresent(stackName));
+        String first = httpsRule("First", groupId, 443);
+        String second = httpsRule("Second", groupId, 443);
+
+        CfnStackWaits.createStack(cfn, stackName, template(first), "CREATE_COMPLETE");
+        String ruleId = ingressRuleIdsByPort(ec2, groupId).get(443);
+
+        CfnStackWaits.updateStack(cfn, stackName, template(first + "," + second + CfnStackWaits.failingResourceAfter("Second")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Map.of(443, ruleId), ingressRuleIdsByPort(ec2, groupId), "a rolled back second resource");
+
+        CfnStackWaits.updateStack(cfn, stackName, template(first + "," + second), "UPDATE_COMPLETE");
+        assertEquals(Map.of(443, ruleId), ingressRuleIdsByPort(ec2, groupId), "a second resource");
+        assertEquals(List.of(ruleId, ruleId), cfn.describeStackResources(request -> request.stackName(stackName))
+                .stackResources().stream().map(StackResource::physicalResourceId).toList());
+
+        CfnStackWaits.updateStack(cfn, stackName, template(first + "," + httpsRule("Second", groupId, 8443)),
+                "UPDATE_COMPLETE");
+        Map<Integer, String> apart = ingressRuleIdsByPort(ec2, groupId);
+        assertEquals(Set.of(443, 8443), apart.keySet(), "a second resource with another port");
+        assertEquals(ruleId, apart.get(443));
+
+        CfnStackWaits.updateStack(cfn, stackName, template(first + "," + second), "UPDATE_COMPLETE");
+        assertEquals(Map.of(443, ruleId), ingressRuleIdsByPort(ec2, groupId), "a second resource back at the port");
+
+        CfnStackWaits.updateStack(cfn, stackName, template(second), "UPDATE_COMPLETE");
+        assertEquals(Map.of(443, ruleId), ingressRuleIdsByPort(ec2, groupId), "a removed first resource");
+
+        CfnStackWaits.updateStack(cfn, stackName, template(first + "," + second), "UPDATE_COMPLETE");
+        CfnStackWaits.deleteStack(cfn, stackName);
+        assertEquals(Map.of(), ingressRuleIdsByPort(ec2, groupId), "a deleted stack");
+    }
+
+    private static String template(String resources) {
+        return "{\"Resources\":{" + resources + "}}";
+    }
+
+    private static String httpsRule(String logicalId, String groupId, int port) {
+        return """
+                "%s": {"Type": "AWS::EC2::SecurityGroupIngress", "Properties": {"GroupId": "%s", "IpProtocol": "tcp",
+                  "FromPort": %d, "ToPort": %d, "CidrIp": "10.6.0.0/16"}}""".formatted(logicalId, groupId, port, port);
+    }
+
+    private static Map<Integer, String> ingressRuleIdsByPort(Ec2Client ec2, String groupId) {
+        return ec2.describeSecurityGroupRules(request -> request.filters(
+                filter -> filter.name("group-id").values(groupId))).securityGroupRules().stream()
+                .filter(rule -> !rule.isEgress())
+                .collect(Collectors.toMap(SecurityGroupRule::fromPort, SecurityGroupRule::securityGroupRuleId));
     }
 
     /** Re-running a template must not stack up duplicate permissions, or orphan replaced ones. */
