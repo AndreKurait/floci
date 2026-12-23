@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -508,17 +509,23 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             policy = null;
         }
         deployments.shift(resource, region, current, prior.getFunctionVersion(), policy, rollbackProgress);
-        updateAlias(region, functionName, prior.getName(), prior.getFunctionVersion(),
-                prior.getDescription() != null ? prior.getDescription() : "",
-                prior.getRoutingConfig() != null ? prior.getRoutingConfig() : Map.of());
+        // On another account's function only what differs is asked for: the update may have been refused that right.
+        boolean asked = functions.isAnotherAccounts(functionName);
+        if (!asked || !hasSettingsOf(prior, current)) {
+            updateAlias(region, functionName, prior.getName(), prior.getFunctionVersion(),
+                    prior.getDescription() != null ? prior.getDescription() : "",
+                    prior.getRoutingConfig() != null ? prior.getRoutingConfig() : Map.of());
+        }
+        Optional<Integer> held = asked
+                ? requestedConcurrency(region, functionName, prior.getName(), account) : Optional.empty();
         if (snapshot.has("provisionedCount")) {
             int count = snapshot.path("provisionedCount").asInt();
-            ProvisionedConcurrencyPool.Status status = putProvisionedConcurrency(
-                    region, functionName, prior.getName(), count, account);
-            awaitProvisionedConcurrency("alias", functionName, prior.getName(), count, status, region, account);
-        } else if (!functions.isAnotherAccounts(functionName)
-                || requestedConcurrency(region, functionName, prior.getName(), account).isPresent()) {
-            // Another account's function need not grant the drop of capacity the alias does not have.
+            if (!held.equals(Optional.of(count))) {
+                ProvisionedConcurrencyPool.Status status = putProvisionedConcurrency(
+                        region, functionName, prior.getName(), count, account);
+                awaitProvisionedConcurrency("alias", functionName, prior.getName(), count, status, region, account);
+            }
+        } else if (!asked || held.isPresent()) {
             deleteProvisionedConcurrency(region, functionName, prior.getName(), account);
         }
         resource.getAttributes().remove(SNAPSHOT_ATTR);
@@ -602,6 +609,13 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
                                                                          String qualifier, String account) {
         return functions.call("GetProvisionedConcurrencyConfig", region, functionName, Map.of("Qualifier", qualifier),
                 () -> provisionedConcurrency.get(region, functionName, qualifier, account));
+    }
+
+    private static boolean hasSettingsOf(LambdaAlias prior, LambdaAlias current) {
+        return Objects.equals(prior.getFunctionVersion(), current.getFunctionVersion())
+                && Objects.equals(prior.getDescription(), current.getDescription())
+                && Objects.equals(Objects.requireNonNullElse(prior.getRoutingConfig(), Map.of()),
+                        Objects.requireNonNullElse(current.getRoutingConfig(), Map.of()));
     }
 
     /** The provisioned concurrency that was asked for on {@code qualifier}, when it has any. */

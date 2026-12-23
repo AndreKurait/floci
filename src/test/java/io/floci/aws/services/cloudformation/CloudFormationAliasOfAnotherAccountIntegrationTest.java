@@ -137,6 +137,28 @@ class CloudFormationAliasOfAnotherAccountIntegrationTest extends CloudFormationE
     }
 
     @Test
+    void aRefusedUpdateIsUndoneWithoutTheRefusedRight() {
+        Map<String, String> caller = caller(EVERYTHING);
+        grantAliases();
+        deploy("CreateStack", caller, template(function, "first", 0), "CREATE_COMPLETE");
+        grant("live", PUT, GET, DELETE);
+        deploy("UpdateStack", caller, template(function, "second", 2), "UPDATE_COMPLETE");
+
+        revoke("live", PUT);
+        deploy("UpdateStack", caller, template(function, "third", 3), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(failure(), containsString("is not authorized to perform: " + PUT));
+        assertEquals("second", description());
+        assertEquals(List.of(2), capacities(theirs));
+
+        revoke(null, "lambda:UpdateAlias");
+        String before = state(theirs);
+        deploy("UpdateStack", caller, template(function, "fourth", 2), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(failure(), containsString("is not authorized to perform: lambda:UpdateAlias"));
+        assertEquals(before, state(theirs));
+        assertEquals(ownBefore, state(own));
+    }
+
+    @Test
     void theStacksRoleNeedsTheRightToo() {
         grantAliases();
         createAs(caller(EVERYTHING, allow("iam:PassRole")), template(function, "of the role", 0),
@@ -187,6 +209,11 @@ class CloudFormationAliasOfAnotherAccountIntegrationTest extends CloudFormationE
             theirs.addPermission(request -> request.functionName(name).qualifier(qualifier).principal(account)
                     .statementId(action.substring("lambda:".length())).action(action));
         }
+    }
+
+    private void revoke(String qualifier, String action) {
+        theirs.removePermission(request -> request.functionName(name).qualifier(qualifier)
+                .statementId(action.substring("lambda:".length())));
     }
 
     private void capacity(LambdaClient lambda, int count) {
