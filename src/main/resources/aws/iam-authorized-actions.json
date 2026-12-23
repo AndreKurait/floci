@@ -6293,6 +6293,33 @@
           }
         }
       ]
+    },
+    "aps": {
+      "CreateWorkspace": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "aps",
+          "calledVia": "aps.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "aps",
+          "calledVia": "aps.amazonaws.com",
+          "request": {
+            "RetiringPrincipal": "aps.<Region>.amazonaws.com",
+            "Operations": [
+              "GenerateDataKey",
+              "Decrypt",
+              "DescribeKey"
+            ],
+            "GranteePrincipal": "aps.<Region>.amazonaws.com"
+          }
+        }
+      ]
     }
   },
   "forwardedKeys": {

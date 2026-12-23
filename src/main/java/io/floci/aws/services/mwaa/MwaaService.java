@@ -139,6 +139,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private final S3Service s3Service;
     private final MwaaLogShipper logShipper;
     private final MwaaEventPublisher events;
+    private final MwaaKmsKey kmsKeys;
     /** Runs DAG-sync reinstalls, which can take minutes, off the poller that syncs every environment. */
     private final Executor requirementsInstaller;
     private final Clock clock;
@@ -183,9 +184,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     public MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                        MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
                        PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
-                       MwaaEventPublisher events) {
+                       MwaaEventPublisher events, MwaaKmsKey kmsKeys) {
         this(storageFactory, config, regionResolver, environmentManager, proxyManager, portAllocator, s3Service,
-                logShipper, events,
+                logShipper, events, kmsKeys,
                 Executors.newFixedThreadPool(REQUIREMENTS_INSTALL_THREADS, runnable -> {
                     Thread thread = new Thread(runnable, "mwaa-requirements-install");
                     thread.setDaemon(true);
@@ -197,7 +198,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                 MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
                 PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
-                MwaaEventPublisher events, Executor requirementsInstaller, Clock clock) {
+                MwaaEventPublisher events, MwaaKmsKey kmsKeys, Executor requirementsInstaller, Clock clock) {
         this.storage = storageFactory.create("mwaa", "mwaa-environments.json",
                 new TypeReference<Map<String, Environment>>() {
                 });
@@ -212,6 +213,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         this.s3Service = s3Service;
         this.logShipper = logShipper;
         this.events = events;
+        this.kmsKeys = kmsKeys;
         this.requirementsInstaller = requirementsInstaller;
         this.clock = clock;
     }
@@ -672,6 +674,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 putEnvironment(environment);
                 if (restoring.creating()) {
                     environmentManager.stopEnvironment(environment);
+                    kmsKeys.retireGrants(environment, grantIdsOf(environment));
                     runtimeStorage.deleteForAccount(restoring.accountId(), restoring.key());
                 }
             }
@@ -767,6 +770,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String environmentClass = request.getEnvironmentClass() != null ? request.getEnvironmentClass() : "mw1.small";
         ServerCounts serverCounts = serverCounts(environmentClass, request.getSchedulers(), request.getMinWebservers(),
                 request.getMaxWebservers(), ServerCounts.defaultsOf(environmentClass));
+        kmsKeys.check(request.getKmsKey(), region);
 
         String arn = AwsArnUtils.Arn.of("airflow", region, accountId, MwaaResourceType.ENVIRONMENT.prefix() + name).toString();
 
@@ -777,6 +781,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setCreatedAt(Instant.now());
         environment.setStatus(EnvironmentStatus.CREATING);
         environment.setExecutionRoleArn(request.getExecutionRoleArn());
+        environment.setKmsKey(request.getKmsKey());
         environment.setAirflowVersion(version);
         environment.setSourceBucketArn(request.getSourceBucketArn());
         environment.setDagS3Path(request.getDagS3Path());
@@ -799,13 +804,19 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setWeeklyMaintenanceWindowStart(request.getWeeklyMaintenanceWindowStart());
         environment.setTags(request.getTags() != null ? new HashMap<>(request.getTags()) : new HashMap<>());
 
+        boolean mock = config.services().mwaa().mock();
+        boolean needsImagePull = !mock && environmentManager.needsImagePull(version);
         logShipper.configure(environment, null);
+        List<String> grantIds = kmsKeys.attachGrants(environment);
+        if (!grantIds.isEmpty()) {
+            putRuntime(environment, grantIds);
+        }
         environment.announceStatus();
 
-        if (config.services().mwaa().mock()) {
+        if (mock) {
             environment.setStatus(EnvironmentStatus.AVAILABLE);
             environment.setWebserverUrl(buildWebserverUrl(config.services().mwaa().proxyBasePort()));
-        } else if (environmentManager.needsImagePull(version)) {
+        } else if (needsImagePull) {
             startAfterImagePull(environment, accountId, region);
             return environment;
         } else {
@@ -939,6 +950,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 portAllocator.release(proxyPort);
             }
         }
+        kmsKeys.retireGrants(environment, grantIdsOf(environment));
+        runtimeStorage.deleteForAccount(environmentAccount(environment),
+                environmentKey(environmentRegion(environment), environment.getName()));
     }
 
     public Environment getEnvironment(String name) {
@@ -1316,6 +1330,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         requirementsEtagByEnvironment.remove(environmentIdentity);
         bootstrapInstallsToCheck.remove(environmentIdentity);
         logShipper.forget(environment);
+        kmsKeys.retireGrants(environment, grantIdsOf(environment));
     }
 
     public Map<String, Object> createWebLoginToken(String name, String iamIdentity) {
@@ -2139,9 +2154,22 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     private void putRuntime(Environment environment) {
+        putRuntime(environment, grantIdsOf(environment));
+    }
+
+    private void putRuntime(Environment environment, List<String> grantIds) {
+        EnvironmentRuntime runtime = EnvironmentRuntime.of(environment);
+        runtime.setKmsGrantIds(grantIds.isEmpty() ? null : grantIds);
         runtimeStorage.putForAccount(environmentAccount(environment),
-                environmentKey(environmentRegion(environment), environment.getName()),
-                EnvironmentRuntime.of(environment));
+                environmentKey(environmentRegion(environment), environment.getName()), runtime);
+    }
+
+    /** The grants recorded for this environment, not for an earlier one of its name. */
+    private List<String> grantIdsOf(Environment environment) {
+        return runtimeStorage.getForAccount(environmentAccount(environment),
+                        environmentKey(environmentRegion(environment), environment.getName()))
+                .filter(runtime -> Objects.equals(runtime.getEnvironmentCreatedAt(), environment.getCreatedAt()))
+                .map(EnvironmentRuntime::getKmsGrantIds).orElse(List.of());
     }
 
     private Optional<Environment> getStoredEnvironment(String accountId, String region, String name) {

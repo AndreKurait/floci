@@ -102,7 +102,8 @@ class ApsLoggingDeliveryPermissionTest {
     void aSignedCaller() {
         when(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).thenReturn(CALLER);
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
-        controller = new ApsController(service, regions, JacksonConfig.jsonMapper(), enforcement);
+        controller = new ApsController(service, regions, JacksonConfig.jsonMapper(), enforcement,
+                mock(ApsWorkspaceKeys.class));
     }
 
     @ParameterizedTest
@@ -172,9 +173,9 @@ class ApsLoggingDeliveryPermissionTest {
         when(service.describeQueryLoggingConfiguration(any(), any())).thenThrow(none);
 
         assertSame(none, assertThrows(AwsException.class,
-                () -> controller.describeLoggingConfiguration(headers, WORKSPACE)));
+                () -> controller.describeLoggingConfiguration(WORKSPACE)));
         assertSame(none, assertThrows(AwsException.class,
-                () -> controller.describeQueryLoggingConfiguration(headers, WORKSPACE)));
+                () -> controller.describeQueryLoggingConfiguration(WORKSPACE)));
 
         verifyNoInteractions(enforcement);
     }
@@ -182,7 +183,8 @@ class ApsLoggingDeliveryPermissionTest {
     @ParameterizedTest
     @EnumSource(Change.class)
     void aControllerWithNoRequestFilterChangesNoDelivery(Change change) {
-        ApsController unfiltered = new ApsController(service, regions, JacksonConfig.jsonMapper());
+        ApsController unfiltered = new ApsController(service, regions, JacksonConfig.jsonMapper(),
+                mock(ApsWorkspaceKeys.class));
 
         assertThrows(IllegalStateException.class, () -> change.call(unfiltered, headers, uri));
 

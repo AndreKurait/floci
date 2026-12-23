@@ -2286,6 +2286,7 @@ public final class IamAuthorizedActions {
                         || members.values().stream().anyMatch(values -> values.isEmpty() || values.contains(""))
                         || CREATE_GRANT.equals(action) && !(lists.contains("Operations") && !lists.contains(GRANTEE)
                                 && (members.containsKey(GRANTEE) || unknown.contains(GRANTEE)))
+                        || use.has("request") && use.path("request").properties().isEmpty()
                         // S3Controller builds the body itself, from the context alone.
                         || "s3".equals(namespace.getKey()) && use.has("request")
                         || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")) {

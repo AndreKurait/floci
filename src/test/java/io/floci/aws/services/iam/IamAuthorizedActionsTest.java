@@ -1086,6 +1086,34 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.forwarded("ssm:PutParameter"));
     }
 
+    /**
+     * A workspace naming a customer managed key has AMP make, as the caller, the requests the AMP user guide's
+     * encryption at rest page gives, in its key policy's order: DescribeKey, then the CreateGrant giving AMP's endpoint
+     * in the Region the key's operations, with the members its CloudTrail event gives, and nothing for another
+     * operation.
+     */
+    @Test
+    void aWorkspaceWithACustomerManagedKeyHasAmpMakeTheGuidesKmsRequestsAsTheCaller() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("aps:CreateWorkspace");
+        assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant"),
+                uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            assertEquals("key", use.type());
+            assertEquals("kms:ViaService", use.viaService());
+            assertEquals("aps", use.endpoint());
+            assertEquals("aps.amazonaws.com", use.calledVia());
+            assertEquals(Set.of(), use.given());
+        }
+        String workspace = "arn:aws:aps:eu-west-1:111122223333:workspace/ws-1";
+        assertNull(uses.get(0).request(workspace, Map.of()));
+        ObjectNode grant = JsonNodeFactory.instance.objectNode()
+                .put("RetiringPrincipal", "aps.eu-west-1.amazonaws.com")
+                .put("GranteePrincipal", "aps.eu-west-1.amazonaws.com");
+        grant.putArray("Operations").add("GenerateDataKey").add("Decrypt").add("DescribeKey");
+        assertEquals(grant, uses.get(1).request(workspace, Map.of()));
+        assertEquals(List.of(), IamAuthorizedActions.forwarded("aps:UpdateWorkspaceAlias"));
+    }
+
     /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */
     @ParameterizedTest
     @CsvSource({
@@ -1130,7 +1158,8 @@ class IamAuthorizedActionsTest {
             "\"context\": {\"member\": \"EncryptionContext\", \"pairs\": {}}",
             "\"context\": {\"member\": \"EncryptionContext\", \"pairs\": {\"aws:x\": \"region\"}}",
             "\"context\": {\"pairs\": {\"aws:x\": \"name\"}}",
-            "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"pairs\": {\"aws:x\": \"name\"}}"
+            "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"pairs\": {\"aws:x\": \"name\"}}",
+            "\"request\": {}", "\"request\": \"GranteePrincipal\"", "\"request\": [\"Decrypt\"]"
     })
     void aForwardedRequestWithHalfAnOptionOrContextIsRefused(String part) {
         InputStream file = json("""
