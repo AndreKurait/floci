@@ -223,7 +223,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * concurrent Docker requests. VPC route reconciliation writes helpers at the same width. Values below
          * 1 mean the default.
          */
-        @WithDefault("4")
+        @WithDefault("64")
         int policyWriteConcurrency();
     }
 

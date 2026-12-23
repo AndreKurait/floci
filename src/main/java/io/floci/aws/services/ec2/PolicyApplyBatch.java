@@ -7,7 +7,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Bounded Docker operations that must all finish before failure handling can quarantine helpers. */
 public final class PolicyApplyBatch {
-    static final int DEFAULT_WORKERS = 4;
+    /** Many, as an operation waits for Docker and the kernel far longer than it computes. */
+    static final int DEFAULT_WORKERS = 64;
 
     private PolicyApplyBatch() {}
 

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SecurityGroupFirewallParallelApplyTest extends SecurityGroupFirewallPeerFixture {
     @Test
     void stablePoliciesOverlapWithAtMostFourWorkers() throws Exception {
+        policyWriteConcurrency = 4;
         SecurityGroupFirewallManager manager = ready(8);
         CountDownLatch four = new CountDownLatch(4);
         CountDownLatch release = new CountDownLatch(1);
