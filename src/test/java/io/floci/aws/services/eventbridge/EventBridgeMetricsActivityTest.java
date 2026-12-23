@@ -1,5 +1,6 @@
 package io.floci.aws.services.eventbridge;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.eventbridge.EventBridgeMetricsActivity.Dimensions;
 import io.floci.aws.services.eventbridge.EventBridgeMetricsActivity.Drained;
 import io.floci.aws.services.eventbridge.EventBridgeMetricsActivity.Snapshot;
@@ -9,6 +10,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -210,6 +213,19 @@ class EventBridgeMetricsActivityTest {
         activity.reset();
 
         assertTrue(activity.drain().isEmpty());
+    }
+
+    // Catches: metrics published for a closed account, or another account's lost with them.
+    @Test
+    void purgeAccountForgetsTheTickOfTheAccountAlone() {
+        String otherRule = "arn:aws:events:us-east-1:999999999999:rule/other";
+        activity.ruleMatched(rule(DEFAULT_RULE));
+        activity.ruleMatched(rule(otherRule));
+
+        activity.purgeAccount(AwsArnUtils.parse(DEFAULT_RULE).accountId());
+
+        assertEquals(Set.of("999999999999"),
+                activity.drain().stream().map(d -> d.subject().accountId()).collect(Collectors.toSet()));
     }
 
     private static Rule rule(String arn) {

@@ -252,6 +252,11 @@ public class EventBridgeMetricsActivity {
         subjects.clear();
     }
 
+    /** Forgets every count of the account's rules and buses. */
+    synchronized void purgeAccount(String accountId) {
+        subjects.keySet().removeIf(subject -> accountId.equals(subject.accountId()));
+    }
+
     /** Hands over what happened since the previous call and starts the next tick empty. */
     synchronized List<Drained> drain() {
         List<Drained> drained = new ArrayList<>();

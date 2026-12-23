@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -176,6 +177,24 @@ class RuleSchedulerTest {
         fire.getAllValues().get(0).handle(1L);
 
         assertTrue(scheduler.isRunning(RULE_ARN), "the recreated rule must keep its timer");
+    }
+
+    // Catches: a closed account's rules that go on firing, or another account's that stop with them.
+    @Test
+    void purgeAccountStopsTheTimersOfTheAccountsRulesAlone() {
+        String otherRule = "arn:aws:events:us-east-1:111111111111:rule/default/timer-stop-rule";
+        Vertx vertx = mock(Vertx.class);
+        when(vertx.setPeriodic(anyLong(), any())).thenReturn(1L, 2L);
+        RuleScheduler scheduler = newScheduler(vertx, new StoppingInvoker(() -> { }));
+        scheduler.startScheduler(RULE_ARN, "rate(1 minute)", () -> toScheduleData(enabledRule()));
+        scheduler.startScheduler(otherRule, "rate(1 minute)", () -> toScheduleData(enabledRule()));
+
+        scheduler.purgeAccount(ACCOUNT);
+
+        verify(vertx).cancelTimer(1L);
+        verify(vertx, never()).cancelTimer(2L);
+        assertFalse(scheduler.isRunning(RULE_ARN), "a closed account's rule must not keep its timer");
+        assertTrue(scheduler.isRunning(otherRule), "another account's rule must keep its timer");
     }
 
     @Test

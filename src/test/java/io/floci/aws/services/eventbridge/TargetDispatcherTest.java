@@ -431,6 +431,25 @@ class TargetDispatcherTest {
         verifyNoDeadLetter();
     }
 
+    // Catches: a closed account's events delivered, or dead-lettered, by a retry after the account is gone.
+    @Test
+    void purgeAccountDropsTheRetriesOfTheAccountsRulesAlone() {
+        when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
+        Target target = sqsTarget(null, DLQ_ARN);
+        dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
+        dispatcher.dispatch("arn:aws:events:us-east-1:111111111111:rule/orders", target, EVENT, REGION,
+                () -> List.of(target));
+
+        dispatcher.purgeAccount("111111111111");
+        tickAt(T0.plusSeconds(1));
+        verify(sqsService, times(3)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
+
+        dispatcher.purgeAccount("000000000000");
+        tickAt(T0.plusSeconds(3600));
+        verify(sqsService, times(3)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
+        verifyNoDeadLetter();
+    }
+
     @Test
     void attemptFailingAfterAResetIsNeitherRetriedNorDeadLettered() {
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenAnswer(invocation -> {
