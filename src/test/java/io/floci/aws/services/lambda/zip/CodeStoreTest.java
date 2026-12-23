@@ -1,16 +1,30 @@
 package io.floci.aws.services.lambda.zip;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.FileSystem;
+import java.nio.file.FileSystemException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.Random;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -19,6 +33,7 @@ class CodeStoreTest {
     private static final String ACCOUNT_A = "111111111111";
     private static final String ACCOUNT_B = "222222222222";
     private static final String REGION = "us-east-1";
+    private static final String OTHER_REGION = "eu-west-1";
 
     @Test
     void sameFunctionNameInTwoAccountsResolvesToDistinctDirectories(@TempDir Path baseDir) {
@@ -179,6 +194,202 @@ class CodeStoreTest {
         assertTrue(version.normalize().startsWith(baseDir.normalize()));
     }
 
+    @Test
+    void functionsAndVersionsLeadToOnePackageUntilTheLastIsGone(@TempDir Path baseDir) throws IOException {
+        CodeStore store = new CodeStore(baseDir);
+        Path first = store.getCodePath(ACCOUNT_A, REGION, "first");
+        Path second = store.getCodePath(ACCOUNT_A, OTHER_REGION, "second");
+        deploy(store, first, "handler");
+        store.install(store.link(store.packageAt(first), second), second);
+        Path version = store.copyForVersion(ACCOUNT_A, REGION, "first", "1", first);
+
+        for (Path path : List.of(first, second, version)) {
+            assertEquals("handler", Files.readString(path.resolve("index.js")));
+            assertEquals(packages(baseDir), List.of(path.toRealPath()));
+        }
+        assertTrue(store.exists(ACCOUNT_A, OTHER_REGION, "second"));
+
+        store.delete(ACCOUNT_A, REGION, "first");
+        assertFalse(store.exists(ACCOUNT_A, REGION, "first"));
+        assertFalse(Files.exists(version, LinkOption.NOFOLLOW_LINKS));
+        assertEquals("handler", Files.readString(second.resolve("index.js")));
+
+        deploy(store, second, "changed");
+        assertEquals("changed", Files.readString(second.resolve("index.js")));
+        assertEquals(1, packages(baseDir).size());
+
+        store.delete(ACCOUNT_A, OTHER_REGION, "second");
+        assertEquals(List.of(), packages(baseDir));
+    }
+
+    @Test
+    void aPackageOfAnEarlierRunGoesWithItsLastUser(@TempDir Path baseDir) throws IOException {
+        CodeStore before = new CodeStore(baseDir);
+        for (String function : List.of("first", "second")) {
+            Path path = before.getCodePath(ACCOUNT_A, REGION, function);
+            deploy(before, path, function);
+            before.copyForVersion(ACCOUNT_A, REGION, function, "1", path);
+            before.copyForVersion(ACCOUNT_A, REGION, function, "2", path);
+        }
+
+        CodeStore store = new CodeStore(baseDir);
+        Path first = store.getCodePath(ACCOUNT_A, REGION, "first");
+        // What is left of the first package after each step: the function and version 2, and then version 2 alone.
+        store.deleteVersion(ACCOUNT_A, REGION, "first", "1");
+        deploy(store, first, "changed");
+        assertEquals("first", Files.readString(store.getVersionCodePath(ACCOUNT_A, REGION, "first", "2").resolve("index.js")));
+        assertEquals(3, packages(baseDir).size());
+        store.deleteVersion(ACCOUNT_A, REGION, "first", "2");
+        assertEquals(2, packages(baseDir).size());
+
+        Path second = store.getCodePath(ACCOUNT_A, REGION, "second");
+        Path version = store.copyForVersion(ACCOUNT_A, REGION, "second", "3", second);
+        deploy(store, second, "changed too");
+        assertEquals("second", Files.readString(version.resolve("index.js")));
+        store.delete(ACCOUNT_A, REGION, "second");
+        assertEquals(List.of(first.toRealPath()), packages(baseDir));
+        store.delete(ACCOUNT_A, REGION, "first");
+        assertEquals(List.of(), packages(baseDir));
+    }
+
+    /** A start that reads the path while a deployment replaces the link there. */
+    @Test
+    void aDeploymentNeverLeavesTheFunctionWithoutCode(@TempDir Path baseDir) throws Exception {
+        CodeStore store = new CodeStore(baseDir);
+        Path path = store.getCodePath(ACCOUNT_A, REGION, "fn");
+        deploy(store, path, "0");
+        AtomicBoolean deployed = new AtomicBoolean();
+        try (ExecutorService start = Executors.newSingleThreadExecutor()) {
+            Future<Integer> missing = start.submit(() -> {
+                int times = 0;
+                while (!deployed.get()) {
+                    times += Files.isSymbolicLink(path) ? 0 : 1;
+                }
+                return times;
+            });
+            for (int deployment = 1; deployment <= 300; deployment++) {
+                deploy(store, path, String.valueOf(deployment));
+            }
+            deployed.set(true);
+            assertEquals(0, missing.get(10, TimeUnit.SECONDS));
+        }
+        assertEquals("300", Files.readString(path.resolve("index.js")));
+        assertEquals(1, packages(baseDir).size());
+    }
+
+    @Test
+    void aFailedDeploymentLeavesTheFunctionItsCode(@TempDir Path baseDir) throws IOException {
+        CodeStore store = new CodeStore(baseDir);
+        Path path = store.getCodePath(ACCOUNT_A, REGION, "fn");
+        deploy(store, path, "handler");
+        assertThrows(IOException.class, () -> store.deploy(path, directory -> {
+            throw new IOException("no ZIP");
+        }));
+        assertEquals("handler", Files.readString(path.resolve("index.js")));
+        assertEquals(List.of(path.toRealPath()), packages(baseDir));
+    }
+
+    @Test
+    void theFilesOfAnEarlierFlociGoWithTheNextDeployment(@TempDir Path baseDir) throws IOException {
+        CodeStore store = new CodeStore(baseDir);
+        Path path = store.getCodePath(ACCOUNT_A, REGION, "fn");
+        writeHandler(path, "earlier");
+        writeHandler(store.getVersionCodePath(ACCOUNT_A, REGION, "fn", "1"), "version");
+
+        deploy(store, path, "handler");
+
+        assertEquals("handler", Files.readString(path.resolve("index.js")));
+        assertEquals(List.of(path.toRealPath()), packages(baseDir));
+        try (Stream<Path> region = Files.list(path.getParent())) {
+            assertEquals(2, region.count(), "the function and its versions");
+        }
+        store.delete(ACCOUNT_A, REGION, "fn");
+        assertFalse(Files.exists(store.getVersionsPath(ACCOUNT_A, REGION, "fn")));
+        assertEquals(List.of(), packages(baseDir));
+    }
+
+    @Test
+    void withoutSymbolicLinksEachPathHasItsOwnFiles(@TempDir Path baseDir) throws IOException {
+        CodeStore store = new CodeStore(baseDir) {
+            @Override
+            void createLink(Path link, Path directory) throws IOException {
+                throw new FileSystemException(link.toString(), null, "Operation not permitted");
+            }
+        };
+        Path path = store.getCodePath(ACCOUNT_A, REGION, "fn");
+        deploy(store, path, "first");
+        Path version = store.copyForVersion(ACCOUNT_A, REGION, "fn", "1", path);
+        deploy(store, path, "second");
+
+        assertTrue(Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS));
+        assertEquals("second", Files.readString(path.resolve("index.js")));
+        assertEquals("first", Files.readString(version.resolve("index.js")));
+        assertEquals(List.of(), packages(baseDir));
+        store.delete(ACCOUNT_A, REGION, "fn");
+        assertFalse(Files.exists(path));
+    }
+
+    /** Deployments, further functions of a package, versions and deletions at once, which each leave the others their code. */
+    @Test
+    @Timeout(60)
+    void changesAtOnceLeaveEachFunctionItsPackage(@TempDir Path baseDir) throws Exception {
+        CodeStore store = new CodeStore(baseDir);
+        int functions = 8;
+        List<Future<?>> changes = new ArrayList<>();
+        try (ExecutorService callers = Executors.newFixedThreadPool(functions)) {
+            for (int number = 0; number < functions; number++) {
+                String name = "fn-" + number;
+                Path path = store.getCodePath(ACCOUNT_A, REGION, name);
+                Random random = new Random(number);
+                changes.add(callers.submit(() -> {
+                    for (int change = 0; change < 400; change++) {
+                        switch (random.nextInt(4)) {
+                            case 0 -> deploy(store, path, UUID.randomUUID().toString());
+                            case 1 -> {
+                                Path other = store.packageAt(
+                                        store.getCodePath(ACCOUNT_A, REGION, "fn-" + random.nextInt(functions)));
+                                Path link = other == null ? null : store.link(other, path);
+                                if (link != null) {
+                                    store.install(link, path);
+                                }
+                            }
+                            case 2 -> {
+                                Path version = store.copyForVersion(ACCOUNT_A, REGION, name, "1", path);
+                                if (version != null) {
+                                    assertEquals(36, Files.readString(version.resolve("index.js")).length());
+                                }
+                            }
+                            default -> store.delete(ACCOUNT_A, REGION, name);
+                        }
+                        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+                            assertEquals(36, Files.readString(path.resolve("index.js")).length());
+                        }
+                    }
+                    store.delete(ACCOUNT_A, REGION, name);
+                    return null;
+                }));
+            }
+            for (Future<?> change : changes) {
+                change.get();
+            }
+        }
+        assertEquals(List.of(), packages(baseDir));
+    }
+
+    /** What {@link CodeStore#deploy} does with a package of one file. */
+    private void deploy(CodeStore store, Path codePath, String content) throws IOException {
+        store.deploy(codePath, directory -> writeHandler(directory, content));
+    }
+
+    private static List<Path> packages(Path baseDir) throws IOException {
+        try (Stream<Path> packages = Files.list(baseDir.toRealPath().resolve(ACCOUNT_A).resolve("@packages"))) {
+            return packages.toList();
+        } catch (NoSuchFileException e) {
+            return List.of();
+        }
+    }
+
+    /** The files of a function that an earlier Floci deployed, which are at its path itself. */
     @Test
     void versionFilesRemainIndependentAfterInPlaceHostEdits(@TempDir Path baseDir)
             throws IOException {

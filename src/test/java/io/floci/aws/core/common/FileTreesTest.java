@@ -76,7 +76,7 @@ class FileTreesTest {
         Files.createSymbolicLink(source.resolve("directory-link"), Path.of("d1"));
         Path target = dir.resolve("a/b/target");
 
-        FileTrees.copy(source, target, FileTrees.timeAfterChanges(dir));
+        FileTrees.copy(source, target);
         Files.writeString(source.resolve("d0/e0/f0"), "changed in place");
 
         for (int number = 0; number < 300; number++) {
@@ -92,13 +92,15 @@ class FileTreesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"edited", "added", "removed", "replaced"})
-    void aTreeThatHasChangedSinceIsNotCopied(String change, @TempDir Path dir) throws IOException {
+    void aChangeOfATreeIsSeen(String change, @TempDir Path dir) throws IOException {
         Path source = dir.resolve("source");
         Path file = source.resolve("lib/file.txt");
         Files.createDirectories(file.getParent());
         Files.writeString(file, "x");
+        Files.createSymbolicLink(source.resolve("link"), Path.of("missing"));
+        FileTrees.copy(source.resolve("lib"), dir.resolve("equal/lib"));
         FileTime since = FileTrees.timeAfterChanges(dir);
-        FileTrees.copy(source, dir.resolve("unchanged"), since);
+        assertTrue(FileTrees.isUnchangedSince(source, since));
         switch (change) {
             case "edited" -> {
                 FileTime before = Files.getLastModifiedTime(file);
@@ -109,11 +111,11 @@ class FileTreesTest {
             case "removed" -> Files.delete(file);
             default -> {
                 Files.move(source, dir.resolve("aside"));
-                Files.move(dir.resolve("unchanged"), source);
+                Files.move(dir.resolve("equal"), source);
             }
         }
 
-        assertThrows(IOException.class, () -> FileTrees.copy(source, dir.resolve("changed"), since));
-        FileTrees.copy(source, dir.resolve("as-it-is"));
+        assertFalse(FileTrees.isUnchangedSince(source, since));
+        assertTrue(FileTrees.isUnchangedSince(source, FileTrees.timeAfterChanges(dir)));
     }
 }

@@ -9,24 +9,24 @@ import io.floci.aws.services.s3.model.S3Object;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 
 /**
  * Unpacks a package once for all functions of an account that name the same S3 object. The first one unpacks it, and
- * each other one gets a copy of its files, which takes a fraction of the time and, where the filesystem shares the
- * bytes of copies, nearly no room. Each function has files of its own, so a change of one function's files reaches no
- * other one.
+ * each other one leads to the same directory ({@link CodeStore}), which takes neither time nor room. A deployment or a
+ * deletion of one function leaves the package to the others.
  *
- * <p>Nothing is kept for later: the files are those of the last function that got them. When it is deleted, gets other
- * code or has a file changed on the host, the next function unpacks the package again.
+ * <p>Nothing is kept for later. When no function has the package any more, when the last one that got it is deleted or
+ * gets other code, or when a file was changed on the host, the next function unpacks the package again.
  */
 public final class SharedPackages {
 
@@ -55,10 +55,14 @@ public final class SharedPackages {
         DeploymentPackage stage() throws IOException;
     }
 
-    /** A function that has the package, its files unchanged since {@code since} and its ZIP stored with {@code eTag}. */
-    private record Unpacked(Destination at, FileTime since, String eTag, String sha256) { }
+    /**
+     * A package that functions have: its {@code directory}, unchanged since {@code since}, and its ZIP, which is stored with
+     * {@code eTag} for the function that got the package last.
+     */
+    private record Unpacked(Path directory, FileTime since, Destination at, String eTag, String sha256) { }
 
     private final S3Service s3Service;
+    private final CodeStore codeStore;
     private final Map<Source, Unpacked> unpacked = Collections.synchronizedMap(
             new LinkedHashMap<>(16, 0.75f, true) {
                 @Override
@@ -67,16 +71,20 @@ public final class SharedPackages {
                 }
             });
     private final ReentrantLock[] locks = Stream.generate(ReentrantLock::new).limit(LOCKS).toArray(ReentrantLock[]::new);
-    /** Cleared where the filesystem doesn't tell when a file changed: functions would wait for files they can't get. */
+    /**
+     * Cleared where the filesystem has no symbolic links or doesn't tell when a file changed: functions would wait for
+     * files they can't get.
+     */
     private volatile boolean sharing = true;
 
-    public SharedPackages(S3Service s3Service) {
+    public SharedPackages(S3Service s3Service, CodeStore codeStore) {
         this.s3Service = s3Service;
+        this.codeStore = codeStore;
     }
 
     /**
-     * The package {@code source} for the function at {@code destination}: a copy of another function's files, or what
-     * {@code zip} stages when no function has them. Until the caller closes the latter, other functions that want the
+     * The package {@code source} for the function at {@code destination}: a link to the files other functions have, or
+     * what {@code zip} stages when none has them. Until the caller closes the latter, other functions that want the
      * same package wait for its files, so a caller takes no lock meanwhile that one of them could hold.
      */
     public DeploymentPackage open(Source source, Destination destination, Zip zip) throws IOException {
@@ -87,9 +95,9 @@ public final class SharedPackages {
         while (true) {
             Unpacked known = unpacked.get(source);
             if (known != null) {
-                DeploymentPackage copy = copy(source, known, destination);
-                if (copy != null) {
-                    return copy;
+                DeploymentPackage linked = link(source, known, destination);
+                if (linked != null) {
+                    return linked;
                 }
                 unpacked.remove(source, known);
             }
@@ -97,7 +105,7 @@ public final class SharedPackages {
             boolean staged = false;
             try {
                 if (unpacked.containsKey(source)) {
-                    // Unpacked while this one waited. It is copied without the lock, beside the others' copies.
+                    // Unpacked while this one waited.
                     continue;
                 }
                 DeploymentPackage opened = zip.stage();
@@ -119,8 +127,15 @@ public final class SharedPackages {
             return;
         }
         try {
-            FileTime since = FileTrees.timeAfterChanges(destination.codePath().toAbsolutePath().getParent());
-            unpacked.put(zip.source(), new Unpacked(destination, since, zip.storedETag(), zip.sha256()));
+            Path directory = codeStore.packageAt(destination.codePath());
+            if (directory != null) {
+                Unpacked known = unpacked.get(zip.source());
+                FileTime since = known != null && known.directory().equals(directory) ? known.since()
+                        : FileTrees.timeAfterChanges(directory.getParent());
+                unpacked.put(zip.source(), new Unpacked(directory, since, destination, zip.storedETag(), zip.sha256()));
+            } else if (Files.isDirectory(destination.codePath(), LinkOption.NOFOLLOW_LINKS)) {
+                throw new UnsupportedOperationException(destination.codePath() + " cannot be a symbolic link");
+            }
         } catch (UnsupportedOperationException e) {
             sharing = false;
             LOG.infov("Each Lambda function unpacks its package itself: {0}", e.getMessage());
@@ -129,28 +144,33 @@ public final class SharedPackages {
         }
     }
 
-    /** The files of {@code known} beside {@code destination}, ready to be installed there. Null when they are gone or changed. */
-    private DeploymentPackage copy(Source source, Unpacked known, Destination destination) {
-        Path codePath = destination.codePath().toAbsolutePath().normalize();
-        Path staging = codePath.resolveSibling(codePath.getFileName() + ".floci-staging-" + UUID.randomUUID());
+    /** The package {@code known} for the function at {@code destination}. Null when it is gone or has changed. */
+    private DeploymentPackage link(Source source, Unpacked known, Destination destination) {
+        Path link = null;
         try {
+            link = codeStore.link(known.directory(), destination.codePath());
+            if (link == null) {
+                return null;
+            }
             if (!known.at().equals(destination)) {
-                // First, as it takes no time and fails when that function has other code or none any more. In the
-                // functions' account, because a caller from another one has a tasks bucket of the same name.
+                // Fails when that function has other code or none any more. In the functions' account, because a caller
+                // from another one has a tasks bucket of the same name.
                 RequestScopes.callInAccount(source.account(), null, () -> s3Service.copyObject(
                         known.at().bucket(), known.at().key(), destination.bucket(), destination.key(),
                         new CopyObjectOptions().withCopySourceConditions(
                                 new CopySourceConditions(known.eTag(), null, null, null))));
             }
-            FileTrees.copy(known.at().codePath(), staging, known.since());
-            return DeploymentPackage.unpackedAt(staging, source, known.sha256(), known.eTag());
+            if (FileTrees.isUnchangedSince(known.directory(), known.since())) {
+                Path staged = link;
+                return DeploymentPackage.linked(staged, source, known.sha256(), known.eTag(),
+                        () -> codeStore.discard(staged));
+            }
+            LOG.debugv("The package at {0} has changed, unpacking it again", known.directory());
         } catch (IOException | RuntimeException e) {
-            LOG.debugv(e, "The package at {0} cannot be copied, unpacking it again", known.at().codePath());
+            LOG.debugv(e, "The package at {0} cannot be shared, unpacking it again", known.directory());
         }
-        try {
-            FileTrees.delete(staging);
-        } catch (IOException e) {
-            LOG.warnv("Could not delete {0}: {1}", staging, e.getMessage());
+        if (link != null) {
+            codeStore.discard(link);
         }
         return null;
     }

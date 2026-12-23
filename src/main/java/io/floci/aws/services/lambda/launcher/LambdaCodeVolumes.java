@@ -242,7 +242,7 @@ final class LambdaCodeVolumes {
         } catch (RuntimeException e) {
             discard(volume, e);
             if (DockerCapacityExceededException.findIn(e) == null && !tree.equals(currentTree(fn))) {
-                trees.remove(Path.of(fn.getCodeLocalPath()));
+                forgetTree(fn);
                 throw new CodeChangedException(fn, e);
             }
             throw e;
@@ -384,10 +384,10 @@ final class LambdaCodeVolumes {
         return Digests.sha256Hex(account + "/" + code);
     }
 
-    /** The digest of the function's code directory, read once for each package unpacked there. */
+    /** The digest of the function's code directory, read once for all functions whose code path leads there. */
     private String treeOf(LambdaFunction fn) {
-        Path code = Path.of(fn.getCodeLocalPath());
         try {
+            Path code = CodeTree.of(fn);
             String identity = identity(fn, code);
             Tree known = trees.get(code);
             if (known != null && known.identity().equals(identity)) {
@@ -413,7 +413,16 @@ final class LambdaCodeVolumes {
         }
     }
 
-    /** A deployment moves a new directory into place, so its file key and times change with the package. */
+    /** Reads the function's code directory again at its next start. */
+    private void forgetTree(LambdaFunction fn) {
+        try {
+            trees.remove(CodeTree.of(fn));
+        } catch (IOException gone) {
+            LOG.debugv("The code of function {0} is gone: {1}", fn.getFunctionName(), gone.getMessage());
+        }
+    }
+
+    /** A deployment brings a new directory, so its file key and times change with the package. */
     private static String identity(LambdaFunction fn, Path code) throws IOException {
         BasicFileAttributes root = Files.readAttributes(code, BasicFileAttributes.class);
         return fn.getCodeSha256() + "/" + root.fileKey() + "/" + root.creationTime() + "/" + root.lastModifiedTime();
@@ -422,7 +431,7 @@ final class LambdaCodeVolumes {
     /** The digest of the code directory as it is now, or null when it cannot be read. */
     private static String currentTree(LambdaFunction fn) {
         try {
-            return CodeTree.digest(Path.of(fn.getCodeLocalPath()));
+            return CodeTree.digest(CodeTree.of(fn));
         } catch (IOException | RuntimeException e) {
             return null;
         }
