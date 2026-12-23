@@ -109,7 +109,8 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
     public record ListedConfiguration(String functionArn, Status status) {}
 
     private static final class Allocation {
-        final Configuration configuration;
+        /** Replaced by one that differs in its number at most: what another version or revision asks for is another allocation. */
+        Configuration configuration;
         final Set<ContainerHandle> handles = new HashSet<>();
         final ArrayDeque<ContainerHandle> idle = new ArrayDeque<>();
         int launching;
@@ -334,12 +335,17 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                         target.functionArn(), target.qualifier(), count, previousCount);
                 throw failure;
             }
-            Allocation next = allocate(target);
-            allocations.put(target.key(), next);
-            if (previous != null) {
-                retired = retire(previous);
+            if (previous != null && sameTarget(previous.configuration, target) && !"FAILED".equals(previous.status)) {
+                retired = resize(previous, target);
+                result = status(previous);
+            } else {
+                Allocation next = allocate(target);
+                allocations.put(target.key(), next);
+                if (previous != null) {
+                    retired = retire(previous);
+                }
+                result = status(next);
             }
-            result = status(next);
         }
         stop(retired);
         reconcile();
@@ -432,7 +438,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
             if (allocation == null) {
                 return false;
             }
-            retire = failed || !current(allocation) || !healthy(handle);
+            retire = failed || !current(allocation) || !healthy(handle) || isFull(allocation);
             if (retire) {
                 allocation.handles.remove(handle);
                 // A reset may already have stopped and forgotten this environment while it was leased.
@@ -728,11 +734,41 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
 
     /** READY once all environments that the allocation gets are initialized: the requested ones, or those the limit leaves it. */
     private void readyWhenComplete(Allocation allocation) {
-        if (allocation.launching == 0 && allocation.handles.stream().allMatch(this::healthy)
-                && (allocation.handles.size() == allocation.configuration.requested()
-                        || environments(allocation.configuration.functionArn()) >= maxEnvironments)) {
+        long healthy = allocation.handles.stream().filter(this::healthy).count();
+        if (healthy >= allocation.configuration.requested()
+                || (allocation.launching == 0 && healthy == allocation.handles.size()
+                        && environments(allocation.configuration.functionArn()) >= maxEnvironments)) {
             allocation.status = "READY";
         }
+    }
+
+    /**
+     * Gives the allocation another number, as a scaling policy does under load: the environments it has stay, and further
+     * ones start with the next reconciliation. Returns the idle ones that are too many. Those in use go once their calls end.
+     */
+    private List<ContainerHandle> resize(Allocation allocation, Configuration target) {
+        allocation.configuration = target;
+        allocation.givenUp = false;
+        List<ContainerHandle> surplus = new ArrayList<>();
+        while (!allocation.idle.isEmpty() && initialized(allocation) > target.requested()) {
+            surplus.add(allocation.idle.removeFirst());
+        }
+        surplus.forEach(allocation.handles::remove);
+        pendingTeardown.addAll(surplus);
+        if (!staysReady()) {
+            allocation.status = "IN_PROGRESS";
+        }
+        readyWhenComplete(allocation);
+        return surplus;
+    }
+
+    /** Whether the allocation needs no further environment, as its number was lowered while some were starting or in use. */
+    private boolean isFull(Allocation allocation) {
+        return initialized(allocation) >= allocation.configuration.requested();
+    }
+
+    private long initialized(Allocation allocation) {
+        return allocation.idle.size() + leases.values().stream().filter(leased -> leased == allocation).count();
     }
 
     private void finishedLaunching(Allocation allocation) {
@@ -875,8 +911,10 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
             synchronized (lock) {
                 currentFunction(allocation.configuration);
                 if (current(allocation) && healthy(handle)) {
-                    allocation.idle.addLast(handle);
-                    retained = true;
+                    retained = !isFull(allocation);
+                    if (retained) {
+                        allocation.idle.addLast(handle);
+                    }
                     readyWhenComplete(allocation);
                 }
             }
@@ -943,9 +981,11 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
             // The number asked for, less the environments that serve a call.
             healthy = requested;
             available = requested - (int) leases.values().stream().filter(leased -> leased == allocation).count();
-        } else if ("READY".equals(state) && healthy != requested) {
+        } else if ("READY".equals(state) && healthy < requested) {
             state = "IN_PROGRESS";
         }
+        // Those that are too many since the number was lowered don't count while they last.
+        healthy = Math.min(healthy, requested);
         return new Status(requested, healthy, available, state,
                 allocation.reason, allocation.configuration.lastModified());
     }

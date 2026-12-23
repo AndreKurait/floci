@@ -1140,7 +1140,10 @@ Deleting the configuration, alias or function removes the owned environments. Ch
 alias's version reinitializes its existing allocation for the new published version and
 releases the old version's configuration conflict. The alias retains its requested quota;
 retired environments retain their local container capacity until cleanup succeeds. An identical
-Put preserves the existing healthy allocation. Failed background alias refreshes retain their
+Put preserves the existing healthy allocation. So does one with another number, which is also how
+Application Auto Scaling changes it: further environments start beside those that are there, and of
+those that are too many the idle ones stop at once and the others after their calls.
+Failed background alias refreshes retain their
 previous allocation and retry on later reconciliation without blocking other configurations.
 An alias with a configuration cannot move to
 `$LATEST`; remove the configuration first. Get and Delete remain available if the alias gains
