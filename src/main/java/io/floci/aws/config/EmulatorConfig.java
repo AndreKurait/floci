@@ -1698,6 +1698,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         @WithDefault("true")
         boolean cloudwatchMetricsEnabled();
+
+        /**
+         * Whether a DeleteAutoScalingGroup with ForceDelete answers only once the group's instances are terminated and
+         * their network interfaces are gone. AWS answers at once and keeps the interfaces in use for some seconds, so
+         * that a client that looks for them right away waits for its next look.
+         */
+        @WithDefault("false")
+        boolean forceDeleteAwaitsInstances();
     }
 
     interface ApplicationAutoScalingServiceConfig {

@@ -6965,7 +6965,7 @@ public class Ec2QueryHandler {
                 .elem("ebsOptimized", String.valueOf(inst.isEbsOptimized()))
                 .elem("enaSupport", String.valueOf(inst.isEnaSupport()))
                 .start("networkInterfaceSet");
-        for (InstanceNetworkInterface eni : inst.getNetworkInterfaces()) {
+        for (InstanceNetworkInterface eni : Ec2Service.listedInterfaces(inst)) {
             xml.start("item")
                     .elem("networkInterfaceId", eni.getNetworkInterfaceId())
                     .elem("subnetId", eni.getSubnetId())

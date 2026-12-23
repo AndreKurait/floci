@@ -18,8 +18,11 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
+import software.amazon.awssdk.services.ec2.model.Filter;
+import software.amazon.awssdk.services.ec2.model.InstanceNetworkInterface;
 import software.amazon.awssdk.services.ec2.model.InstanceNetworkInterfaceSpecification;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
+import software.amazon.awssdk.services.ec2.model.Reservation;
 import software.amazon.awssdk.services.ec2.model.RunInstancesResponse;
 
 import java.net.URI;
@@ -60,6 +63,7 @@ class Ec2TerminationNetworkInterfaceIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     private final Map<String, Runnable> pending = new ConcurrentHashMap<>();
+    private final Map<String, Instance> ending = new ConcurrentHashMap<>();
 
     @BeforeEach
     void holdPhysicalTeardownUntilExplicitlyCompleted() {
@@ -76,6 +80,7 @@ class Ec2TerminationNetworkInterfaceIntegrationTest {
                 callback.run();
             } else {
                 instance.setState(InstanceState.shuttingDown());
+                ending.put(instance.getInstanceId(), instance);
                 pending.putIfAbsent(instance.getInstanceId(), () -> {
                     instance.setState(InstanceState.terminated());
                     callback.run();
@@ -92,7 +97,7 @@ class Ec2TerminationNetworkInterfaceIntegrationTest {
         "us-gov-west-1, true",
         "us-gov-west-1, false"
     })
-    void interfaceStaysAttachedUntilPhysicalTeardownCompletes(String region, boolean deleteOnTermination)
+    void interfaceStaysAttachedUntilTheGuestHasStopped(String region, boolean deleteOnTermination)
             throws Exception {
         Ec2Client client = client("935000000001", region);
         Ec2Client foreign = client("935000000002", region);
@@ -141,6 +146,25 @@ class Ec2TerminationNetworkInterfaceIntegrationTest {
         List<NetworkInterface> during = interfaces(client, eni);
         assertEquals(1, during.size(), "Physical teardown still owns this interface");
         assertEquals(before, during.getFirst(), "An in-flight teardown must preserve the attachment");
+        assertDependency(client, group);
+
+        ending.get(instance).setInterfacesFreed(true);
+        NetworkInterface stopped = interfaces(client, eni).getFirst();
+        List<String> listed = client.describeInstances(request -> request.instanceIds(instance)).reservations().getFirst()
+                .instances().getFirst().networkInterfaces().stream()
+                .map(InstanceNetworkInterface::networkInterfaceId).toList();
+        List<Reservation> byInterface = client.describeInstances(request -> request.filters(Filter.builder()
+                .name("network-interface.network-interface-id").values(eni).build())).reservations();
+        if (deleteOnTermination) {
+            assertEquals("available", stopped.statusAsString());
+            assertNull(stopped.attachment());
+            assertEquals(List.of(), listed);
+            assertEquals(List.of(), byInterface);
+        } else {
+            assertEquals(before, stopped, "Another instance could take it before its address is free");
+            assertEquals(List.of(eni), listed);
+            assertEquals(1, byInterface.size());
+        }
         assertDependency(client, group);
         Runnable callback = pending.remove(instance);
         assertNotNull(callback);
