@@ -83,7 +83,7 @@ class Ec2MetadataServerListenersTest {
             throws IOException {
         port = FreePorts.anyInterfacePort();
         when(config.services().ec2().imdsPort()).thenReturn(port);
-        server = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), null, null, addresses, timer);
+        server = new Ec2MetadataServer(vertx, config, null, null, Clock.systemUTC(), null, null, addresses, timer);
         return server;
     }
 

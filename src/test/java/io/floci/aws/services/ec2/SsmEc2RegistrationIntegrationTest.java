@@ -7,6 +7,7 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -85,7 +86,7 @@ class SsmEc2RegistrationIntegrationTest {
         RequestScopes.runAs(ACCOUNT, REGION, () -> ssm.updateServiceSetting(DEFAULT_HOST_MANAGEMENT_ROLE,
                 "service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole", REGION));
         instance.setState(InstanceState.running());
-        issuer = new Ec2InstanceCredentials(iam);
+        issuer = new Ec2InstanceCredentials(iam, AllowingAuthorizers.allowServiceRoles());
         issuer.register(instance);
         credential = issuer.identity(instance, ACCOUNT, Instant.now()).orElseThrow();
         KeyPairGenerator keys = KeyPairGenerator.getInstance("RSA");

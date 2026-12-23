@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
@@ -45,6 +47,7 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
     private Ec2MetadataServer server;
     private InstanceConnectKeys instanceConnect;
     private Ec2Service ec2;
+    private ServiceRoleAuthorizer roles = AllowingAuthorizers.allowServiceRoles();
     private String endpoint;
 
     void start() throws Exception {
@@ -69,7 +72,7 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
         vertx = Vertx.vertx();
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
         when(addresses.resolve()).thenReturn(List.of(bindAddress.getHostAddress()));
-        server = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), instanceConnect, null, addresses);
+        server = new Ec2MetadataServer(vertx, config, null, roles, Clock.systemUTC(), instanceConnect, null, addresses);
         server.start().get(10, TimeUnit.SECONDS);
         endpoint = "http://" + bindAddress.getHostAddress() + ":" + port;
     }
@@ -80,7 +83,8 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
         int port = FreePorts.loopbackIpv4Port();
         when(config.services().ec2().imdsPort()).thenReturn(port);
         when(config.services().ec2().imdsHost()).thenReturn(Optional.of(CALLER_IP));
-        server = new Ec2MetadataServer(vertx, config, iam, serverClock, instanceConnect, ec2 == null ? null : () -> ec2);
+        server = new Ec2MetadataServer(vertx, config, iam, roles, serverClock, instanceConnect,
+                ec2 == null ? null : () -> ec2, null);
         server.start().get(10, TimeUnit.SECONDS);
         endpoint = "http://127.0.0.1:" + port;
         if (registeredInstance != null) {
@@ -111,6 +115,12 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
 
     Ec2MetadataTestFixture withEc2(Ec2Service service) {
         this.ec2 = service;
+        return this;
+    }
+
+    /** Has {@code authorizer} decide whether EC2 may assume the instance's role; call before {@link #start()}. */
+    Ec2MetadataTestFixture withRoles(ServiceRoleAuthorizer authorizer) {
+        this.roles = authorizer;
         return this;
     }
 

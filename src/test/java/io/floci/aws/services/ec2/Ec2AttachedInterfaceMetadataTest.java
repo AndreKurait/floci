@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.Test;
@@ -80,7 +81,7 @@ class Ec2AttachedInterfaceMetadataTest {
     @Test
     void refreshingCredentialsPreservesTheirIdentityAndRevokesThemWithTheCurrentRecord() {
         IamService iam = mock(IamService.class);
-        Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam);
+        Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam, AllowingAuthorizers.allowServiceRoles());
         Instance previous = instance("111111111111", "us-east-1");
         Instance current = instance("111111111111", "us-east-1");
         Instant now = Instant.parse("2026-01-01T00:00:00Z");

@@ -54,9 +54,8 @@ class Ec2InstanceRoleTrustIntegrationTest {
     @Test
     void theCredentialsDocumentSaysThatEc2MayNotAssumeTheRole() throws Exception {
         Instance instance = instance("us-east-1", trust("lambda.amazonaws.com", ""));
-        try (Ec2MetadataTestFixture imds = new Ec2MetadataTestFixture()) {
+        try (Ec2MetadataTestFixture imds = new Ec2MetadataTestFixture().withRoles(roles)) {
             imds.start(iam, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), instance);
-            imds.server().roles(roles);
             String token = imds.putToken("60").body();
             for (String sent : new String[] {null, token}) {
                 assertEquals(name, imds.get(ROLES, sent).body());

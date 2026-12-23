@@ -79,7 +79,8 @@ public class MetadataHosts {
         this.docker = docker;
         this.iam = iam;
         this.trust = trust;
-        this.credentials = new Ec2InstanceCredentials(iam);
+        // Only issues sessions here: trusts(...) asks the role's trust policy before each answer.
+        this.credentials = new Ec2InstanceCredentials(iam, null);
         this.clock = clock;
         this.looks = looks;
     }

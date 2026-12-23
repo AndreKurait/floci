@@ -25,6 +25,7 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.core.docker.ContainerDetector;
@@ -139,7 +140,7 @@ class EcsContainerManagerInstanceRoleTest {
         when(iam.findRole(ACCOUNT, ROLE)).thenReturn(Optional.of(role));
 
         vertx = Vertx.vertx();
-        imds = new Ec2MetadataServer(vertx, config, iam, null);
+        imds = new Ec2MetadataServer(vertx, config, iam, AllowingAuthorizers.allowServiceRoles(), null);
         imds.start().get(10, TimeUnit.SECONDS);
         imdsEndpoint = "http://127.0.0.1:" + port;
 

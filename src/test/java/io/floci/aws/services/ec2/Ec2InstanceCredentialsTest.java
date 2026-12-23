@@ -8,6 +8,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -204,6 +205,17 @@ class Ec2InstanceCredentialsTest {
     }
 
     @Test
+    void withoutAnAuthorizerNoSessionOfTheRoleIsHandedOut() {
+        Fixture fixture = fixture();
+        Ec2InstanceCredentials unchecked = new Ec2InstanceCredentials(fixture.iam(), null);
+        unchecked.register(fixture.instance());
+
+        assertThrows(NullPointerException.class,
+                () -> unchecked.get(fixture.instance(), "worker", RoleDelivery.IMDS_V2, NOW));
+        verify(fixture.iam(), never()).registerEc2InstanceSession(any());
+    }
+
+    @Test
     void aRecreatedRoleThatDoesNotTrustEc2LosesTheOldSessionAndGetsNone() {
         Fixture fixture = fixture();
         SessionCredential first = fixture.get(NOW);
@@ -295,12 +307,14 @@ class Ec2InstanceCredentialsTest {
         instance.setInstanceId("i-first");
         instance.setRegion("us-east-1");
         instance.setIamInstanceProfileArn(profile.getArn());
-        Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam);
+        ServiceRoleAuthorizer roles = AllowingAuthorizers.allowServiceRoles();
+        Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam, roles);
         credentials.register(instance);
-        return new Fixture(iam, role, instance, credentials);
+        return new Fixture(iam, roles, role, instance, credentials);
     }
 
-    private record Fixture(IamService iam, IamRole role, Instance instance, Ec2InstanceCredentials credentials) {
+    private record Fixture(IamService iam, ServiceRoleAuthorizer roles, IamRole role, Instance instance,
+                           Ec2InstanceCredentials credentials) {
         SessionCredential get(Instant now) {
             return answer(now).credentials();
         }
@@ -311,11 +325,9 @@ class Ec2InstanceCredentialsTest {
 
         /** Has EC2 refused the role from now on, or no longer. */
         void refused(boolean refused) {
-            ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
             when(roles.refusal(role.getArn(), ACCOUNT, "ec2.amazonaws.com",
                     "arn:aws:ec2:us-east-1:" + ACCOUNT + ":instance/i-first", List.of()))
                     .thenReturn(refused ? Optional.of("the role does not trust EC2") : Optional.empty());
-            credentials.roles(roles);
         }
     }
 }

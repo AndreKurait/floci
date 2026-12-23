@@ -43,9 +43,8 @@ class Ec2InstanceProfilePathIntegrationTest {
                 .formParam("Path", "/other/").post("/").then().statusCode(200);
         request(account, "iam", "AddRoleToInstanceProfile").formParam("InstanceProfileName", name)
                 .formParam("RoleName", name).post("/").then().statusCode(200);
-        Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam);
         // With enforcement off, as here, a role that trusts nobody is handed out too.
-        credentials.roles(roles);
+        Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam, roles);
         try {
             RequestSpecification run = request(account, "ec2", "RunInstances")
                     .formParam("MinCount", "1").formParam("MaxCount", "1");

@@ -31,14 +31,11 @@ final class Ec2InstanceCredentials {
     private final SecureRandom random = new SecureRandom();
     private final Map<Instance, List<Issued>> sessions = new IdentityHashMap<>();
     private final Map<Instance, List<SessionCredential>> identitySessions = new IdentityHashMap<>();
-    /** Decides whether EC2 may assume an instance's role; null outside CDI unless a test sets its own. */
-    private volatile ServiceRoleAuthorizer roles;
+    private final ServiceRoleAuthorizer roles;
 
-    Ec2InstanceCredentials(IamService iam) {
+    /** {@code roles} decides whether EC2 may assume an instance's role; without it {@link #get} hands out none. */
+    Ec2InstanceCredentials(IamService iam, ServiceRoleAuthorizer roles) {
         this.iam = iam;
-    }
-
-    void roles(ServiceRoleAuthorizer roles) {
         this.roles = roles;
     }
 
@@ -214,8 +211,8 @@ final class Ec2InstanceCredentials {
 
     private boolean mayAssume(IamRole role, Instance instance) {
         String account = AwsArnUtils.parse(role.getArn()).accountId();
-        return roles == null
-                || roles.refusal(role.getArn(), account, EC2, instanceArn(instance, account), List.of()).isEmpty();
+        return Objects.requireNonNull(roles, "No authorizer decides whether EC2 may assume the role")
+                .refusal(role.getArn(), account, EC2, instanceArn(instance, account), List.of()).isEmpty();
     }
 
     /** The ARN of {@code instance} in {@code account}; null when its Region is not known. */

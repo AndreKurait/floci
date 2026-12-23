@@ -94,7 +94,7 @@ class Ec2ControlNetworkListenersTest {
                 .withSources(new PropertiesConfigSource(Map.of("quarkus.http.host", API), "test", 400)).build();
         Ec2MetadataBindAddresses addresses = new Ec2MetadataBindAddresses(config, mp, detector, docker0,
                 mock(CurrentContainerNetworkResolver.class));
-        imds = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), null, null, addresses, retries);
+        imds = new Ec2MetadataServer(vertx, config, null, null, Clock.systemUTC(), null, null, addresses, retries);
         EmbeddedDnsServer dns = mock(EmbeddedDnsServer.class);
         when(dns.getServerIp()).thenReturn(Optional.of(DOCKER0));
         control = new Ec2ControlNetwork(config, lifecycle(), detector, relay, dns,

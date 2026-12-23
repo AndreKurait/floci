@@ -3,6 +3,7 @@ package io.floci.aws.testing;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import org.mockito.Answers;
@@ -37,6 +38,11 @@ public final class AllowingAuthorizers {
     /** Lets a service deliver to every resource. */
     public static ServiceCallAuthorizer allowServiceCalls() {
         return allowing(ServiceCallAuthorizer.class);
+    }
+
+    /** Lets every service assume every role. */
+    public static ServiceRoleAuthorizer allowServiceRoles() {
+        return allowing(ServiceRoleAuthorizer.class);
     }
 
     /** Lets every caller, role and service use a queue's key. */

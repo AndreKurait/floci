@@ -152,10 +152,10 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private final InstanceConnectKeys instanceConnect;
 
     @Inject
-    public Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
+    public Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, ServiceRoleAuthorizer roles,
                              InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
                              Ec2MetadataBindAddresses bindAddresses, ContainerLifecycleManager lifecycleManager) {
-        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, ec2Service, bindAddresses);
+        this(vertx, config, iamService, roles, Clock.systemUTC(), instanceConnect, ec2Service, bindAddresses);
         dockerSubnetSource(() -> BridgeGatewayRelay.subnetsOf(
                 lifecycleManager.getDockerClient().listNetworksCmd().exec()));
     }
@@ -165,41 +165,32 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         this.dockerSubnetSource = source;
     }
 
-    public Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
+    /** A server that hands out no instance's role, as nothing says whether EC2 may assume it. */
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, InstanceConnectKeys instanceConnect) {
+        this(vertx, config, iamService, null, instanceConnect);
+    }
+
+    public Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, ServiceRoleAuthorizer roles,
                       InstanceConnectKeys instanceConnect) {
-        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, null);
+        this(vertx, config, iamService, roles, Clock.systemUTC(), instanceConnect, null, null);
     }
 
-    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock) {
-        this(vertx, config, iamService, clock, null);
-    }
-
-    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
-                      InstanceConnectKeys instanceConnect) {
-        this(vertx, config, iamService, clock, instanceConnect, null);
-    }
-
-    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
-                      InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service) {
-        this(vertx, config, iamService, clock, instanceConnect, ec2Service, null);
-    }
-
-    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
-                      InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, ServiceRoleAuthorizer roles,
+                      Clock clock, InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
                       Ec2MetadataBindAddresses bindAddresses) {
-        this(vertx, config, iamService, clock, instanceConnect, ec2Service, bindAddresses, null);
+        this(vertx, config, iamService, roles, clock, instanceConnect, ec2Service, bindAddresses, null);
     }
 
     /** {@code retryTimer} schedules the retries of a failed network read; null means Vert.x timers. */
-    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
-                      InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, ServiceRoleAuthorizer roles,
+                      Clock clock, InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service,
                       Ec2MetadataBindAddresses bindAddresses, RetryTimer retryTimer) {
         this.listeners = new NetworkListeners(vertx, "EC2 IMDS server",
                 () -> bindAddresses == null ? List.of(LOOPBACK) : bindAddresses.resolve(),
                 () -> bindAddresses == null ? null : bindAddresses.membershipSource(), retryTimer);
         this.vertx = vertx;
         this.config = config;
-        this.credentials = new Ec2InstanceCredentials(iamService);
+        this.credentials = new Ec2InstanceCredentials(iamService, roles);
         this.clock = clock;
         this.instanceConnect = instanceConnect;
         this.ec2Service = ec2Service;
@@ -220,12 +211,6 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     @Inject
     void hosts(MetadataHosts hosts) {
         this.hosts = hosts;
-    }
-
-    /** Decides whether EC2 may assume the role of an instance's profile. */
-    @Inject
-    void roles(ServiceRoleAuthorizer roles) {
-        credentials.roles(roles);
     }
 
     /** Signs the identity documents; one of its own outside CDI. */
@@ -1146,13 +1131,13 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         if (inst == null) {
             return;
         }
-        List<String> roles = inst instanceof MetadataHost host ? hosts.roleNames(host)
+        List<String> names = inst instanceof MetadataHost host ? hosts.roleNames(host)
                 : credentials.role(inst).stream().map(IamRole::getRoleName).toList();
-        if (roles.isEmpty()) {
+        if (names.isEmpty()) {
             ctx.response().setStatusCode(404).end();
             return;
         }
-        ctx.response().putHeader("content-type", "text/plain").end(String.join("\n", roles));
+        ctx.response().putHeader("content-type", "text/plain").end(String.join("\n", names));
     }
 
     private void handleCredentials(RoutingContext ctx) {

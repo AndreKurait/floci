@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -50,7 +51,7 @@ class EksWorkerAuthenticationIntegrationTest {
                 .body(Map.of("name", name, "roleArn", roleArn, "accessConfig",
                         Map.of("authenticationMode", "API", "bootstrapClusterCreatorAdminPermissions", false)))
                 .post("/clusters").then().statusCode(200);
-        Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam);
+        Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam, AllowingAuthorizers.allowServiceRoles());
         try {
             Instance instance = ec2.findInstanceForAccount(account, "us-east-1", instanceId).orElseThrow();
             // Mock EC2 launches remain pending because no container manager runs in this profile.

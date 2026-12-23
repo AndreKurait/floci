@@ -9,6 +9,7 @@ import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageFactories;
 import io.vertx.core.json.JsonObject;
@@ -59,7 +60,7 @@ class Ec2CredentialRetirementStorageTest {
             iam.createRole("worker", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
             String profile = iam.createInstanceProfile("profile", "/").getArn();
             iam.addRoleToInstanceProfile("profile", "worker");
-            Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam);
+            Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam, AllowingAuthorizers.allowServiceRoles());
             Instance instance = instance("i-retiring");
             instance.setIamInstanceProfileArn(profile);
             credentials.register(instance);
@@ -68,7 +69,8 @@ class Ec2CredentialRetirementStorageTest {
                     .credentials());
             issued.add(credentials.identity(instance, ACCOUNT, NOW).orElseThrow());
             issued.add(credentials.identity(instance, ACCOUNT, NOW.plusSeconds(3300)).orElseThrow());
-            Ec2InstanceCredentials unrelated = clear ? new Ec2InstanceCredentials(iam) : credentials;
+            Ec2InstanceCredentials unrelated = clear
+                    ? new Ec2InstanceCredentials(iam, AllowingAuthorizers.allowServiceRoles()) : credentials;
             Instance otherInstance = instance("i-unrelated");
             unrelated.register(otherInstance);
             other = unrelated.identity(otherInstance, OTHER_ACCOUNT, NOW).orElseThrow();
@@ -186,7 +188,7 @@ class Ec2CredentialRetirementStorageTest {
         try {
             IamService iam = spy(new IamService(factory, config,
                     new RegionResolver("us-east-1", ACCOUNT), Clock.fixed(NOW, ZoneOffset.UTC)));
-            Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam);
+            Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam, AllowingAuthorizers.allowServiceRoles());
             Instance first = instance("i-first");
             Instance second = instance("i-second");
             credentials.register(first);

@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -145,7 +146,7 @@ class SsmEc2RegistrationScpIntegrationTest {
                 .formParam("Action", "TerminateInstances").formParam("InstanceId.1", id).post("/"));
         Instance instance = ec2.findInstanceForAccount(account, REGION, id).orElseThrow();
         instance.setState(InstanceState.running());
-        Ec2InstanceCredentials issuer = new Ec2InstanceCredentials(iam);
+        Ec2InstanceCredentials issuer = new Ec2InstanceCredentials(iam, AllowingAuthorizers.allowServiceRoles());
         issuer.register(instance);
         undo.add(issuer::clear);
         SessionCredential credential = issuer.identity(instance, account, Instant.now()).orElseThrow();
