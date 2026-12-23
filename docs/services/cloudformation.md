@@ -314,7 +314,8 @@ user, group, policy, instance profile, cluster or access entry and with the cond
 - A rollback acts with the same permissions, so it also needs those that undo a change. A role that may put an inline
   policy but not delete one can end in `UPDATE_ROLLBACK_FAILED`.
 - A request made with the caller's own permissions carries `aws:ViaAWSService` and `aws:CalledVia`
-  (`cloudformation.amazonaws.com`); one made as the service role does not.
+  (`cloudformation.amazonaws.com`); one made as the service role does not. For Cloud Control no AWS page says what
+  `aws:CalledVia` names, so there an Allow that depends on it does not hold and a Deny does.
 - `AWS::CloudFormation::StackSet` instances act as the [execution role of their account](#stack-output-references-fngetstackoutput).
 - A Cloud Control API create or delete acts as its `RoleArn`, or as its caller.
 
@@ -322,41 +323,82 @@ A role the template gives to a resource of another service needs
 [`iam:PassRole`](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) on that role, with
 `iam:PassedToService`, as the service's own create request does:
 
-| Type | Roles | `iam:PassedToService` |
+| Type | Roles | `iam:PassedToService`, before `.amazonaws.com` |
 |---|---|---|
-| `AWS::Lambda::Function` | `Role` | `lambda.amazonaws.com` |
-| `AWS::ECS::TaskDefinition` | `TaskRoleArn`, `ExecutionRoleArn` | `ecs-tasks.amazonaws.com` |
-| `AWS::ECS::Service` | those of its `TaskDefinition`; `Role` and the infrastructure roles of its load balancers, volumes, hooks and TLS | `ecs-tasks.amazonaws.com`; `ecs.amazonaws.com` |
-| `AWS::EC2::Instance` | the role of its `IamInstanceProfile`, or of its launch template's | `ec2.amazonaws.com` |
-| `AWS::EC2::LaunchTemplate` | the role of its `IamInstanceProfile` | `ec2.amazonaws.com` |
-| `AWS::StepFunctions::StateMachine` | `RoleArn` | `states.amazonaws.com` |
-| `AWS::Events::Rule` | `RoleArn` of the rule and of each target | `events.amazonaws.com` |
-| `AWS::Pipes::Pipe` | `RoleArn` | `pipes.amazonaws.com` |
-| `AWS::CodeBuild::Project` | `ServiceRole`, that of its `BuildBatchConfig` | `codebuild.amazonaws.com` |
-| `AWS::CodePipeline::Pipeline` | `RoleArn`, those of its stages' condition rules | `codepipeline.amazonaws.com` |
-| `AWS::KinesisFirehose::DeliveryStream` | those of its source and destination | `firehose.amazonaws.com` |
-| `AWS::Scheduler::Schedule` | `RoleArn` of its `Target` | `scheduler.amazonaws.com` |
-| `AWS::EKS::Addon` | `ServiceAccountRoleArn`; the `RoleArn` of each of its `PodIdentityAssociations` | `eks.amazonaws.com` |
-| `AWS::EKS::Cluster` | `RoleArn`; `NodeRoleArn` of its `ComputeConfig` | `eks.amazonaws.com`; `ec2.amazonaws.com` |
-| `AWS::EKS::FargateProfile` | `PodExecutionRoleArn` | `eks.amazonaws.com` |
-| `AWS::EKS::Nodegroup` | `NodeRole` | `eks.amazonaws.com` |
-| `AWS::EKS::PodIdentityAssociation` | `RoleArn` | `pods.eks.amazonaws.com` |
-| `AWS::EFS::FileSystem` | `RoleArn` of the destination in its `ReplicationConfiguration` | `elasticfilesystem.amazonaws.com` |
-| `AWS::MWAA::Environment` | `ExecutionRoleArn` | `airflow.amazonaws.com` |
+| `AWS::ApiGateway::Account` | `CloudWatchRoleArn` | `apigateway` |
+| `AWS::ApiGateway::Authorizer`, `AWS::ApiGatewayV2::Authorizer` | `AuthorizerCredentials`, `AuthorizerCredentialsArn` | `apigateway` |
+| `AWS::ApiGateway::Method`, `AWS::ApiGatewayV2::Integration` | `Credentials` of the `Integration`, `CredentialsArn` | `apigateway` |
+| `AWS::ApiGateway::RestApi`, `AWS::ApiGatewayV2::Api` | those of the integrations and authorizers of the OpenAPI document; `CredentialsArn` | `apigateway` |
+| `AWS::AppConfig::ConfigurationProfile`, `AWS::AppConfig::Environment` | `RetrievalRoleArn`; `AlarmRoleArn` of its `Monitors` | `appconfig` |
+| `AWS::ApplicationAutoScaling::ScalableTarget` | `RoleARN` | `application-autoscaling` |
+| `AWS::AppSync::DataSource`, `AWS::AppSync::GraphQLApi` | `ServiceRoleArn`; `CloudWatchLogsRoleArn` of its `LogConfig`, `MergedApiExecutionRoleArn` | `appsync` |
+| `AWS::AutoScaling::AutoScalingGroup` | the role of its launch templates' instance profiles | `ec2` |
+| `AWS::AutoScaling::AutoScalingGroup`, `AWS::AutoScaling::LifecycleHook` | `RoleARN` of its lifecycle hooks, `ServiceLinkedRoleARN`; `RoleARN` | `autoscaling` |
+| `AWS::AutoScaling::LaunchConfiguration` | the role of its `IamInstanceProfile`, or of the instance it copies | `ec2` |
+| `AWS::Batch::ComputeEnvironment` | `ServiceRole`; `InstanceRole`, `SpotIamFleetRole` and the infrastructure role of its `ComputeResources` | `batch`; `ec2`, `spotfleet`, `ecs` |
+| `AWS::Batch::JobDefinition` | the job and execution roles of its containers, tasks and nodes | `ecs-tasks` |
+| `AWS::BedrockAgentCore::Memory`, `AWS::BedrockAgentCore::Runtime` | `MemoryExecutionRoleArn`; `RoleArn` | `bedrock-agentcore` |
+| `AWS::CloudFormation::StackSet` | `AdministrationRoleARN`, or the default one, unless AWS manages the permissions | `cloudformation` |
+| `AWS::CloudTrail::Trail` | `CloudWatchLogsRoleArn` | `cloudtrail` |
+| `AWS::CodeBuild::Project` | `ServiceRole`, that of its `BuildBatchConfig` | `codebuild` |
+| `AWS::CodeDeploy::DeploymentGroup` | `ServiceRoleArn` | `codedeploy` |
+| `AWS::CodePipeline::Pipeline` | `RoleArn`, those of its stages' condition rules | `codepipeline` |
+| `AWS::Cognito::UserPool`, `AWS::Cognito::UserPoolClient`, `AWS::Cognito::UserPoolGroup` | `SnsCallerArn` of its `SmsConfiguration`; `RoleArn` of its `AnalyticsConfiguration`; `RoleArn` | AWS names none |
+| `AWS::EC2::FlowLog` | `DeliverLogsPermissionArn` | `vpc-flow-logs` |
+| `AWS::EC2::Instance` | the role of its `IamInstanceProfile`, or of its launch template's | `ec2` |
+| `AWS::EC2::LaunchTemplate` | the role of its `IamInstanceProfile` | `ec2` |
+| `AWS::ECS::CapacityProvider` | `InfrastructureRoleArn` of its `ManagedInstancesProvider` | `ecs` |
+| `AWS::ECS::Service` | those of its `TaskDefinition`; `Role` and the infrastructure roles of its load balancers, volumes, hooks and TLS | `ecs-tasks`; `ecs` |
+| `AWS::ECS::TaskDefinition` | `TaskRoleArn`, `ExecutionRoleArn` | `ecs-tasks` |
+| `AWS::EFS::FileSystem` | `RoleArn` of its replication destinations | `elasticfilesystem` |
+| `AWS::EKS::Addon` | `ServiceAccountRoleArn`; the `RoleArn` of each of its `PodIdentityAssociations` | `eks` |
+| `AWS::EKS::Cluster` | `RoleArn`; `NodeRoleArn` of its `ComputeConfig` | `eks`; `ec2` |
+| `AWS::EKS::FargateProfile`, `AWS::EKS::Nodegroup` | `PodExecutionRoleArn`; `NodeRole` | `eks` |
+| `AWS::EKS::PodIdentityAssociation` | `RoleArn` | `pods.eks` |
+| `AWS::EMR::Cluster` | `ServiceRole`; the role of its `JobFlowRole`; `AutoScalingRole` | `elasticmapreduce`; `ec2`; `application-autoscaling` |
+| `AWS::EMR::Studio` | `ServiceRole`, `UserRole` | AWS names none |
+| `AWS::Events::Rule`, `AWS::EventsV2::Subscriber` | `RoleArn` of the rule and of each target; `RoleArn` of its `InvokeConfiguration` | `events` |
+| `AWS::GuardDuty::MalwareProtectionPlan` | `Role` | `malware-protection-plan.guardduty` |
+| `AWS::IoT::TopicRule` | `RoleArn` of each action and of the error action | `iot` |
+| `AWS::KinesisFirehose::DeliveryStream` | those of its source and destination | `firehose` |
+| `AWS::Lambda::Function` | `Role` | `lambda` |
+| `AWS::Lambda::MicrovmImage`, `AWS::Lambda::NetworkConnector`, `AWS::Lambda::WebFunctionRevision` | `BuildRoleArn`; `OperatorRole`; `ExecutionRoleArn` of its `ServiceConfig` | `lambda` |
+| `AWS::Logs::SubscriptionFilter` | `RoleArn` | `logs` |
+| `AWS::MWAA::Environment` | `ExecutionRoleArn` | `airflow` |
+| `AWS::Pipes::Pipe` | `RoleArn` | `pipes` |
+| `AWS::RDS::DBCluster`, `AWS::RDS::DBInstance`, `AWS::RDS::DBProxy` | `MonitoringRoleArn`, `DomainIAMRoleName`, those of its `AssociatedRoles`; `RoleArn` | `rds` |
+| `AWS::RDS::OptionGroup` | the `IAM_ROLE_ARN` of its options' settings | `rds` |
+| `AWS::Redshift::Cluster`, `AWS::RedshiftServerless::Namespace` | `IamRoles`; also `DefaultIamRoleArn` | `redshift`; `redshift-serverless` |
+| `AWS::S3::Bucket` | `Role` of its `ReplicationConfiguration` | `s3` |
+| `AWS::Scheduler::Schedule` | `RoleArn` of its `Target` | `scheduler` |
+| `AWS::SES::ConfigurationSetEventDestination`, `AWS::SES::ReceiptRule` | `IAMRoleARN` of its Firehose destination; the role of its S3 and Connect actions | `ses` |
+| `AWS::SNS::Subscription`, `AWS::SNS::Topic` | `SubscriptionRoleArn`; those of its `DeliveryStatusLogging` | `sns` |
+| `AWS::SSM::Association`, `AWS::SSM::Document` | `AssociationDispatchAssumeRole`; `assumeRole` of an Automation runbook | `ssm` |
+| `AWS::StepFunctions::StateMachine` | `RoleArn` | `states` |
+| `AWS::Transfer::Server`, `AWS::Transfer::User` | `LoggingRole`, `InvocationRole` and the workflows' `ExecutionRole`; `Role` | `transfer` |
 
+- These are the types whose
+  [resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists
+  `iam:PassRole` among the permissions of its create or update handler, and `AWS::EC2::LaunchTemplate`, whose role an
+  instance launched from it gets. A role is asked for whether or not Floci applies the property.
 - It is needed to create the resource and to update it when one of its properties changed, the role itself or not: new
   code or a new image runs as the role too. An instance needs it only for another profile or when it is replaced.
 - An unchanged resource needs none, unless the role behind it changed, such as one read from an SSM parameter. A
   resource created before its role was checked is asked for once more on the next update.
 - A refusal comes before the resource is touched. A rollback puts a resource's earlier role back without asking.
+- A role property whose resolved value is itself a dynamic reference is refused, as it names no role. So is a role, an
+  instance profile or a launch template given under a name the schema spells otherwise, or as a list where it takes one.
+- `AWS::Cognito::UserPoolUser` needs none, though its schema lists the permission: neither the type nor
+  `AdminCreateUser` names a role.
 
 Not checked yet: the actions of every other type, so `cloudformation:CreateStack` alone is still enough to create a
-queue through a stack; `iam:PassRole` for the types not in the tables, such as `AWS::AutoScaling::LaunchConfiguration`
-or `AWS::Logs::SubscriptionFilter`; the key of a delivery stream's `DeliveryStreamEncryptionConfigurationInput`, which
-Floci's `StartDeliveryStreamEncryption` does not check either; and the reads of IAM itself, such as whether a role the
-template names exists. The reads, passwords and code under
-[Stack Output References](#stack-output-references-fngetstackoutput) are checked whatever the type. With enforcement off
-nothing is checked.
+queue through a stack; `iam:PassRole` for the `ResourceAccessRole` of a CodeBuild project, the
+`Ec2InstanceProfileArn` of ECS and Batch managed instances, the roles in the task `Overrides` of a pipe and the `Role`
+of an S3 annotation table; the key of a delivery stream's `DeliveryStreamEncryptionConfigurationInput`, which
+Floci's `StartDeliveryStreamEncryption` does not check either; and the reads of IAM itself, such as whether a role
+the template names exists. The reads, passwords and code under
+[Stack Output References](#stack-output-references-fngetstackoutput) are checked whatever the type. With
+enforcement off nothing is checked.
 
 ## StackSets compatibility
 
@@ -1274,10 +1316,8 @@ which turns storage autoscaling off, and dropping log types stops their export. 
 back.
 
 - A changed `AvailabilityZone` replaces the instance. An update that drops it and declares `MultiAZ: true` keeps it.
-- With [IAM enforcement](iam.md) on, `MonitoringRoleArn` needs `iam:PassRole` on the role, with
-  `iam:PassedToService` as `rds.amazonaws.com`, as the direct request does. The stack's execution role needs it, or
-  whoever runs the operation when the stack has none. For the latter `aws:ViaAWSService` is `true` and `aws:CalledVia`
-  names `cloudformation.amazonaws.com`.
+- With [IAM enforcement](iam.md) on, `MonitoringRoleArn` needs
+  [`iam:PassRole`](#permissions-for-a-stacks-resources) on the role.
 - `DeleteAutomatedBackups: false` keeps the automated backups when the stack deletes the instance. An instance that a
   replacement displaces is deleted with its backups.
 - A changed `Port` moves the port the endpoint reports when `FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT` is on. It is
@@ -1323,10 +1363,8 @@ one is refused, the new instance is deleted and the resource fails. A source tha
 `AWS::RDS::DBCluster` and `AWS::RDS::DBInstance` apply `AssociatedRoles` through the same checks as
 `AddRoleToDBCluster` / `AddRoleToDBInstance` (see [RDS IAM role associations](rds.md#iam-role-associations)):
 
-- With [IAM enforcement](iam.md) on, each role an instance gains needs `iam:PassRole` as
-  [`MonitoringRoleArn`](#rds-db-instance-backup-storage-monitoring-and-placement-settings) does, and so does the
-  `RoleArn` of an `AWS::RDS::DBProxy`. It is checked before anything is created or changed, and not for a role the
-  instance or proxy has already. The roles of a cluster are not checked yet.
+- With [IAM enforcement](iam.md) on, each role needs [`iam:PassRole`](#permissions-for-a-stacks-resources), checked
+  before anything is created or changed.
 - `Fn::If` may select the whole list or a single entry, and `AWS::NoValue` leaves it out. A value that is not a list of roles is a `ValidationError`.
 - On create, the roles are associated with the new cluster or instance. A list RDS refuses (a missing `RoleArn`, an instance role without `FeatureName`, or a cluster role named twice) fails the resource, and the new database is deleted again. As in AWS, an instance role or feature the list repeats is skipped, not refused. A renamed instance keeps its predecessor until the new one has its roles.
 - On `UpdateStack` (no interruption, as in AWS), a cluster's list is checked first, then the roles the template gained are added, and the roles the previous template declared and the new one drops are removed. A role associated outside the stack is kept while the template leaves it out; declaring it fails the update with `DBClusterRoleAlreadyExists`, as in AWS. If any step of an update is refused, the roles it already added are removed and the ones it removed are put back, so the database matches what the stack still records and a retry starts from there. A rolled-back cluster replacement restores the record of which roles the stack declared.
@@ -1469,9 +1507,9 @@ previous configurations.
 
 ## S3 replication role
 
-With [IAM enforcement](iam.md) on, an `AWS::S3::Bucket` with a `ReplicationConfiguration` needs `iam:PassRole` for
-`s3.amazonaws.com` on its `Role`, as `PutBucketReplication` does. The stack's execution role needs it, or whoever runs
-the operation when the stack has none. A bucket whose role is refused is not created, and an update leaves it as it was.
+With [IAM enforcement](iam.md) on, an `AWS::S3::Bucket` with a `ReplicationConfiguration` needs
+[`iam:PassRole`](#permissions-for-a-stacks-resources) on its `Role`. A bucket whose role is refused is not created,
+and an update leaves it as it was.
 
 ## S3 ownership controls
 
