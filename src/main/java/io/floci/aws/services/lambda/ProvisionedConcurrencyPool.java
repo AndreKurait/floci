@@ -56,6 +56,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
 @ApplicationScoped
 public class ProvisionedConcurrencyPool implements Resettable {
     private static final Logger LOG = Logger.getLogger(ProvisionedConcurrencyPool.class);
+    private static final int UNLIMITED = Integer.MAX_VALUE;
     private static final DateTimeFormatter LAST_MODIFIED =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssZ").withZone(ZoneOffset.UTC);
     private final Object lock = new Object();
@@ -67,6 +68,8 @@ public class ProvisionedConcurrencyPool implements Resettable {
     private final Clock clock;
     private final int maxPerFunction;
     private final int maxTotal;
+    /** How many environments start per function whatever number its configurations ask for; {@link #UNLIMITED} for all. */
+    private final int maxEnvironments;
     private final boolean ephemeral;
     private final long drainTimeoutNanos;
     private final DeadlineWaits waits;
@@ -132,7 +135,22 @@ public class ProvisionedConcurrencyPool implements Resettable {
         this(launcher, functions, aliases, storageFactory.create("lambda",
                         "lambda-provisioned-concurrency.json", new TypeReference<>() {}),
                 clock, WarmPool.resolveMaxPerFunction(config), 0,
-                config.services().lambda().ephemeral(), WarmPool.resolveDrainTimeout(config), concurrencyLimiter);
+                config.services().lambda().ephemeral(), WarmPool.resolveDrainTimeout(config), concurrencyLimiter,
+                singleScheduler(), DeadlineWaits.SYSTEM, resolveMaxEnvironments(config));
+    }
+
+    static int resolveMaxEnvironments(EmulatorConfig config) {
+        int configured = config.services().lambda().maxProvisionedEnvironments().orElse(UNLIMITED);
+        if (configured < 0) {
+            LOG.warnv("Ignoring floci.services.lambda.max-provisioned-environments {0}: must be at least 0", configured);
+            return UNLIMITED;
+        }
+        return configured;
+    }
+
+    private static ScheduledExecutorService singleScheduler() {
+        return Executors.newSingleThreadScheduledExecutor(
+                Thread.ofPlatform().daemon().name("lambda-provisioned-concurrency").factory());
     }
 
     ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
@@ -153,8 +171,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
                               Clock clock, int maxPerFunction, int maxTotal, boolean ephemeral, int drainSeconds,
                               LambdaConcurrencyLimiter concurrencyLimiter) {
         this(launcher, functions, aliases, storage, clock, maxPerFunction, maxTotal, ephemeral,
-                drainSeconds, concurrencyLimiter, Executors.newSingleThreadScheduledExecutor(
-                        Thread.ofPlatform().daemon().name("lambda-provisioned-concurrency").factory()));
+                drainSeconds, concurrencyLimiter, singleScheduler());
     }
 
     ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
@@ -182,6 +199,15 @@ public class ProvisionedConcurrencyPool implements Resettable {
                               Clock clock, int maxPerFunction, int maxTotal, boolean ephemeral, int drainSeconds,
                               LambdaConcurrencyLimiter concurrencyLimiter, ScheduledExecutorService scheduler,
                               DeadlineWaits waits) {
+        this(launcher, functions, aliases, storage, clock, maxPerFunction, maxTotal, ephemeral,
+                drainSeconds, concurrencyLimiter, scheduler, waits, UNLIMITED);
+    }
+
+    ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
+                              LambdaAliasStore aliases, StorageBackend<String, Configuration> storage,
+                              Clock clock, int maxPerFunction, int maxTotal, boolean ephemeral, int drainSeconds,
+                              LambdaConcurrencyLimiter concurrencyLimiter, ScheduledExecutorService scheduler,
+                              DeadlineWaits waits, int maxEnvironments) {
         this.launcher = launcher;
         this.functions = functions;
         this.aliases = aliases;
@@ -190,6 +216,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
         this.clock = clock;
         this.maxPerFunction = maxPerFunction;
         this.maxTotal = maxTotal;
+        this.maxEnvironments = maxEnvironments;
         this.ephemeral = ephemeral;
         this.drainTimeoutNanos = TimeUnit.SECONDS.toNanos(drainSeconds);
         this.scheduler = scheduler;
@@ -279,7 +306,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
             Integer previousCount = concurrencyLimiter.validateAndSetProvisioned(
                     target.functionArn(), target.qualifier(), count);
             try {
-                if (otherFunction + count > maxPerFunction
+                if (Math.min(otherFunction + count, maxEnvironments) > maxPerFunction
                         || (maxTotal > 0 && otherTotal + count > maxTotal)) {
                     throw invalid("Requested provisioned concurrency exceeds the configured local warm-pool capacity");
                 }
@@ -528,8 +555,14 @@ public class ProvisionedConcurrencyPool implements Resettable {
                 int missing = allocation.configuration.requested()
                         - allocation.handles.size() - allocation.launching;
                 missing = Math.min(missing, availableCapacity(allocation.configuration));
+                if (maxEnvironments != UNLIMITED) {
+                    // One that the limit leaves no environment has no initialization that would make it READY.
+                    readyWhenComplete(allocation);
+                }
                 if (missing > 0) {
-                    allocation.status = "IN_PROGRESS";
+                    if (maxEnvironments == UNLIMITED) {
+                        allocation.status = "IN_PROGRESS";
+                    }
                     for (int i = 0; i < missing; i++) {
                         allocation.launching++;
                         launchingAllocations.add(allocation);
@@ -623,17 +656,29 @@ public class ProvisionedConcurrencyPool implements Resettable {
     }
 
     private int availableCapacity(Configuration configuration) {
-        long functionOwned = owned.values().stream()
-                .filter(value -> value.functionArn().equals(configuration.functionArn())).count();
-        long functionLaunching = launchingAllocations.stream()
-                .filter(value -> value.configuration.functionArn().equals(configuration.functionArn()))
-                .mapToLong(value -> value.launching).sum();
-        long available = maxPerFunction - functionOwned - functionLaunching;
+        long available = Math.min(maxPerFunction, maxEnvironments) - environments(configuration.functionArn());
         if (maxTotal > 0) {
             long launching = launchingAllocations.stream().mapToLong(value -> value.launching).sum();
             available = Math.min(available, maxTotal - owned.size() - launching);
         }
         return (int) Math.max(0, available);
+    }
+
+    /** How many environments the function has here, those included that are starting or not stopped yet. */
+    private long environments(String functionArn) {
+        return owned.values().stream().filter(value -> value.functionArn().equals(functionArn)).count()
+                + launchingAllocations.stream()
+                        .filter(value -> value.configuration.functionArn().equals(functionArn))
+                        .mapToLong(value -> value.launching).sum();
+    }
+
+    /** READY once all environments that the allocation gets are initialized: the requested ones, or those the limit leaves it. */
+    private void readyWhenComplete(Allocation allocation) {
+        if (allocation.launching == 0 && allocation.handles.stream().allMatch(this::healthy)
+                && (allocation.handles.size() == allocation.configuration.requested()
+                        || environments(allocation.configuration.functionArn()) >= maxEnvironments)) {
+            allocation.status = "READY";
+        }
     }
 
     private void finishedLaunching(Allocation allocation) {
@@ -755,10 +800,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
                 if (current(allocation) && healthy(handle)) {
                     allocation.idle.addLast(handle);
                     retained = true;
-                    if (allocation.handles.size() == allocation.configuration.requested()
-                            && allocation.handles.stream().allMatch(this::healthy)) {
-                        allocation.status = "READY";
-                    }
+                    readyWhenComplete(allocation);
                 }
             }
         } catch (Exception failure) {
@@ -810,10 +852,15 @@ public class ProvisionedConcurrencyPool implements Resettable {
         int healthy = (int) allocation.handles.stream().filter(this::healthy).count();
         int available = (int) allocation.idle.stream().filter(this::healthy).count();
         String state = allocation.status;
-        if ("READY".equals(state) && healthy != allocation.configuration.requested()) {
+        int requested = allocation.configuration.requested();
+        if ("READY".equals(state) && maxEnvironments != UNLIMITED) {
+            // The number asked for, however many environments stand behind it, less those that serve a call.
+            healthy = requested;
+            available = requested - (int) leases.values().stream().filter(leased -> leased == allocation).count();
+        } else if ("READY".equals(state) && healthy != requested) {
             state = "IN_PROGRESS";
         }
-        return new Status(allocation.configuration.requested(), healthy, available, state,
+        return new Status(requested, healthy, available, state,
                 allocation.reason, allocation.configuration.lastModified());
     }
 
