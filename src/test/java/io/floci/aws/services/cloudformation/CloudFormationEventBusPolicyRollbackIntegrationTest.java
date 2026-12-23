@@ -73,6 +73,39 @@ class CloudFormationEventBusPolicyRollbackIntegrationTest {
         assertFalse(policy.contains("444455556666"), policy);
     }
 
+    @Test
+    void failedUpdateThatSwitchedFromTheStatementToTheIndividualFormRestoresTheStatement() {
+        String bus = stack.name() + "-bus";
+        stack.create(STATEMENT_TEMPLATE.formatted(bus, "Allow", "111122223333", ""));
+        EventBridgeClient events = stack.client(EventBridgeClient.builder());
+
+        stack.update(ACTION_TEMPLATE.formatted(bus, "444455556666", CfnStackWaits.failingResourceAfter("Policy")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        // Catches: a rollback that left the principal the switched-to form admitted, or dropped the statement
+        // the stack had before the switch.
+        assertPolicyResourceRestored();
+        String policy = events.describeEventBus(request -> request.name(bus)).policy();
+        assertTrue(policy.contains("111122223333") && policy.contains("Allow"), policy);
+        assertFalse(policy.contains("444455556666"), policy);
+    }
+
+    @Test
+    void failedUpdateThatSwitchedFromTheIndividualFormToTheStatementRestoresThePrincipal() {
+        String bus = stack.name() + "-bus";
+        stack.create(ACTION_TEMPLATE.formatted(bus, "111122223333", ""));
+        EventBridgeClient events = stack.client(EventBridgeClient.builder());
+
+        stack.update(STATEMENT_TEMPLATE.formatted(bus, "Deny", "444455556666",
+                CfnStackWaits.failingResourceAfter("Policy")), "UPDATE_ROLLBACK_COMPLETE");
+
+        // Catches: a rollback that left the statement the switched-to form wrote on the bus.
+        assertPolicyResourceRestored();
+        String policy = events.describeEventBus(request -> request.name(bus)).policy();
+        assertTrue(policy.contains("111122223333"), policy);
+        assertFalse(policy.contains("444455556666") || policy.contains("Deny"), policy);
+    }
+
     private void assertPolicyResourceRestored() {
         CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
         StackResourceDetail resource = cfn.describeStackResource(request -> request
