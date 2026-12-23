@@ -76,6 +76,31 @@ def test_create_failure_respects_rollback_and_manual_delete(
     assert_queue_absent(sqs_client, queue)
 
 
+@pytest.mark.parametrize("action, status", [
+    ("ROLLBACK", "ROLLBACK_COMPLETE"), ("DO_NOTHING", "CREATE_FAILED"), ("DELETE", "DELETE_COMPLETE"),
+])
+def test_create_failure_respects_on_failure(
+    cloudformation_client, sqs_client, unique_name, action, status
+):
+    stack, queue = unique_name + "-stack", unique_name + "-queue"
+    try:
+        stack_id = cloudformation_client.create_stack(
+            StackName=stack, TemplateBody=template(queue), OnFailure=action
+        )["StackId"]
+        assert settled(cloudformation_client, stack_id)["StackStatus"] == status
+        if action == "DO_NOTHING":
+            assert sqs_client.get_queue_url(QueueName=queue)["QueueUrl"]
+        else:
+            assert_queue_absent(sqs_client, queue)
+        if action == "DELETE":
+            with pytest.raises(ClientError) as missing:
+                cloudformation_client.describe_stacks(StackName=stack)
+            assert "does not exist" in missing.value.response["Error"]["Message"]
+    finally:
+        remove_stack(cloudformation_client, stack)
+    assert_queue_absent(sqs_client, queue)
+
+
 def test_create_option_does_not_disable_a_later_update_rollback(
     cloudformation_client, sqs_client, unique_name
 ):

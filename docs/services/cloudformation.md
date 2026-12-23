@@ -1667,8 +1667,8 @@ Deviations from AWS:
   unsupported property such as `Tags` is ignored, and a `ResourceArn` outside the registry schema's
   pattern, such as an S3 ARN or a dotted name, fails when the resource is provisioned. AWS refuses
   it in property validation, even with `DisableValidation`.
-- `DisableRollback` and `OnFailure` are ignored: a failed create rolls back and puts back the policy
-  it overwrote. AWS keeps the new policy, and a later `DeleteStack` deletes it.
+- `DeleteStack` on a stack whose failed create was kept (`DisableRollback`, or `OnFailure` set to
+  `DO_NOTHING`) puts back the policy the create overwrote. AWS deletes the new policy.
 - A short function name as `ResourceArn` fails the create, as on AWS, but the stack ends
   `ROLLBACK_COMPLETE`. AWS ends `ROLLBACK_FAILED`, since its rollback fails the same way.
 - An alias ARN longer than 140 characters is refused with `ValidationException`, as Floci's other
@@ -2412,16 +2412,25 @@ module for inline `ZipFile` code follows that URL's scheme and port and does not
 this callback. The HTTPS/443 requirement applies to handlers with the hard-coded behavior above,
 not to every custom-resource handler.
 
-## Preserving failed creations
+## When a creation fails
 
-`CreateStack` honors `DisableRollback=true`: a resource failure leaves the stack in
-`CREATE_FAILED` and preserves the resources already created. Inspect the stack events to find
-the failing resource; a later `DeleteStack` removes the retained deployment normally. An omitted
-or false option retains the default create rollback. `DescribeStacks` reports the saved
-`DisableRollback` value, including after a storage reload.
+`OnFailure` on `CreateStack` says what becomes of a stack whose creation fails:
 
-`DisableRollback` and `OnFailure` cannot both be supplied to `CreateStack`, even when
-`DisableRollback` is false. The creation option does not disable a later update's normal rollback.
+| `OnFailure` | Result |
+| --- | --- |
+| `ROLLBACK` (default) | The resources already created are deleted, and the stack stays as `ROLLBACK_COMPLETE`. |
+| `DO_NOTHING` | The stack stays as `CREATE_FAILED` with the resources already created. A later `DeleteStack` removes them. |
+| `DELETE` | The resources already created are deleted, and so is the stack. `DescribeStacks` and `DescribeStackEvents` still answer for its stack ID, with `DELETE_COMPLETE`. If a resource cannot be deleted, the stack stays as `DELETE_FAILED`. |
+
+`DisableRollback=true` is the same as `DO_NOTHING`. `DescribeStacks` reports `DisableRollback` as
+true for both, including after a storage reload. The two parameters cannot both be supplied, even
+when `DisableRollback` is false. Neither changes the rollback of a later update.
+
+`ROLLBACK` and `DELETE` keep a resource with `DeletionPolicy: Retain`, and delete one with
+`RetainExceptOnCreate`.
+
+On AWS, a stack instance whose stack cannot be created has `OnFailure` set to `DELETE`. Floci rolls
+that stack back.
 
 ## Wait Conditions
 

@@ -173,11 +173,14 @@ public class CloudFormationQueryHandler {
     // ── CreateStack ───────────────────────────────────────────────────────────
 
     private Response createStack(MultivaluedMap<String, String> params, String region) {
+        OnFailure onFailure = OnFailure.from(params.getFirst("OnFailure"));
         if (params.containsKey("DisableRollback") && params.containsKey("OnFailure")) {
             throw new AwsException("ValidationError",
                     "DisableRollback and OnFailure cannot both be specified.", 400);
         }
-        boolean disableRollback = Boolean.parseBoolean(params.getFirst("DisableRollback"));
+        if (Boolean.parseBoolean(params.getFirst("DisableRollback"))) {
+            onFailure = OnFailure.DO_NOTHING;
+        }
         String stackName = params.getFirst("StackName");
         String templateBody = params.getFirst("TemplateBody");
         String templateUrl = params.getFirst("TemplateURL");
@@ -194,7 +197,7 @@ public class CloudFormationQueryHandler {
                 params.getFirst("RoleARN"), terminationProtection, stackPolicy);
         cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
         try {
-            cfnService.executeCreateChangeSet(initial.getStackId(), initial.getChangeSetId(), region, disableRollback,
+            cfnService.executeCreateChangeSet(initial.getStackId(), initial.getChangeSetId(), region, onFailure,
                     params.getFirst("ClientRequestToken"));
         } catch (AwsException e) {
             if (terminationProtection) {

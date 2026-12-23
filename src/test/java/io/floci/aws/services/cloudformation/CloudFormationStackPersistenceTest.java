@@ -78,6 +78,7 @@ class CloudFormationStackPersistenceTest {
         stack.setStatus("CREATE_COMPLETE");
         stack.setRoleArn("arn:aws:iam::000000000000:role/deployment/active");
         stack.setDisableRollback(true);
+        stack.setDeleteOnCreateFailure(true);
         stack.setTemplateBody("{\"Resources\":{}}");
         stack.getParameters().put("Env", "prod");
         stack.getOutputs().put("BucketArn", "arn:aws:s3:::my-bucket");
@@ -143,6 +144,7 @@ class CloudFormationStackPersistenceTest {
         assertEquals("CREATE_COMPLETE", loaded.getStatus());
         assertEquals("arn:aws:iam::000000000000:role/deployment/active", loaded.getRoleArn());
         assertTrue(loaded.isDisableRollback());
+        assertTrue(loaded.isDeleteOnCreateFailure());
         assertEquals("arn:aws:cloudformation:us-east-1:000000000000:stack/my-stack/abc123", loaded.getStackId());
         assertNotNull(loaded.getCreationTime(), "Instant fields must round-trip");
         assertEquals("prod", loaded.getParameters().get("Env"));

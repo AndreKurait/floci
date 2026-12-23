@@ -8,6 +8,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
@@ -61,7 +62,32 @@ class CloudFormationOperationContextTest {
         order.verify(service).createChangeSetForCreateStack(eq("context"), eq("initial-create"), any(), any(),
                 any(), any(), eq(List.of("AWS::S3::Bucket")), any(), eq(REGION), eq(ROLE), eq(true), any());
         order.verify(service).recordDelegatedRoleBoundary(initial.getStackId(), REGION, legacyConstructor ? null : BOUNDARY);
-        order.verify(service).executeCreateChangeSet(initial.getStackId(), "initial-id", REGION, true, "request-token");
+        order.verify(service).executeCreateChangeSet(initial.getStackId(), "initial-id", REGION, OnFailure.DO_NOTHING,
+                "request-token");
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {"none, none, ROLLBACK", "none, false, ROLLBACK", "none, true, DO_NOTHING",
+            "ROLLBACK, none, ROLLBACK", "DO_NOTHING, none, DO_NOTHING", "DELETE, none, DELETE"})
+    void createPassesWhatToDoOnFailure(String onFailure, String disableRollback, OnFailure expected) {
+        ChangeSet initial = new ChangeSet();
+        initial.setStackId("stack-id");
+        initial.setChangeSetId("initial-id");
+        when(service.createChangeSetForCreateStack(anyString(), anyString(), any(), any(), any(), any(), any(), any(),
+                anyString(), any(), anyBoolean(), any())).thenReturn(initial);
+        MultivaluedMap<String, String> params = operationParameters();
+        params.putSingle("TemplateBody", "{\"Resources\":{}}");
+        if (onFailure != null) {
+            params.putSingle("OnFailure", onFailure);
+        }
+        if (disableRollback != null) {
+            params.putSingle("DisableRollback", disableRollback);
+        }
+
+        try (Response response = handler.handle("CreateStack", params, REGION)) {
+            assertEquals(200, response.getStatus());
+        }
+        verify(service).executeCreateChangeSet("stack-id", "initial-id", REGION, expected, "request-token");
     }
 
     @Test
