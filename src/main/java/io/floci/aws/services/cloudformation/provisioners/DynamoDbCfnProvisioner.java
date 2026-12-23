@@ -109,6 +109,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private final DynamoDbOperations operations;
     private final DynamoDbCfnTableShape tableShape;
     private final DynamoDbCfnTableSettings tableSettings;
+    private final DynamoDbCfnReplicas replicas;
     private final DynamoDbCfnCapacityScaling capacityScaling;
     private final DynamoDbCfnTableImport tableImport;
 
@@ -120,6 +121,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         this.tableShape = new DynamoDbCfnTableShape(dynamoDb,
                 (scope, request) -> callDynamoDb(scope, "UpdateTable", request));
         this.tableSettings = new DynamoDbCfnTableSettings(tableShape::update, this::callDynamoDb);
+        this.replicas = new DynamoDbCfnReplicas(dynamoDb);
         this.capacityScaling = new DynamoDbCfnCapacityScaling(scaling);
         this.tableImport = tableImport;
     }
@@ -275,6 +277,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         boolean plainTable = TABLE.equals(r.getResourceType());
         boolean globalTable = GLOBAL_TABLE.equals(r.getResourceType());
         // A global table's policy lives on each replica: the one in the stack's Region is this table's.
+        DynamoDbCfnReplicas.Regions regions = globalTable
+                ? DynamoDbCfnReplicas.declared(props, region, engine) : null;
         JsonNode ownReplica = globalTable ? localReplica(props, region, engine) : null;
         String desiredPolicy = plainTable ? declaredResourcePolicy(props, engine)
                 : globalTable ? declaredResourcePolicy(ownReplica, engine) : null;
@@ -544,6 +548,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
             // TimeToLiveSpecification is reconciled like the stream: declaring it enabled turns TTL on
             // for the attribute, and Enabled false or a block removed on an update turns it off.
+            if (inPlaceUpdate && DynamoDbCfnReplicas.endsStrongConsistency(table, regions)) {
+                replicas.reconcile(scope, tableName, regions);
+            }
             if (ttlManaged && currentTtl != null) {
                 reconcileTimeToLive(scope, tableName, currentTtl, desiredTtl);
             }
@@ -562,7 +569,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // rejects. DescribeTable reports the same value, so Fn::GetAtt and the API agree.
             if (GLOBAL_TABLE.equals(r.getResourceType())) {
                 r.getAttributes().put("TableId", table.getTableId());
-                reconcileGlobalTableReplicas(tableName, props, ctx);
+                replicas.reconcile(scope, tableName, regions);
                 reportUnattachedReplicaPolicies(tableName, props, ctx);
             }
             if (protectionManaged) {
@@ -1295,7 +1302,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
         snapshot.put("deletionProtectionEnabled", table.isDeletionProtectionEnabled());
         if (GLOBAL_TABLE.equals(r.getResourceType())) {
-            snapshot.set("replicaRegions", MAPPER.valueToTree(table.getReplicaRegions()));
+            DynamoDbCfnReplicas.snapshot(table, snapshot);
         }
         snapshot.set("shape", DynamoDbCfnTableShape.snapshot(table));
         snapshot.set("settings", DynamoDbCfnTableSettings.snapshot(table));
@@ -1418,6 +1425,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             table = dynamoDb.tables().disableStream(scope, tableName);
         }
 
+        DynamoDbCfnReplicas.Regions regions = DynamoDbCfnReplicas.fromSnapshot(snapshot);
+        if (DynamoDbCfnReplicas.endsStrongConsistency(table, regions)) {
+            replicas.reconcile(scope, tableName, regions);
+        }
         TimeToLive priorTtl = new TimeToLive(JsonNodes.asBoolean(snapshot.path("ttlEnabled"), false),
                 snapshot.path("ttlAttributeName").stringValue(null));
         TimeToLive currentTtl = dynamoDb.tables().timeToLive(scope, tableName);
@@ -1457,9 +1468,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             reconcileDeletionProtection(scope, tableName, table,
                     snapshot.path("deletionProtectionEnabled").asBoolean());
         }
-        if (snapshot.has("replicaRegions")) {
-            reconcileReplicaRegions(scope, tableName, snapshot.get("replicaRegions").valueStream()
-                    .map(JsonNodes::asText).toList());
+        if (regions != null) {
+            replicas.reconcile(scope, tableName, regions);
         }
         if (snapshot.has("capacityScaling")) {
             capacityScaling.restore(tableName, snapshot.get("capacityScaling"), scope.region());
@@ -1467,58 +1477,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         publishStreamArn(resource, table);
         resource.getAttributes().remove(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
         return true;
-    }
-
-    /**
-     * Reconciles a global table's tracked replica regions to its declared {@code Replicas} property.
-     * Serves create and update: declared regions absent from the table are added and tracked regions
-     * no longer declared are removed, so an UpdateStack that edits the Replicas list converges rather
-     * than only ever growing. The deployment region is served by the table itself and the service
-     * rejects a replica there (as the UpdateTable ReplicaUpdates API does), so it is filtered out of
-     * the reconcile. The table is still marked a global table homed in that region, so DescribeTable
-     * lists the deployment region as an ACTIVE replica alongside the others, as AWS does.
-     */
-    private void reconcileGlobalTableReplicas(String tableName, JsonNode props, ProvisionContext ctx) {
-        CloudFormationTemplateEngine engine = ctx.engine();
-        String localRegion = ctx.region();
-        List<String> declared = new ArrayList<>();
-        JsonNode replicas = props != null ? engine.resolveNode(props.get("Replicas")) : null;
-        if (replicas != null && replicas.isArray()) {
-            for (JsonNode replica : replicas) {
-                String replicaRegion = engine.resolve(replica.path("Region"));
-                if (replicaRegion != null && !replicaRegion.isBlank()
-                        && !replicaRegion.equals(localRegion) && !declared.contains(replicaRegion)) {
-                    declared.add(replicaRegion);
-                }
-            }
-        }
-
-        Scope scope = new Scope(ctx.accountId(), localRegion);
-        // This resource is a global table, so mark it homed in the deployment region even when it
-        // declares no other replica: DescribeTable then lists the home region as an ACTIVE replica,
-        // the single-region global table AWS reports (and CDK TableV2 emits by default).
-        dynamoDb.tables().ensureGlobalTable(scope, tableName);
-        reconcileReplicaRegions(scope, tableName, declared);
-    }
-
-    private void reconcileReplicaRegions(Scope scope, String tableName, List<String> declared) {
-        List<String> existing = dynamoDb.tables().describeTable(scope, tableName).getReplicaRegions();
-        List<String> toAdd = new ArrayList<>();
-        for (String replicaRegion : declared) {
-            if (!existing.contains(replicaRegion)) {
-                toAdd.add(replicaRegion);
-            }
-        }
-        List<String> toRemove = new ArrayList<>();
-        for (String replicaRegion : existing) {
-            if (!declared.contains(replicaRegion)) {
-                toRemove.add(replicaRegion);
-            }
-        }
-        if (toAdd.isEmpty() && toRemove.isEmpty()) {
-            return;
-        }
-        dynamoDb.tables().applyReplicaUpdates(scope, tableName, toAdd, toRemove);
     }
 
     private void provisionReplica(StackResource r, JsonNode props, ProvisionContext ctx) {

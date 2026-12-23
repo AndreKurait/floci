@@ -136,9 +136,9 @@ class DynamoDbFacadeTest {
         assertEquals(List.of(
                 new Invocation("createTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("listTagsOfResource", OWNER_ACCOUNT, OTHER_REGION),
-                new Invocation("ensureGlobalTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("describeTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("applyReplicaUpdates", OWNER_ACCOUNT, OTHER_REGION),
+                new Invocation("ensureGlobalTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("applyReplicaUpdates", OWNER_ACCOUNT, OTHER_REGION)), backend.invocations());
     }
 

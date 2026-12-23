@@ -12,6 +12,7 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.DynamoDbBatchRequestItems;
+import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
 import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.dynamodb.DynamoDbTableNames;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
@@ -811,6 +812,12 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                                List<String> removeRegions) {
         throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
+                                               List<String> removeRegions, DynamoDbConsistencyChange consistency) {
+        return applyReplicaUpdates(scope, tableName, addRegions, removeRegions);
     }
 
     // ponytail: a single-region global table has no replicas, so it is the table itself.

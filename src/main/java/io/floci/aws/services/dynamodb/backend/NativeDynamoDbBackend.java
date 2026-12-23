@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb.backend;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.services.dynamodb.DynamoDbCapacityMetrics;
+import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
 import io.floci.aws.services.dynamodb.DynamoDbMapOrder;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
@@ -384,6 +385,13 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
                                                List<String> removeRegions) {
         return RequestScopes.callAs(scope.accountId(),
                 () -> dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, scope.region()));
+    }
+
+    @Override
+    public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
+                                               List<String> removeRegions, DynamoDbConsistencyChange consistency) {
+        return RequestScopes.callAs(scope.accountId(), () -> dynamoDbService.applyReplicaUpdates(
+                tableName, addRegions, removeRegions, List.of(), consistency, scope.region()));
     }
 
     @Override

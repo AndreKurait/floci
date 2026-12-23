@@ -150,6 +150,7 @@ class CfnSchemaCoverageTest {
             "DynamoDbCfnGlobalTable.asTable(", Set.of("ReadOnDemandThroughputSettings",
                     "ReadProvisionedThroughputSettings", "WriteOnDemandThroughputSettings",
                     "WriteProvisionedThroughputSettings"),
+            "DynamoDbCfnReplicas.declared(", Set.of("GlobalTableWitnesses", "MultiRegionConsistency"),
             "DynamoDbCfnTableSettings.declared(", Set.of("ContributorInsightsSpecification", "OnDemandThroughput",
                     "TableClass"),
             "ElbClassicCfnPolicies.prepare(", Set.of("Policies"),

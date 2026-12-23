@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.resource.ExplorerResource;
+import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
@@ -133,6 +134,9 @@ public interface DynamoDbTableAccess {
 
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions);
+
+    TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
+                                        List<String> removeRegions, DynamoDbConsistencyChange consistency);
 
     TableDefinition ensureGlobalTable(Scope scope, String tableName);
 

@@ -25,8 +25,6 @@ AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored
 AWS::Config::ConfigRule	Compliance	accepted and ignored
 AWS::DSQL::Cluster	Source	accepted and ignored
 AWS::DynamoDB::GlobalTable	GlobalTableSourceArn	accepted and ignored
-AWS::DynamoDB::GlobalTable	GlobalTableWitnesses	accepted and ignored
-AWS::DynamoDB::GlobalTable	MultiRegionConsistency	accepted and ignored
 AWS::DynamoDB::GlobalTable	TableType	accepted and ignored
 AWS::EC2::EIP	Address	accepted and ignored
 AWS::EC2::EIP	Domain	accepted and ignored
