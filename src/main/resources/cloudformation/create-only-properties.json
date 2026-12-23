@@ -402,6 +402,13 @@
     "IpamPoolId",
     "Address"
   ],
+  "AWS::EC2::EIPAssociation": [
+    "AllocationId",
+    "EIP",
+    "InstanceId",
+    "NetworkInterfaceId",
+    "PrivateIpAddress"
+  ],
   "AWS::EC2::EgressOnlyInternetGateway": [
     "VpcId"
   ],

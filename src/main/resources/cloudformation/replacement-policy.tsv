@@ -102,6 +102,7 @@ AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement 
 AWS::DynamoDB::Table	own:The create-only change decides replacement and rollback preserves an adopted table.
 AWS::EC2::DHCPOptions	provisioner
 AWS::EC2::EIP	engine
+AWS::EC2::EIPAssociation	engine
 AWS::EC2::EgressOnlyInternetGateway	engine
 AWS::EC2::FlowLog	unchecked:not read yet
 AWS::EC2::Instance	engine

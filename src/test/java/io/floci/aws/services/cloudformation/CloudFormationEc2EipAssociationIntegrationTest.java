@@ -15,13 +15,14 @@ import software.amazon.awssdk.services.ec2.model.Address;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The {@code InstanceId}, {@code PublicIpv4Pool} and {@code NetworkBorderGroup} of an
  * {@code AWS::EC2::EIP} through the AWS SDK: the address is allocated from the pool the template
  * names, associated with the instance, moved to another instance by an update, and released with
- * the stack even though it is still associated.
+ * the stack even though it is still associated. And the same with an {@code AWS::EC2::EIPAssociation}.
  */
 @QuarkusTest
 class CloudFormationEc2EipAssociationIntegrationTest {
@@ -72,6 +73,71 @@ class CloudFormationEc2EipAssociationIntegrationTest {
 
         assertTrue(ec2.describeAddresses().addresses().stream()
                 .noneMatch(candidate -> allocationId.equals(candidate.allocationId())));
+    }
+
+    @Test
+    void anAssociationMovesTheAddressAndARollbackPutsItBack() {
+        stackLive = true;
+        Stack created = CfnStackWaits.createStack(cfn, stackName, association("Server", ""), "CREATE_COMPLETE");
+        String allocationId = CfnStackWaits.output(created, "AllocationId");
+        String server = CfnStackWaits.output(created, "ServerId");
+        Address address = address(allocationId);
+        assertEquals(server, address.instanceId());
+        assertEquals(address.associationId(), CfnStackWaits.output(created, "AssociationId"));
+
+        CfnStackWaits.updateStack(cfn, stackName,
+                association("OtherServer", CfnStackWaits.failingResourceAfter("Association")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(server, address(allocationId).instanceId());
+
+        Stack moved = CfnStackWaits.updateStack(cfn, stackName, association("OtherServer", ""), "UPDATE_COMPLETE");
+
+        address = address(allocationId);
+        assertEquals(CfnStackWaits.output(moved, "OtherServerId"), address.instanceId());
+        assertEquals(address.associationId(), CfnStackWaits.output(moved, "AssociationId"));
+
+        CfnStackWaits.updateStack(cfn, stackName, association(null, ""), "UPDATE_COMPLETE");
+
+        assertNull(address(allocationId).associationId());
+    }
+
+    @Test
+    void anAssociationFindsTheAddressByItsPublicIp() {
+        stackLive = true;
+        Stack created = CfnStackWaits.createStack(cfn, stackName, """
+                {"Resources": {
+                    "Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                        "ImageId": "ami-12345678", "InstanceType": "t3.micro"}},
+                    "Address": {"Type": "AWS::EC2::EIP"},
+                    "Association": {"Type": "AWS::EC2::EIPAssociation", "Properties": {
+                        "EIP": {"Ref": "Address"}, "InstanceId": {"Ref": "Server"}}}},
+                 "Outputs": {
+                    "AllocationId": {"Value": {"Fn::GetAtt": ["Address", "AllocationId"]}},
+                    "ServerId": {"Value": {"Ref": "Server"}}}}""", "CREATE_COMPLETE");
+
+        assertEquals(CfnStackWaits.output(created, "ServerId"),
+                address(CfnStackWaits.output(created, "AllocationId")).instanceId());
+    }
+
+    private static String association(String instanceLogicalId, String more) {
+        String association = instanceLogicalId == null ? "" : """
+                ,"Association": {"Type": "AWS::EC2::EIPAssociation", "Properties": {
+                    "AllocationId": {"Fn::GetAtt": ["Address", "AllocationId"]},
+                    "InstanceId": {"Ref": "%s"}}}""".formatted(instanceLogicalId);
+        String output = instanceLogicalId == null ? "" : """
+                ,"AssociationId": {"Value": {"Fn::GetAtt": ["Association", "Id"]}}""";
+        return """
+                {"Resources": {
+                    "Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                        "ImageId": "ami-12345678", "InstanceType": "t3.micro"}},
+                    "OtherServer": {"Type": "AWS::EC2::Instance", "Properties": {
+                        "ImageId": "ami-12345678", "InstanceType": "t3.micro"}},
+                    "Address": {"Type": "AWS::EC2::EIP"}%s%s},
+                 "Outputs": {
+                    "AllocationId": {"Value": {"Fn::GetAtt": ["Address", "AllocationId"]}},
+                    "ServerId": {"Value": {"Ref": "Server"}},
+                    "OtherServerId": {"Value": {"Ref": "OtherServer"}}%s}}""".formatted(association, more, output);
     }
 
     private Address address(String allocationId) {

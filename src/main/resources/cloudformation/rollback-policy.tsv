@@ -102,6 +102,7 @@ AWS::DynamoDB::GlobalTable	own
 AWS::DynamoDB::Table	own
 AWS::EC2::DHCPOptions	own
 AWS::EC2::EIP	own
+AWS::EC2::EIPAssociation	own
 AWS::EC2::EgressOnlyInternetGateway	own
 AWS::EC2::FlowLog	own
 AWS::EC2::Instance	own

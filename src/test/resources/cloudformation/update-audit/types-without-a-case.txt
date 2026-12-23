@@ -63,6 +63,7 @@ AWS::Cognito::UserPoolUserToGroupAttachment
 AWS::Config::ConfigRule
 AWS::DSQL::Cluster
 AWS::EC2::DHCPOptions
+AWS::EC2::EIPAssociation
 AWS::EC2::EgressOnlyInternetGateway
 AWS::EC2::KeyPair
 AWS::EC2::NetworkAcl

@@ -237,6 +237,7 @@ notes:
   AWS::EC2::Instance: '`Tags` update in place, keeping tags added outside the stack'
   AWS::EC2::FlowLog: '`Tags` are applied and updated in place, keeping tags added outside the stack; any other change fails, since it needs a replacement'
   AWS::EC2::KeyPair: 'a created key''s private key is stored in the `SecureString` parameter `/ec2/keypair/<KeyPairId>`, as on AWS, and deleted with the key'
+  AWS::EC2::EIPAssociation: '`AllocationId`, or the public address in `EIP`, with an instance or a network interface; every change replaces it, which moves the address at once, and a failed update puts the address back under a new association id'
   AWS::EC2::NatGateway: 'zonal; `AvailabilityMode` regional fails; a change to the `Secondary*` address properties updates the gateway in place'
   AWS::EC2::PrefixList: 'updated in place; an update that changes `AddressFamily`, or `MaxEntries` together with `Entries`, fails'
   AWS::EC2::Subnet: '`EnableDns64`, `EnableLniAtDeviceIndex` and `PrivateDnsNameOptionsOnLaunch` are applied on create and on update in place, a dropped one staying as it is, and a failed update puts them back; `Ipv6Native` and `OutpostArn` are stored with the subnet and a change replaces it, an Outpost being recorded and not looked up; the IPAM pool and netmask length properties are accepted and ignored'
