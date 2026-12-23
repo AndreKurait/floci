@@ -9,6 +9,7 @@ import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.StreamType;
 import com.github.dockerjava.api.model.WaitResponse;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -29,9 +30,11 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -40,7 +43,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 @ApplicationScoped
-class DockerCloudFrontFunctionRuntime implements CloudFrontFunctionRuntime, ContainerTeardown, Resettable {
+class DockerCloudFrontFunctionRuntime
+        implements CloudFrontFunctionRuntime, ContainerTeardown, Resettable, AccountPurgeable {
 
     static final String OWNER_LABEL = "floci.cloudfront-test.owner";
     static final String INVOCATION_LABEL = "floci.cloudfront-test.invocation";
@@ -50,6 +54,8 @@ class DockerCloudFrontFunctionRuntime implements CloudFrontFunctionRuntime, Cont
     private static final long EXECUTION_NANOS = TimeUnit.SECONDS.toNanos(5);
     private final Object monitor = new Object();
     private final Map<String, Invocation> invocations = new LinkedHashMap<>();
+    // The accounts purged since the last reset: a test of a function of theirs runs in no container.
+    private final Set<String> purgedAccounts = new HashSet<>();
     private final String owner = UUID.randomUUID().toString();
     private final ContainerBuilder builder;
     private final ContainerLifecycleManager lifecycle;
@@ -74,6 +80,9 @@ class DockerCloudFrontFunctionRuntime implements CloudFrontFunctionRuntime, Cont
         RuntimeException failure = null;
         try {
             CloudFrontFunctionSnapshot snapshot = capture.get();
+            synchronized (monitor) {
+                invocation.accountId = snapshot.accountId();
+            }
             requireCurrent(invocation);
             String image = lifecycle.resolveImageForLaunch(
                     builder.resolveImage(config.services().cloudfront().functionRuntimeImage()),
@@ -162,6 +171,9 @@ class DockerCloudFrontFunctionRuntime implements CloudFrontFunctionRuntime, Cont
             if (!accepting || invocation.cancelled || invocation.epoch != epoch) {
                 throw failed(invocation.deadlineExpired ? "The local function container exceeded its time limit."
                         : "The function test was cancelled by an emulator reset.");
+            }
+            if (purgedAccounts.contains(invocation.accountId)) {
+                throw failed("The function test was cancelled because its account was closed.");
             }
         }
     }
@@ -342,6 +354,26 @@ class DockerCloudFrontFunctionRuntime implements CloudFrontFunctionRuntime, Cont
             pending = List.copyOf(invocations.values());
             pending.forEach(invocation -> invocation.cancelled = true);
         }
+        removeAll(pending);
+    }
+
+    /**
+     * Ends the tests of the account's functions that are running, and removes their containers and any that a test
+     * could not remove. Throws while one is not confirmed gone, so the purge is tried again.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<Invocation> pending;
+        synchronized (monitor) {
+            purgedAccounts.add(accountId);
+            pending = invocations.values().stream()
+                    .filter(invocation -> accountId.equals(invocation.accountId)).toList();
+        }
+        removeAll(pending);
+    }
+
+    /** Removes the containers of {@code pending}, waiting for the creates still in progress. */
+    private void removeAll(List<Invocation> pending) {
         RuntimeException failure = null;
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         for (Invocation invocation : pending) {
@@ -386,6 +418,7 @@ class DockerCloudFrontFunctionRuntime implements CloudFrontFunctionRuntime, Cont
     @Override
     public void afterReset() {
         synchronized (monitor) {
+            purgedAccounts.clear();
             if (invocations.isEmpty()) {
                 accepting = true;
             }
@@ -419,6 +452,8 @@ class DockerCloudFrontFunctionRuntime implements CloudFrontFunctionRuntime, Cont
         private final String name;
         private final long epoch;
         private final CompletableFuture<Void> gone = new CompletableFuture<>();
+        // Known once the function under test is captured, which is before its container is created.
+        private String accountId;
         private volatile String containerId;
         private volatile long deadline;
         private boolean createStarted;

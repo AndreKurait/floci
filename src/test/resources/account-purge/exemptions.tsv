@@ -26,7 +26,6 @@ services.aps.RcfSidecarManager	no account state: one stateless container that ev
 services.autoscaling.AutoScalingMetricsPublisher	to do: metric samples waiting to be published
 services.budgets.BudgetsService	storage only
 services.ce.CostAnomalyService	storage only
-services.cloudfront.DockerCloudFrontFunctionRuntime	to do: running function containers
 services.cloudwatch.insights.CloudWatchInsightRulesService	storage only
 services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService	storage only
 services.cloudwatch.metrics.OTelEnrichmentService	storage only

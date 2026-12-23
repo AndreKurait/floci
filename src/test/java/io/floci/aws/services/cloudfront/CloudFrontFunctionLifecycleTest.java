@@ -52,6 +52,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -59,6 +60,8 @@ import static org.mockito.Mockito.when;
 class CloudFrontFunctionLifecycleTest {
 
     private static final String FRAME = "{\"protocol\":1,\"output\":\"{\\\"request\\\":{}}\",\"error\":null,\"logs\":[]}";
+    private static final String ACCOUNT = "000000000000";
+    private static final String OTHER_ACCOUNT = "111111111111";
     private final AtomicReference<ContainerSpec> captured = new AtomicReference<>();
     private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
     private final DockerClient docker = mock(DockerClient.class);
@@ -344,6 +347,66 @@ class CloudFrontFunctionLifecycleTest {
         }
     }
 
+    // Catches: a closed account's function goes on running, or another account's test is ended with it.
+    @Test
+    void purgingAnAccountRemovesTheContainersOfItsRunningTestsOnly() throws Exception {
+        CountDownLatch started = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        when(lifecycle.create(any())).thenReturn("of-the-closed-account", "of-another-account");
+        when(lifecycle.startCreated(anyString(), any())).thenAnswer(call -> {
+            started.countDown();
+            await(release);
+            return null;
+        });
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<AwsException> closed = workers.submit(() -> assertThrows(AwsException.class, this::evaluate));
+            verify(lifecycle, timeout(5000)).startCreated(eq("of-the-closed-account"), any());
+            Future<CloudFrontFunctionRuntime.Result> other = workers.submit(() -> runtime.evaluate(
+                    () -> snapshot(OTHER_ACCOUNT), "{}"));
+            await(started);
+
+            runtime.purgeAccount(ACCOUNT);
+
+            verify(lifecycle).stopAndRemoveStrict("of-the-closed-account", null, 0, true);
+            assertEquals(List.of("of-another-account"), List.copyOf(runtime.activeContainers().values()));
+            release.countDown();
+            assertTrue(closed.get(5, TimeUnit.SECONDS).getMessage().contains("account was closed"));
+            assertEquals("{\"request\":{}}", other.get(5, TimeUnit.SECONDS).evaluation().output());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    // Catches: a container the test could not remove outlives its account, whose purge is taken for finished.
+    @Test
+    void aContainerThatCannotBeRemovedFailsThePurgeOfItsAccountUntilItIsGone() {
+        doThrow(new IllegalStateException("remove failed"))
+                .when(lifecycle).stopAndRemoveStrict("owned-container-id", null, 0, true);
+        assertThrows(AwsException.class, this::evaluate);
+
+        assertThrows(IllegalStateException.class, () -> runtime.purgeAccount(ACCOUNT));
+        runtime.purgeAccount(OTHER_ACCOUNT);
+        assertEquals(1, runtime.activeContainers().size());
+        doNothing().when(lifecycle).stopAndRemoveStrict("owned-container-id", null, 0, true);
+        runtime.purgeAccount(ACCOUNT);
+
+        assertTrue(runtime.activeContainers().isEmpty());
+    }
+
+    // Catches: a test admitted before the purge starts the closed account's function after it.
+    @Test
+    void aFunctionOfAPurgedAccountRunsInNoContainerUntilTheNextReset() {
+        runtime.purgeAccount(ACCOUNT);
+
+        assertThrows(AwsException.class, this::evaluate);
+
+        verify(lifecycle, never()).create(any());
+        runtime.beforeReset();
+        runtime.clear();
+        runtime.afterReset();
+        assertEquals("{\"request\":{}}", evaluate().evaluation().output());
+    }
+
     private void frame(String output, int status) throws Exception {
         doAnswer(call -> {
             ResultCallback<Frame> callback = call.getArgument(0);
@@ -375,8 +438,12 @@ class CloudFrontFunctionLifecycleTest {
     }
 
     private static CloudFrontFunctionSnapshot snapshot() {
+        return snapshot(ACCOUNT);
+    }
+
+    private static CloudFrontFunctionSnapshot snapshot(String accountId) {
         Instant now = Instant.parse("2026-01-01T00:00:00Z");
-        return new CloudFrontFunctionSnapshot("000000000000", "aws", "owned-function-arn", "owned", "DEVELOPMENT",
+        return new CloudFrontFunctionSnapshot(accountId, "aws", "owned-function-arn", "owned", "DEVELOPMENT",
                 "captured-etag", now, now, "UNPUBLISHED", "cloudfront-js-2.0", "owned", "function handler(e){return e;}",
                 List.of());
     }
