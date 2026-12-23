@@ -1217,6 +1217,51 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public void putPermission(String busName, String action, String principal,
                               String statementId, String conditionJson, String policyJson, String region) {
+        changePolicy(busName, statementId, region, bus -> {
+            if (policyJson != null && !policyJson.isBlank()) {
+                parseClientJson(policyJson, "Policy");
+                return policyJson;
+            }
+            ObjectNode statement = objectMapper.createObjectNode();
+            statement.put("Sid", statementId);
+            statement.put("Effect", "Allow");
+            statement.set("Principal", permissionPrincipal(principal, bus.getArn()));
+            statement.put("Action", action != null ? action : "events:PutEvents");
+            statement.put("Resource", bus.getArn());
+            if (conditionJson != null && !conditionJson.isBlank()) {
+                statement.set("Condition", parseClientJson(conditionJson, "Condition"));
+            }
+            return withStatement(bus.getPolicy(), statementId, statement);
+        });
+    }
+
+    /** Puts {@code statement} into the bus's policy as {@code statementId}, and keeps the policy's other statements. */
+    public void putPolicyStatement(String busName, String statementId, ObjectNode statement, String region) {
+        ObjectNode named = statement.deepCopy().put("Sid", statementId);
+        changePolicy(busName, statementId, region, bus -> withStatement(bus.getPolicy(), statementId, named));
+    }
+
+    private String withStatement(String currentPolicy, String statementId, ObjectNode statement) {
+        ObjectNode policy;
+        if (currentPolicy != null && !currentPolicy.isBlank()) {
+            policy = (ObjectNode) objectMapper.readTree(currentPolicy);
+        } else {
+            policy = objectMapper.createObjectNode();
+            policy.put("Version", "2012-10-17");
+        }
+        ArrayNode statements = policy.withArray("Statement");
+        for (int i = 0; i < statements.size(); i++) {
+            if (statementId.equals(JsonNodes.asText(statements.get(i).path("Sid"), null))) {
+                statements.remove(i);
+                break;
+            }
+        }
+        statements.add(statement);
+        return objectMapper.writeValueAsString(policy);
+    }
+
+    /** Reads, changes and stores the bus's policy with its lock held, so that no call loses another's statement. */
+    private void changePolicy(String busName, String statementId, String region, Function<EventBus, String> change) {
         String effectiveBus = resolvedNonPartnerBusName(busName);
         String key = busKey(region, effectiveBus);
         synchronized (busLock(region, effectiveBus)) {
@@ -1228,40 +1273,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
             String newPolicy;
             try {
-                if (policyJson != null && !policyJson.isBlank()) {
-                    parseClientJson(policyJson, "Policy");
-                    newPolicy = policyJson;
-                } else {
-                    String currentPolicy = bus.getPolicy();
-                    ObjectNode policy;
-                    if (currentPolicy != null && !currentPolicy.isBlank()) {
-                        policy = (ObjectNode) objectMapper.readTree(currentPolicy);
-                    } else {
-                        policy = objectMapper.createObjectNode();
-                        policy.put("Version", "2012-10-17");
-                        policy.putArray("Statement");
-                    }
-
-                    ArrayNode statements = (ArrayNode) policy.get("Statement");
-                    for (int i = 0; i < statements.size(); i++) {
-                        if (statementId.equals(JsonNodes.asText(statements.get(i).path("Sid"), null))) {
-                            statements.remove(i);
-                            break;
-                        }
-                    }
-
-                    ObjectNode statement = objectMapper.createObjectNode();
-                    statement.put("Sid", statementId);
-                    statement.put("Effect", "Allow");
-                    statement.set("Principal", permissionPrincipal(principal, bus.getArn()));
-                    statement.put("Action", action != null ? action : "events:PutEvents");
-                    statement.put("Resource", bus.getArn());
-                    if (conditionJson != null && !conditionJson.isBlank()) {
-                        statement.set("Condition", parseClientJson(conditionJson, "Condition"));
-                    }
-                    statements.add(statement);
-                    newPolicy = objectMapper.writeValueAsString(policy);
-                }
+                newPolicy = change.apply(bus);
             } catch (AwsException e) {
                 throw e;
             } catch (Exception e) {
