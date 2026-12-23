@@ -62,7 +62,8 @@ public class SsoPermissionSetCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(SNAPSHOT_ATTR);
         boolean inPlace = ctx.isUpdate() && !ctx.changes(TYPE, props).requiresReplacement()
                 && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
-        if (inPlace && !ctx.writes(TYPE, props)) {
+        String digest = SettledValues.digest(props, ctx);
+        if (inPlace && SettledValues.unchanged(r, props, digest, ctx)) {
             return;
         }
         Settings settings = settings(props, ctx);
@@ -72,6 +73,7 @@ public class SsoPermissionSetCfnProvisioner implements CfnResourceProvisioner {
         } else {
             create(r, props, settings, tags, ctx);
         }
+        SettledValues.record(r, digest);
     }
 
     private void create(StackResource r, JsonNode props, Settings settings, Map<String, String> tags,
@@ -217,6 +219,7 @@ public class SsoPermissionSetCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        SettledValues.forget(resource);
         if (!ReplacementCleanup.rollback(resource, this::delete)) {
             restore(resource);
         }

@@ -14,6 +14,8 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
 import software.amazon.awssdk.services.iam.model.Role;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -146,6 +148,22 @@ class CloudFormationPermissionSetIntegrationTest extends CloudFormationEnforceme
         assertEquals(Map.of("stage", "old", "dropped", "x"), tags(permissionSet()));
     }
 
+    /** The permission set's own template stays the same; a failed update in between leaves it at the earlier value. */
+    @Test
+    void aPolicyNarrowedAtItsSourceIsNarrowedInTheAccount() {
+        String properties = "\"InlinePolicy\":{\"Fn::GetAtt\":[\"Source\",\"Value\"]}";
+        String wide = withSource(template(properties), POLICY);
+        String narrow = withSource(template(properties), POLICY.replace("s3:GetObject", "s3:GetObjectTagging"));
+        deploy("CreateStack", root, wide, "CREATE_COMPLETE");
+
+        deploy("UpdateStack", root, narrow.replaceFirst("}}$", CfnStackWaits.failingResourceAfter("Assignment")
+                + "}}"), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(inlinePolicy(role()), containsString("\"s3:GetObject\""));
+
+        deploy("UpdateStack", root, narrow, "UPDATE_COMPLETE");
+        assertThat(inlinePolicy(role()), containsString("\"s3:GetObjectTagging\""));
+    }
+
     /** The boundary is not there in the account, so its role can't get it. */
     @Test
     void anUpdateThatCanNotBeProvisionedChangesNothing() {
@@ -201,6 +219,11 @@ class CloudFormationPermissionSetIntegrationTest extends CloudFormationEnforceme
                 + INSTANCE + "\",\"Name\":\"" + name + "\"," + properties + "}},\"Assignment\":{\"Type\":"
                 + "\"AWS::SSO::Assignment\",\"Properties\":{"
                 + assignment("{\"Fn::GetAtt\":[\"Set\",\"PermissionSetArn\"]}") + "}}}}";
+    }
+
+    private String inlinePolicy(Role role) {
+        return URLDecoder.decode(targetIam.getRolePolicy(request -> request.roleName(role.roleName())
+                .policyName("AwsSSOInlinePolicy")).policyDocument(), StandardCharsets.UTF_8);
     }
 
     private String assignment(String permissionSet) {

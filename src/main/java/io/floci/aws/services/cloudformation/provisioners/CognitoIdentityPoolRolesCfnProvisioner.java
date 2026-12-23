@@ -55,7 +55,8 @@ public class CognitoIdentityPoolRolesCfnProvisioner implements CfnResourceProvis
         }
         boolean update = ctx.isUpdate() && !ctx.changes(TYPE, props).requiresReplacement()
                 && poolId.equals(ctx.priorPhysicalId());
-        if (update && !ctx.writes(TYPE, props)) {
+        String digest = SettledValues.digest(props, ctx);
+        if (update && SettledValues.unchanged(r, props, digest, ctx)) {
             return;
         }
         JsonNode roles = ctx.engine().resolveNodeOmittingNoValue(props.path("Roles"));
@@ -77,6 +78,7 @@ public class CognitoIdentityPoolRolesCfnProvisioner implements CfnResourceProvis
         }
         r.setPhysicalId(poolId);
         r.getAttributes().put("Id", poolId);
+        SettledValues.record(r, digest);
     }
 
     /** The roles the request passes are asked for in {@link CfnRoleRequests}. */
@@ -142,6 +144,7 @@ public class CognitoIdentityPoolRolesCfnProvisioner implements CfnResourceProvis
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        SettledValues.forget(resource);
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }

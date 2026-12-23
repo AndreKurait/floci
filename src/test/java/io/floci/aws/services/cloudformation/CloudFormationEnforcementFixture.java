@@ -15,6 +15,7 @@ import java.net.URI;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -88,6 +89,13 @@ abstract class CloudFormationEnforcementFixture {
     String serviceRole(String name, String statements) {
         return EnforcementFixtures.createRole(cleanup, port(), account, "/", name + "-" + suffix, TRUST_CLOUDFORMATION,
                 policyOf(statements));
+    }
+
+    /** {@code template} with a parameter {@code Source}, whose attribute {@code Value} its resources can read. */
+    static String withSource(String template, String value) {
+        return template.replaceFirst("\"Resources\":\\{", Matcher.quoteReplacement("\"Resources\":{\"Source\":{\"Type\":"
+                + "\"AWS::SSM::Parameter\",\"Properties\":{\"Type\":\"String\",\"Value\":\""
+                + value.replace("\"", "\\\"") + "\"}},"));
     }
 
     static String resource(String type, String properties) {

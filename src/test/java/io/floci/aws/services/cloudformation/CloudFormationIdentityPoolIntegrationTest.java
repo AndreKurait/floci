@@ -28,6 +28,8 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
 
     private static final String POOL_ONLY = allow("cognito-identity:CreateIdentityPool",
             "cognito-identity:DeleteIdentityPool");
+    private static final String GUESTS_TRUST = "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":"
+            + "\"cognito-identity.amazonaws.com\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\"}}";
     private static final String SET_ROLES = allow("cognito-identity:SetIdentityPoolRoles");
 
     @Test
@@ -47,6 +49,22 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
         deleteStack(caller);
         guest("GetId", "{\"IdentityPoolId\":\"" + pool + "\"}").statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    /** The template of the pool's roles stays the same; the role they name is another resource's value. */
+    @Test
+    void aRoleChangedAtItsSourceIsTheOneTheGuestsGet() {
+        String template = template("%s").replace("\"%s\"", "{\"Fn::GetAtt\":[\"Source\",\"Value\"]}");
+        String role = guestRole();
+        String other = EnforcementFixtures.createRole(cleanup, port(), account, "/", "other-" + suffix, GUESTS_TRUST,
+                policyOf(allow("s3:ListAllMyBuckets")));
+        deploy("CreateStack", root, withSource(template, role), "CREATE_COMPLETE");
+        String pool = CfnRequests.output(CfnRequests.describe(stack, root.get("Authorization")), "PoolId");
+
+        deploy("UpdateStack", root, withSource(template, other), "UPDATE_COMPLETE");
+
+        identities("GetIdentityPoolRoles", "{\"IdentityPoolId\":\"" + pool + "\"}").statusCode(200)
+                .body("Roles.unauthenticated", equalTo(other));
     }
 
     @Test
@@ -84,8 +102,7 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
 
     private String guestRole() {
         return EnforcementFixtures.createRole(cleanup, port(), account, "/", "guests-" + suffix,
-                "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"cognito-identity.amazonaws.com\"},"
-                        + "\"Action\":\"sts:AssumeRoleWithWebIdentity\"}}", policyOf(allow("s3:ListAllMyBuckets")));
+                GUESTS_TRUST, policyOf(allow("s3:ListAllMyBuckets")));
     }
 
     private static String template(String role) {

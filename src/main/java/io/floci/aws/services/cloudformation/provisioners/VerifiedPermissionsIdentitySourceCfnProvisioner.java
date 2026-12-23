@@ -56,7 +56,8 @@ public class VerifiedPermissionsIdentitySourceCfnProvisioner implements CfnResou
         r.getAttributes().remove(SNAPSHOT_ATTR);
         boolean update = ctx.isUpdate() && !ctx.changes(TYPE, props).requiresReplacement()
                 && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
-        if (update && !ctx.writes(TYPE, props)) {
+        String digest = SettledValues.digest(props, ctx);
+        if (update && SettledValues.unchanged(r, props, digest, ctx)) {
             return;
         }
         String policyStoreId = ctx.resolveOptional(props, "PolicyStoreId");
@@ -82,6 +83,7 @@ public class VerifiedPermissionsIdentitySourceCfnProvisioner implements CfnResou
             access.require("verifiedpermissions:CreateIdentitySource", request, ctx.region());
             publish(r, verifiedPermissions.createIdentitySource(request, ctx.region()));
         }
+        SettledValues.record(r, digest);
     }
 
     /** Makes the update {@code request} and puts the one that undoes it into {@code snapshot}. */
@@ -134,6 +136,7 @@ public class VerifiedPermissionsIdentitySourceCfnProvisioner implements CfnResou
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        SettledValues.forget(resource);
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
