@@ -328,7 +328,8 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         WebAcl acl = new WebAcl();
         acl.setDescription(text(props, "Description"));
         acl.setDefaultAction(raw(props, "DefaultAction"));
-        acl.setRules(raw(props, "Rules"));
+        JsonNode rules = props.path("Rules");
+        acl.setRules(rules.isEmpty() ? null : WafV2Rules.ofTemplate(rules).toString());
         acl.setVisibilityConfig(raw(props, "VisibilityConfig"));
         acl.setCustomResponseBodies(raw(props, "CustomResponseBodies"));
         acl.setCaptchaConfig(raw(props, "CaptchaConfig"));

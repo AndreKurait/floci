@@ -79,6 +79,27 @@ class WafV2CfnProvisionerTest {
     }
 
     @Test
+    void webAclRulesReachTheServiceAsTheWafApiHasThem() {
+        ObjectNode props = requiredProps("portal");
+        props.set("Rules", mapper.readTree("""
+                [{"Name":"r","Statement":{"OrStatement":{"Statements":[
+                  {"IPSetReferenceStatement":{"Arn":"arn:set"}},
+                  {"ByteMatchStatement":{"SearchString":"bad"}},
+                  {"ByteMatchStatement":{"SearchStringBase64":"d29yc2U="}}]}}}]"""));
+        when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal"), eq("us-east-1")))
+                .thenReturn(acl("portal", "acl-1", "REGIONAL", "lock-1"));
+
+        provisioner.provision(resource(), props, context());
+
+        ArgumentCaptor<WebAcl> desired = ArgumentCaptor.forClass(WebAcl.class);
+        verify(wafV2).createWebAcl(desired.capture(), eq("REGIONAL"), eq("portal"), eq("us-east-1"));
+        assertEquals("[{\"Name\":\"r\",\"Statement\":{\"OrStatement\":{\"Statements\":["
+                + "{\"IPSetReferenceStatement\":{\"ARN\":\"arn:set\"}},"
+                + "{\"ByteMatchStatement\":{\"SearchString\":\"YmFk\"}},"
+                + "{\"ByteMatchStatement\":{\"SearchString\":\"d29yc2U=\"}}]}}}]", desired.getValue().getRules());
+    }
+
+    @Test
     void sameNamedWebAclUpdatesInPlace() {
         WebAcl existing = acl("portal", "acl-123", "REGIONAL", "lock-1");
         WebAcl updated = acl("portal", "acl-123", "REGIONAL", "lock-2");
