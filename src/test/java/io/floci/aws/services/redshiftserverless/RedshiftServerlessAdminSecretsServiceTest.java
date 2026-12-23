@@ -6,7 +6,9 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
+import io.floci.aws.services.redshift.RedshiftManagedSecretAccess;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
@@ -225,6 +227,26 @@ class RedshiftServerlessAdminSecretsServiceTest {
                 () -> service.deleteNamespace(NAME, REGION)).getErrorCode());
         verify(secrets, never()).deleteSecret(any(), any(), anyBoolean(), any());
         assertEquals(SECRET_ARN, service.getNamespace(NAME, REGION).getAdminPasswordSecretArn());
+    }
+
+    @Test
+    void deletingNamespaceNeedsDeleteSecretWhenTheCallerIsChecked() {
+        Namespace previous = createManaged();
+        clearInvocations(namespaces, secrets);
+        ForwardedRequestAuthorizer.Caller caller = ForwardedRequestAuthorizer.Caller.signer(
+                "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20261015/us-east-1/redshift-serverless/aws4_request");
+        RedshiftManagedSecretAccess access = mock(RedshiftManagedSecretAccess.class);
+        when(access.checks(caller)).thenReturn(true);
+        AwsException refused = new AwsException("AccessDeniedException", "The caller may not delete the secret", 403);
+        doThrow(refused).when(access).requireCallerMayDelete(caller, "redshift-serverless", SECRET_ARN);
+        RedshiftServerlessService checked = new RedshiftServerlessService(storageFactory, regions, endpoints, runtime,
+                config, new RedshiftServerlessAdminSecrets(secrets, mapper, access));
+
+        assertSame(refused, assertThrows(AwsException.class, () -> checked.deleteNamespace(NAME, REGION, caller)));
+
+        verify(namespaces, never()).delete(STORAGE_KEY);
+        verify(secrets, never()).deleteSecret(any(), any(), anyBoolean(), any());
+        assertSame(previous, service.getNamespace(NAME, REGION));
     }
 
     @Test

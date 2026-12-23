@@ -96,7 +96,8 @@ public class RedshiftManagedSecretAccess {
 
     /**
      * Refuses a caller that may not have {@code service} delete the secret {@code secretArn} of a password it gives up
-     * having managed. One that goes with its cluster or namespace is not checked.
+     * having managed. A namespace's secret is checked too, by the delete that removes the namespace; a cluster's goes
+     * with the cluster unchecked.
      */
     public void requireCallerMayDelete(Caller caller, String service, String secretArn) {
         if (checks(caller)) {

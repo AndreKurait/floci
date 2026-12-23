@@ -622,6 +622,11 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     }
 
     public synchronized Namespace deleteNamespace(String namespaceName, String region) {
+        return deleteNamespace(namespaceName, region, null);
+    }
+
+    /** Deletes the namespace; with {@code caller} checked, the managed secret is deleted only if it may be. */
+    public synchronized Namespace deleteNamespace(String namespaceName, String region, Caller caller) {
         Namespace current = getNamespace(namespaceName, region);
         Namespace deleted = new Namespace(current);
         // A workgroup cannot outlive its namespace; the model lists ConflictException for this call
@@ -629,6 +634,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         if (workgroupOf(namespaceName, region).isPresent()) {
             throw ServerlessSupport.conflict("The namespace " + namespaceName + " still has a workgroup. Delete the workgroup first.");
         }
+        requireAdminSecrets().requireCallerMayGiveUp(current, caller);
         String key = storageKey(region, namespaceName);
         try {
             namespaces.delete(key);

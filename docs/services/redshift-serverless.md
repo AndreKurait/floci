@@ -108,8 +108,8 @@ With [IAM enforcement](iam.md) on, the caller of `CreateNamespace`, `UpdateNames
 A missing one is refused with `AccessDeniedException` (403), and nothing is created or changed. Replacing the managed
 password or its key takes `secretsmanager:UpdateSecret` on the secret and the permissions for its key. Going back to a
 password of your own, with `manageAdminPassword=false` or by restoring a snapshot that has one, takes
-`secretsmanager:DeleteSecret` on the secret; `DeleteNamespace` deletes it without that check. KMS sees the
-grants on the key as asked for through `redshift-serverless.<region>.amazonaws.com` (`kms:ViaService`). A namespace of
+`secretsmanager:DeleteSecret` on the secret, and `DeleteNamespace` of a namespace whose password is managed needs the
+same permission on its secret. KMS sees the grants on the key as asked for through `redshift-serverless.<region>.amazonaws.com` (`kms:ViaService`). A namespace of
 a stack is checked the same way, for
 [the stack's execution role or whoever runs the operation](cloudformation.md#managed-passwords-under-iam-enforcement).
 

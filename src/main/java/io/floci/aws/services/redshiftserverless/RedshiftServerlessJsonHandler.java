@@ -88,7 +88,7 @@ public class RedshiftServerlessJsonHandler {
                 case "GetNamespace" -> () -> handleGetNamespace(request, region);
                 case "ListNamespaces" -> () -> handleListNamespaces(request, region);
                 case "UpdateNamespace" -> () -> handleUpdateNamespace(request, region, caller);
-                case "DeleteNamespace" -> () -> handleDeleteNamespace(request, region);
+                case "DeleteNamespace" -> () -> handleDeleteNamespace(request, region, caller);
                 case "CreateWorkgroup" -> () -> handleCreateWorkgroup(request, region);
                 case "GetWorkgroup" -> () -> handleGetWorkgroup(request, region);
                 case "ListWorkgroups" -> () -> handleListWorkgroups(request, region);
@@ -178,8 +178,9 @@ public class RedshiftServerlessJsonHandler {
         return namespaceResponse(namespace);
     }
 
-    private Response handleDeleteNamespace(JsonNode request, String region) {
-        return namespaceResponse(service.deleteNamespace(ServerlessSupport.text(request, "namespaceName"), region));
+    private Response handleDeleteNamespace(JsonNode request, String region, Caller caller) {
+        return namespaceResponse(service.deleteNamespace(ServerlessSupport.text(request, "namespaceName"), region,
+                caller));
     }
 
     private Response handleCreateWorkgroup(JsonNode request, String region) {

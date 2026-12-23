@@ -92,7 +92,8 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     public void delete(String resourceType, String physicalId, String region) {
         switch (resourceType) {
             case NAMESPACE -> CfnDeletes.safeDelete("Redshift Serverless namespace", physicalId,
-                    () -> service.deleteNamespace(physicalId, region), "ResourceNotFoundException");
+                    () -> service.deleteNamespace(physicalId, region, operationCaller.caller(region)),
+                    "ResourceNotFoundException");
             case WORKGROUP -> CfnDeletes.safeDelete("Redshift Serverless workgroup", physicalId,
                     () -> service.deleteWorkgroup(physicalId, region), "ResourceNotFoundException");
             default -> throw new IllegalStateException(

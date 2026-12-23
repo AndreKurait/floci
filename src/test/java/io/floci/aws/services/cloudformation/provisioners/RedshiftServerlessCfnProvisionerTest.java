@@ -591,13 +591,13 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.delete(WORKGROUP_TYPE, "gone-wg", REGION);
 
         doThrow(new AwsException("ConflictException", "still has a workgroup", 409))
-                .when(service).deleteNamespace("busy-ns", REGION);
+                .when(service).deleteNamespace("busy-ns", REGION, null);
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.delete(NAMESPACE_TYPE, "busy-ns", REGION));
         assertEquals("ConflictException", failure.getErrorCode());
 
         provisioner.delete(NAMESPACE_TYPE, "ok-ns", REGION);
-        verify(service).deleteNamespace("ok-ns", REGION);
+        verify(service).deleteNamespace("ok-ns", REGION, null);
     }
 
     @Test
