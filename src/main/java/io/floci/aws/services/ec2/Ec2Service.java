@@ -11935,7 +11935,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 rejectRestrictedVpcCidrAssociation(vpc, cidrBlock);
                 VpcCidrBlockAssociation assoc = new VpcCidrBlockAssociation(
                         "vpc-cidr-assoc-" + randomHex(8), cidrBlock);
-                vpc.getCidrBlockAssociationSet().add(assoc);
+                List<VpcCidrBlockAssociation> next = new ArrayList<>(vpc.getCidrBlockAssociationSet());
+                next.add(assoc);
+                vpc.setCidrBlockAssociationSet(next);
                 vpcs.put(key(region, vpcId), vpc);
                 return assoc;
             }
@@ -12097,7 +12099,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             for (Vpc vpc : vpcs.scan(k -> true)) {
                 if (vpc.getRegion().equals(region)) {
                     synchronized (lockFor(key(region, vpc.getVpcId()))) {
-                        vpc.getCidrBlockAssociationSet().removeIf(a -> a.getAssociationId().equals(associationId));
+                        vpc.setCidrBlockAssociationSet(new ArrayList<>(vpc.getCidrBlockAssociationSet().stream()
+                                .filter(a -> !a.getAssociationId().equals(associationId)).toList()));
                         // The same operation disassociates either family; AWS takes one association id and
                         // does not ask which set it belongs to.
                         synchronized (amazonProvidedIpv6AllocationLock) {
@@ -13140,8 +13143,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             assoc.setNetworkAclAssociationId("aclassoc-" + randomHex(17));
             assoc.setNetworkAclId(defaultAcl.getNetworkAclId());
             assoc.setSubnetId(subnetId);
-            defaultAcl.getAssociations().add(assoc);
-            networkAcls.put(key(region, defaultAcl.getNetworkAclId()), defaultAcl);
+            String aclKey = key(region, defaultAcl.getNetworkAclId());
+            synchronized (lockFor(aclKey)) {
+                List<NetworkAclAssociation> next = new ArrayList<>(defaultAcl.getAssociations());
+                next.add(assoc);
+                defaultAcl.setAssociations(next);
+                networkAcls.put(aclKey, defaultAcl);
+            }
         }
         return subnet;
     }
@@ -19320,7 +19328,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (dryRun) {
                 throw dryRunOperation();
             }
-            igw.getAttachments().add(new InternetGatewayAttachment(vpcId, "available"));
+            igw.setAttachments(new ArrayList<>(List.of(new InternetGatewayAttachment(vpcId, "available"))));
             internetGateways.put(key(region, igwId), igw);
         }
         notifyPacketTopologyChanged();
@@ -19346,7 +19354,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (dryRun) {
                 throw dryRunOperation();
             }
-            igw.getAttachments().removeIf(a -> a.getVpcId().equals(vpcId));
+            igw.setAttachments(new ArrayList<>(igw.getAttachments().stream()
+                    .filter(a -> !a.getVpcId().equals(vpcId)).toList()));
             internetGateways.put(key(region, igwId), igw);
         }
         notifyPacketTopologyChanged();

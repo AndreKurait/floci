@@ -27,7 +27,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -995,29 +994,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             // Statement form: merge the full statement into the bus policy, keyed by Sid,
             // so multiple EventBusPolicy resources on the same bus coexist.
             try {
-                ObjectNode statement = (ObjectNode) ctx.engine().resolveNode(props.get("Statement")).deepCopy();
-                statement.put("Sid", statementId);
-
-                EventBus bus = eventBridgeService.describeEventBus(busName, ctx.region());
-                ObjectNode policy;
-                String current = bus.getPolicy();
-                if (current != null && !current.isBlank()) {
-                    policy = (ObjectNode) MAPPER.readTree(current);
-                } else {
-                    policy = MAPPER.createObjectNode();
-                    policy.put("Version", "2012-10-17");
-                    policy.putArray("Statement");
-                }
-                ArrayNode statements = policy.withArray("Statement");
-                for (int i = 0; i < statements.size(); i++) {
-                    if (statementId.equals(JsonNodes.asText(statements.get(i).path("Sid"), null))) {
-                        statements.remove(i);
-                        break;
-                    }
-                }
-                statements.add(statement);
-                eventBridgeService.putPermission(busName, null, null, statementId, null,
-                        MAPPER.writeValueAsString(policy), ctx.region());
+                eventBridgeService.putPolicyStatement(busName, statementId,
+                        (ObjectNode) ctx.engine().resolveNode(props.get("Statement")), ctx.region());
             } catch (AwsException e) {
                 throw e;
             } catch (Exception e) {

@@ -3621,6 +3621,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         long deletedStackRetentionSeconds();
 
         /**
+         * How many resources of one stack are created at the same time, each once those it depends on are, as AWS
+         * creates them. A resource waiting for a signal does not count while it waits. 1, the default, creates them
+         * one after another; so do values below 1.
+         */
+        @WithDefault("1")
+        int maxConcurrentResources();
+
+        /**
          * Whether an {@code AWS::Lambda::Function} whose template names code in S3 that cannot be
          * read should fall back to the built-in stub handler instead of failing the resource.
          *

@@ -8,8 +8,11 @@ import io.floci.aws.testing.ParkingStore;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -100,6 +103,25 @@ class EventBridgeBusPolicyCommitTest {
 
         String policy = service.findBusPolicy(arn).orElseThrow();
         assertTrue(policy.contains("first") && policy.contains("second"), policy);
+    }
+
+    /** As above for whole statements, which two bus policies of one stack add at the same time. */
+    @Test
+    void aSecondStatementWaitsForTheFirstAndKeepsIt() throws Exception {
+        ParkingStore<EventBus> buses = new ParkingStore<>();
+        EventBridgeService service = service(buses);
+        String arn = service.createEventBus("guarded", null, null, Map.of(), REGION).getArn();
+        ObjectNode statement = MAPPER.createObjectNode().put("Effect", "Allow").put("Principal", "*")
+                .put("Action", "events:PutEvents").put("Resource", arn);
+        buses.parkNextWrite();
+
+        assertOperationWaitsForParkedStore(buses,
+                () -> service.putPolicyStatement("guarded", "first", statement, REGION),
+                () -> service.putPolicyStatement("guarded", "second", statement, REGION));
+
+        JsonNode statements = MAPPER.readTree(service.findBusPolicy(arn).orElseThrow()).path("Statement");
+        assertEquals(List.of("first", "second"), List.of(statements.path(0).path("Sid").asString(),
+                statements.path(1).path("Sid").asString()));
     }
 
     @Test

@@ -1003,6 +1003,9 @@ floci:
       # DELETE_COMPLETE. AWS keeps one for 90 days; locally it only has to outlive the delete
       # polling of the client that asked for it.
       deleted-stack-retention-seconds: 30
+      # How many resources of one stack are created at once, each once those it depends on are, as
+      # AWS creates them. 1 creates them one after another.
+      max-concurrent-resources: 1  # FLOCI_SERVICES_CLOUDFORMATION_MAX_CONCURRENT_RESOURCES
       # Fail an AWS::Lambda::Function whose S3 code cannot be read, as real CloudFormation
       # does. Set true to fall back to the built-in stub handler instead (issue #2648).
       allow-stub-lambda-code: false
