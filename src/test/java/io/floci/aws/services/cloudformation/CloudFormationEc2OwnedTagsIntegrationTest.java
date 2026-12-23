@@ -24,15 +24,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The {@code Tags} of an {@code AWS::EC2::VPC}, {@code AWS::EC2::SecurityGroup} and
- * {@code AWS::EC2::Instance} through the AWS SDK. A stack update changes only the keys the stack
+ * The {@code Tags} of an {@code AWS::EC2::VPC}, {@code AWS::EC2::NetworkAcl},
+ * {@code AWS::EC2::SecurityGroup} and {@code AWS::EC2::Instance} through the AWS SDK. A stack update changes only the keys the stack
  * wrote: AWS keeps a tag added to the resource through EC2. A stack created before Floci recorded
  * those keys reads them from the previous template, resolved with the parameters it was deployed with.
  */
 @QuarkusTest
 class CloudFormationEc2OwnedTagsIntegrationTest {
 
-    private static final List<String> OUTPUTS = List.of("VpcId", "GroupId", "InstanceId");
+    private static final List<String> OUTPUTS = List.of("VpcId", "AclId", "GroupId", "InstanceId");
 
     @Inject
     CloudFormationService cloudFormation;
@@ -93,7 +93,7 @@ class CloudFormationEc2OwnedTagsIntegrationTest {
         }
     }
 
-    /** A stack whose VPC, group and instance carry the template's {@code team=core} and an EC2-added tag. */
+    /** A stack whose VPC, ACL, group and instance carry the template's {@code team=core} and an EC2-added tag. */
     private Map<String, String> createStackWithExternalTags() {
         cfn.createStack(request -> request.stackName(stackName).templateBody(template(true)));
         stackCreated = true;
@@ -119,6 +119,9 @@ class CloudFormationEc2OwnedTagsIntegrationTest {
                     "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {
                         "CidrBlock": "10.41.0.0/16"%1$s
                     }},
+                    "Acl": {"Type": "AWS::EC2::NetworkAcl", "Properties": {
+                        "VpcId": {"Ref": "Vpc"}%1$s
+                    }},
                     "Group": {"Type": "AWS::EC2::SecurityGroup", "Properties": {
                         "GroupDescription": "owned tags",
                         "VpcId": {"Ref": "Vpc"}%1$s
@@ -130,6 +133,7 @@ class CloudFormationEc2OwnedTagsIntegrationTest {
                   },
                   "Outputs": {
                     "VpcId": {"Value": {"Ref": "Vpc"}},
+                    "AclId": {"Value": {"Ref": "Acl"}},
                     "GroupId": {"Value": {"Ref": "Group"}},
                     "InstanceId": {"Value": {"Ref": "Server"}}
                   }

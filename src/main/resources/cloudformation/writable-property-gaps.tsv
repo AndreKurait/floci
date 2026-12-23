@@ -125,7 +125,6 @@ AWS::EC2::LaunchTemplate	VersionDescription	accepted and ignored
 AWS::EC2::NatGateway	AvailabilityZoneAddresses	accepted and ignored
 AWS::EC2::NatGateway	MaxDrainDurationSeconds	accepted and ignored
 AWS::EC2::NatGateway	VpcId	accepted and ignored
-AWS::EC2::NetworkAcl	Tags	accepted and ignored
 AWS::EC2::Route	CarrierGatewayId	accepted and ignored
 AWS::EC2::Route	CoreNetworkArn	accepted and ignored
 AWS::EC2::Route	LocalGatewayId	accepted and ignored
