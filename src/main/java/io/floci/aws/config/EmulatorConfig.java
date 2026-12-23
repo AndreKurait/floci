@@ -2879,6 +2879,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface EventBridgeServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Publishes the AWS/Events metrics of the rules that matched an event or invoked a target, to CloudWatch once
+         * a minute. When off, events are matched and delivered as before and none is counted.
+         * Env: FLOCI_SERVICES_EVENTBRIDGE_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
     }
 
     interface EventBridgeV2ServiceConfig {

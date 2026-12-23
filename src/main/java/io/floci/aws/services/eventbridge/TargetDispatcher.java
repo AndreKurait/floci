@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
@@ -54,30 +55,41 @@ public class TargetDispatcher implements Resettable {
     private final String baseUrl;
     private final Clock clock;
     private final ScheduledExecutorService executor;
+    private final EventBridgeMetricsActivity metrics;
     private final PriorityBlockingQueue<Delivery> pending =
             new PriorityBlockingQueue<>(11, Comparator.comparing(Delivery::nextAttemptAt));
     private final AtomicLong generation = new AtomicLong();
 
-    /** {@code targetAccess} decides whether a target's dead-letter queue may take the events it did not. */
+    /**
+     * {@code targetAccess} decides whether a target's dead-letter queue may take the events it did not. {@code metrics}
+     * is what the AWS/Events metrics are counted from.
+     */
     @Inject
     public TargetDispatcher(EventBridgeInvoker invoker, EventBridgeTargetAccess targetAccess, SqsService sqsService,
-                            EmulatorConfig config, Clock clock) {
+                            EmulatorConfig config, Clock clock, EventBridgeMetricsActivity metrics) {
         this(invoker, targetAccess, sqsService, config.baseUrl(), clock,
                 Executors.newSingleThreadScheduledExecutor(runnable -> {
                     Thread thread = new Thread(runnable, "eventbridge-target-retry");
                     thread.setDaemon(true);
                     return thread;
-                }));
+                }), metrics);
     }
 
     TargetDispatcher(EventBridgeInvoker invoker, EventBridgeTargetAccess targetAccess, SqsService sqsService,
                      String baseUrl, Clock clock, ScheduledExecutorService executor) {
+        this(invoker, targetAccess, sqsService, baseUrl, clock, executor, new EventBridgeMetricsActivity());
+    }
+
+    TargetDispatcher(EventBridgeInvoker invoker, EventBridgeTargetAccess targetAccess, SqsService sqsService,
+                     String baseUrl, Clock clock, ScheduledExecutorService executor,
+                     EventBridgeMetricsActivity metrics) {
         this.invoker = invoker;
         this.targetAccess = Objects.requireNonNull(targetAccess);
         this.sqsService = sqsService;
         this.baseUrl = baseUrl;
         this.clock = clock;
         this.executor = executor;
+        this.metrics = metrics;
         if (executor != null) {
             executor.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
         }
@@ -94,10 +106,27 @@ public class TargetDispatcher implements Resettable {
     public void clear() {
         generation.incrementAndGet();
         pending.clear();
+        metrics.reset();
+    }
+
+    /** Counts a rule that an event matched, as triggered, in the AWS/Events metrics. */
+    public void ruleMatched(Rule rule) {
+        metrics.ruleMatched(rule);
+    }
+
+    /** Counts a rule whose schedule fired, as triggered, in the AWS/Events metrics. */
+    public void scheduleFired(Rule rule) {
+        metrics.scheduleFired(rule);
+    }
+
+    /** Counts an event that matched at least one rule of the rule's bus, once, in the AWS/Events metrics. */
+    public void eventMatched(Rule rule) {
+        metrics.eventMatched(rule);
     }
 
     public void dispatch(String ruleArn, Target target, String eventJson, String region,
                          Supplier<List<Target>> currentTargets) {
+        metrics.invoked(ruleArn);
         Instant now = clock.instant();
         Delivery delivery = new Delivery(ruleArn, target.getId(), eventJson, region, currentTargets,
                 generation.get(), now, 0, null, null, now);
@@ -241,6 +270,7 @@ public class TargetDispatcher implements Resettable {
     }
 
     private void deadLetter(Delivery delivery, Target target, String condition) {
+        metrics.failed(delivery.ruleArn());
         LOG.warnv("EventBridge rule {0} did not deliver an event to target {1}: error {2}, condition {3}, retries {4}",
                 delivery.ruleArn(), target.getId(), delivery.errorCode(), condition, delivery.retryAttempts());
         String queueArn = target.getDeadLetterConfig() != null ? target.getDeadLetterConfig().arn() : null;

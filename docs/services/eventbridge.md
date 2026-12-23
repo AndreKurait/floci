@@ -123,6 +123,7 @@ See [AWS numeric matching](https://docs.aws.amazon.com/eventbridge/latest/usergu
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_EVENTBRIDGE_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_EVENTBRIDGE_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/Events` metrics of rules to CloudWatch once a minute, see [CloudWatch metrics](#cloudwatch-metrics) |
 
 ## Examples
 
@@ -515,6 +516,41 @@ aws events put-targets \
 - An accepted asynchronous Lambda invocation counts as delivered. A later function error is handled by Lambda's own retry and destination settings, not by the rule.
 - Pending retries are kept in memory and are dropped by an emulator reset or restart.
 - An `AWS::Events::Rule` target in a CloudFormation template keeps its `RetryPolicy`, `DeadLetterConfig`, `RoleArn`, `EcsParameters` and `AppSyncParameters`, which reach the rule as `PutTargets` would set them. A value of another type than the resource schema declares for them fails the rule before it is created, with the message CloudFormation gives.
+
+## CloudWatch metrics
+
+Floci publishes the `AWS/Events` metrics of the rules that ran to CloudWatch once a minute, as EventBridge does, so an
+alarm or `GetMetricData` on them needs no `PutMetricData`. A publication runs just after a minute boundary and is
+stamped with the minute that ended.
+
+| Metric | Unit | Meaning |
+|---|---|---|
+| `TriggeredRules` | `Count` | Rules triggered by a matching event or by their schedule |
+| `MatchedEvents` | `Count` | Events that matched a rule |
+| `Invocations` | `Count` | Target invocations a rule started |
+| `FailedInvocations` | `Count` | Invocations that failed for good, once the retries were used up or the error could not be retried |
+
+A rule on the default event bus is published on `RuleName` alone, and a rule on a custom or partner event bus on
+`EventBusName` and `RuleName`, all four metrics. Each event bus, the default one included, also publishes
+`TriggeredRules` and `MatchedEvents` on `EventBusName`, where `MatchedEvents` counts each event once however many of
+the bus's rules it matched. For all the rules of the account's Region, `TriggeredRules`, `Invocations` and
+`FailedInvocations` are published on no dimension. A rule counts as triggered for each event that matches it and each
+time its schedule fires, but a schedule firing is not a matched event. An invocation is counted once, when it starts: a
+retry is not another invocation, and a delivery that fails for good counts once in `FailedInvocations` whether or not
+it has a dead-letter queue. A rule that nothing triggered or invoked in the minute publishes nothing, so an alarm sees
+missing data for it, and a rule's metrics carry its tags as its CloudWatch resource tags.
+`FLOCI_SERVICES_EVENTBRIDGE_CLOUDWATCH_METRICS_ENABLED=false` switches the publisher off. Publication also requires the
+CloudWatch Metrics service to be enabled.
+
+Known differences from AWS:
+
+- A series that published in a minute publishes every metric that applies to it, with 0 for the ones nothing happened
+  to, where AWS publishes nothing for a metric whose count is 0.
+- `ThrottledRules`, `DeadLetterInvocations`, `InvocationsFailedToBeSentToDlq`, `InvocationAttempts`,
+  `RetryInvocationAttempts`, `IngestionToInvocationStartLatency` and the `EventSourceName` dimension of partner events
+  are not published.
+- The metrics of EventBridge Pipes and EventBridge Scheduler, and of the separate EventBridge v2 service, are not
+  published.
 
 ## Event Bus Policies under IAM Enforcement
 

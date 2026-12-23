@@ -444,6 +444,7 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_EVENTBRIDGE_ENABLED` | `true` | Enable the EventBridge service |
+| `FLOCI_SERVICES_EVENTBRIDGE_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the AWS/Events metrics of rules to CloudWatch once a minute |
 
 ### Scheduler
 

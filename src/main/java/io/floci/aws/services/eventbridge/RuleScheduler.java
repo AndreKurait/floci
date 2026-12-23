@@ -180,6 +180,7 @@ public class RuleScheduler implements Resettable {
             return;
         }
 
+        dispatcher.scheduleFired(data.rule);
         if (data.targets.isEmpty()) {
             LOG.debugv("Rule {0} has no targets, skipping tick", data.rule.getName());
             return;

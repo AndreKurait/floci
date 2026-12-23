@@ -1554,6 +1554,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             String rulePrefix = ruleKeyPrefix(region, effectiveBus);
             List<Rule> candidateRules = scanInAccount(ruleStore, accountId, k -> isRuleKeyOfBus(k, rulePrefix));
+            Rule firstMatchedRule = null;
 
             for (Rule rule : candidateRules) {
                 if (!effectiveBus.equals(rule.getEventBusName()) || rule.getState() != RuleState.ENABLED) {
@@ -1567,6 +1568,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     continue;
                 }
                 if (matchesPattern(entry, rule.getEventPattern())) {
+                    dispatcher.ruleMatched(rule);
+                    if (firstMatchedRule == null) {
+                        firstMatchedRule = rule;
+                    }
                     String ruleKey = ruleKey(region, effectiveBus, rule.getName());
                     List<Target> targets = getInAccount(targetStore, accountId, ruleKey).orElse(List.of());
                     String eventJson = buildEventEnvelope(entry, eventId, region, accountId);
@@ -1575,6 +1580,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                                 () -> getInAccount(targetStore, accountId, ruleKey).orElse(List.of()));
                     }
                 }
+            }
+
+            if (firstMatchedRule != null) {
+                dispatcher.eventMatched(firstMatchedRule);
             }
 
             captureToArchives(entry, busStoreKey, eventId, region, accountId);
