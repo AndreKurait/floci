@@ -74,9 +74,16 @@ Cloud Control.
   request naming a role in `RoleArn`, "the Identity and Access Management (IAM) role for
   Cloud Control API to use when performing this resource operation", also needs
   `iam:PassRole` on that role for `cloudformation.amazonaws.com`; one naming no role
-  passes none.
-  The calls a resource's handler makes to the service behind it are not checked yet. The
-  permissions each resource type's schema lists for its handlers are vendored in
+  passes none. `CreateResource` then makes the resource, and `DeleteResource` deletes it,
+  as that role, or as its caller without one, where Floci checks who a stack acts as: the
+  [`AWS::IAM::*` types and the roles given to other types](cloudformation.md#permissions-for-a-stacks-resources), the
+  [managed password](cloudformation.md#managed-passwords-under-iam-enforcement) of a
+  database and [dynamic references](cloudformation.md#stack-output-references-fngetstackoutput).
+  A role CloudFormation can't assume is an `InvalidCredentialsException`. A create that
+  Floci takes up again after a restart no longer has a caller, so all of these are
+  refused there.
+  The other calls a resource's handler makes to the service behind it are not checked yet.
+  The permissions each resource type's schema lists for its handlers are vendored in
   `src/main/resources/aws/cfn-handler-permissions.json` for that check;
   `make cfn-handler-permissions-sync` regenerates them from AWS's published schemas.
 

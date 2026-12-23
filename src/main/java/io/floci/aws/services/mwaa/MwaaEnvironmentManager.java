@@ -294,7 +294,7 @@ public class MwaaEnvironmentManager {
         newSecrets(environment);
         removeSurvivingContainers(environment);
         for (String volume : allVolumeNames(environment)) {
-            lifecycleManager.removeVolumeStrict(volume);
+            lifecycleManager.removeOwnedVolumeStrict(volume);
         }
     }
 
@@ -316,8 +316,7 @@ public class MwaaEnvironmentManager {
      * the volumes of.
      */
     public void giveNewSecrets(Environment environment) {
-        Set<String> existing = existingVolumes();
-        List<String> kept = allVolumeNames(environment).stream().filter(existing::contains).toList();
+        List<String> kept = List.copyOf(existingVolumes(allVolumeNames(environment)));
         if (!kept.isEmpty()) {
             throw new IllegalStateException("MWAA environment " + environment.getName() + " is left as it is: "
                     + kept + " hold its metadata database, whose secrets Floci does not have");
@@ -847,17 +846,20 @@ public class MwaaEnvironmentManager {
         // Points DAG code's own AWS SDK calls (boto3, botocore) at Floci itself, the same way
         // Lambda/ECS containers already do via LaunchedContainerAwsEnv — otherwise a real DAG's
         // boto3.client("s3") etc. would target real AWS instead of this emulator.
-        List<String> env = new ArrayList<>(awsEnv.sdkBaselineEnv(regionOf(environment), Optional.empty(),
-                Optional.empty(), environmentAccount(environment)));
         // As on AWS, the role's session comes from the container credentials provider, behind any keys the DAG code or
-        // the startup script brings. A role Floci does not know leaves the environment's account, as for a Lambda function.
+        // the startup script brings. A role Floci does not know leaves the environment's account, as for a Lambda
+        // function, or no credentials under IAM enforcement.
         Optional<SessionCredential> session = executionRole.current(environment);
+        List<String> env = new ArrayList<>(awsEnv.sdkBaselineEnv(regionOf(environment), Optional.empty(),
+                Optional.empty(), environmentAccount(environment),
+                LaunchedContainerAwsEnv.Launch.of("MWAA").withRoleVended(session.isPresent())));
         if (session.isPresent()) {
             env.removeIf(entry -> KEY_VARS.contains(entry.substring(0, entry.indexOf('='))));
             env.add(ContainerCredentialsEndpoint.FULL_URI + "=" + ROLE_SESSION_URI);
         } else {
-            LOG.warnv("MWAA environment {0}: no role {1} in its account, so its DAG code runs with its account''s "
-                    + "placeholder credentials", name, environment.getExecutionRoleArn());
+            LOG.warnv("MWAA environment {0}: no role {1} in its account, so its DAG code runs with {2}", name,
+                    environment.getExecutionRoleArn(), LaunchedContainerAwsEnv.iamEnforced(config)
+                            ? "no AWS credentials" : "its account's placeholder credentials");
         }
         env.addAll(List.of(
                 "AIRFLOW__CORE__EXECUTOR=LocalExecutor",
@@ -894,7 +896,8 @@ public class MwaaEnvironmentManager {
                 .withEmbeddedDns()
                 .withLogRotation()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "mwaa", name, environmentAccount(environment), regionOf(environment)));
+                        "mwaa", name, environmentAccount(environment), regionOf(environment)))
+                .inVpcOf(environmentAccount(environment), regionOf(environment), null, subnets(environment));
 
         if (!containerDetector.isRunningInContainer()) {
             specBuilder.withDynamicPort(AIRFLOW_WEBSERVER_PORT);
@@ -1082,7 +1085,7 @@ public class MwaaEnvironmentManager {
         stopContainers(environment);
         executionRole.revoke(environment);
         for (String volume : allVolumeNames(environment)) {
-            lifecycleManager.removeVolume(volume);
+            lifecycleManager.removeOwnedVolume(volume);
         }
         LOG.infov("Stopped MWAA containers for environment {0}", environment.getName());
     }
@@ -1180,7 +1183,7 @@ public class MwaaEnvironmentManager {
      * {@code floci-aws-} prefix when only that one is left.
      */
     private Volumes keptVolumes(Environment environment) {
-        Set<String> existing = existingVolumes();
+        Set<String> existing = existingVolumes(allVolumeNames(environment));
         Volumes current = currentVolumes(environment);
         return new Volumes(kept(current.db(), existing), kept(current.dags(), existing),
                 kept(current.logs(), existing));
@@ -1200,9 +1203,21 @@ public class MwaaEnvironmentManager {
         return List.copyOf(names);
     }
 
-    private Set<String> existingVolumes() {
-        return lifecycleManager.tryListVolumeNames().orElseThrow(() -> new IllegalStateException(
-                "Docker could not list its volumes, so the MWAA environment's data could not be found"));
+    /**
+     * Which of {@code names} Docker has, in their order, each asked for by name: the list of every volume on the
+     * daemon would carry other tenants' volumes too. Throws when Docker cannot say for one of them.
+     */
+    private Set<String> existingVolumes(Collection<String> names) {
+        Set<String> existing = new LinkedHashSet<>();
+        for (String name : names) {
+            boolean present = lifecycleManager.tryVolumePresent(name).orElseThrow(() -> new IllegalStateException(
+                    "Docker could not say whether volume " + name
+                            + " is there, so the MWAA environment's data could not be found"));
+            if (present) {
+                existing.add(name);
+            }
+        }
+        return existing;
     }
 
     /**
@@ -1257,9 +1272,13 @@ public class MwaaEnvironmentManager {
     }
 
     private static String firstSubnet(Environment environment) {
+        List<String> subnetIds = subnets(environment);
+        return subnetIds.isEmpty() ? null : subnetIds.getFirst();
+    }
+
+    private static List<String> subnets(Environment environment) {
         NetworkConfiguration network = environment.getNetworkConfiguration();
-        List<String> subnetIds = network == null ? null : network.getSubnetIds();
-        return subnetIds == null || subnetIds.isEmpty() ? null : subnetIds.getFirst();
+        return network == null || network.getSubnetIds() == null ? List.of() : network.getSubnetIds();
     }
 
     /** Gives the container's VPC address back once Docker no longer has the container. */

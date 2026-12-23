@@ -81,7 +81,7 @@ If configured, the script is fetched from S3 at environment-creation time and in
 
 DAG code, the startup script and the plugins call AWS as the environment's execution role, with no code change: `GetCallerIdentity` answers `assumed-role/<role>/AmazonMWAA-airflow`, as on AWS, and with [IAM enforcement](iam.md) on, the role's policies decide what they may do. The Airflow container serves the role's session on its own loopback address, which `AWS_CONTAINER_CREDENTIALS_FULL_URI` names and the AWS SDKs and CLI read; Amazon MWAA serves it at `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`. Floci replaces the session before it ends (`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS`, 6 hours by default), also in containers that ran on while Floci restarted. Keys that DAG code or the startup script sets itself come first, as on AWS.
 
-The role must exist in the environment's account when its containers start. With none, Floci logs a warning and the code runs with placeholder credentials of the environment's account, which no policy limits, as for a Lambda function whose role Floci does not know; an `UpdateEnvironment` that names another role, or a restart of Floci that starts the containers again, picks it up. The role's trust policy is not checked. Floci itself reads the DAGs and files from S3 without the role, so a role that cannot read the bucket does not stop them.
+The role must exist in the environment's account when its containers start. With none, Floci logs a warning and the code runs with placeholder credentials of the environment's account, which no policy limits, as for a Lambda function whose role Floci does not know, or without AWS credentials with IAM enforcement on; an `UpdateEnvironment` that names another role, or a restart of Floci that starts the containers again, picks it up. The role's trust policy is not checked. Floci itself reads the DAGs and files from S3 without the role, so a role that cannot read the bucket does not stop them.
 
 ### S3 object versions
 
@@ -134,7 +134,7 @@ Publishing the proxy range, as above, makes each environment's `WebserverUrl` re
 |---|---|---|
 | `FLOCI_SERVICES_MWAA_ENABLED` | `true` | Enable the MWAA service |
 | `FLOCI_SERVICES_MWAA_MOCK` | `false` | Metadata-only mode (no Docker) |
-| `FLOCI_SERVICES_MWAA_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine` | Metadata-database Docker image |
+| `FLOCI_SERVICES_MWAA_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93` | Metadata-database Docker image |
 | `FLOCI_SERVICES_MWAA_SUPPORTED_VERSIONS` | `3.3.1,3.2.1,3.0.6,2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2` | Comma-separated `AirflowVersion` allow-list; `CreateEnvironment` rejects any other value |
 | `FLOCI_SERVICES_MWAA_DEFAULT_VERSION` | `3.3.1` | `AirflowVersion` used when the request omits one; when the list above leaves it out, the latest version in the list |
 | `FLOCI_SERVICES_MWAA_PROXY_BASE_PORT` | `8700` | First port in the web/CLI proxy range |
