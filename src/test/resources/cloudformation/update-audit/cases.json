@@ -371,6 +371,13 @@
     "a": {"NetworkLoadBalancerArns": ["@{Network}"], "AcceptanceRequired": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"NetworkLoadBalancerArns": ["@{NetworkB}"], "AcceptanceRequired": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "EndpointServicePayer": {
+    "type": "AWS::EC2::VPCEndpointService",
+    "fixed": {"NetworkLoadBalancerArns": ["@{Network}"]},
+    "a": {},
+    "b": {"PayerResponsibility": "ServiceOwner"},
+    "oneWay": true
+  },
   "EndpointServicePermissions": {
     "type": "AWS::EC2::VPCEndpointServicePermissions",
     "fixed": {"ServiceId": {"Ref": "X"}},

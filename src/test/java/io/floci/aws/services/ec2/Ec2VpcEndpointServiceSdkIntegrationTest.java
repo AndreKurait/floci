@@ -28,6 +28,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -102,6 +103,39 @@ class Ec2VpcEndpointServiceSdkIntegrationTest {
                     .unsuccessful().getFirst();
             assertEquals(id, gone.resourceId());
             assertEquals("InvalidVpcEndpointServiceId.NotFound", gone.error().code());
+        }
+    }
+
+    @Test
+    void theOwnerTakesOverThePayerResponsibilityOfItsService() {
+        try (Provider provider = new Provider("10.86")) {
+            String id = provider.ec2.createVpcEndpointServiceConfiguration(r -> r
+                    .networkLoadBalancerArns(provider.nlbArn)).serviceConfiguration().serviceId();
+            try {
+                assertNull(provider.describe(id).payerResponsibilityAsString());
+
+                assertCode("InvalidParameterValue", () -> provider.ec2
+                        .modifyVpcEndpointServicePayerResponsibility(r -> r
+                                .serviceId(id).payerResponsibility("Consumer")));
+                assertNull(provider.describe(id).payerResponsibilityAsString());
+                assertCode("InvalidVpcEndpointServiceId.NotFound", () -> provider.ec2
+                        .modifyVpcEndpointServicePayerResponsibility(r -> r
+                                .serviceId("vpce-svc-0123456789abcdef0").payerResponsibility("ServiceOwner")));
+                try (Ec2Client other = ec2(OTHER)) {
+                    assertCode("InvalidVpcEndpointServiceId.NotFound", () -> other
+                            .modifyVpcEndpointServicePayerResponsibility(r -> r
+                                    .serviceId(id).payerResponsibility("ServiceOwner")));
+                }
+                assertNull(provider.describe(id).payerResponsibilityAsString());
+
+                assertTrue(provider.ec2.modifyVpcEndpointServicePayerResponsibility(r -> r
+                        .serviceId(id).payerResponsibility("ServiceOwner")).returnValue());
+                assertEquals("ServiceOwner", provider.describe(id).payerResponsibilityAsString());
+                assertEquals("ServiceOwner", provider.ec2.describeVpcEndpointServiceConfigurations(r -> r
+                        .serviceIds(id)).serviceConfigurations().getFirst().payerResponsibilityAsString());
+            } finally {
+                provider.ec2.deleteVpcEndpointServiceConfigurations(r -> r.serviceIds(id));
+            }
         }
     }
 

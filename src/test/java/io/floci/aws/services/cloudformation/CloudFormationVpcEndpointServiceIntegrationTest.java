@@ -25,6 +25,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -84,6 +85,55 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
         }
     }
 
+    @Test
+    void thePayerResponsibilityIsAppliedByAnUpdateAndStaysWhenTheStackDropsIt() {
+        String stack = "vpce-payer-" + UUID.randomUUID().toString().substring(0, 8);
+        String principal = "arn:aws:iam::111122223333:root";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(stack).templateBody(template(stack)).parameters(
+                    parameter("Acceptance", "true"), parameter("Principal", principal), parameter("Marker", "one")));
+            try {
+                String serviceId = outputs(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE")).get("ServiceRef");
+                assertNull(describe(ec2, serviceId).payerResponsibilityAsString());
+
+                ObjectNode withPayer = payerTemplate(stack, "ServiceOwner");
+                cfn.updateStack(r -> r.stackName(stack).templateBody(withPayer.toString()).parameters(
+                        parameter("Acceptance", "true"), parameter("Principal", principal), parameter("Marker", "two")));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
+                assertEquals("ServiceOwner", describe(ec2, serviceId).payerResponsibilityAsString());
+
+                ObjectNode withoutPayer = payerTemplate(stack, null);
+                cfn.updateStack(r -> r.stackName(stack).templateBody(withoutPayer.toString()).parameters(
+                        parameter("Acceptance", "true"), parameter("Principal", principal),
+                        parameter("Marker", "three")));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
+                assertEquals("ServiceOwner", describe(ec2, serviceId).payerResponsibilityAsString());
+            } finally {
+                cfn.deleteStack(r -> r.stackName(stack));
+                cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
+            }
+        }
+    }
+
+    @Test
+    void aServiceCreatedWithAPayerResponsibilityReportsIt() {
+        String stack = "vpce-payer-new-" + UUID.randomUUID().toString().substring(0, 8);
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(stack).templateBody(payerTemplate(stack, "ServiceOwner").toString())
+                    .parameters(parameter("Acceptance", "true"),
+                            parameter("Principal", "arn:aws:iam::111122223333:root"), parameter("Marker", "one")));
+            try {
+                String serviceId = outputs(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE")).get("ServiceRef");
+                assertEquals("ServiceOwner", describe(ec2, serviceId).payerResponsibilityAsString());
+            } finally {
+                cfn.deleteStack(r -> r.stackName(stack));
+                cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aFailedUpdateRestoresServicePropertiesAndTheWholePermissionSet(boolean initiallyHasDns) {
@@ -130,6 +180,15 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
                 }
             }
         }
+    }
+
+    private static ObjectNode payerTemplate(String name, String payerResponsibility) {
+        ObjectNode root = (ObjectNode) JacksonConfig.jsonMapper().readTree(template(name));
+        if (payerResponsibility != null) {
+            ((ObjectNode) root.path("Resources").path("Service").path("Properties"))
+                    .put("PayerResponsibility", payerResponsibility);
+        }
+        return root;
     }
 
     private static ObjectNode replayTemplate(String name, boolean privateDns) {

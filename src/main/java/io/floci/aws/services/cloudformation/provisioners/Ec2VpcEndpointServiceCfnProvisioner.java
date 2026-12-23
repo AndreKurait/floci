@@ -71,6 +71,10 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
         } else {
             service = privateLink.create(region, spec);
         }
+        String payerResponsibility = blankToNull(ctx.resolveOptional(props, "PayerResponsibility"));
+        if (payerResponsibility != null) {
+            privateLink.modifyPayerResponsibility(region, service.getServiceId(), payerResponsibility);
+        }
         Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, tags);
         r.setPhysicalId(service.getServiceId());
         r.getAttributes().put("ServiceId", service.getServiceId());

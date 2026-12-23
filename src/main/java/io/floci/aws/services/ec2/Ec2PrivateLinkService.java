@@ -63,6 +63,7 @@ public class Ec2PrivateLinkService {
     public static final String REJECTED = "rejected";
     private static final String INTERFACE = "Interface";
     private static final String GATEWAY_LOAD_BALANCER = "GatewayLoadBalancer";
+    private static final String SERVICE_OWNER = "ServiceOwner";
     private static final Set<String> IP_ADDRESS_TYPES = Set.of("ipv4", "ipv6");
     private static final Set<String> CONFIGURATION_FILTERS = Set.of(
             "service-name", "service-id", "service-state", "supported-ip-address-types", "tag-key");
@@ -337,6 +338,24 @@ public class Ec2PrivateLinkService {
             }
             service.setSupportedIpAddressTypes(ipTypes);
             service.setSupportedRegions(regions);
+            services.putForAccount(service.getOwnerId(), key(region, serviceId), service);
+        }
+    }
+
+    /**
+     * Makes the service owner pay for the endpoints of one of the caller's services. {@code ServiceOwner} is the
+     * only value, and a service that has it cannot return to the endpoint owner, so repeating it changes nothing.
+     */
+    public void modifyPayerResponsibility(String region, String serviceId, String payerResponsibility) {
+        requireParameter(serviceId, "ServiceId");
+        requireParameter(payerResponsibility, "PayerResponsibility");
+        if (!SERVICE_OWNER.equals(payerResponsibility)) {
+            throw new AwsException("InvalidParameterValue", "Value (" + payerResponsibility
+                    + ") for parameter PayerResponsibility is invalid. Valid values: " + SERVICE_OWNER, 400);
+        }
+        synchronized (lock) {
+            VpcEndpointServiceConfiguration service = requireOwned(region, serviceId);
+            service.setPayerResponsibility(SERVICE_OWNER);
             services.putForAccount(service.getOwnerId(), key(region, serviceId), service);
         }
     }

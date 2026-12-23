@@ -38,6 +38,8 @@ public class VpcEndpointServiceConfiguration {
     private String privateDnsVerificationValue;
     @JsonDeserialize(using = VpcEndpointServicePermissionsDeserializer.class)
     private List<VpcEndpointServicePermission> allowedPrincipals = new ArrayList<>();
+    /** {@code ServiceOwner} once the provider has taken over the endpoint costs; absent while the endpoint owner pays. */
+    private String payerResponsibility;
     private String clientToken;
     private Instant creationTime;
 
@@ -123,6 +125,9 @@ public class VpcEndpointServiceConfiguration {
     public void setAllowedPrincipals(List<VpcEndpointServicePermission> allowedPrincipals) {
         this.allowedPrincipals = allowedPrincipals;
     }
+
+    public String getPayerResponsibility() { return payerResponsibility; }
+    public void setPayerResponsibility(String payerResponsibility) { this.payerResponsibility = payerResponsibility; }
 
     public String getClientToken() { return clientToken; }
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }

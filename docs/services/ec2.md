@@ -1366,6 +1366,7 @@ address behavior.
 | CreateVpcEndpointServiceConfiguration | Creates a PrivateLink endpoint service backed by existing network or gateway load balancers, `Available` at once, with `ClientToken` replay and `vpc-endpoint-service` tags. `AcceptanceRequired` defaults to `true`. A `PrivateDnsName` is reported `pendingVerification`; no verification runs. |
 | DescribeVpcEndpointServiceConfigurations | Lists the account's endpoint services in the region, filtered by `service-id`, `service-name`, `service-state`, `supported-ip-address-types` or tags, with pagination. |
 | ModifyVpcEndpointServiceConfiguration | Changes acceptance, private DNS name, load balancers, IP address types and supported regions. |
+| ModifyVpcEndpointServicePayerResponsibility | Records that the service owner pays for the endpoints (`ServiceOwner`). |
 | DeleteVpcEndpointServiceConfigurations | Deletes endpoint services and their tags, listing unknown IDs under `unsuccessful`. |
 | DescribeVpcEndpointServicePermissions | Lists the principals recorded as allowed on an endpoint service. |
 | ModifyVpcEndpointServicePermissions | Records or removes allowed principals (`*`, or an account root, user, role or organizational unit ARN). |
@@ -1648,6 +1649,7 @@ matching how AWS itself responds.
 | CreateVpcEndpointServiceConfiguration | Creates an endpoint service, `Available` at once, for one or more Network Load Balancers (an `Interface` service) or Gateway Load Balancers (a `GatewayLoadBalancer` service), never both. Its name is `com.amazonaws.vpce.<region>.vpce-svc-<id>` (the partition's own prefix outside `aws`), its zones are those of its load balancers, and `SupportedIpAddressType` defaults to `ipv4`. A malformed or unknown Network Load Balancer is `InvalidNetworkLoadBalancerArn.Malformed` or `.NotFound`; neither or both load balancer kinds is `InvalidParameterCombination`. `ClientToken` returns the service an earlier request with the same token created. |
 | DescribeVpcEndpointServiceConfigurations | Lists the caller's services in the Region, by `ServiceId.N` or the filters `service-name`, `service-id`, `service-state`, `supported-ip-address-types`, `tag:<key>` and `tag-key`. Results support pagination, with pages of at most 1000 entries. |
 | ModifyVpcEndpointServiceConfiguration | Changes `AcceptanceRequired`, the private DNS name, the supported IP address types and Regions, and the load balancers. The load balancers cannot change while an endpoint is `available` or `pendingAcceptance` (`ExistingVpcEndpointConnections`), and the hosting Region cannot be removed. |
+| ModifyVpcEndpointServicePayerResponsibility | Makes the service owner the payer: `PayerResponsibility` is `ServiceOwner`, the only value, and the service then reports `PayerResponsibility` in its description. Nothing is charged. Any other value is `InvalidParameterValue`, and a service of another account is `InvalidVpcEndpointServiceId.NotFound`. |
 | DeleteVpcEndpointServiceConfigurations | Deletes services. A service with an `available` or `pendingAcceptance` endpoint is reported in `unsuccessful` with `ExistingVpcEndpointConnections`, an unknown one with `InvalidVpcEndpointServiceId.NotFound`. |
 | DescribeVpcEndpointServicePermissions | Lists a service's allowed principals, filtered by `principal` or `principal-type`. |
 | ModifyVpcEndpointServicePermissions | Adds and removes allowed principals: `*` (`All`), an account's `root` ARN (`Account`), and IAM role (`Role`) and user (`User`) ARNs without a path. A path is `InvalidParameterValue`; any other principal is `UnknownPrincipalType.Unsupported`. |
@@ -1673,10 +1675,12 @@ Not emulated:
   record name and value, and consumers' endpoints get no private DNS name for it.
   `StartVpcEndpointServicePrivateDnsVerification` is not implemented.
 - Organization and service principals, cross-Region access (`SupportedRegions` is stored only),
-  payer responsibility, connection notifications and consumers' zone checks.
+  billing (`PayerResponsibility` is stored and returned, nothing is charged), connection
+  notifications and consumers' zone checks.
 
 CloudFormation provisions `AWS::EC2::VPCEndpointService` (`Ref` and `ServiceId` are the service id;
-`PrivateDnsNameConfiguration.*` is set when `PrivateDnsName` is) and
+`PrivateDnsNameConfiguration.*` is set when `PrivateDnsName` is; `PayerResponsibility` is applied
+with `ModifyVpcEndpointServicePayerResponsibility`) and
 `AWS::EC2::VPCEndpointServicePermissions`, whose `AllowedPrincipals` becomes the whole set. Both
 update in place.
 

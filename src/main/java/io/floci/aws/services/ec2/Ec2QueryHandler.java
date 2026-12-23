@@ -345,6 +345,8 @@ public class Ec2QueryHandler {
                         parseTagsForResource(params, "vpc-endpoint-service", Set.of("vpc-endpoint-service")));
                 case "DescribeVpcEndpointServiceConfigurations" -> privateLinkHandler.describe(params, region);
                 case "ModifyVpcEndpointServiceConfiguration" -> privateLinkHandler.modify(params, region);
+                case "ModifyVpcEndpointServicePayerResponsibility" ->
+                        privateLinkHandler.modifyPayerResponsibility(params, region);
                 case "DeleteVpcEndpointServiceConfigurations" -> privateLinkHandler.delete(params, region);
                 case "DescribeVpcEndpointServicePermissions" -> privateLinkHandler.describePermissions(params, region);
                 case "ModifyVpcEndpointServicePermissions" -> privateLinkHandler.modifyPermissions(params, region);

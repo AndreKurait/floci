@@ -88,6 +88,12 @@ final class Ec2PrivateLinkHandler {
         return Ec2QueryProtocol.booleanResponse("ModifyVpcEndpointServiceConfiguration");
     }
 
+    Response modifyPayerResponsibility(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
+        service.modifyPayerResponsibility(region, p.getFirst("ServiceId"), p.getFirst("PayerResponsibility"));
+        return Ec2QueryProtocol.booleanResponse("ModifyVpcEndpointServicePayerResponsibility");
+    }
+
     Response delete(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
         return unsuccessfulResponse("DeleteVpcEndpointServiceConfigurations",
@@ -201,6 +207,9 @@ final class Ec2PrivateLinkHandler {
                     .elem("value", configuration.getPrivateDnsVerificationValue())
                     .elem("name", configuration.getPrivateDnsVerificationName())
                     .end("privateDnsNameConfiguration");
+        }
+        if (configuration.getPayerResponsibility() != null) {
+            xml.elem("payerResponsibility", configuration.getPayerResponsibility());
         }
         xml.raw(Ec2QueryProtocol.tagSetXml(ec2Service.resourceTags(region, configuration.getServiceId())))
                 .end(element);
