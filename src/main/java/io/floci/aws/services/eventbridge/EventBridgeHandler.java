@@ -237,7 +237,8 @@ public class EventBridgeHandler {
         String name = JsonNodes.asText(request.path("Name"), null);
         String busName = JsonNodes.asText(request.path("EventBusName"), null);
         Rule rule = eventBridgeService.describeRule(name, busName, region);
-        return Response.ok(buildRuleNode(rule)).build();
+        // ListRules answers without it.
+        return Response.ok(buildRuleNode(rule).put("CreatedBy", EventBridgeService.creatorOf(rule))).build();
     }
 
     private Response handleListRules(JsonNode request, String region) {

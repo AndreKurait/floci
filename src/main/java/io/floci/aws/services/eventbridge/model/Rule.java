@@ -23,6 +23,7 @@ public class Rule {
     private String description;
     private String roleArn;
     private String managedBy;
+    private String createdBy;
     private volatile Map<String, String> tags = new HashMap<>();
     private Instant createdAt;
 
@@ -57,6 +58,10 @@ public class Rule {
 
     public String getManagedBy() { return managedBy; }
     public void setManagedBy(String managedBy) { this.managedBy = managedBy; }
+
+    /** The account that created the rule; null on a rule stored before it was kept, which its own account created. */
+    public String getCreatedBy() { return createdBy; }
+    public void setCreatedBy(String createdBy) { this.createdBy = createdBy; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }

@@ -67,13 +67,25 @@ def example(says: str = PUBLISHES, policy: str = POLICY) -> str:
             f'<code class="json">{policy}</code></pre></div><div class="prev-next"></div>')
 
 
-def fetched(conditions: str | None = None, table: str | None = None, policy_page: str | None = None):
+CREATED_BY = ("<dt><b><a>CreatedBy</a></b></dt><dd><p>The account ID of the user that created the rule. If you use "
+              '<code class="code">PutRule</code> to put a rule on an event bus in another account, the other account is '
+              "the owner of the rule. However, the value for <code>CreatedBy</code> is the account ID as the account "
+              "that created the rule in the other account.</p></dd><dt><b>Description</b></dt>")
+
+
+def rule(says: str = CREATED_BY) -> str:
+    return f'<div id="main-col-body">{says}</div><div class="prev-next"></div>'
+
+
+def fetched(conditions: str | None = None, table: str | None = None, policy_page: str | None = None,
+            rule_page: str | None = None):
     return {f.PAGE: conditions or page(), f.ACCESS_PAGE: table or access(),
-            f.EXAMPLE_PAGE: policy_page or example()}.__getitem__
+            f.EXAMPLE_PAGE: policy_page or example(), f.RULE_PAGE: rule_page or rule()}.__getitem__
 
 
 def test_each_key_is_read_from_the_member_its_row_names():
-    keys = {entry["key"]: entry for entry in f.build(fetched())["keys"] if entry["operation"] != "PutEvents"}
+    keys = {entry["key"]: entry for entry in f.build(fetched())["keys"]
+            if entry.get("operation") in ("PutRule", "PutTargets")}
     # A field of the event is read from the rule's event pattern, a target's ARN from each target; a key naming
     # neither is not read.
     assert (keys["events:source"]["operation"], keys["events:source"]["member"], keys["events:source"]["field"]) \
@@ -87,7 +99,7 @@ def test_each_key_is_read_from_the_member_its_row_names():
 
 
 def test_a_key_supplied_on_putevents_is_read_from_the_member_its_value_names_in_words():
-    keys = {entry["key"]: entry for entry in f.build(fetched())["keys"] if entry["operation"] == "PutEvents"}
+    keys = {entry["key"]: entry for entry in f.build(fetched())["keys"] if entry.get("operation") == "PutEvents"}
     # The event's field in words, joined, names the member of each entry; a key the table supplies elsewhere, one
     # whose value is no field of the event, and one the example policy does not condition PutEvents on, are not read.
     assert {key: entry["member"] for key, entry in keys.items()} == {"events:source": "Source",
@@ -98,6 +110,16 @@ def test_a_key_supplied_on_putevents_is_read_from_the_member_its_value_names_in_
         "The following example policy grants the account 111122223333 permission to publish events to the "
         "central-event-bus in account 123456789012, but only for events with a source value set to "
         "com.exampleCorp.webStore and a detail-type set to newOrderCreated."]
+
+
+def test_the_account_that_created_a_rule_is_the_caller_s_on_its_creation_and_the_rule_s_own_after_it():
+    built = f.build(fetched())
+    row = "For creatorAccount, use the account ID for the account that created the rule."
+    assert [entry for entry in built["keys"] if entry.get("callerAccount")] == [
+        {"key": "events:creatorAccount", "callerAccount": True, "operations": ["PutRule"], "row": row}]
+    assert [{name: entry[name] for name in ("key", "operation", "member", "row")} for entry in built["records"]] == [
+        {"key": "events:creatorAccount", "operation": "DescribeRule", "member": "CreatedBy", "row": row}]
+    assert built["records"][0]["says"][0].startswith("CreatedBy The account ID of the user that created the rule.")
 
 
 def test_a_page_whose_layout_changed_is_refused():
@@ -112,15 +134,21 @@ def test_a_page_whose_layout_changed_is_refused():
                              # One row the example policy conditions PutEvents on no longer read: refused, naming it.
                              (fetched(table=access(SUPPLIED.replace("The event's detail type",
                                                                     "Detail type of the event"))),
-                              "for events:detail-type, which")):
+                              "for events:detail-type, which"),
+                             (fetched(conditions=page(rows=ROWS.replace("that created the rule", "of the rule"))),
+                              "gives 0 keys the account that created the rule"),
+                             (fetched(rule_page=rule(CREATED_BY.replace("the value for", "the value of"))),
+                              "no member holding it")):
         with pytest.raises(ValueError, match=message):
             f.build(changed)
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
     vendored = f.build(fetched())
-    assert not f.stale(vendored, page(), access(), example())
-    assert f.stale(vendored, page(rows=ROWS.replace("<b>source</b> field", "<b>origin</b> field")), access(), example())
-    assert f.stale(vendored, page(), access(SUPPLIED.replace("detail type", "detail kind")), example())
-    assert f.stale(vendored, page(), access(), example(policy=POLICY.replace('"events:detail-type":"newOrderCreated"',
-                                                                            '"events:resources":"x"')))
+    assert not f.stale(vendored, page(), access(), example(), rule())
+    assert f.stale(vendored, page(rows=ROWS.replace("<b>source</b> field", "<b>origin</b> field")), access(), example(),
+                   rule())
+    assert f.stale(vendored, page(), access(SUPPLIED.replace("detail type", "detail kind")), example(), rule())
+    assert f.stale(vendored, page(), access(), example(), rule(CREATED_BY.replace("owner of", "holder of")))
+    changed = POLICY.replace('"events:detail-type":"newOrderCreated"', '"events:resources":"x"')
+    assert f.stale(vendored, page(), access(), example(policy=changed), rule())

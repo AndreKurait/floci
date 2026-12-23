@@ -4,13 +4,22 @@
     "pages": [
       "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-conditions.html",
       "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-access-actions.html",
-      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-example-policy-cross-account-custom-bus-source.html"
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-example-policy-cross-account-custom-bus-source.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_DescribeRule.html"
     ],
     "fetcher": "tools/aws/fetch_eventbridge_conditions.py",
-    "retrieved": "2026-12-14",
-    "note": "Each EventBridge key whose row of the page's table of condition keys names a field of the event, read from PutRule's EventPattern (field), or the ARN of the target, read from PutTargets' Targets[].Arn, with the row and the page's sentences saying so, copied as they stand; and each key the Custom Event Bus's table supplies on PutEvents as a field of the event in words, which the example policy for a custom bus conditions PutEvents on, read from the member named as the words are, joined, with the row and the example's sentence copied as they stand."
+    "retrieved": "2026-12-23",
+    "note": "Each EventBridge key whose row of the page's table of condition keys names a field of the event, read from PutRule's EventPattern (field), or the ARN of the target, read from PutTargets' Targets[].Arn, with the row and the page's sentences saying so, copied as they stand; and each key the Custom Event Bus's table supplies on PutEvents as a field of the event in words, which the example policy for a custom bus conditions PutEvents on, read from the member named as the words are, joined, with the row and the example's sentence copied as they stand. The key whose row gives it the account that created the rule is the caller's account on PutRule, and read from the member of the rule DescribeRule's page gives that account (records)."
   },
   "keys": [
+    {
+      "key": "events:creatorAccount",
+      "callerAccount": true,
+      "operations": [
+        "PutRule"
+      ],
+      "row": "\"events:creatorAccount\":\" creatorAccount \" For creatorAccount, use the account ID for the account that created the rule. Use this condition to authorize API calls on rules from a specific account."
+    },
     {
       "key": "events:detail-type",
       "operation": "PutEvents",
@@ -94,6 +103,17 @@
       "says": [
         "permissions for the events:PutTargets action because, if you want the rule to do more than publish a CloudWatch metric, you must also add a target to a rule.",
         "To grant access to a specific resource, use the events:TargetArn condition key."
+      ]
+    }
+  ],
+  "records": [
+    {
+      "key": "events:creatorAccount",
+      "operation": "DescribeRule",
+      "member": "CreatedBy",
+      "row": "\"events:creatorAccount\":\" creatorAccount \" For creatorAccount, use the account ID for the account that created the rule. Use this condition to authorize API calls on rules from a specific account.",
+      "says": [
+        "CreatedBy The account ID of the user that created the rule. If you use PutRule to put a rule on an event bus in another account, the other account is the owner of the rule, and the rule ARN includes the account ID for that account. However, the value for CreatedBy is the account ID as the account that created the rule in the other account."
       ]
     }
   ]

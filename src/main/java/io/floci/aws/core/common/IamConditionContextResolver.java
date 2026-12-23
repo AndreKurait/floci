@@ -2882,7 +2882,10 @@ public class IamConditionContextResolver {
         putIfPresent(conditions, ValueSource.PRINCIPAL_ACCOUNT, accountId);
         if (action != null) {
             for (String key : RequestConditionKeys.callerAccountKeys(action)) {
-                putIfPresent(conditions, key, accountId);
+                // The record of a resource already there says who created it, which its next caller is not.
+                if (!conditions.containsKey(key)) {
+                    putIfPresent(conditions, key, accountId);
+                }
             }
         }
         putRegionCalled(conditions, region);

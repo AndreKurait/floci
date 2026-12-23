@@ -473,6 +473,7 @@ import fetch_eks_conditions
 import fetch_ec2_conditions
 import fetch_ec2_id_examples
 import fetch_ec2_request_samples
+import fetch_eventbridge_conditions
 import fetch_glue_catalog_arns
 import fetch_iam_identifiers
 import fetch_kms_api_permissions
@@ -946,10 +947,13 @@ STRUCTURE_KEYS = ("ec2",)
 # Service Reference gives `kms:KeyOrigin`, `kms:KeySpec`, `kms:KeyUsage`, `kms:MultiRegion` and
 # `kms:MultiRegionKeyType`, each of whose rows names the property of the key it holds "on any operation that is
 # authorized for a KMS key" (tools/aws/fetch_kms_conditions.py: "the KeySpec property of the AWS KMS key"), all held
-# by botocore's `KeyMetadata`.
+# by botocore's `KeyMetadata`; and for EventBridge, each of whose operations on a rule the Service Reference gives
+# `events:creatorAccount`, "the account ID for the account that created the rule", which DescribeRule answers as its
+# `CreatedBy` (`record_type_keys`, tools/aws/fetch_eventbridge_conditions.py).
 # Every other namespace's rows are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
+                      "events": (fetch_eventbridge_conditions.OUTPUT, "records", "member"),
                       "kms": (fetch_kms_conditions.OUTPUT, "properties", "property")}
 # ---------------------------------------------------------------------------------------------------------------------
 # ASSOCIATION_KEY_SOURCES: namespaces of `RECORD_KEY_SOURCES` whose resource types also have keys holding the things of
@@ -1501,8 +1505,9 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         found = {}
         for resource in document.get("Resources", []):
             if namespace in RECORD_KEY_SOURCES:
-                keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs)
-                keys.update(associated_keys(namespace, resource.get("ConditionKeys", []), shapes, operations))
+                listed = record_type_keys(document, resource)
+                keys = recorded_keys(namespace, resource["Name"], listed, shapes, outputs, operations)
+                keys.update(associated_keys(namespace, listed, shapes, operations))
                 keys = dict(sorted(keys.items()))
                 if keys:
                     found[resource["Name"]] = keys
@@ -1601,18 +1606,34 @@ def _member_after(named: str, shape_name: str, members: dict[str, tuple[str, str
     return _member_named(named[len(own):], members)
 
 
+def record_type_keys(document: dict, resource: dict) -> list[str]:
+    """The condition keys of a resource type of a `RECORD_KEY_SOURCES` namespace: those the reference lists on the
+    type, and those it lists instead on every action acting on it (EventBridge's `events:creatorAccount`, on each
+    operation on a rule and on none of the rest of an event bus)."""
+    acting = [set(action.get("ActionConditionKeys") or ()) for action in document.get("Actions", [])
+              if any(named.get("Name") == resource["Name"] for named in action.get("Resources") or ())]
+    shared = set.intersection(*acting) if acting else set()
+    listed = resource.get("ConditionKeys", [])
+    return [*listed, *sorted(shared - set(listed))]
+
+
 def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict,
-                  outputs: set[str]) -> dict[str, dict]:
+                  outputs: set[str], operations: dict) -> dict[str, dict]:
     """The keys of a resource type of a `RECORD_KEY_SOURCES` namespace its vendored key source names a member for,
     where the type's botocore record (`record_of`) holds that member, or a structure it holds does, holding a scalar
     or a list of scalars, each `{"member": <member>}` by key, a structure's member as `<structure>.<member>`; the
-    record's value of that member is the key's, as it stands. A type its source names keys for with no such record is
+    record's value of that member is the key's, as it stands. A source naming the `operation` whose page gives the
+    member has the record in that operation's output (EventBridge's `CreatedBy`, DescribeRule's, which describing an
+    event source answers too). A type its source names keys for with no such record is
     refused, so a botocore model that drops a member, or gives a second record holding them all, loses none of its
     keys unseen."""
     path, entries, field = RECORD_KEY_SOURCES[namespace]
     given = {entry["key"]: entry for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
     named = {key: entry[field] for key, entry in given.items()}
     wanted = [key for key in condition_keys if key in named]
+    answering = {given[key]["operation"] for key in wanted if "operation" in given[key]}
+    if answering:
+        outputs = {operations[name]["output"]["shape"] for name in answering}
     record = record_of(kind, [named[key] for key in wanted], shapes, outputs)
     if record is None:
         if wanted:
