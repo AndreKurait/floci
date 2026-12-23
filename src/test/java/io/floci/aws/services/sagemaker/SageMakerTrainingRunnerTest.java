@@ -492,6 +492,51 @@ class SageMakerTrainingRunnerTest {
         }
     }
 
+    // Catches: a stop that comes as the run is ending, after it last looked for one, staying in the runner for good.
+    @Test
+    void aStopThatComesAfterTheRunLastLookedForOneIsNotKeptOnceTheRunHasEnded() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenReturn("container-id");
+        new DockerArchiveUploadFixture(fixture.docker, "container-id");
+        InspectContainerResponse exited = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(exited.getState().getRunning()).thenReturn(false);
+        when(exited.getState().getExitCodeLong()).thenReturn(1L);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(exited);
+        when(fixture.docker.inspectContainerCmd("container-id")).thenReturn(inspect);
+        TrainingJobResource job = fixture.job(ACCOUNT);
+        AtomicBoolean stopAsked = new AtomicBoolean();
+        // The run removes its container only once it has found the exit code and looked for a stop.
+        doAnswer(removal -> {
+            if (stopAsked.compareAndSet(false, true)) {
+                fixture.runner.stop(job);
+            }
+            return null;
+        }).when(fixture.lifecycle).stopAndRemove("container-id", null);
+
+        fixture.run(job);
+
+        assertTrue(stopAsked.get());
+        assertFalse(fixture.runner.stopPending(job));
+        fixture.runner.stopManagedContainers();
+    }
+
+    // Catches: the stops asked for the training jobs of a purged account staying in the runner for good.
+    @Test
+    void aPurgeDropsTheStopsAskedForTheJobsOfItsAccountAndNoOthers() {
+        PurgeFixture fixture = new PurgeFixture();
+        TrainingJobResource purged = fixture.job(ACCOUNT);
+        TrainingJobResource other = fixture.job("111111111111");
+        fixture.runner.stop(purged);
+        fixture.runner.stop(other);
+
+        fixture.runner.purgeAccount(ACCOUNT);
+
+        assertFalse(fixture.runner.stopPending(purged));
+        assertTrue(fixture.runner.stopPending(other));
+        fixture.runner.stopManagedContainers();
+    }
+
     private static final String ACCOUNT = "000000000000";
 
     private static Container container(String id, String accountId, String owner, String component) {

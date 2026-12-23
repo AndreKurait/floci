@@ -125,6 +125,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         try {
             runJob(job, service, backoffMillis);
         } finally {
+            // A stop that came after the run last looked for one has nothing left to end.
+            stopRequested.remove(identity(job));
             runs.remove(run);
         }
     }
@@ -309,7 +311,13 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         if (runningBefore || isRunning(accountId)) {
             throw new IllegalStateException("Training jobs of the account are still running");
         }
+        stopRequested.removeIf(identity -> identity.startsWith(accountId + "/"));
         accountsWithRuns.remove(accountId);
+    }
+
+    /** Whether a stop of the job was asked for that its run has not taken yet. */
+    boolean stopPending(TrainingJobResource job) {
+        return stopRequested.contains(identity(job));
     }
 
     /** Whether a run of a training job of the account is in progress. */
