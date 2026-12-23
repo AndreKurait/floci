@@ -61,18 +61,7 @@ class CloudFormationEc2VolumeIntegrationTest {
 
     @Test
     void aVolumeIsMadeAttachedAndRemovedWithTheStack() {
-        Stack stack = CfnStackWaits.createStack(cfn, stackName, """
-                {"Resources": {
-                    "Server": {"Type": "AWS::EC2::Instance", "Properties": {
-                        "ImageId": "ami-12345678", "InstanceType": "t3.micro"}},
-                    "Data": {"Type": "AWS::EC2::Volume", "Properties": {
-                        "AvailabilityZone": {"Fn::GetAtt": ["Server", "AvailabilityZone"]}, "Size": 20}},
-                    "Mount": {"Type": "AWS::EC2::VolumeAttachment", "Properties": {
-                        "Device": "/dev/sdh", "VolumeId": {"Ref": "Data"}, "InstanceId": {"Ref": "Server"}}}},
-                 "Outputs": {
-                    "VolumeId": {"Value": {"Fn::GetAtt": ["Data", "VolumeId"]}},
-                    "InstanceId": {"Value": {"Ref": "Server"}},
-                    "Mount": {"Value": {"Ref": "Mount"}}}}""", "CREATE_COMPLETE");
+        Stack stack = CfnStackWaits.createStack(cfn, stackName, mounted("ami-12345678"), "CREATE_COMPLETE");
         String volumeId = CfnStackWaits.output(stack, "VolumeId");
         String instanceId = CfnStackWaits.output(stack, "InstanceId");
 
@@ -89,6 +78,18 @@ class CloudFormationEc2VolumeIntegrationTest {
 
         assertEquals("InvalidVolume.NotFound", assertThrows(Ec2Exception.class, () -> volume(volumeId))
                 .awsErrorDetails().errorCode());
+    }
+
+    /** The volume can't be attached to the new instance before it is detached from the one replaced, on AWS too. */
+    @Test
+    void anUpdateThatReplacesTheInstanceDoesNotLeaveTheNewOneWithoutTheVolume() {
+        Stack stack = CfnStackWaits.createStack(cfn, stackName, mounted("ami-12345678"), "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(cfn, stackName, mounted("ami-87654321"), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stackName), containsString("already attached"));
+        assertEquals(CfnStackWaits.output(stack, "InstanceId"),
+                volume(CfnStackWaits.output(stack, "VolumeId")).attachments().getFirst().instanceId());
     }
 
     @Test
@@ -157,6 +158,21 @@ class CloudFormationEc2VolumeIntegrationTest {
 
         assertThat(CfnStackWaits.failedResourceReason(stackName), containsString(reason));
         assertTrue(ec2.describeVolumes().volumes().size() <= before);
+    }
+
+    private static String mounted(String imageId) {
+        return """
+                {"Resources": {
+                    "Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                        "ImageId": "%s", "InstanceType": "t3.micro", "AvailabilityZone": "us-east-1a"}},
+                    "Data": {"Type": "AWS::EC2::Volume", "Properties": {
+                        "AvailabilityZone": "us-east-1a", "Size": 20}},
+                    "Mount": {"Type": "AWS::EC2::VolumeAttachment", "Properties": {
+                        "Device": "/dev/sdh", "VolumeId": {"Ref": "Data"}, "InstanceId": {"Ref": "Server"}}}},
+                 "Outputs": {
+                    "VolumeId": {"Value": {"Fn::GetAtt": ["Data", "VolumeId"]}},
+                    "InstanceId": {"Value": {"Ref": "Server"}},
+                    "Mount": {"Value": {"Ref": "Mount"}}}}""".formatted(imageId);
     }
 
     private static String template(String properties, String more) {

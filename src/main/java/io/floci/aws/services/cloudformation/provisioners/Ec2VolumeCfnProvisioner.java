@@ -71,7 +71,7 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
                 SettledValues.record(r, digest);
             }
             case ATTACHMENT -> {
-                if (!update || ctx.writes(ATTACHMENT, props)) {
+                if (!update || ctx.changes(ATTACHMENT, props).requiresReplacement()) {
                     attach(r, props, ctx);
                 }
             }
