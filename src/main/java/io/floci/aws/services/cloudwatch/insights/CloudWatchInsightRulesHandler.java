@@ -122,7 +122,8 @@ public class CloudWatchInsightRulesHandler {
                 ArrayNode rules = result.putArray("InsightRules");
                 for (InsightRule rule : page.items()) {
                     rules.addObject().put("Name", rule.name()).put("Definition", rule.definition())
-                            .put("State", rule.state()).put("Schema", InsightRuleDefinition.SCHEMA)
+                            .put("State", rule.state())
+                            .put("Schema", InsightRuleDefinition.schemaOf(rule.definition()))
                             .put("ManagedRule", false).put("ApplyOnTransformedLogs", false);
                 }
                 if (page.nextToken() != null) {
