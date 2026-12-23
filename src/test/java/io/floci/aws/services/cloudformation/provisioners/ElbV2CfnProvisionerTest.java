@@ -317,7 +317,7 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals(TG_ARN, tgResource.getPhysicalId());
         assertEquals(Set.of("TargetGroupArn", "TargetGroupName", "TargetGroupFullName", "LoadBalancerArns",
-                DECLARED_TARGETS), tgResource.getAttributes().keySet());
+                DECLARED_TARGETS, "__FlociElbV2TagKeys"), tgResource.getAttributes().keySet());
         assertEquals("targetgroup/web-tg/73e2d6bc24d8a067", tgResource.getAttributes().get("TargetGroupFullName"));
         assertEquals(LB_ARN, tgResource.getAttributes().get("LoadBalancerArns"));
     }
