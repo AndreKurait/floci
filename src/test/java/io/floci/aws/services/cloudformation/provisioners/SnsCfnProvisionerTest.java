@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sns.SnsService;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -31,13 +33,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -49,8 +55,10 @@ class SnsCfnProvisionerTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:events";
+    private static final String SET_TOPIC_ATTRIBUTES = "sns:SetTopicAttributes";
 
     private SnsService sns;
+    private CfnResourceAccess access;
     private SnsCfnProvisioner provisioner;
     private CloudFormationTemplateEngine engine;
     private ProvisionContext ctx;
@@ -58,7 +66,8 @@ class SnsCfnProvisionerTest {
     @BeforeEach
     void setUp() {
         sns = mock(SnsService.class);
-        provisioner = new SnsCfnProvisioner(sns);
+        access = mock(CfnResourceAccess.class);
+        provisioner = new SnsCfnProvisioner(sns, access);
         engine = mock(CloudFormationTemplateEngine.class);
         // The two resolvers are stubbed with the semantics that distinguish them, so a body that
         // reaches for the wrong one is visible: resolve() is scalar (an object node flattens to
@@ -1332,6 +1341,104 @@ class SnsCfnProvisionerTest {
         provisioner.delete(r, REGION);
 
         assertEquals("", held.get(TOPIC_ARN));
+    }
+
+    /** A topic is any account's, so the right to set its policy is asked for each one before any is read or written. */
+    @Test
+    void aTopicPolicyAsksForEveryListedTopicBeforeAnyIsWritten() {
+        String a = "arn:aws:sns:us-east-1:000000000000:a";
+        String b = "arn:aws:sns:us-east-1:111111111111:b";
+        provision("AWS::SNS::TopicPolicy", """
+                {"Topics": ["%s", "%s"], "PolicyDocument": {"Version": "2012-10-17", "Statement": []}}
+                """.formatted(a, b));
+
+        ArgumentCaptor<JsonNode> asked = ArgumentCaptor.forClass(JsonNode.class);
+        InOrder order = inOrder(access, sns);
+        order.verify(access, times(2)).require(eq(SET_TOPIC_ATTRIBUTES), asked.capture(), eq(REGION));
+        order.verify(sns).setTopicAttributes(eq(a), eq("Policy"), anyString(), eq(REGION));
+        order.verify(sns).setTopicAttributes(eq(b), eq("Policy"), anyString(), eq(REGION));
+        assertEquals(a, asked.getAllValues().get(0).path("TopicArn").asString());
+        assertEquals(b, asked.getAllValues().get(1).path("TopicArn").asString());
+        assertEquals("Policy", asked.getAllValues().get(1).path("AttributeName").asString());
+        assertEquals("{\"Version\":\"2012-10-17\",\"Statement\":[]}",
+                asked.getAllValues().get(1).path("AttributeValue").asString());
+    }
+
+    @Test
+    void aTopicPolicyWritesNoTopicWhenOneOfThemIsRefused() {
+        String a = "arn:aws:sns:us-east-1:000000000000:a";
+        String b = "arn:aws:sns:us-east-1:111111111111:b";
+        doThrow(denied()).when(access).require(eq(SET_TOPIC_ATTRIBUTES), policyOf(b), eq(REGION));
+
+        AwsException e = assertThrows(AwsException.class, () -> provision("AWS::SNS::TopicPolicy", """
+                {"Topics": ["%s", "%s"], "PolicyDocument": {"Version": "2012-10-17", "Statement": []}}
+                """.formatted(a, b)));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        verify(sns, never()).setTopicAttributes(anyString(), anyString(), anyString(), anyString());
+        verify(sns, never()).getTopicAttributes(anyString(), anyString());
+    }
+
+    @Test
+    void anUpdateAsksForTheTopicsItAddsAndTheOnesItDropsBeforeItReadsOrWritesAny() {
+        String a = "arn:aws:sns:us-east-1:000000000000:a";
+        String b = "arn:aws:sns:us-east-1:111111111111:b";
+        String template = "{\"Topics\": [\"%s\"], \"PolicyDocument\": {\"Version\": \"2012-10-17\", \"Statement\": []}}";
+        StackResource r = provision("AWS::SNS::TopicPolicy", template.formatted(a));
+        clearInvocations(sns);
+        doThrow(denied()).when(access).require(eq(SET_TOPIC_ATTRIBUTES), resetOf(a), eq(REGION));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props(template.formatted(b)),
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", r.getPhysicalId())));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        verify(access).require(eq(SET_TOPIC_ATTRIBUTES), policyOf(b), eq(REGION));
+        verifyNoMoreInteractions(sns);
+    }
+
+    @Test
+    void deletingATopicPolicyAsksBeforeItResetsAnyTopic() {
+        Map<String, String> held = topicPolicyStore();
+        StackResource r = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
+        doThrow(denied()).when(access).require(eq(SET_TOPIC_ATTRIBUTES), resetOf(TOPIC_ARN), eq(REGION));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.delete(r, REGION));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        assertTrue(held.get(TOPIC_ARN).contains("AllowPublish"), held.get(TOPIC_ARN));
+        verify(sns, never()).setTopicAttributes(TOPIC_ARN, "Policy", "", REGION);
+    }
+
+    @Test
+    void aTopicPolicyUpdateIsRolledBackOnlyWhereTheRestoreIsAllowed() {
+        Map<String, String> held = topicPolicyStore();
+        StackResource r = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
+        provisioner.provision(r, props(topicPolicy(TOPIC_ARN, "DenyPublish", "Deny")),
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", r.getPhysicalId()));
+        doThrow(denied()).when(access).require(eq(SET_TOPIC_ATTRIBUTES), policyOf(TOPIC_ARN), eq(REGION));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        assertTrue(held.get(TOPIC_ARN).contains("DenyPublish"), held.get(TOPIC_ARN));
+        reset(access);
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertTrue(held.get(TOPIC_ARN).contains("AllowPublish"), held.get(TOPIC_ARN));
+    }
+
+    private static AwsException denied() {
+        return new AwsException("AccessDenied", "User is not authorized to perform: sns:SetTopicAttributes", 403);
+    }
+
+    /** The request that sets the policy of {@code topic}, to anything. */
+    private static JsonNode policyOf(String topic) {
+        return argThat(body -> topic.equals(body.path("TopicArn").asString()));
+    }
+
+    /** The request that gives {@code topic} the default policy back. */
+    private static JsonNode resetOf(String topic) {
+        return argThat(body -> topic.equals(body.path("TopicArn").asString())
+                && "".equals(body.path("AttributeValue").asString()));
     }
 
     /** SetTopicAttributes stores a policy, an empty one the reset, and GetTopicAttributes gives back what is stored. */

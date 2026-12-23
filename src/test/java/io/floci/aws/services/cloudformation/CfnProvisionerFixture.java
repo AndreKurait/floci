@@ -561,7 +561,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new WaitConditionCfnProvisioner(s3Service, objectMapper, reachableEndpoint));
             }
             if (snsService != null) {
-                discovered.add(new SnsCfnProvisioner(snsService));
+                discovered.add(new SnsCfnProvisioner(snsService, CfnResourceAccesses.unchecked()));
             }
             if (sesService != null && sesIdentityService != null && sesConfigurationSetService != null) {
                 discovered.add(new SesCfnProvisioner(sesService, sesIdentityService, sesConfigurationSetService));

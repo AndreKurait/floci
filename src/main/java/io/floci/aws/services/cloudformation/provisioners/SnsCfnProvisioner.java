@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
@@ -72,9 +73,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             CLEARED_WHEN_DROPPED.stream(), FEEDBACK_ATTRIBUTES.stream()).collect(Collectors.toUnmodifiableSet());
 
     private final SnsService snsService;
+    private final CfnResourceAccess access;
 
-    public SnsCfnProvisioner(SnsService snsService) {
+    public SnsCfnProvisioner(SnsService snsService, CfnResourceAccess access) {
         this.snsService = snsService;
+        this.access = access;
     }
 
     @Override
@@ -679,6 +682,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         // goes through resolveJsonAttribute like FilterPolicy above rather than the scalar resolve.
         String policy = ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
         List<String> priorTopics = policyTopics(r, ctx);
+        requireTopicPolicyWrites(topics, priorTopics, policy, ctx.region());
         List<Map<String, String>> peers = CfnWrittenPolicy.peersOf(ctx, r);
         if (ctx.isUpdate()) {
             snapshotTopicPolicies(r, priorTopics, topics, ctx.region());
@@ -711,6 +715,30 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * Requires, before the update reads or writes anything, the right to set the policy of every topic it reaches:
+     * the listed ones to {@code policy} and the ones that left the list to the default. The stack's role, or the
+     * caller without one, needs it, and so does the topic's own policy in the account its ARN names: a topic is
+     * that account's, whatever account the stack is in.
+     */
+    private void requireTopicPolicyWrites(List<String> topics, List<String> priorTopics, String policy,
+                                          String region) {
+        for (String topicArn : topics) {
+            requireTopicPolicy(topicArn, policy, region);
+        }
+        for (String topicArn : priorTopics) {
+            if (!topics.contains(topicArn)) {
+                requireTopicPolicy(topicArn, "", region);
+            }
+        }
+    }
+
+    /** Requires the right to set a topic's policy to {@code document}, an empty one giving the default back. */
+    private void requireTopicPolicy(String topicArn, String document, String region) {
+        access.require("sns:SetTopicAttributes", MAPPER.createObjectNode().put("TopicArn", topicArn)
+                .put("AttributeName", "Policy").put("AttributeValue", document), region);
+    }
+
+    /**
      * Gives a topic the default policy back, unless another resource of the stack ({@code peers}, the attributes of
      * the others) wrote the policy the topic holds.
      */
@@ -721,8 +749,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 () -> snsService.setTopicAttributes(topicArn, "Policy", "", region), "NotFound");
     }
 
-    /** Sets a topic's policy, an empty one giving back the default; a topic that is gone has nothing to write. */
+    /**
+     * Sets a topic's policy back, an empty one giving back the default, when the caller may; a topic that is gone
+     * has nothing to write.
+     */
     private void writeTopicPolicy(String topicArn, String policy, String region) {
+        requireTopicPolicy(topicArn, policy, region);
         CfnDeletes.safeDelete("topic policy", topicArn,
                 () -> snsService.setTopicAttributes(topicArn, "Policy", policy, region), "NotFound");
     }
@@ -866,8 +898,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     public void delete(StackResource resource, String region, Collection<StackResource> peers) {
         String topics = resource.getAttributes().get(POLICY_TOPICS_ATTR);
         if (TOPIC_POLICY.equals(resource.getResourceType()) && topics != null) {
+            List<String> topicArns = topics.lines().toList();
+            topicArns.forEach(topicArn -> requireTopicPolicy(topicArn, "", region));
             List<Map<String, String>> peerAttributes = CfnWrittenPolicy.attributesOf(peers);
-            topics.lines().forEach(topicArn -> resetTopicPolicyUnlessClaimed(topicArn, peerAttributes, region));
+            topicArns.forEach(topicArn -> resetTopicPolicyUnlessClaimed(topicArn, peerAttributes, region));
             return;
         }
         delete(resource.getResourceType(), resource.getPhysicalId(), region);
