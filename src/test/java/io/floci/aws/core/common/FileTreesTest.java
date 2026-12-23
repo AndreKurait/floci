@@ -48,6 +48,22 @@ class FileTreesTest {
     }
 
     @Test
+    void aFailedCopyWritesNothingMoreOnceItHasFailed(@TempDir Path dir) throws IOException {
+        Path source = Files.createDirectory(dir.resolve("source"));
+        for (int number = 0; number < 40; number++) {
+            Files.write(source.resolve("file-" + number), new byte[200_000]);
+        }
+        Files.createSymbolicLink(source.resolve("broken"), Path.of("missing"));
+
+        for (int attempt = 0; attempt < 50; attempt++) {
+            Path target = dir.resolve("target-" + attempt);
+            assertThrows(IOException.class, () -> FileTrees.copy(source, target));
+            FileTrees.delete(target);
+            assertFalse(Files.exists(target));
+        }
+    }
+
+    @Test
     void copiesATreeWhoseFilesAreItsOwn(@TempDir Path dir) throws IOException {
         Path source = dir.resolve("source");
         for (int number = 0; number < 300; number++) {

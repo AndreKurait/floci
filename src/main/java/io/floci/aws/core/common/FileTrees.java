@@ -13,6 +13,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -92,11 +94,18 @@ public final class FileTrees {
             }
         });
         int share = Math.ceilDiv(files.size(), COPIES);
-        try {
-            IntStream.range(0, COPIES).parallel().forEach(part -> files.stream().skip((long) part * share).limit(share)
-                    .forEach(file -> copyFile(file, target.resolve(source.relativize(file).toString()), unchangedSince)));
-        } catch (UncheckedIOException e) {
-            throw e.getCause();
+        // A part keeps its failure until all have ended: thrown at once it would come back while others still write.
+        Queue<UncheckedIOException> failures = new ConcurrentLinkedQueue<>();
+        IntStream.range(0, COPIES).parallel().forEach(part -> {
+            try {
+                files.stream().skip((long) part * share).limit(share).takeWhile(file -> failures.isEmpty())
+                        .forEach(file -> copyFile(file, target.resolve(source.relativize(file).toString()), unchangedSince));
+            } catch (UncheckedIOException e) {
+                failures.add(e);
+            }
+        });
+        if (!failures.isEmpty()) {
+            throw failures.peek().getCause();
         }
         if (unchangedSince != null) {
             // After its files: one that came or went meanwhile changed the directory it is in.
