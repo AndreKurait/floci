@@ -5075,7 +5075,8 @@ floci populates:
   `s3:ListBucketVersions`, as the request condition key table gives them: the Service Reference
   gives those actions the keys, and botocore sends each operation's `Prefix`, `Delimiter` and
   `MaxKeys` in the query string under the key's own name. A `HeadBucket`, authorized as
-  `s3:ListBucket` too, carries none of them. An anonymous listing carries them in S3's own
+  `s3:ListBucket` too, carries none of them; the check that tells a missing object apart carries the
+  object's key as `s3:prefix`. An anonymous listing carries them in S3's own
   bucket policy check, as a signed one does in the filter's.
 - `aws:RequestTag/<key>`: the tags named in the request itself, before they are applied, for
   every create and tagging operation in the tag-on-create table whose action takes it, IAM's
