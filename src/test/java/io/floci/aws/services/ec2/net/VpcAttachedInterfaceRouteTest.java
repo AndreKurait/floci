@@ -20,8 +20,9 @@ class VpcAttachedInterfaceRouteTest {
 
     @Test
     void anAttachedInterfacesOwnRangeLeavesByItsDeviceBeforeThePrimaryRoutesDropIt() {
-        String rules = rules(List.of(new VpcRoutingCommands.AttachedInterface("eth3",
-                List.of(VpcRouteSelection.cidr("172.31.0.0/16"), VpcRouteSelection.cidr("100.64.0.0/16")))));
+        String rules = rules(List.of(new VpcRoutingCommands.AttachedInterface("eth3", List.of(
+                new VpcRoutingCommands.LocalRoute(VpcRouteSelection.cidr("172.31.0.0/16"), true),
+                new VpcRoutingCommands.LocalRoute(VpcRouteSelection.cidr("100.64.0.0/16"), true)))));
 
         for (String range : List.of("172.31.0.0/16", "100.64.0.0/16")) {
             String own = "add rule inet floci_vpc_routes egress oifname \"eth3\" ip daddr " + range + " counter accept";

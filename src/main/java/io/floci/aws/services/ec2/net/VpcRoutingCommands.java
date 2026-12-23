@@ -180,10 +180,10 @@ final class VpcRoutingCommands {
     }
 
     /**
-     * The device of an interface that was attached to the running instance, and the ranges that the route table of its own
-     * subnet keeps in its VPC.
+     * The device of an interface that was attached to the running instance, and the routes of its own subnet, the most
+     * specific first. They alone decide what leaves by it: a destination that none allows is dropped.
      */
-    record AttachedInterface(String device, List<Cidr4> localRoutes) {}
+    record AttachedInterface(String device, List<LocalRoute> routes) {}
 
     /** As above, with the interfaces that were attached to the running instance. */
     static String endpointWithFrontends(String privateAddress, String privateDevice, List<LocalRoute> localRoutes,
@@ -216,12 +216,14 @@ final class VpcRoutingCommands {
         StringBuilder rules = new StringBuilder("flush chain inet floci_vpc_routes ingress\n")
                 .append("flush chain inet floci_vpc_routes egress\n")
                 .append("add rule inet floci_vpc_routes egress oifname lo counter accept\n");
-        // Before the primary interface's routes, which drop what they do not name whatever device it leaves by.
+        // Before the primary interface's rules, most of which hold for any device: the two VPCs' ranges may overlap.
         for (AttachedInterface each : attached) {
-            for (Cidr4 range : each.localRoutes()) {
-                rules.append("add rule inet floci_vpc_routes egress oifname \"").append(device(each.device()))
-                        .append("\" ip daddr ").append(range).append(" counter accept\n");
+            String leaving = "add rule inet floci_vpc_routes egress oifname \"" + device(each.device()) + "\" ";
+            for (LocalRoute route : each.routes()) {
+                rules.append(leaving).append("ip daddr ").append(route.destination())
+                        .append(route.allowed() ? " counter accept\n" : " counter drop\n");
             }
+            rules.append(leaving).append("counter drop\n");
         }
         if (frontends.size() > 1) {
             appendFrontendControls(rules, resolvers, controls, listeners);
