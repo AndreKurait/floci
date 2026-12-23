@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
@@ -32,5 +33,21 @@ class ElastiCacheContainerResetTest {
         assertTrue(active.isEmpty());
         verify(lifecycleManager, times(2)).stopAndRemoveStrict("retained", null, 5, true);
         verify(lifecycleManager).stopAndRemoveStrict("removed", null, 5, true);
+    }
+
+    @Test
+    void aContainerThatDockerDoesNotConfirmGoneStaysKnownUnderItsId() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        ElastiCacheContainerHandle handle = new ElastiCacheContainerHandle("container", "a", "localhost", 6379);
+        Map<String, ElastiCacheContainerHandle> active = new ConcurrentHashMap<>(Map.of("a", handle));
+        doThrow(new IllegalStateException("Docker removal failed")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict("container", null, 5, true);
+
+        assertThrows(IllegalStateException.class, () -> ElastiCacheContainerReset.stop(active, lifecycleManager, "a"));
+        assertTrue(ElastiCacheContainerReset.runs(active, "a", "container"));
+        assertFalse(ElastiCacheContainerReset.runs(active, "a", "another"));
+
+        ElastiCacheContainerReset.stop(active, lifecycleManager, "a");
+        assertFalse(ElastiCacheContainerReset.runs(active, "a", "container"));
     }
 }

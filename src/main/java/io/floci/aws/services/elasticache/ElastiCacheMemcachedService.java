@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -29,7 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 @ApplicationScoped
-public class ElastiCacheMemcachedService {
+public class ElastiCacheMemcachedService implements AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheMemcachedService.class);
     private static final String ENGINE = "memcached";
@@ -423,6 +424,23 @@ public class ElastiCacheMemcachedService {
             LOG.infov("Memcached cluster {0} deleted", clusterId);
             return cluster;
         }
+    }
+
+    /** Stops the containers of the account's Memcached clusters, those behind serverless caches included. */
+    @Override
+    public void purgeAccount(String accountId) {
+        AccountPurgeable.purgeEach(clusters.scanForAccount(accountId, id -> true), cluster -> {
+            String clusterId = cluster.getCacheClusterId();
+            synchronized (lockFor(clusterId)) {
+                // Has a restore that is still starting the cluster drop what it started, as a delete does.
+                cluster.setCacheClusterStatus(CacheClusterStatus.DELETING);
+                clusters.putForAccount(accountId, clusterId, cluster);
+                // An id is unique only within an account: another account's cluster may run under it since.
+                if (containerManager.runs(clusterId, cluster.getContainerId())) {
+                    containerManager.stopConfirmed(clusterId);
+                }
+            }
+        });
     }
 
     /**

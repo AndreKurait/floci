@@ -621,6 +621,16 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         ElastiCacheContainerReset.stopAll(activeContainers, lifecycleManager);
     }
 
+    /** Whether {@code containerId}, which a cache's record names, runs under the cache's id rather than another's. */
+    public boolean runs(String id, String containerId) {
+        return ElastiCacheContainerReset.runs(activeContainers, id, containerId);
+    }
+
+    /** Stops the container that runs under {@code id}, and throws when Docker does not confirm it gone. */
+    public void stopConfirmed(String id) {
+        ElastiCacheContainerReset.stop(activeContainers, lifecycleManager, id);
+    }
+
     public void stopAll() {
         List<ElastiCacheContainerHandle> handles = new ArrayList<>(activeContainers.values());
         if (!handles.isEmpty()) {

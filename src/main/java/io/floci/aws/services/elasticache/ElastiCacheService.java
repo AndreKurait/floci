@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -95,7 +96,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount
  * Creates Valkey containers and auth proxies on group creation.
  */
 @ApplicationScoped
-public class ElastiCacheService implements ResourceProvider, Resettable {
+public class ElastiCacheService implements ResourceProvider, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheService.class);
 
@@ -1133,6 +1134,63 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         usedPorts.clear();
         recordsHoldingTheirPort.clear();
         securedClusterReplication.clear();
+    }
+
+    /**
+     * Stops the containers and proxies of the account's Redis and Valkey caches, those behind serverless caches
+     * included, and frees their ports. {@link ElastiCacheMemcachedService} stops the Memcached ones.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<Runnable> caches = new ArrayList<>();
+        groups.scanForAccount(accountId, id -> true).forEach(group -> caches.add(() -> purge(accountId, group)));
+        cacheClusters.scanForAccount(accountId, id -> true)
+                .forEach(cluster -> caches.add(() -> purge(accountId, cluster)));
+        AccountPurgeable.purgeEach(caches, Runnable::run);
+    }
+
+    private void purge(String accountId, ReplicationGroup group) {
+        String groupId = group.getReplicationGroupId();
+        synchronized (lockFor("rg:" + groupId)) {
+            // Has a restore that is still starting the group drop what it started, as a delete does.
+            group.setStatus(ReplicationGroupStatus.DELETING);
+            groups.putForAccount(accountId, groupId, group);
+            for (ClusterNode node : group.getClusterNodes()) {
+                if (stopRuntime(node.getMemberClusterId(), node.getContainerId())) {
+                    releaseProxyPort(node.getProxyPort());
+                }
+            }
+            stopRuntime(groupId, group.getContainerId());
+            if (recordsHoldingTheirPort.remove(recordKey(accountId, groupId))) {
+                releaseProxyPort(group.getProxyPort());
+            }
+        }
+    }
+
+    private void purge(String accountId, CacheCluster cluster) {
+        String clusterId = cluster.getCacheClusterId();
+        synchronized (lockFor("cc:" + clusterId)) {
+            cluster.setCacheClusterStatus(CacheClusterStatus.DELETING);
+            cacheClusters.putForAccount(accountId, clusterId, cluster);
+            stopRuntime(clusterId, cluster.getContainerId());
+            if (cluster.getConfigurationEndpoint() != null
+                    && recordsHoldingTheirPort.remove(recordKey(accountId, clusterId))) {
+                releaseProxyPort(cluster.getConfigurationEndpoint().port());
+            }
+        }
+    }
+
+    /**
+     * Stops the proxy and the container under {@code id}, and says whether it did. An id is unique only within an
+     * account, and the container of a cache that another account created since under the same id is left running.
+     */
+    private boolean stopRuntime(String id, String containerId) {
+        if (!containerManager.runs(id, containerId)) {
+            return false;
+        }
+        proxyManager.stopProxy(id);
+        containerManager.stopConfirmed(id);
+        return true;
     }
 
     /**

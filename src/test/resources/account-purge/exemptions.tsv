@@ -60,8 +60,7 @@ services.ecr.EcrLifecycleScheduler	no account state: a sweep over stored records
 services.ecr.EcrService	to do: image layers in the registry and lifecycle evaluations
 services.ecs.container.EcsCredentialsProxy	no account state: one forwarding container per Docker network
 services.efs.EfsService	storage only
-services.elasticache.ElastiCacheServerlessService	to do: the clusters behind serverless caches
-services.elasticache.ElastiCacheService	to do: cache containers, proxies and ports
+services.elasticache.ElastiCacheServerlessService	storage only
 services.elasticbeanstalk.ElasticBeanstalkService	storage only
 services.elb.ElbClassicFrontendManager	to do: load balancer frontends and their ports
 services.elb.ElbClassicHealthChecker	to do: health check timers and target states
