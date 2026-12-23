@@ -11,9 +11,9 @@ import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
+import io.floci.aws.services.cloudformation.CfnS3Documents;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -50,7 +50,7 @@ class ApiGatewayV2ProtocolReplacementTest {
         doAnswer(invocation -> AccountAwareStorageBackend.inMemory("000000000000"))
                 .when(factory).create(anyString(), anyString(), any());
         service = spy(new ApiGatewayV2Service(factory, mock(EmulatorConfig.class), mock(RegionResolver.class)));
-        provisioner = new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper);
+        provisioner = new ApiGatewayV2CfnProvisioner(service, mock(CfnS3Documents.class), mapper);
         resource = new StackResource();
         resource.setResourceType("AWS::ApiGatewayV2::Api");
         resource.setLogicalId("Api");

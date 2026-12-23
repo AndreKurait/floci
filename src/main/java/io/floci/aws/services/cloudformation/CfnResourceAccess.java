@@ -106,6 +106,19 @@ public class CfnResourceAccess {
     }
 
     /**
+     * Requires {@code action} on {@code resource} for a request with the condition {@code keys} that is made in
+     * {@code region}, and gives who makes it. Asked only where something is checked ({@link #enforces}).
+     *
+     * @throws AwsException {@code AccessDenied} when it may not be made
+     */
+    Caller.Session requireAllowed(String action, String resource, Map<String, List<String>> keys, String region) {
+        Caller.Session caller = caller(AwsRegions.partitionFor(region));
+        refuse(roleAccess.sessionRefusal(caller.policies(), caller.session(), action, resource, region,
+                asCalled(keys), null));
+        return caller;
+    }
+
+    /**
      * The {@code iam:PassRole} check of each role the JSON request {@code body} for {@code operation} passes when it is
      * made in {@code region}, read as the same direct request's are.
      */

@@ -17,6 +17,7 @@ import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -65,7 +66,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
     private final ApiGatewayService api = mock(ApiGatewayService.class);
     private final S3Service s3 = mock(S3Service.class);
     private final ApiGatewayRestApiCfnProvisioner provisioner =
-            new ApiGatewayRestApiCfnProvisioner(api, s3, JacksonConfig.jsonMapper());
+            new ApiGatewayRestApiCfnProvisioner(api, CfnResourceAccesses.uncheckedDocuments(s3),
+                    JacksonConfig.jsonMapper());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test

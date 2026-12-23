@@ -8,7 +8,6 @@ import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
-import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -60,7 +59,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
         provisioner = CfnProvisionerFixture.builder()
                 .apiGatewayV2(service)
                 .objectMapper(mapper)
-                .provisioners(new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper))
+                .provisioners(new ApiGatewayV2CfnProvisioner(service, mock(CfnS3Documents.class), mapper))
                 .build();
         apiId = service.createApi(REGION, Map.of("name", "drop-api", "protocolType", "HTTP")).getApiId();
     }

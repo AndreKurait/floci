@@ -8,12 +8,12 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.ApiGatewayResourcePolicyProvider;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
+import io.floci.aws.services.cloudformation.CfnS3Documents;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
-import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,7 +59,7 @@ class ApiGatewayRestApiPolicyDropTest {
         gateway = new ApiGatewayService(new InMemoryStorageFactory(ACCOUNT),
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(TlsCertificateManager.class),
                 new RegionResolver(REGION, ACCOUNT), mock(ApiGatewayV2Service.class));
-        provisioner = new ApiGatewayRestApiCfnProvisioner(gateway, mock(S3Service.class), mapper);
+        provisioner = new ApiGatewayRestApiCfnProvisioner(gateway, mock(CfnS3Documents.class), mapper);
         policies = new ApiGatewayResourcePolicyProvider(gateway, mapper);
     }
 
