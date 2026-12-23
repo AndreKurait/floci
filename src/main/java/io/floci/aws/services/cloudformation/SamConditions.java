@@ -5,8 +5,13 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
+
 /** Conditions for what a SAM template's conditional resources expand into, added to the template where needed. */
 final class SamConditions {
+
+    /** The most conditions {@code Fn::Or} takes. */
+    private static final int MAX_OPERANDS = 10;
 
     private final ObjectMapper mapper;
     private final ObjectNode template;
@@ -34,6 +39,27 @@ final class SamConditions {
         and.putArray("Fn::And").add(reference(first)).add(reference(second));
         SamTransformProcessor.conditions(template).set(name, and);
         return name;
+    }
+
+    /** The condition that holds when one of several does, called {@code name} unless there is only one. */
+    String any(String name, List<String> conditions) {
+        if (conditions.size() == 1) {
+            return conditions.getFirst();
+        }
+        SamTransformProcessor.conditions(template).set(name,
+                or(conditions.stream().<JsonNode>map(this::reference).toList()));
+        return name;
+    }
+
+    private JsonNode or(List<JsonNode> operands) {
+        List<JsonNode> members = operands;
+        if (operands.size() > MAX_OPERANDS) {
+            int half = operands.size() / 2;
+            members = List.of(or(operands.subList(0, half)), or(operands.subList(half, operands.size())));
+        }
+        ObjectNode or = mapper.createObjectNode();
+        or.putArray("Fn::Or").addAll(members);
+        return or;
     }
 
     /** {@code value} where the condition holds, or else {@code otherwise}, which may be absent. */

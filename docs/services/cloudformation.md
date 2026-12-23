@@ -2064,7 +2064,10 @@ resource-policy evaluation limitation still applies. This support does not estab
 
 `AWS::Serverless::HttpApi` expands into an `AWS::ApiGatewayV2::Api` with its stage. An `HttpApi` event of a
 function that names the API in `ApiId` becomes a route, or is merged into the operation of the `DefinitionBody`
-with the same path and method.
+with the same path and method. Events without an `ApiId` share the API
+[`ServerlessHttpApi`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-httpapi.html),
+which is added to the template with the settings of `Globals.HttpApi`. An `ApiId` that names no
+`AWS::Serverless::HttpApi` of the template fails it.
 
 An event's route asks for the authorizer its
 [`Auth`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-httpapifunctionauth.html)

@@ -236,6 +236,40 @@ class SamHttpApiIntegrationTest {
         assertEquals(Set.of("GET /items", "GET /documented"), routeKeys(apiId));
     }
 
+    @Test
+    void functionsShareAnApiWhenTheirEventsNameNone() {
+        deploy("CreateStack", """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Globals:
+                  Function: {Runtime: python3.12, Handler: index.handler}
+                  HttpApi: {StageVariables: {from: globals}, Auth: {EnableIamAuthorizer: true}}
+                Resources:
+                  Items:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      InlineCode: 'def handler(e,c): return {}'
+                      Events:
+                        List: {Type: HttpApi, Properties: {Path: /items, Method: GET}}
+                        Add: {Type: HttpApi, Properties: {Path: /items, Method: POST, Auth: {Authorizer: AWS_IAM}}}
+                  Rest:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      InlineCode: 'def handler(e,c): return {}'
+                      Events:
+                        Rest: {Type: HttpApi}
+                Outputs:
+                  Url: {Value: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/'}
+                """, "CREATE_COMPLETE");
+
+        String apiId = apiId();
+        assertEquals(Set.of("GET /items", "POST /items", "$default"), routeKeys(apiId));
+        assertEquals("NONE", routeValue(apiId, "GET /items", "authorizationType"));
+        assertEquals("AWS_IAM", routeValue(apiId, "POST /items", "authorizationType"));
+        assertEquals(Map.of("from", "globals"), get("/v2/apis/" + apiId + "/stages/$default").getMap("stageVariables"));
+        given().post("/execute-api/" + apiId + "/$default/items").then().statusCode(403);
+    }
+
     private static Set<String> routeKeys(String apiId) {
         return Set.copyOf(get("/v2/apis/" + apiId + "/routes?maxResults=500").getList("items.routeKey"));
     }

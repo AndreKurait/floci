@@ -33,6 +33,7 @@ import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Expands {@code AWS::Serverless-2016-10-31} SAM resource types into standard CloudFormation
@@ -147,14 +148,22 @@ class SamTransformProcessor {
         // Collect implicit-API routes from function Api events before the functions are expanded.
         List<ApiRoute> apiRoutes = collectApiRoutes(samLogicalIds, resources);
 
-        // Collect explicit HttpApi routes (Function Events of Type HttpApi bound to an
-        // AWS::Serverless::HttpApi via ApiId: {Ref: <logicalId>}) before either side is expanded,
+        // Collect HttpApi routes (Function Events of Type HttpApi) before either side is expanded,
         // so expansion order between the Function and the HttpApi resource doesn't matter.
         UnaryOperator<JsonNode> parameters = node -> resolveParameterRefs(node, expanded, parameterValues);
         List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(samLogicalIds, resources, parameters);
+        SamConditions conditions = new SamConditions(objectMapper, expanded);
+        Set<JsonNode> sharingFunctions = httpApiRoutes.stream()
+                .filter(route -> SamImplicitHttpApi.ID.equals(route.apiLogicalId()))
+                .map(route -> resources.get(route.functionLogicalId()))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (!sharingFunctions.isEmpty() && !resources.has(SamImplicitHttpApi.ID)) {
+            expandedResources.set(SamImplicitHttpApi.ID, SamImplicitHttpApi.resource(objectMapper, sharingFunctions,
+                    globals.path("Function"), conditions));
+            samLogicalIds.add(SamImplicitHttpApi.ID);
+        }
         Map<String, String> generatedReferences = new LinkedHashMap<>();
         SamDeploymentPreferences deployments = new SamDeploymentPreferences(objectMapper, expanded);
-        SamConditions conditions = new SamConditions(objectMapper, expanded);
         Map<String, List<String>> apiStageDependencies = new LinkedHashMap<>();
 
         for (String logicalId : samLogicalIds) {
@@ -480,12 +489,8 @@ class SamTransformProcessor {
     }
 
     /**
-     * Collects HttpApi-typed Function events bound to an explicit {@code AWS::Serverless::HttpApi}
-     * via {@code ApiId: {Ref: <logicalId>}}. Events with no {@code ApiId} (SAM's implicit HttpApi,
-     * auto-created rather than declared as its own resource) are intentionally not handled here —
-     * that is a separate expansion path, mirroring how {@link #collectApiRoutes} and
-     * {@link #generateImplicitApi} are already split out from {@link #expandServerlessApi}'s
-     * explicit-REST-API handling.
+     * Collects the HttpApi-typed Function events with the {@code AWS::Serverless::HttpApi} each is bound to: the one
+     * its {@code ApiId} refers to, or for an event without one the API that all of these share.
      */
     private List<HttpApiRoute> collectHttpApiRoutes(List<String> samLogicalIds, JsonNode resources,
                                                     UnaryOperator<JsonNode> parameters) {
@@ -507,9 +512,10 @@ class SamTransformProcessor {
                     continue;
                 }
                 JsonNode p = ev.path("Properties");
-                String apiLogicalId = JsonNodes.asText(p.path("ApiId").path("Ref"), null);
+                String apiLogicalId = httpApiOf(p.path("ApiId"), resources);
                 if (apiLogicalId == null) {
-                    continue; // no explicit ApiId (implicit HttpApi) — not handled by this path
+                    throw invalidResource(logicalId, "Event with id [" + entry.getKey() + "] is invalid. ApiId must be "
+                            + "a valid reference to an 'AWS::Serverless::HttpApi' resource in same template.");
                 }
                 JsonNode path = parameters.apply(p.path("Path"));
                 JsonNode method = parameters.apply(p.path("Method"));
@@ -528,6 +534,17 @@ class SamTransformProcessor {
         return routes;
     }
 
+    /** The logical ID of the API an event is bound to, or {@code null} when its {@code ApiId} refers to none. */
+    private static String httpApiOf(JsonNode apiId, JsonNode resources) {
+        boolean shared = apiId.isMissingNode() || apiId.isNull();
+        String id = shared ? SamImplicitHttpApi.ID
+                : JsonNodes.asText(apiId.isString() ? apiId : apiId.path("Ref"), null);
+        if (id == null || shared && !resources.has(id)) {
+            return id;
+        }
+        return "AWS::Serverless::HttpApi".equals(JsonNodes.asText(resources.path(id).path("Type"), "")) ? id : null;
+    }
+
     private String expandServerlessHttpApi(String logicalId, JsonNode source, JsonNode properties,
                                            List<HttpApiRoute> allRoutes, ObjectNode resources,
                                            UnaryOperator<JsonNode> parameters,
@@ -541,8 +558,7 @@ class SamTransformProcessor {
         ObjectNode apiDef = objectMapper.createObjectNode();
         apiDef.put("Type", "AWS::ApiGatewayV2::Api");
         ObjectNode apiProps = objectMapper.createObjectNode();
-        JsonNode name = properties.path("Name");
-        apiProps.set("Name", !name.isMissingNode() ? name.deepCopy() : objectMapper.getNodeFactory().textNode(logicalId));
+        apiProps.set("Name", httpApiName(logicalId, properties));
         apiProps.put("ProtocolType", "HTTP");
         copyIfPresent(properties, "Description", apiProps);
 
@@ -627,6 +643,18 @@ class SamTransformProcessor {
             }
         }
         return stageLogicalId;
+    }
+
+    /** An API without a {@code Name} has the title of its definition. SAM generates one with the stack's name. */
+    private JsonNode httpApiName(String logicalId, JsonNode properties) {
+        if (isPropertyPresent(properties.path("Name"))) {
+            return properties.path("Name").deepCopy();
+        }
+        JsonNode title = properties.path("DefinitionBody").path("info").path("title");
+        if (isTruthy(title)) {
+            return title.deepCopy();
+        }
+        return isTruthy(properties.path("DefinitionUri")) ? StringNode.valueOf(logicalId) : ref("AWS::StackName");
     }
 
     /**

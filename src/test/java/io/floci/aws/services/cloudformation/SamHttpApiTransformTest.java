@@ -5,11 +5,15 @@ import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
+import java.util.stream.StreamSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -177,6 +181,99 @@ class SamHttpApiTransformTest {
         assertTrue(integration.path(2).path("Fn::If").path(1).path("uri").toString().contains("Blue"));
         assertEquals("{\"Ref\":\"AWS::NoValue\"}", integration.path(2).path("Fn::If").path(2).toString());
         assertEquals("On", resources.at("/BlueHttpApiPermissionApi/Condition").asString());
+    }
+
+    @Test
+    void eventsWithoutAnApiShareOne() throws Exception {
+        JsonNode resources = expandAll("""
+                "One":{"Type":"AWS::Serverless::Function","Properties":{%1$s"PropagateTags":true,"Tags":{"team":"api"},
+                  "Events":{"A":{"Type":"HttpApi","Properties":{"Path":"/a","Method":"GET"}}}}},
+                "Two":{"Type":"AWS::Serverless::Function","Condition":"On","DeletionPolicy":"Retain",
+                  "Properties":{%1$s"Tags":{"two":"2"},"Events":{"Rest":{"Type":"HttpApi"}}}}"""
+                .formatted(CODE)).path("Resources");
+
+        JsonNode api = resources.path("ServerlessHttpApi");
+        assertEquals("AWS::ApiGatewayV2::Api", api.path("Type").asString());
+        assertEquals("AWS::StackName", api.at("/Properties/Name/Ref").asString());
+        assertEquals("{\"team\":\"api\",\"httpapi:createdBy\":\"SAM\"}", api.at("/Properties/Tags").toString());
+        assertFalse(api.has("Condition"));
+        assertEquals("Retain", api.path("DeletionPolicy").asString());
+        assertEquals("GET /a", resources.at("/ServerlessHttpApiRouteOneA/Properties/RouteKey").asString());
+        assertEquals("$default", resources.at("/ServerlessHttpApiRouteTwoDefault/Properties/RouteKey").asString());
+        assertEquals("On", resources.at("/ServerlessHttpApiRouteTwoDefault/Condition").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', nullValues = "null", value = {
+        "On | On | On | null",
+        "On | Live | ServerlessHttpApiCondition | {\"Fn::Or\":[{\"Condition\":\"Live\"},{\"Condition\":\"On\"}]}",
+    })
+    void anApiThatOnlyConditionalFunctionsShareIsConditional(String first, String second, String condition,
+                                                             String definition) throws Exception {
+        JsonNode template = expandAll("""
+                "One":{"Type":"AWS::Serverless::Function","Condition":"%2$s","Properties":{%1$s
+                  "Events":{"A":{"Type":"HttpApi","Properties":{"Path":"/a","Method":"GET"}}}}},
+                "Two":{"Type":"AWS::Serverless::Function","Condition":"%3$s","Properties":{%1$s
+                  "Events":{"B":{"Type":"HttpApi","Properties":{"Path":"/b","Method":"GET"}}}}}"""
+                .formatted(CODE, first, second));
+
+        assertEquals(condition, template.at("/Resources/ServerlessHttpApi/Condition").asString());
+        assertEquals(condition, template.at("/Resources/ServerlessHttpApiApiDefaultStage/Condition").asString());
+        assertEquals(definition == null, template.path("Conditions").path(condition).has("Fn::Equals"));
+        if (definition != null) {
+            assertEquals(definition, template.path("Conditions").path(condition).toString());
+        }
+    }
+
+    @Test
+    void anyOfMoreConditionsThanOneFunctionTakesIsNested() {
+        ObjectNode template = mapper.createObjectNode();
+        new SamConditions(mapper, template).any("Any", IntStream.range(0, 25).mapToObj(i -> "C" + i).toList());
+
+        assertTrue(mostOperands(template.at("/Conditions/Any")) <= 10, template.toString());
+        assertEquals(25, template.findValues("Condition").size());
+    }
+
+    private static int mostOperands(JsonNode condition) {
+        JsonNode operands = condition.path("Fn::Or");
+        return StreamSupport.stream(operands.spliterator(), false).mapToInt(SamHttpApiTransformTest::mostOperands)
+                .reduce(operands.size(), Math::max);
+    }
+
+    @Test
+    void anEventWithoutAnApiUsesTheOneTheTemplateDeclaresUnderItsName() throws Exception {
+        JsonNode resources = expandAll("""
+                "ServerlessHttpApi":{"Type":"AWS::Serverless::HttpApi","Properties":{"Name":"own",
+                  "Auth":{"EnableIamAuthorizer":true,"DefaultAuthorizer":"AWS_IAM"}}},
+                "Fn":{"Type":"AWS::Serverless::Function","Properties":{%s"Events":{
+                  "A":{"Type":"HttpApi","Properties":{"Path":"/a","Method":"GET"}}}}}"""
+                .formatted(CODE)).path("Resources");
+
+        assertEquals("own", resources.at("/ServerlessHttpApi/Properties/Name").asString());
+        assertEquals("AWS_IAM", resources.at("/ServerlessHttpApiRouteFnA/Properties/AuthorizationType").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "\"Description\":\"d\" | {\"Ref\":\"AWS::StackName\"}",
+        "\"DefinitionBody\":{\"info\":{\"title\":\"doc\"}} | \"doc\"",
+        "\"DefinitionBody\":{\"info\":{\"title\":\"doc\"}},\"Name\":\"own\" | \"own\"",
+    })
+    void anApiWithoutANameTakesTheTitleOfItsDefinition(String properties, String name) throws Exception {
+        assertEquals(name, expand(properties, "").at("/Api/Properties/Name").toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Ref\":\"Native\"}", "{\"Ref\":\"Missing\"}", "\"abc123\"",
+        "{\"Fn::ImportValue\":\"api\"}"})
+    void anEventOfAnApiThatIsNotInTheTemplateIsRefused(String apiId) {
+        AwsException refused = assertThrows(AwsException.class, () -> expandAll("""
+                "Native":{"Type":"AWS::ApiGatewayV2::Api","Properties":{"Name":"n","ProtocolType":"HTTP"}},
+                "Fn":{"Type":"AWS::Serverless::Function","Properties":{%s"Events":{
+                  "A":{"Type":"HttpApi","Properties":{"ApiId":%s,"Path":"/a","Method":"GET"}}}}}"""
+                .formatted(CODE, apiId)));
+        assertTrue(refused.getMessage().contains("ApiId must be a valid reference to an 'AWS::Serverless::HttpApi'"),
+                refused.getMessage());
     }
 
     @ParameterizedTest
