@@ -45,10 +45,12 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class RedpandaManager {
@@ -704,6 +706,23 @@ public class RedpandaManager {
         LOG.infov("Redpanda container {0} stopped and removed", cluster.getContainerId());
 
         releaseKafkaHostPort(cluster);
+    }
+
+    /**
+     * As {@link #stopContainer} and {@link #removeClusterStorage}, for a cluster whose record is about to go with its
+     * closed account: fails while Docker does not confirm its containers gone, or keeps its volume.
+     */
+    void purge(MskCluster cluster) {
+        List<String> containers = Stream.of(cluster.getNodeExporterContainerId(), cluster.getContainerId())
+                .filter(Objects::nonNull).toList();
+        stopContainer(cluster);
+        // Each is gone already unless Docker failed above.
+        containers.forEach(container -> lifecycleManager.stopAndRemoveStrict(container, null));
+        String hostRelay = hostRelayName(cluster);
+        if (hostRelaysNotRemoved.contains(hostRelay)) {
+            throw new IllegalStateException("Docker did not confirm MSK host listener relay " + hostRelay + " removed");
+        }
+        ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager, resolveVolumeName(cluster));
     }
 
     /**

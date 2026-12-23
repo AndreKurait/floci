@@ -118,8 +118,6 @@ services.marketplace.MarketplaceEntitlementService	storage only
 services.marketplace.MarketplaceMeteringService	storage only
 services.marketplace.MarketplaceService	storage only
 services.memorydb.MemoryDbParameterGroupService	storage only
-services.msk.MskBrokerAddresses	to do: broker relays
-services.msk.MskService	to do: broker containers and their volumes
 services.observabilityadmin.ObservabilityAdminService	storage only
 services.organizations.OrganizationsPostClosureScheduler	no account state: a sweep over stored records
 services.paymentcryptography.PaymentCryptographyService	storage only

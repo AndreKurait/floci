@@ -2,6 +2,7 @@ package io.floci.aws.services.msk;
 
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.docker.BackendNetworks;
@@ -42,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -357,6 +359,26 @@ class MskBrokerAddressesTest {
         assertEquals("172.17.0.5", onlyRelay().targetHost());
         assertEquals(Set.of("10.0.1.21"), fixture.leased);
         assertEquals(Optional.of("10.0.1.21"), addresses.address(retry, 1));
+    }
+
+    // Catches: a purge that ends while a relay of the closed account still holds its address.
+    @Test
+    void purgeAccountFailsUntilDockerConfirmsTheAccountsDiscardedRelaysRemoved() {
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+        addresses.serve(cluster, "172.17.0.4", null);
+        doThrow(new IllegalStateException("Docker is busy")).when(fixture.lifecycleManager)
+                .removeIfExistsStrict("relay-1");
+        addresses.discard(cluster);
+
+        addresses.purgeAccount("999999999999");
+        assertThrows(IllegalStateException.class,
+                () -> addresses.purgeAccount(AwsArnUtils.parse(ARN).accountId()));
+        assertEquals(List.of("relay-1"), fixture.present);
+
+        dockerRemoves("relay-1");
+        addresses.purgeAccount(AwsArnUtils.parse(ARN).accountId());
+        assertTrue(fixture.present.isEmpty());
+        assertTrue(fixture.leased.isEmpty());
     }
 
     // Catches: a relay Docker may run all the same, as only the answer to its start was lost, left forwarding or its

@@ -1,6 +1,7 @@
 package io.floci.aws.services.msk;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
@@ -72,7 +73,7 @@ import java.util.stream.IntStream;
  */
 @ApplicationScoped
 public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeardown, Resettable,
-        VpcRouteTableListener {
+        VpcRouteTableListener, AccountPurgeable {
 
     static final String SERVICE = "msk-broker";
     /** "Amazon MSK uses port 11001 for the JMX Exporter and port 11002 for the Node Exporter" (MSK developer guide). */
@@ -605,6 +606,28 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
         relays.stopAll();
         iamListeners.closeAll();
         relayIdsByHost.clear();
+    }
+
+    /**
+     * Removes the relays that Docker did not confirm removed as the account's clusters were discarded, and fails while
+     * it still does not: their placements go with the account's records. {@link MskService#purgeAccount} calls this
+     * once it has discarded the account's clusters.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<Map.Entry<String, String>> owned = List.copyOf(notRemoved.entrySet()).stream()
+                .filter(relay -> accountId.equals(AwsArnUtils.accountOrDefault(relay.getValue(), null))).toList();
+        AccountPurgeable.purgeEach(owned, relay -> {
+            synchronized (lock(relay.getValue())) {
+                if (notRemoved.containsKey(relay.getKey())) {
+                    removeRelay(relay.getValue(), relay.getKey());
+                }
+                if (notRemoved.containsKey(relay.getKey())) {
+                    throw new IllegalStateException("Docker did not confirm MSK broker relay " + relay.getKey()
+                            + " removed");
+                }
+            }
+        });
     }
 
     /** Forgets every name, as the clusters go with the wipe; the teardown before it removed the relays. */

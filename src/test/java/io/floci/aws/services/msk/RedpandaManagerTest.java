@@ -64,6 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doNothing;
@@ -878,6 +879,22 @@ class RedpandaManagerTest {
 
         verify(lifecycleManager).stopAndRemove("container-id", null);
         verify(portAllocator).release(54321);
+    }
+
+    // Catches: a purge that ends while a closed account's broker or its data is still there, with no record of either.
+    @Test
+    void purgeFailsUntilDockerConfirmsTheBrokerAndItsVolumeRemoved() {
+        when(config.storage().mode()).thenReturn("memory");
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("container-id");
+        doThrow(new IllegalStateException("Docker is busy")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict("container-id", null);
+
+        assertThrows(IllegalStateException.class, () -> manager.purge(cluster));
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+
+        manager.purge(cluster);
+        verify(lifecycleManager).removeOwnedVolumeStrict(anyString());
     }
 
     @Test

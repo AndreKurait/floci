@@ -1,6 +1,7 @@
 package io.floci.aws.services.msk;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
@@ -58,7 +59,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 
 @ApplicationScoped
-public class MskService implements ResourceProvider, Resettable, ContainerTeardown {
+public class MskService implements ResourceProvider, Resettable, ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(MskService.class);
     private static final String DEFAULT_KAFKA_VERSION = "3.6.0";
@@ -170,6 +171,28 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     /** Nothing beyond the clusters' storage, which the reset wipes. */
     @Override
     public void clear() {
+    }
+
+    /** Removes the relays, the brokers and the volumes of the account's clusters. */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (config.services().msk().mock()) {
+            return;
+        }
+        List<String> clusterArns = allClusters().stream().map(MskCluster::getClusterArn)
+                .filter(clusterArn -> accountId.equals(AwsArnUtils.accountOrDefault(clusterArn, null))).toList();
+        AccountPurgeable.purgeEach(clusterArns, clusterArn -> {
+            synchronized (clusterLocks.lockFor(clusterArn)) {
+                // A restore still running does not start its broker again.
+                restoringClusters.remove(clusterArn);
+                storedCluster(clusterArn).ifPresent(cluster -> {
+                    brokerAddresses.discard(cluster);
+                    redpandaManager.purge(cluster);
+                });
+            }
+        });
+        // The relays Docker did not confirm removed as their clusters were discarded.
+        brokerAddresses.purgeAccount(accountId);
     }
 
     /**

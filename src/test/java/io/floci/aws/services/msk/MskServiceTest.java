@@ -1451,6 +1451,40 @@ class MskServiceTest {
                 && plain.getClusterArn().equals(cluster.getClusterArn())));
     }
 
+    // Catches: a closed account's brokers left running with no record that names them, or another account's removed.
+    @Test
+    void purgeAccountRemovesTheBrokersOfTheAccountsClustersAlone() {
+        brokersRun();
+        MskCluster purged = mskService.createCluster("purged");
+        when(regionResolver.getAccountId()).thenReturn("111111111111");
+        MskCluster other = mskService.createCluster("other");
+
+        mskService.purgeAccount("000000000000");
+
+        InOrder order = Mockito.inOrder(brokerAddresses, redpandaManager);
+        order.verify(brokerAddresses).discard(purged);
+        order.verify(redpandaManager).purge(purged);
+        order.verify(brokerAddresses).purgeAccount("000000000000");
+        Mockito.verify(brokerAddresses, Mockito.never()).discard(other);
+        Mockito.verify(redpandaManager, Mockito.never()).purge(other);
+    }
+
+    // Catches: a broker that cannot be removed keeping the account's other brokers, or a purge that hides it.
+    @Test
+    void aBrokerDockerDoesNotRemoveFailsThePurgeAfterTheOthersAreRemoved() {
+        brokersRun();
+        MskCluster first = mskService.createCluster("first");
+        MskCluster second = mskService.createCluster("second");
+        Mockito.doThrow(new IllegalStateException("Docker is busy")).when(redpandaManager).purge(Mockito.any());
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> mskService.purgeAccount("000000000000"));
+
+        assertEquals("Docker is busy", failure.getMessage());
+        Mockito.verify(redpandaManager).purge(first);
+        Mockito.verify(redpandaManager).purge(second);
+    }
+
     // Catches: a node exporter started for a cluster that did not ask for one, or a failed one failing the cluster.
     @Test
     void aClusterRunsNoNodeExporterUnlessAskedAndOneThatFailsLeavesTheClusterServingKafka() {
