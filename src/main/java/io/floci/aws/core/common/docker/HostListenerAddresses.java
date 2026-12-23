@@ -590,6 +590,15 @@ public class HostListenerAddresses implements ConnectionAdmission {
     }
 
     /**
+     * Whether {@code address} and {@code other}, IP literals, are on one of the Docker networks known. A container at
+     * the one can then send to any address the container at the other has, on its other networks too: Linux takes a
+     * packet for each of its addresses on every interface. Never blocks.
+     */
+    public boolean onOneNetwork(String address, String other) {
+        return dockerSubnets.holdsBoth(address, other);
+    }
+
+    /**
      * Whether {@code peer} was found in the last few seconds to be on no Docker network, and none registered since
      * holds its address.
      */

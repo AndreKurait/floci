@@ -273,6 +273,12 @@ public final class DockerNetworkSubnets {
         this.ownerClock = clock;
     }
 
+    /** Whether one of the subnets holds both {@code address} and {@code other}, IP literals. */
+    boolean holdsBoth(String address, String other) {
+        return subnets.stream().anyMatch(subnet -> BridgeGatewayRelay.inSubnet(address, subnet)
+                && BridgeGatewayRelay.inSubnet(other, subnet));
+    }
+
     /** Whether {@code address}, an IP literal, lies in one of the subnets. */
     public boolean contains(String address) {
         return BridgeGatewayRelay.inAnySubnet(address, subnets);

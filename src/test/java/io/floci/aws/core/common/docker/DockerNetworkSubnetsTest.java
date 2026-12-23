@@ -188,6 +188,18 @@ class DockerNetworkSubnetsTest {
         assertFalse(subnets.onNetworkOfNoVpc("10.66.0.5"));
     }
 
+    // Catches: two containers of different networks taken for ones of the same.
+    @Test
+    void twoAddressesAreOnOneNetworkOnlyWhenOneSubnetHoldsBoth() {
+        subnets.register(List.of("172.18.0.0/16", "172.31.0.0/16", "fd00:18::/64"));
+
+        assertTrue(subnets.holdsBoth("172.18.0.9", "172.18.0.3"));
+        assertTrue(subnets.holdsBoth("fd00:18::9", "fd00:18::3"));
+        assertFalse(subnets.holdsBoth("172.31.0.9", "172.18.0.3"));
+        assertFalse(subnets.holdsBoth("fd00:18::9", "172.18.0.3"));
+        assertFalse(subnets.holdsBoth("192.0.2.9", "192.0.2.3"));
+    }
+
     private static Network network(String name, String subnet) {
         Network network = mock(Network.class);
         when(network.getName()).thenReturn(name);

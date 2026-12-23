@@ -644,6 +644,21 @@ class ElbV2DedicatedListenerSocketTest {
         assertTrue(through(RELAY, port, preface("10.0.1.9") + GET).endsWith("reached"));
     }
 
+    // Catches: a workload of another VPC served as the node's client, as it sent to the node's address by way of the
+    // relay's own on Floci's network.
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "TCP"})
+    void aClientOnTheNetworkTheNodesRelaySharesWithFlociIsRefused(String protocol) throws Exception {
+        nodeRelaysNameClients();
+        Listener selected = listener("around", protocol);
+        publishRuntime(plane, selected, REGION, null, List.of("HTTP".equals(protocol)
+                ? fixedResponse(selected, "reached") : forward(selected, targetGroup("around", target("reached")))));
+        int port = plane.dedicatedPort(selected.getListenerArn(), taken -> false);
+
+        assertEquals("", through(RELAY, port, preface("127.0.0.9") + GET));
+        assertTrue(through(RELAY, port, preface("10.0.1.9") + GET).endsWith("reached"));
+    }
+
     // Catches: a client behind the relay that chooses its address by sending a preface of its own after the relay's.
     @Test
     void aClientsOwnPrefaceIsNoneOfTheNodesRelays() throws Exception {
@@ -714,6 +729,11 @@ class ElbV2DedicatedListenerSocketTest {
             @Override
             public List<String> resolve(Optional<String> configured, HostListenerAddresses.Listener listener) {
                 return List.of("127.0.0.1");
+            }
+
+            @Override
+            public boolean onOneNetwork(String address, String other) {
+                return address.startsWith("127.0.0.") && RELAY.equals(other);
             }
 
             @Override

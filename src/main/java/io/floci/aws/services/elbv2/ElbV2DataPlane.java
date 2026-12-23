@@ -900,13 +900,18 @@ public class ElbV2DataPlane implements Resettable {
                 : loadBalancerAdmission(listenerArn, false);
     }
 
-    /** Whether {@code dialled}, as a relay's preface tells it, is a node's address in the VPC and it forwards here. */
-    private boolean dialledNode(SocketAddress dialled, int port) {
-        if (elbV2Service.isNodeAddress(dialled.hostAddress(), port)) {
+    /**
+     * Whether {@code client} reached the node in its VPC, as the preface of the relay at {@code relay} tells it:
+     * {@code dialled} is the address there of a node that forwards here. A client on the Docker network the relay
+     * shares with Floci is refused, as it can send to that address through the relay's own on this network.
+     */
+    private boolean reachedNode(SocketAddress client, SocketAddress dialled, SocketAddress relay, int port) {
+        if (elbV2Service.isNodeAddress(dialled.hostAddress(), port)
+                && !listenerAddresses.onOneNetwork(client.hostAddress(), relay.hostAddress())) {
             return true;
         }
-        LOG.debugv("Refused a client that dialled a load balancer node''s relay at {0}, not at the node''s address",
-                dialled);
+        LOG.debugv("Refused {0}, which dialled the relay {1} of a load balancer node at {2}, not in the node''s VPC",
+                client, relay, dialled);
         return false;
     }
 
@@ -932,7 +937,8 @@ public class ElbV2DataPlane implements Resettable {
                 socket.exceptionHandler(err -> socket.close());
                 RoutedListener listener = routedListener(listenerArn);
                 if (listener == null || !currentDedicatedSocket(listenerArn, owner)
-                        || (readsPreface && !dialledNode(socket.localAddress(), server.actualPort()))) {
+                        || (readsPreface && !reachedNode(socket.remoteAddress(), socket.localAddress(),
+                                socket.remoteAddress(true), server.actualPort()))) {
                     socket.close();
                     return;
                 }
@@ -961,7 +967,8 @@ public class ElbV2DataPlane implements Resettable {
         }
         HttpServer server = vertx.createHttpServer(options);
         Handler<HttpServerRequest> handler = req -> {
-            if (readsPreface && !dialledNode(req.localAddress(), server.actualPort())) {
+            if (readsPreface && !reachedNode(req.remoteAddress(), req.localAddress(),
+                    req.connection().remoteAddress(true), server.actualPort())) {
                 req.connection().close();
                 return;
             }
