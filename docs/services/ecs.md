@@ -1036,7 +1036,8 @@ re-registered `containerInstanceArn` all round-trip. The agent version is report
 `agentVersion`. An instance also reports `registeredAt` and a `version` counter that each state
 change increments.
 
-The container instance's `ec2InstanceId` is the `instanceId` of the `instanceIdentityDocument` the
+An [EC2 instance](#ec2-instances-as-container-instances) can register by itself. For one registered by hand,
+the container instance's `ec2InstanceId` is the `instanceId` of the `instanceIdentityDocument` the
 agent registers with, so it names the EC2 instance the agent runs on, as on AWS. A registration
 without a document gets a generated `i-floci-...` id; one whose document is not JSON or names no
 `instanceId` fails with `InvalidParameterException`. Floci does not check
@@ -1070,6 +1071,56 @@ rather than dropping it.
 for its `healthStatus`. Floci runs no agent health checks of its own, so the one check it reports
 is `AGENT_CONNECTIVITY`, taken from the registration state the instance already tracks, and
 `overallStatus` follows it.
+
+### EC2 instances as container instances
+
+An EC2 instance joins a cluster by itself when its user data gives the ECS agent a cluster, as on AWS:
+
+```bash
+#!/bin/bash
+echo ECS_CLUSTER=my-cluster >> /etc/ecs/ecs.config
+```
+
+No agent runs in the instance. Floci reads the `ECS_` variables from the text of the user data, in a shell script or a
+cloud config, from `echo`, a here-document or `write_files`. It registers the instance once its user data has run, as the
+agent does, so tasks find what the scripts set up:
+
+- `ECS_CLUSTER` is a cluster of the instance's own account and Region, by name or ARN. An instance whose cluster does
+  not exist yet joins it when it does. An instance without the variable stays out of ECS, also where AWS would put it
+  into the cluster `default`. A name that only a shell variable gives is not known.
+- The agent acts with the role of the instance profile. With IAM enforcement on, that role needs
+  `ecs:RegisterContainerInstance` on the cluster. Until it has it, the instance does not join and the log says why.
+- `ECS_INSTANCE_ATTRIBUTES` adds attributes to `ecs.ami-id`, `ecs.availability-zone`, `ecs.cpu-architecture`,
+  `ecs.instance-type`, `ecs.os-type`, `ecs.subnet-id` and `ecs.vpc-id`. The other variables have no effect.
+- The registered CPU and memory are those of the instance type.
+- `/etc/ecs/ecs.config` exists in the instance before its scripts run. Floci does not run a cloud config, so it writes
+  the variables into the file itself.
+
+Tasks get the instance profile of the instance they are placed on. While the instance is stopped, `agentConnected` is
+false and no task is placed on it. Its tasks stop with it, also for a reboot: `Host EC2 (instance i-...) stopped.`, or
+`terminated.`, which also makes the container instance `INACTIVE`.
+
+On an instance that joined by itself and runs in a container (`floci.services.ec2.mock` is false) a task uses the
+instance. An instance that a `RegisterContainerInstance` call names does not lend its tasks anything, because such a call
+can name any instance: they get a network of their own, and their host volumes are directories of the Docker host, see
+[Host volume safety](#host-volume-safety).
+
+- **Network mode `host`:** the containers run in the network namespace of the instance. They listen on its addresses,
+  its security groups apply, and a target group of type `instance` reaches them like any process of the instance. The
+  instance's metadata answers at `169.254.169.254`, and the credentials of the task role at `169.254.170.2`. Two tasks
+  cannot listen on one port, so a task is placed on an instance where its ports are free. If there is none, it starts all
+  the same and cannot listen, where AWS would not place it. The containers use the resolver and hosts file of the
+  instance, so `extraHosts` has no effect. While security groups are enforced, a privileged container is refused, see
+  [Host volume safety](#host-volume-safety).
+- **Host volumes:** `volumes[].host.sourcePath` names a directory of the instance. Floci copies it into a Docker volume
+  when the first task mounts it, and all tasks of the instance share that volume until the instance is terminated or
+  Floci stops. The instance does not see what the tasks write there, and they do not see what the instance changes after
+  the copy. A directory that the instance does not have is empty. A task that mounts a file, `/proc`, `/sys` or `/dev`
+  does not start. Nothing of the Docker host is mounted in their place, with one exception: a path in a directory that
+  `FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS` approves is the Docker host's, a single file too.
+  `FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES` opens nothing here, see [Host volume safety](#host-volume-safety).
+
+Tasks in `bridge` mode keep a network of their own. In a guest VM a task cannot use the network of the instance.
 
 ### Capacity Providers
 
@@ -1435,9 +1486,11 @@ Always rejected, regardless of configuration:
 
 A container device's `hostPath` (`linuxParameters.devices`) goes through the same checks and the same allowlist, since a device hands the container the host's hardware.
 
+A task placed on an [EC2 instance](#ec2-instances-as-container-instances) that runs in a container mounts directories of that instance, not of the Docker host, so it needs no opt-in. Only its launch shows where a task runs. So while Floci runs EC2 instances in containers (`floci.services.ec2.mock` is false), `RegisterTaskDefinition` accepts every directory that is not always rejected, unless the definition is for Fargate, and the launch anywhere else checks it. Of the settings above only the approved directories count for a task on such an instance: a path in one of them is a bind mount of the Docker host there, too, and every other path is the instance's own. `FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES` names no directory, so it opens nothing to it.
+
 An EC2 task definition may contain `privileged: true`, but in Docker mode `RunTask` and `StartTask` refuse a task using it with a `ClientException` unless the Floci operator sets `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`. A privileged container has access to all host devices and can bypass the host path restrictions above, so enable this only when task definition callers are trusted.
 
-Under security-group enforcement (`FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`), an `awsvpc` task's containers share a namespace whose firewall applies the task's security groups, and they run without `CAP_NET_ADMIN` and `CAP_NET_RAW`, so they cannot change it. Docker drops no capability from a privileged container, so security groups cannot bind one: an `awsvpc` task with a privileged container is refused with a `ClientException`, even with `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`, and every `awsvpc` task is refused while `FLOCI_SERVICES_ECS_DOCKER_FLAGS` carries `--privileged`. Security groups filter only `awsvpc` tasks, so a task in another network mode, or any task with enforcement off, runs a privileged container as before.
+Under security-group enforcement (`FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`), an `awsvpc` task's containers share a namespace whose firewall applies the task's security groups, and they run without `CAP_NET_ADMIN` and `CAP_NET_RAW`, so they cannot change it. Docker drops no capability from a privileged container, so security groups cannot bind one: an `awsvpc` task with a privileged container is refused with a `ClientException`, even with `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`, and every `awsvpc` task is refused while `FLOCI_SERVICES_ECS_DOCKER_FLAGS` carries `--privileged`. The same goes for a `host` task on an [EC2 instance](#ec2-instances-as-container-instances) that runs in a container, which shares the instance's firewall. Security groups filter no other tasks, so those, and any task with enforcement off, run a privileged container as before.
 
 A rejected `sourcePath` or device `hostPath` fails `RegisterTaskDefinition` with `InvalidParameterException`; a rejection caught again at `RunTask` time (e.g. a task definition registered before this policy existed) stops the task with that message as its `stoppedReason`. Named Docker volumes, EFS volumes, and host volumes with no `sourcePath` (ephemeral storage shared within a task) are unaffected by these checks.
 

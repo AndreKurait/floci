@@ -36,6 +36,25 @@ class EcsCredentialsEndpointRoutingTest {
         assertTrue(script.contains("grep -Fq \"inet $source/\""), "the source must be the device's own address");
     }
 
+    /** In an instance's namespace no proxy holds the address, so it leads to the server where the instance reaches Floci. */
+    @Test
+    void onAnInstanceTheEndpointLeadsToFlocisCredentialsServer() {
+        String byAddress = EcsCredentialsEndpointRouting.serverCommands("10.0.0.2", 4599);
+        assertTrue(byAddress.contains("target='10.0.0.2'\n"), byAddress);
+        assertTrue(byAddress.contains("ip daddr 169.254.170.2 tcp dport 80 dnat to $target:4599\n"), byAddress);
+
+        String byName = EcsCredentialsEndpointRouting.serverCommands("host.docker.internal", 4599);
+        assertTrue(byName.contains("target=$(getent ahostsv4 'host.docker.internal' |"), byName);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"10.0.0.2'; touch /tmp/escape; '", "-host", "$(id)", "::1"})
+    void refusesAServerTheShellCouldReadAsMore(String host) {
+        assertThrows(IllegalArgumentException.class, () -> EcsCredentialsEndpointRouting.serverCommands(host, 4599));
+        assertThrows(IllegalArgumentException.class, () -> EcsCredentialsEndpointRouting.serverCommands("10.0.0.2", 0));
+    }
+
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = {"proxy.example", "192.168.16.3; touch /tmp/escape", "127.0.0.1", "0.0.0.0",

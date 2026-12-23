@@ -1270,7 +1270,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
      * {@code defaultAvailabilityZone} answers for an instance with no placement, the same
      * zone {@code /latest/meta-data/placement/availability-zone} reports for it.
      */
-    static String instanceIdentityDocument(Instance inst, String accountId, String defaultAvailabilityZone) {
+    public static String instanceIdentityDocument(Instance inst, String accountId, String defaultAvailabilityZone) {
         String az = inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone() : defaultAvailabilityZone;
         String architecture = inst.getArchitecture() == null || inst.getArchitecture().isBlank()
                 ? "x86_64"

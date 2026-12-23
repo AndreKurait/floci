@@ -478,6 +478,20 @@ class EcsLoadBalancerRegistrarTest {
                 "the host port is free again once the task has stopped");
     }
 
+    /** Its container listens on the instance itself, so nothing maps a port of the instance to it. */
+    @Test
+    void aHostTaskIsATargetAsAnyProcessOfItsInstanceIs() {
+        String tgArn = createTargetGroup("reg-tg-host", "instance");
+        EcsTask task = taskWithContainer("web", 8080, 8080);
+        task.setOnInstanceNetwork(true);
+
+        registrar.registerTask(task, serviceWithLb(tgArn, "web", 8080), "i-0abc1234def567891", REGION);
+
+        TargetDescription target = elbV2Service.describeTargetHealth(REGION, tgArn, null).getFirst().getTarget();
+        assertEquals(List.of("i-0abc1234def567891", 8080), List.of(target.getId(), target.getPort()));
+        assertFalse(instancePorts.isBound("000000000000", "i-0abc1234def567891", 8080));
+    }
+
     @Test
     void replacementOnTheSameInstanceDoesNotTakeADrainingTasksHostPort() {
         String tgArn = createTargetGroup("reg-tg-instance-drain", "instance");
