@@ -4965,9 +4965,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * Whether the environments of provisioned concurrency start in the background. A configuration is READY then
-         * as soon as it is put, with the number it asks for, so no stack waits for its environments. They start once
-         * Floci has launched no other container of any service for two seconds, after two minutes at the latest, and
-         * a call that comes earlier starts an environment as any other does. One that cannot start or initialize is
+         * as soon as it is put, with the number it asks for, so no stack waits for its environments. They start behind
+         * the container launches of all services, and a call that comes earlier starts an environment as any other
+         * does. One that cannot start or initialize is
          * logged and not started again; the configuration stays READY.
          *
          * Env var: FLOCI_SERVICES_LAMBDA_PROVISIONED_CONCURRENCY_IN_BACKGROUND

@@ -1,86 +1,146 @@
 package io.floci.aws.services.lambda;
 
-import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.docker.LaunchActivity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 
 /**
- * The launches of environments that nobody waits for, those of provisioned concurrency in the background. Each lets every
- * launch that somebody waits for go first, whichever service it is of. They begin in the order in which they were asked for,
- * and few of them run at once, so that they leave the machine to the others.
+ * The launches of environments that nobody waits for, those of provisioned concurrency in the background. They begin in the
+ * order in which they were asked for, each at a moment without a launch that somebody waits for, whichever service that is of
+ * ({@link LaunchActivity}). Few of them run at once, so that they leave the machine to the others.
+ *
+ * <p>One thread looks after all that wait. When each launch waited on a monitor in a virtual thread of its own, every one of
+ * them kept a processor, and with as many launches as processors no other virtual thread of Floci ran any more.
  */
 @ApplicationScoped
 public class BackgroundLaunches {
 
-    /** How long Docker has to be left alone before a launch in the background begins. */
-    static final long QUIET_NANOS = TimeUnit.SECONDS.toNanos(2);
-    /** How long a launch lets others go first. */
+    private static final Logger LOG = Logger.getLogger(BackgroundLaunches.class);
+
+    /** How long a launch waits for such a moment. */
     static final long MAX_WAIT_NANOS = TimeUnit.MINUTES.toNanos(2);
-    private static final long LOOK_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+    private static final long LOOK_MILLIS = 20;
+
+    /**
+     * @param outdated whether nobody wants the launch any more
+     * @param dropped  what is done instead of the launch then
+     */
+    private record Waiting(Runnable launch, BooleanSupplier outdated, Runnable dropped, long deadlineNanos) {}
 
     private final LaunchActivity activity;
-    private final DeadlineWaits waits;
-    private final Deque<Object> waiting = new ArrayDeque<>();
+    private final LongSupplier nanoTime;
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Deque<Waiting> waiting = new ArrayDeque<>();
     private int places;
+    private boolean lookedAfter;
 
     @Inject
     public BackgroundLaunches() {
-        this(LaunchActivity.PROCESS, DeadlineWaits.SYSTEM, Math.max(4, Runtime.getRuntime().availableProcessors() / 8));
+        this(LaunchActivity.PROCESS, System::nanoTime, Math.max(4, Runtime.getRuntime().availableProcessors() / 8));
     }
 
-    BackgroundLaunches(LaunchActivity activity, DeadlineWaits waits, int atOnce) {
+    BackgroundLaunches(LaunchActivity activity, LongSupplier nanoTime, int atOnce) {
         this.activity = activity;
-        this.waits = waits;
+        this.nanoTime = nanoTime;
         this.places = atOnce;
     }
 
-    /** The time a launch may run in: what its thread asks Docker for until this is closed holds up no other launch. */
-    final class Turn implements AutoCloseable {
-
-        private Turn() {
-            activity.setInBackground(true);
-        }
-
-        @Override
-        public void close() {
-            activity.setInBackground(false);
-            synchronized (BackgroundLaunches.this) {
-                places++;
-                BackgroundLaunches.this.notifyAll();
+    /** Runs {@code launch} when its turn has come, or {@code dropped} when {@code outdated} says before that nobody wants it any more. */
+    void submit(Runnable launch, BooleanSupplier outdated, Runnable dropped) {
+        lock.lock();
+        try {
+            waiting.addLast(new Waiting(launch, outdated, dropped, nanoTime.getAsLong() + MAX_WAIT_NANOS));
+            if (lookedAfter) {
+                return;
             }
+            lookedAfter = true;
+        } finally {
+            lock.unlock();
+        }
+        Thread.ofVirtual().name("lambda-background-launches").start(() -> {
+            try {
+                while (look()) {
+                    Thread.sleep(LOOK_MILLIS);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+    }
+
+    /** Begins the launches whose turn has come and drops the outdated ones. False once none waits any more. */
+    private boolean look() {
+        for (Waiting launch : snapshot()) {
+            // Asked without the lock, because the answer needs the one of the launch's owner.
+            try {
+                if (launch.outdated().getAsBoolean()) {
+                    remove(launch);
+                    launch.dropped().run();
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not drop the launch of an environment that nobody waits for");
+            }
+        }
+        while (true) {
+            Waiting next;
+            lock.lock();
+            try {
+                next = waiting.peekFirst();
+                if (next == null) {
+                    lookedAfter = false;
+                    return false;
+                }
+                if (places == 0 || (activity.isUnderWay() && nanoTime.getAsLong() - next.deadlineNanos() < 0)) {
+                    return true;
+                }
+                waiting.removeFirst();
+                places--;
+            } finally {
+                lock.unlock();
+            }
+            Thread.ofVirtual().name("lambda-background-launch").start(() -> {
+                try {
+                    activity.runInBackground(next.launch());
+                } finally {
+                    freePlace();
+                }
+            });
         }
     }
 
-    /** Waits for the turn of a launch. Null when {@code outdated} says meanwhile that nobody wants it any more. */
-    Turn await(BooleanSupplier outdated) throws InterruptedException {
-        long deadline = waits.nanoTime() + MAX_WAIT_NANOS;
-        Object launch = new Object();
-        synchronized (this) {
-            waiting.addLast(launch);
-        }
+    private List<Waiting> snapshot() {
+        lock.lock();
         try {
-            while (!outdated.getAsBoolean()) {
-                synchronized (this) {
-                    if (places > 0 && waiting.peekFirst() == launch
-                            && (activity.quietFor(QUIET_NANOS) || waits.nanoTime() - deadline >= 0)) {
-                        places--;
-                        return new Turn();
-                    }
-                    waits.waitOn(this, LOOK_NANOS);
-                }
-            }
-            return null;
+            return List.copyOf(waiting);
         } finally {
-            synchronized (this) {
-                waiting.remove(launch);
-                notifyAll();
-            }
+            lock.unlock();
+        }
+    }
+
+    private void remove(Waiting launch) {
+        lock.lock();
+        try {
+            waiting.remove(launch);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void freePlace() {
+        lock.lock();
+        try {
+            places++;
+        } finally {
+            lock.unlock();
         }
     }
 }
