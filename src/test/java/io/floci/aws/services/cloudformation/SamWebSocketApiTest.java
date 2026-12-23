@@ -94,6 +94,9 @@ class SamWebSocketApiTest {
             'Routes':{'ab':{'FunctionArn':'f'},'AB':{'FunctionArn':'f'}} | [ApiAbRoute]
             'Routes':{'a':{'FunctionArn':'f','RequestParameters':{'x':{}}}} | only supported for the $connect route
             'Routes':{'a':{'FunctionArn':'f'}},'Auth':{'AuthType':'AWS_IAM'} | only available if there is a
+            'Routes':{'$connect':{'FunctionArn':'f','Auth':{'AuthType':'AWS_IAM'}}} | has no property 'Auth'
+            'Routes':{'$connect':{'FunctionArn':'f','AuthorizationType':'AWS_IAM'}} | no property 'AuthorizationType'
+            'auth':{'AuthType':'AWS_IAM'} | property auth not defined for resource of type AWS::Serverless::WebSocketApi
             'Auth':null | Property 'Auth' should be a map.
             'Auth':'AWS_IAM' | Property 'Auth' should be a map.
             'Auth':{'AuthArn':'arn:a'} | AuthType must be specified
