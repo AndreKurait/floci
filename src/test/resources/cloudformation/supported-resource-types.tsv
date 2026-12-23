@@ -90,6 +90,7 @@ AWS::CodePipeline::CustomActionType	CodePipelineCfnProvisioner
 AWS::CodePipeline::Pipeline	CodePipelineCfnProvisioner
 AWS::CodePipeline::Webhook	CodePipelineCfnProvisioner
 AWS::Cognito::IdentityPool	CognitoIdentityPoolCfnProvisioner
+AWS::Cognito::IdentityPoolPrincipalTag	CognitoIdentityPoolPrincipalTagCfnProvisioner
 AWS::Cognito::IdentityPoolRoleAttachment	CognitoIdentityPoolRolesCfnProvisioner
 AWS::Cognito::UserPool	CognitoCfnProvisioner
 AWS::Cognito::UserPoolClient	CognitoCfnProvisioner

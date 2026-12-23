@@ -266,7 +266,12 @@ public class CognitoIdentityService implements StoredResourceArns {
         attributeMap.setUseDefaults(useDefaults != null && useDefaults);
         attributeMap.setPrincipalTags(principalTags != null ? new LinkedHashMap<>(principalTags) : new LinkedHashMap<>());
 
-        pool.getPrincipalTagAttributeMaps().put(identityProviderName, attributeMap);
+        if (attributeMap.isUseDefaults() || !attributeMap.getPrincipalTags().isEmpty()) {
+            pool.getPrincipalTagAttributeMaps().put(identityProviderName, attributeMap);
+        } else {
+            // It maps nothing, as for a provider none was ever set for.
+            pool.getPrincipalTagAttributeMaps().remove(identityProviderName);
+        }
         pools.put(storageKey(region, identityPoolId), pool);
         return attributeMap;
     }

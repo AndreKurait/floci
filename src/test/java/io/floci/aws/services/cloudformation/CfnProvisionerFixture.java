@@ -67,6 +67,7 @@ import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisione
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployDeploymentGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolPrincipalTagCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolRolesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityProviderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoResourceServerCfnProvisioner;
@@ -621,6 +622,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new CognitoIdentityPoolCfnProvisioner(mock(CognitoIdentityService.class),
                         CfnResourceAccesses.unchecked()));
                 discovered.add(new CognitoIdentityPoolRolesCfnProvisioner(mock(CognitoIdentityService.class),
+                        CfnResourceAccesses.unchecked()));
+                discovered.add(new CognitoIdentityPoolPrincipalTagCfnProvisioner(mock(CognitoIdentityService.class),
                         CfnResourceAccesses.unchecked()));
                 discovered.add(new CognitoIdentityProviderCfnProvisioner(cognitoService));
                 discovered.add(new CognitoResourceServerCfnProvisioner(cognitoService));

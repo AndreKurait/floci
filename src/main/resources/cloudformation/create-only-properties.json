@@ -344,6 +344,10 @@
     "Name"
   ],
   "AWS::Cognito::IdentityPool": [],
+  "AWS::Cognito::IdentityPoolPrincipalTag": [
+    "IdentityPoolId",
+    "IdentityProviderName"
+  ],
   "AWS::Cognito::IdentityPoolRoleAttachment": [
     "IdentityPoolId"
   ],

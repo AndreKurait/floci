@@ -90,6 +90,7 @@ AWS::CodePipeline::CustomActionType	none:no property is updated in place
 AWS::CodePipeline::Pipeline	unchecked:replaying the previous properties is not checked yet
 AWS::CodePipeline::Webhook	unchecked:replaying the previous properties is not checked yet
 AWS::Cognito::IdentityPool	own
+AWS::Cognito::IdentityPoolPrincipalTag	own
 AWS::Cognito::IdentityPoolRoleAttachment	own
 AWS::Cognito::UserPool	own
 AWS::Cognito::UserPoolClient	own

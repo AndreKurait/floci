@@ -90,6 +90,7 @@ AWS::CodePipeline::CustomActionType	inline:Provision deletes the previous catego
 AWS::CodePipeline::Pipeline	inline:Provision deletes the previous pipeline on rename.
 AWS::CodePipeline::Webhook	inline:Provision deletes the previous webhook on rename.
 AWS::Cognito::IdentityPool	engine
+AWS::Cognito::IdentityPoolPrincipalTag	engine
 AWS::Cognito::IdentityPoolRoleAttachment	engine
 AWS::Cognito::UserPool	provisioner
 AWS::Cognito::UserPoolClient	provisioner

@@ -80,6 +80,13 @@
     "a": {"IdentityPoolName": "before", "AllowUnauthenticatedIdentities": true, "AllowClassicFlow": true, "SupportedLoginProviders": {"graph.facebook.com": "1"}, "OpenIdConnectProviderARNs": ["arn:aws:iam::000000000000:oidc-provider/a.example.com"], "CognitoIdentityProviders": [{"ProviderName": "cognito-idp.us-east-1.amazonaws.com/us-east-1_a", "ClientId": "a"}], "IdentityPoolTags": [{"Key": "stage", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"IdentityPoolName": "after", "AllowUnauthenticatedIdentities": false, "SamlProviderARNs": ["arn:aws:iam::000000000000:saml-provider/b"], "CognitoIdentityProviders": [{"ProviderName": "cognito-idp.us-east-1.amazonaws.com/us-east-1_b", "ClientId": "b", "ServerSideTokenCheck": true}], "IdentityPoolTags": [{"Key": "stage", "Value": "new"}]}
   },
+  "CognitoIdentityPoolPrincipalTag": {
+    "type": "AWS::Cognito::IdentityPoolPrincipalTag",
+    "extra": {"Pool": {"Type": "AWS::Cognito::IdentityPool", "Properties": {"AllowUnauthenticatedIdentities": true, "SupportedLoginProviders": {"graph.facebook.com": "1"}}}},
+    "fixed": {"IdentityPoolId": {"Ref": "Pool"}, "IdentityProviderName": "graph.facebook.com"},
+    "a": {"PrincipalTags": {"team": "aud", "user": "sub"}},
+    "b": {"UseDefaults": true, "PrincipalTags": {"team": "sub"}}
+  },
   "CognitoIdentityPoolRoleAttachment": {
     "type": "AWS::Cognito::IdentityPoolRoleAttachment",
     "extra": {"Pool": {"Type": "AWS::Cognito::IdentityPool", "Properties": {"AllowUnauthenticatedIdentities": true}}},
