@@ -1,5 +1,6 @@
 package io.floci.aws.services.appconfig;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -26,32 +27,34 @@ public class AppConfigAlarmMonitor {
     private final CloudWatchMetricsService cloudWatch;
     private final ServiceRoleCallAuthorizer authorizer;
     private final RegionResolver regions;
+    private final boolean acceptExternal;
 
     @Inject
     public AppConfigAlarmMonitor(CloudWatchMetricsService cloudWatch, ServiceRoleCallAuthorizer authorizer,
-                                 RegionResolver regions) {
+                                 RegionResolver regions, EmulatorConfig config) {
+        this(cloudWatch, authorizer, regions, config.services().appconfig().acceptExternalMonitors());
+    }
+
+    AppConfigAlarmMonitor(CloudWatchMetricsService cloudWatch, ServiceRoleCallAuthorizer authorizer,
+                          RegionResolver regions, boolean acceptExternal) {
         this.cloudWatch = cloudWatch;
         this.authorizer = authorizer;
         this.regions = regions;
+        this.acceptExternal = acceptExternal;
     }
 
     /** Validates every monitor before admitting a deployment. */
     void validateMonitors(List<Monitor> monitors) {
-        if (monitors != null) {
-            for (Monitor monitor : monitors) {
-                read(monitor);
-            }
+        for (Monitor monitor : readable(monitors)) {
+            read(monitor);
         }
     }
 
     /** Retains a confirmed rollback cause even when another monitor cannot be read. */
     String rollbackCause(List<Monitor> monitors) {
-        if (monitors == null) {
-            return null;
-        }
         String cause = null;
         RuntimeException unreadable = null;
-        for (Monitor monitor : monitors) {
+        for (Monitor monitor : readable(monitors)) {
             try {
                 Alarm alarm = read(monitor);
                 if (cause == null && alarm.isActionsEnabled()
@@ -71,6 +74,12 @@ public class AppConfigAlarmMonitor {
             LOG.warnv(unreadable, "Rolling back for {0} despite an unreadable monitor", cause);
         }
         return cause;
+    }
+
+    /** The monitors a deployment depends on: all, but for those of other alarm systems where they are accepted. */
+    private List<Monitor> readable(List<Monitor> monitors) {
+        return monitors == null ? List.of() : monitors.stream()
+                .filter(monitor -> !acceptExternal || AwsArnUtils.isArnFor(monitor.alarmArn(), "cloudwatch")).toList();
     }
 
     private Alarm read(Monitor monitor) {

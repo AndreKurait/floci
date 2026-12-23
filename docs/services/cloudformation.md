@@ -541,6 +541,23 @@ reason, and the stack rolls back. Use it in a pipeline that must not pass over a
 effect. Both apply to stacks; Cloud Control's `CreateResource` provisions the resource without naming
 or refusing them.
 
+## Physical ids for literal references
+
+A template can name another stack's VPC, subnet or security group by its id instead of an export or a parameter, for
+example a state machine that starts an ECS task in fixed subnets. Those ids exist only in the account the template was
+written for. To deploy it unchanged, give the resources of the other stack these ids:
+
+```bash
+FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS=111111111111/eu-west-1/network/Vpc=vpc-0a1b2c3d4e5f60718,111111111111/eu-west-1/network/SubnetA=subnet-0a1b2c3d4e5f60718
+```
+
+Each entry names the account, the Region, the stack and the logical id of the resource. The types are
+`AWS::EC2::VPC`, `AWS::EC2::Subnet` and `AWS::EC2::SecurityGroup`. The resource gets its id each time the stack is
+created. A resource that already exists keeps its id, and one that replaces another in an update gets a generated id.
+A resource fails when its id is in use, does not fit its type, or is given to another type.
+
+A stream of a DynamoDB table has a setting of its own, see [Stream labels](dynamodb.md#stream-labels).
+
 ## SES Email Identities
 
 `AWS::SES::EmailIdentity` provisions an SES identity and supports in-place option updates and
@@ -2181,6 +2198,7 @@ provisioning outcomes rather than always returning `SUCCEEDED`.
 | `FLOCI_SERVICES_CLOUDFORMATION_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_CLOUDFORMATION_WAIT_CONDITION_HANDLE_TRANSPORT` | `s3` | Transport for new wait handles: `s3` or `http`; existing handles keep their transport (see [Wait Conditions](#wait-conditions)) |
 | `FLOCI_SERVICES_CLOUDFORMATION_DELETED_STACK_RETENTION_SECONDS` | `30` | How long a deleted stack stays describable by its stack id and listed as `DELETE_COMPLETE` (see [Deleted Stacks](#deleted-stacks)) |
+| `FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS` | *(none)* | Physical ids for single VPCs, subnets and security groups of a stack, as comma-separated `ACCOUNT/REGION/STACK/LOGICAL_ID=ID` entries. See [Physical ids for literal references](#physical-ids-for-literal-references) |
 | `FLOCI_SERVICES_CLOUDFORMATION_ALLOW_IGNORED_PROPERTIES` | `true` | Create a resource that sets a property Floci does not apply, naming it in the resource's status reason; `false` fails the resource instead (see [Properties Floci does not apply](#properties-floci-does-not-apply)) |
 
 ## Examples

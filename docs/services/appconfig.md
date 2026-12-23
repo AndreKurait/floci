@@ -248,6 +248,11 @@ to its environment is refused. Metric alarms can use an alarm
 resource permission; composite alarms require `Resource: "*"`. This uses the role session's
 ordinary policy, boundary and organization checks.
 
+An `AlarmArn` that is not the ARN of a CloudWatch alarm, such as the name of an alarm in another alarm system, is
+refused like a missing alarm. Set `FLOCI_SERVICES_APPCONFIG_ACCEPT_EXTERNAL_MONITORS=true` to deploy a template with
+such a monitor unchanged. The monitor is stored and returned, but never stops a deployment. CloudWatch alarms are
+checked as before.
+
 An unreadable monitor is rejected before a deployment starts. If access is lost later,
 Floci leaves progress unchanged, reports `BadRequestException` on progress reads, and
 retries in the background. That failure handling is a local safeguard; exact AWS behavior

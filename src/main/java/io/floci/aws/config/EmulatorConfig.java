@@ -2076,6 +2076,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int streamMaxRecords();
 
         /**
+         * Labels for the first stream of single tables, for templates in which a stream is named by its literal ARN,
+         * which ends with the label: {@code ACCOUNT/REGION/TABLE=LABEL} entries. Any other stream is labelled with
+         * the time it is enabled, as on AWS. The native backend only.
+         * Env: FLOCI_SERVICES_DYNAMODB_STREAM_LABELS
+         */
+        Optional<List<String>> streamLabels();
+
+        /**
          * Emulates the transaction conflicts DynamoDB reports under contention: a TransactWriteItems keeps its
          * items busy for a few milliseconds, so a PutItem, UpdateItem or DeleteItem on one fails with
          * TransactionConflictException and another TransactWriteItems or a TransactGetItems is cancelled with
@@ -3651,6 +3659,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("true")
         boolean allowIgnoredProperties();
+
+        /**
+         * Physical ids for single resources of a stack, for templates in which another stack's resources are named
+         * by literal ids: {@code ACCOUNT/REGION/STACK/LOGICAL_ID=ID} entries, for {@code AWS::EC2::VPC},
+         * {@code AWS::EC2::Subnet} and {@code AWS::EC2::SecurityGroup}. A resource that replaces such a one in an
+         * update gets a generated id.
+         * Env: FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS
+         */
+        Optional<List<String>> physicalIds();
     }
 
     interface AcmPcaServiceConfig {
@@ -5500,6 +5517,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Local rollout and bake duration multiplier, greater than zero and at most one. */
         @WithDefault("1.0")
         double deploymentTimeScale();
+
+        /**
+         * Accept an environment's monitor whose {@code AlarmArn} is not the ARN of a CloudWatch alarm, such as one of
+         * another alarm system. Floci cannot read it, so it never stops a deployment. AWS refuses the deployment.
+         * Env: FLOCI_SERVICES_APPCONFIG_ACCEPT_EXTERNAL_MONITORS
+         */
+        @WithDefault("false")
+        boolean acceptExternalMonitors();
     }
 
     interface AppConfigDataServiceConfig {

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.ContainerTeardowns;
@@ -11396,6 +11397,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return createVpc(region, requestedCidrBlock, isDefault, amazonProvidedIpv6CidrBlock, null);
     }
 
+    /** A generated id, or the one its caller chose ({@link ChosenResourceId}), which no other resource may have. */
+    private String newResourceId(String prefix, int digits, String region, StorageBackend<String, ?> existing) {
+        String id = ChosenResourceId.orElse(prefix, () -> prefix + randomHex(digits));
+        if (existing.get(key(region, id)).isPresent()) {
+            throw new AwsException("InvalidParameterValue", "The id '" + id + "' is already in use", 400);
+        }
+        return id;
+    }
+
     /**
      * CreateVpc takes {@code default} or {@code dedicated} only: "The host value cannot be used with
      * this parameter" (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpc.html).
@@ -11426,7 +11436,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String tenancy = requireVpcTenancy(instanceTenancy);
         ensureDefaultResources(region);
         ensureDefaultDhcpOptions(region, callerAccountId());
-        String vpcId = "vpc-" + randomHex(8);
+        String vpcId = newResourceId("vpc-", 8, region, vpcs);
         Vpc vpc = new Vpc();
         vpc.setVpcId(vpcId);
         vpc.setCidrBlock(cidrBlock);
@@ -13008,7 +13018,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
         String zoneName = resolveSubnetZoneName(region, availabilityZone, availabilityZoneId);
 
-        String subnetId = "subnet-" + randomHex(8);
+        String subnetId = newResourceId("subnet-", 8, region, subnets);
         Subnet subnet = new Subnet();
         subnet.setSubnetId(subnetId);
         subnet.setVpcId(vpcId);
@@ -13327,7 +13337,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                               IpPermission initialEgress) {
         Vpc groupVpc = requireSecurityGroupVpc(region, vpcId);
         vpcId = groupVpc.getVpcId();
-        String sgId = "sg-" + randomHex(17);
+        String sgId = newResourceId("sg-", 17, region, securityGroups);
         SecurityGroup sg = new SecurityGroup();
         sg.setGroupId(sgId);
         sg.setGroupName(groupName);

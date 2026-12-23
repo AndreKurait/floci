@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -44,6 +45,7 @@ public class CfnResourceDispatcher {
     private final CloudFormationResourceRegistry registry;
     private final CfnDynamicReferences dynamicReferences;
     private final EmulatorConfig config;
+    private final CfnChosenIds chosenIds;
 
     @Inject
     public CfnResourceDispatcher(ObjectMapper objectMapper, CloudFormationResourceRegistry registry,
@@ -52,6 +54,7 @@ public class CfnResourceDispatcher {
         this.registry = registry;
         this.dynamicReferences = dynamicReferences;
         this.config = config;
+        this.chosenIds = new CfnChosenIds(config);
     }
 
     /**
@@ -266,7 +269,9 @@ public class CfnResourceDispatcher {
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
-                owner.provision(resource, properties, ctx);
+                String chosenId = ctx.isUpdate() ? null
+                        : chosenIds.of(resourceType, accountId, region, stackName, logicalId);
+                ChosenResourceId.during(chosenId, () -> owner.provision(resource, properties, ctx));
                 // A provisioner that migrated a stub without writing its own Arn would leave the
                 // stub's, and the real resource would read as a stub on its next update.
                 String arn = resource.getAttributes().get("Arn");
