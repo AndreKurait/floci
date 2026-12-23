@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -202,6 +203,91 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
 
         assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
         verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+    }
+
+    @Test
+    void aNewRuleThatEc2GaveTheGroupItselfIsTheStandingOne() {
+        SecurityGroupRule standing = rule("sgr-standing");
+        standing.setIpProtocol("-1");
+        standing.setFromPort(-1);
+        standing.setToPort(-1);
+        standing.setCidrIpv4("0.0.0.0/0");
+        standing.setEgress(true);
+        when(ec2.authorizeSecurityGroupEgress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standing));
+        StackResource r = resource(EGRESS, "AllTraffic");
+        ObjectNode props = mapper.createObjectNode()
+                .put("GroupId", "sg-123").put("IpProtocol", "-1").put("CidrIp", "0.0.0.0/0")
+                .put("Description", "Allow all outbound traffic by default");
+
+        provisioner.provision(r, props, ctx());
+
+        assertEquals("sgr-standing", r.getPhysicalId());
+        assertEquals("sgr-standing", r.getAttributes().get("Id"));
+    }
+
+    /** The second resource starts before the first has its rule, as two that a stack creates side by side may. */
+    @Test
+    void aNewRuleThatAnotherResourceOfTheStackMakesIsTheStandingOne() throws Exception {
+        StackResource second = resource(INGRESS, "FromVpcAgain");
+        Thread secondCreation = new Thread(() -> provisioner.provision(second, https(), ctx()));
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList())).thenAnswer(call -> {
+            secondCreation.start();
+            await().until(() -> secondCreation.getState() == Thread.State.BLOCKED);
+            return List.of(rule("sgr-first"));
+        }).thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standingHttps()));
+        StackResource first = resource(INGRESS, "FromVpc");
+
+        provisioner.provision(first, https(), ctx());
+        secondCreation.join();
+
+        assertEquals("sgr-first", first.getPhysicalId());
+        assertEquals("sgr-first", second.getPhysicalId());
+    }
+
+    @Test
+    void aRuleThatTheStackMadeBeforeARestartIsTheStandingOne() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standingHttps()));
+        ProvisionContext ctx = ctx();
+        when(ctx.engine().attributesOfOtherResources("FromVpcAgain")).thenReturn(List.of(Map.of("Id", "sgr-first")));
+        StackResource second = resource(INGRESS, "FromVpcAgain");
+
+        provisioner.provision(second, https(), ctx);
+
+        assertEquals("sgr-first", second.getPhysicalId());
+    }
+
+    @Test
+    void aNewRuleThatSomebodyElseMadeFails() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-first")))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standingHttps()));
+        ProvisionContext anotherStack = new ProvisionContext(ctx().engine(), "us-east-1", "000000000000", "another-stack", null);
+        provisioner.provision(resource(INGRESS, "FromVpc"), https(), anotherStack);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(INGRESS, "FromVpc"), https(), ctx()));
+
+        assertEquals("InvalidPermission.Duplicate", refused.getErrorCode());
+    }
+
+    private ObjectNode https() {
+        return mapper.createObjectNode().put("GroupId", "sg-123").put("IpProtocol", "tcp")
+                .put("FromPort", 443).put("ToPort", 443).put("CidrIp", "10.0.0.0/16");
+    }
+
+    private SecurityGroupRule standingHttps() {
+        SecurityGroupRule standing = rule("sgr-first");
+        standing.setIpProtocol("tcp");
+        standing.setFromPort(443);
+        standing.setToPort(443);
+        standing.setCidrIpv4("10.0.0.0/16");
+        return standing;
     }
 
     @Test
