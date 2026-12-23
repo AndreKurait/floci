@@ -21,6 +21,8 @@ public class SpectrumCatalog implements Resettable {
                 new TypeReference<>() {});
         tables = storageFactory.create("redshift", "redshift-spectrum-tables.json",
                 new TypeReference<>() {});
+        schemas.registerLegacyOwner(SpectrumExternalSchema::accountId);
+        tables.registerLegacyOwner(SpectrumExternalTable::accountId);
     }
 
     public synchronized void createSchema(SpectrumExternalSchema schema) {

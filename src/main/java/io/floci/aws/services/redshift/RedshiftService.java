@@ -349,6 +349,7 @@ public class RedshiftService implements ManagedSecretRotator {
      */
     @PostConstruct
     void migrateRegionalRecords() {
+        registerLegacyOwners();
         // The clusters are read once, and only when a store has records to move.
         migrateLegacyRegionalRecords(new Supplier<>() {
             private List<AccountAwareStorageBackend.AccountEntry<Cluster>> read;
@@ -361,6 +362,20 @@ public class RedshiftService implements ManagedSecretRotator {
                 return read;
             }
         });
+    }
+
+    /**
+     * Gives a snapshot, a snapshot copy or an integration saved before stores kept accounts apart to the account its
+     * ARN names. An automated snapshot stays with its cluster, which names no account and is the default account's: in
+     * another account the next sweep would remove it as one whose cluster is gone.
+     */
+    private void registerLegacyOwners() {
+        Function<Snapshot, String> ownerOfSnapshot = snapshot -> "automated".equals(snapshot.getSnapshotType())
+                ? null : AwsArnUtils.accountOrDefault(snapshot.getSnapshotArn(), null);
+        snapshots.registerLegacyOwner(ownerOfSnapshot);
+        snapshotCopies.registerLegacyOwner(ownerOfSnapshot);
+        integrations.registerLegacyOwner(integration ->
+                AwsArnUtils.accountOrDefault(integration.getIntegrationArn(), integration.getAccountId()));
     }
 
     // Recreate Docker containers for persisted clusters on app restart (across every account, not just default)
