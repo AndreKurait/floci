@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -131,7 +132,7 @@ public class MwaaWebProxy {
         this.restApiTimeout = restApiTimeout;
         this.airflow3 = MwaaEnvironmentManager.isAirflow3(airflowAccount.airflowVersion());
         this.identityCenterLogin = identityCenter == null ? null : new IdentityCenterLogin(vertx, environmentName,
-                identityCenter, () -> airflowToken(new AirflowCall()), this::tokenCookie);
+                identityCenter, teams -> airflowToken(new AirflowCall(), teams), this::tokenCookie);
         this.cliWorkers = vertx.createSharedWorkerExecutor(CLI_WORKER_POOL_NAME, CLI_WORKER_POOL_SIZE);
     }
 
@@ -259,7 +260,7 @@ public class MwaaWebProxy {
                 return;
             }
             Future<Void> signIn = airflow3
-                    ? airflowToken(new AirflowCall()).compose(airflowToken -> req.response()
+                    ? airflowToken(new AirflowCall(), Set.of()).compose(airflowToken -> req.response()
                             .putHeader("Set-Cookie", tokenCookie(airflowToken, RequestTransport.isSecure(req)))
                             .end())
                     : signInToAirflow(new AirflowCall()).compose(cookies -> {
@@ -315,11 +316,17 @@ public class MwaaWebProxy {
         return answer;
     }
 
-    /** An API token for the admin account, from the endpoint Airflow 3's Flask-AppBuilder auth manager serves. */
-    private Future<String> airflowToken(AirflowCall call) {
+    /**
+     * An API token for the admin account, from the endpoint Airflow 3's Flask-AppBuilder auth manager serves. The auth
+     * manager of an environment with IAM Identity Center has the token name {@code teams} as the ones of its user.
+     */
+    private Future<String> airflowToken(AirflowCall call, Set<String> teams) {
         ObjectNode credentials = JSON.createObjectNode()
                 .put("username", airflowAccount.username())
                 .put("password", airflowAccount.password());
+        if (!teams.isEmpty()) {
+            teams.forEach(credentials.putArray("teams")::add);
+        }
         return call.open(backendRequest(HttpMethod.POST, AIRFLOW_TOKEN_PATH))
                 .compose(request -> send(request.putHeader("Content-Type", "application/json"),
                         Buffer.buffer(credentials.toString()), response -> response.body().compose(body -> {
@@ -349,7 +356,7 @@ public class MwaaWebProxy {
     AirflowRestResponse callRestApi(InvokeRestApiRequest request) throws IOException {
         AirflowCall call = new AirflowCall();
         Future<AirflowRestResponse> answer = (airflow3
-                ? airflowToken(call).map(token -> Map.entry("Authorization", "Bearer " + token))
+                ? airflowToken(call, Set.of()).map(token -> Map.entry("Authorization", "Bearer " + token))
                 : signInToAirflow(call).map(cookies -> Map.entry("Cookie", sessionCookie(cookies))))
                 .compose(credentials -> call.open(backendRequest(HttpMethod.valueOf(request.method()),
                                 restApiUri(airflow3 ? API_ROOT_V3 : API_ROOT, request)))

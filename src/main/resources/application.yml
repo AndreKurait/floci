@@ -116,6 +116,7 @@ quarkus:
         - elb/*.json
         - cloudformation/*.tsv
         - mwaa/*.tsv
+        - mwaa/*.py
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
