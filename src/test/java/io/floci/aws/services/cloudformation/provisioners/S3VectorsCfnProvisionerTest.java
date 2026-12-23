@@ -4,10 +4,13 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.s3vectors.S3VectorsLogging;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
+import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -35,8 +38,14 @@ class S3VectorsCfnProvisionerTest {
     private static final String KMS_KEY_ARN = "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final Instant CREATION_TIME = Instant.parse("2026-01-01T00:00:00Z");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String LOGGED = """
+            {"VectorBucketName":"my-bucket","LoggingConfiguration":{"TargetBucket":"target","TargetPrefix":"",
+             "TargetObjectKeyFormat":{"PartitionedPrefix":{"PartitionDateSource":"EventTime"}}}}
+            """;
     private final S3VectorsService service = mock(S3VectorsService.class);
-    private final S3VectorsCfnProvisioner provisioner = new S3VectorsCfnProvisioner(service);
+    private final S3VectorsLogging logging = mock(S3VectorsLogging.class);
+    private final S3VectorsCfnProvisioner provisioner = new S3VectorsCfnProvisioner(service, logging,
+            mock(CfnOperationCaller.class));
 
     private ProvisionContext context(String prior) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -362,6 +371,36 @@ class S3VectorsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
         verify(service).replaceBucketTags(name, Map.of("old", "value"), REGION);
         verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), eq(REGION));
+    }
+
+    @Test
+    void aBucketWhoseLoggingIsRefusedIsDeletedAgain() throws Exception {
+        stubCreates();
+        doThrow(new AwsException("ValidationException", "no", 400)).when(logging).put(any(), eq("my-bucket"),
+                eq(new VectorBucketLogging("target", "", "EventTime")), eq(REGION));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("VectorBucket"), props(LOGGED),
+                context(null)));
+
+        verify(service).deleteVectorBucket("my-bucket", REGION);
+    }
+
+    /** An older Floci took the property into the properties a change of which replaces the bucket. */
+    @Test
+    void aBucketStoredWithTheLoggingAnOlderFlociIgnoredIsUpdatedInPlace() throws Exception {
+        StackResource resource = resource("VectorBucket");
+        resource.setPhysicalId(BUCKET_ARN);
+        resource.getAttributes().put("VectorBucketArn", BUCKET_ARN);
+        resource.getAttributes().put("__FlociS3VectorsProperties", LOGGED);
+        VectorBucket bucket = new VectorBucket("my-bucket", BUCKET_ARN, null);
+        bucket.setCreationTime(CREATION_TIME);
+        when(service.getVectorBucket("my-bucket", REGION)).thenReturn(bucket);
+
+        provisioner.provision(resource, props(LOGGED), context(BUCKET_ARN));
+
+        verify(logging).put(null, "my-bucket", new VectorBucketLogging("target", "", "EventTime"), REGION);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(service).setLogging("my-bucket", null, REGION);
     }
 
     @Test

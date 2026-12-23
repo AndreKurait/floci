@@ -248,6 +248,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopySe
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3vectors.S3VectorsLogging;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
@@ -485,7 +486,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new WaitConditionHandleCfnProvisioner(wait));
             }
             if (s3VectorsService != null) {
-                discovered.add(new S3VectorsCfnProvisioner(s3VectorsService));
+                discovered.add(new S3VectorsCfnProvisioner(s3VectorsService, mock(S3VectorsLogging.class),
+                        mock(CfnOperationCaller.class)));
             }
             if (s3Service != null) {
                 discovered.add(new S3CfnProvisioner(s3Service));

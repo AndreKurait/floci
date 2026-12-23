@@ -10,6 +10,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
+import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
 import io.floci.aws.services.s3vectors.model.VectorData;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -215,6 +216,19 @@ public class S3VectorsService implements StoredResourceArns {
                 store.put(buildStorageKey(target.region(), target.bucketName()), bucket);
             }
             LOG.infov("Deleted policy from Vector Bucket: {0} in region {1}", target.bucketName(), target.region());
+        }
+    }
+
+    /**
+     * Stores where the bucket's server access logs go, null for nowhere, as it is: a new configuration is set with
+     * {@link S3VectorsLogging}, which checks it.
+     */
+    public void setLogging(String bucketName, VectorBucketLogging logging, String region) {
+        synchronized (lockFor(bucketName, region)) {
+            VectorBucket bucket = getVectorBucket(bucketName, region);
+            bucket.setLogging(logging);
+            store.put(buildStorageKey(region, bucketName), bucket);
+            LOG.infov("Set logging of Vector Bucket: {0} in region {1}", bucketName, region);
         }
     }
 

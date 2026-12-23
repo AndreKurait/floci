@@ -11,7 +11,7 @@ shape, so the AWS SDK and CLI `s3vectors` clients work without modification.
 
 | Category | Operations |
 |---|---|
-| **Vector buckets** | CreateVectorBucket, GetVectorBucket, ListVectorBuckets, DeleteVectorBucket, PutVectorBucketPolicy, GetVectorBucketPolicy, DeleteVectorBucketPolicy |
+| **Vector buckets** | CreateVectorBucket, GetVectorBucket, ListVectorBuckets, DeleteVectorBucket, PutVectorBucketPolicy, GetVectorBucketPolicy, DeleteVectorBucketPolicy, PutVectorBucketLogging, GetVectorBucketLogging |
 | **Indexes** | CreateIndex, GetIndex, ListIndexes, DeleteIndex |
 | **Vectors** | PutVectors, GetVectors, ListVectors, DeleteVectors, QueryVectors |
 | **Tags** | TagResource, UntagResource, ListTagsForResource |
@@ -86,6 +86,14 @@ stores it with the bucket; `GetVectorBucketPolicy` returns `NotFoundException` w
 policy is attached. Bucket policies are stored and returned, but Floci does not evaluate
 or enforce them on requests.
 
+`PutVectorBucketLogging` and `GetVectorBucketLogging` set, turn off and return a bucket's server access logging. As on
+[AWS](https://docs.aws.amazon.com/AmazonS3/latest/API/API_S3VectorBuckets_PutVectorBucketLogging.html), the target bucket
+must be in the vector bucket's account and Region, without SSE-KMS or DSSE-KMS default encryption and without S3 Object
+Lock, or the request fails with a `ValidationException` that names the requirement, in Floci's words. With IAM
+enforcement on, the caller also needs `s3:ListBucket`, `s3:GetBucketLocation`, `s3:GetEncryptionConfiguration` and
+`s3:GetBucketObjectLockConfiguration` on the target bucket. The configuration is stored and returned; Floci delivers no
+logs of vector buckets.
+
 A bucket ARN or an index ARN must be of the request's partition, Region and account, as S3
 Vectors requires: one of another partition or Region is refused with a `ValidationException`
 ("Unexpected value for ARN partition component" or "Unexpected value for ARN region
@@ -139,7 +147,10 @@ Resources:
 ```
 
 Omitted names are generated in lowercase. Tag changes preserve resource identity
-and vector data, including removing tags dropped from the template. Other property
+and vector data, including removing tags dropped from the template. So do changes of a bucket's
+`LoggingConfiguration`, which is set as `PutVectorBucketLogging` sets it, with the permissions of whoever the stack acts
+as; [removing the property](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3vectors-vectorbucket.html)
+turns logging off. Other property
 changes replace the resource; a custom-named resource needs a different name when
 replacement would otherwise reuse its existing identity. Replacement cleanup and
 rollback use the normal CloudFormation lifecycle and honor `UpdateReplacePolicy`.

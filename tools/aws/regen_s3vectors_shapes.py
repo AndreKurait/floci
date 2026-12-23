@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Vendor the S3 Vectors request constraints of the operations creating a vector bucket or index from botocore's
-Apache-2.0 service model.
+"""Vendor the S3 Vectors request constraints of the operations creating a vector bucket or index, and of the one
+setting a bucket's logging, from botocore's Apache-2.0 service model.
 
-S3VectorsRequestShapes checks the encryption configuration those operations take through RequestConstraintCheck
-using the model's types, bounds, patterns and enums.
+S3VectorsRequestShapes checks the encryption and logging configuration those operations take through
+RequestConstraintCheck using the model's types, bounds, patterns and enums.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_s3vectors_shapes.py
@@ -22,6 +22,7 @@ MODEL = Path("s3vectors/2025-07-15")
 OPERATIONS = (
     "CreateIndex",
     "CreateVectorBucket",
+    "PutVectorBucketLogging",
 )
 
 

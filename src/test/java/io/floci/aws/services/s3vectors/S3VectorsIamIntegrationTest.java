@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3vectors;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.SignedRestRequests;
@@ -15,12 +16,15 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3vectors.S3VectorsClient;
 import software.amazon.awssdk.services.s3vectors.model.AccessDeniedException;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
@@ -204,6 +208,40 @@ class S3VectorsIamIntegrationTest {
             send(admin, "/DeleteIndex", index(web, "events")).then().statusCode(200);
             deleteBucket(data);
             deleteBucket(web);
+        }
+    }
+
+    /** "S3 Vectors uses your permissions to check the target bucket requirements", each of the four its API page lists. */
+    @Test
+    void loggingNeedsTheCallersPermissionsOnTheTargetBucket() throws Exception {
+        String name = bucketName();
+        String bucketArn = createBucket(name);
+        String status = "{\"vectorBucketName\":\"" + name + "\",\"vectorBucketLoggingStatus\":{\"loggingEnabled\":"
+                + "{\"targetBucket\":\"" + name + "\",\"targetPrefix\":\"\",\"targetObjectKeyFormat\":"
+                + "{\"partitionedPrefix\":{\"partitionDateSource\":\"EventTime\"}}}}}";
+        List<String> actions = List.of("s3:ListBucket", "s3:GetBucketLocation", "s3:GetEncryptionConfiguration",
+                "s3:GetBucketObjectLockConfiguration");
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3v-logs-", "access",
+                        allow("[\"s3vectors:PutVectorBucketLogging\"]", bucketArn));
+                S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test",
+                        Region.US_EAST_1)) {
+            s3.createBucket(request -> request.bucket(name));
+            for (int allowed = 0; allowed <= actions.size(); allowed++) {
+                String granted = "[\"s3vectors:PutVectorBucketLogging\"" + actions.subList(0, allowed).stream()
+                        .map(action -> ",\"" + action + "\"").collect(Collectors.joining()) + "]";
+                SignedIamUsers.iam(endpoint, "PutUserPolicy", Map.of("UserName", user.name(), "PolicyName", "access",
+                        "PolicyDocument", allow(granted, bucketArn, "arn:aws:s3:::" + name))).then().statusCode(200);
+                Response response = send(user.signer("s3vectors"), "/PutVectorBucketLogging", status);
+                if (allowed < actions.size()) {
+                    denied(response, actions.get(allowed));
+                    response.then().body("__type", equalTo("AccessDeniedException"));
+                } else {
+                    response.then().statusCode(200);
+                }
+            }
+            s3.deleteBucket(request -> request.bucket(name));
+        } finally {
+            deleteBucket(name);
         }
     }
 

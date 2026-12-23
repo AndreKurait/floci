@@ -137,6 +137,17 @@ public class ManagedSecretCallerAccess {
         }
     }
 
+    /**
+     * Refuses a {@code caller} that may not have {@code service} perform one of {@code actions} on the S3 bucket
+     * {@code bucketArn}.
+     *
+     * @throws AwsException {@code AccessDenied} when the caller lacks a permission
+     */
+    public void requireMayReadBucket(Caller caller, String service, List<String> actions, String bucketArn,
+                                     String region) {
+        actions.forEach(action -> requireMay(caller, service, action, bucketArn, region, Map.of()));
+    }
+
     private void requireMay(Caller caller, String service, String action, String resource, String region,
                             Map<String, List<String>> request) {
         if (!enforces()) {

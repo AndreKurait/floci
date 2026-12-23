@@ -5,7 +5,8 @@
   },
   "operations": {
     "CreateIndex": "CreateIndexInput",
-    "CreateVectorBucket": "CreateVectorBucketInput"
+    "CreateVectorBucket": "CreateVectorBucketInput",
+    "PutVectorBucketLogging": "PutVectorBucketLoggingInput"
   },
   "shapes": {
     "AnalyzerStatus": {
@@ -97,6 +98,27 @@
         "ko"
       ]
     },
+    "LoggingEnabled": {
+      "type": "structure",
+      "required": [
+        "targetBucket",
+        "targetPrefix",
+        "targetObjectKeyFormat"
+      ],
+      "members": {
+        "targetBucket": "LoggingTargetBucket",
+        "targetPrefix": "LoggingTargetPrefix",
+        "targetObjectKeyFormat": "TargetObjectKeyFormat"
+      }
+    },
+    "LoggingTargetBucket": {
+      "type": "string",
+      "min": 3,
+      "max": 63
+    },
+    "LoggingTargetPrefix": {
+      "type": "string"
+    },
     "MetadataConfiguration": {
       "type": "structure",
       "members": {
@@ -120,6 +142,33 @@
       "min": 0,
       "max": 10,
       "member": "MetadataKey"
+    },
+    "PartitionDateSource": {
+      "type": "string",
+      "enum": [
+        "EventTime",
+        "DeliveryTime"
+      ]
+    },
+    "PartitionedPrefix": {
+      "type": "structure",
+      "required": [
+        "partitionDateSource"
+      ],
+      "members": {
+        "partitionDateSource": "PartitionDateSource"
+      }
+    },
+    "PutVectorBucketLoggingInput": {
+      "type": "structure",
+      "required": [
+        "vectorBucketLoggingStatus"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "vectorBucketArn": "VectorBucketArn",
+        "vectorBucketLoggingStatus": "VectorBucketLoggingStatus"
+      }
     },
     "SseType": {
       "type": "string",
@@ -145,6 +194,15 @@
       "key": "TagKey",
       "value": "TagValue"
     },
+    "TargetObjectKeyFormat": {
+      "type": "structure",
+      "required": [
+        "partitionedPrefix"
+      ],
+      "members": {
+        "partitionedPrefix": "PartitionedPrefix"
+      }
+    },
     "TextSearchConfiguration": {
       "type": "structure",
       "required": [
@@ -159,6 +217,12 @@
     "VectorBucketArn": {
       "type": "string",
       "pattern": "arn:aws[-a-z0-9]*:s3vectors:[a-z0-9-]+:[0-9]{12}:bucket/[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]"
+    },
+    "VectorBucketLoggingStatus": {
+      "type": "structure",
+      "members": {
+        "loggingEnabled": "LoggingEnabled"
+      }
     },
     "VectorBucketName": {
       "type": "string",

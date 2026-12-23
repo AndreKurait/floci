@@ -76,7 +76,8 @@
 # stream lifecycle operations, is generated from botocore's Kinesis Video model by
 # tools/aws/regen_kinesisvideo_shapes.py.
 # src/main/resources/aws/s3vectors-request-shapes.json, the S3 Vectors request constraints of the operations creating
-# a vector bucket or index, is generated from botocore's S3 Vectors model by tools/aws/regen_s3vectors_shapes.py.
+# a vector bucket or index and of the one setting a bucket's logging, is generated from botocore's S3 Vectors model by
+# tools/aws/regen_s3vectors_shapes.py.
 # src/main/resources/aws/payment-cryptography-request-shapes.json, the Payment Cryptography
 # request constraints, is generated from botocore's model by
 # tools/aws/regen_payment_cryptography_shapes.py.

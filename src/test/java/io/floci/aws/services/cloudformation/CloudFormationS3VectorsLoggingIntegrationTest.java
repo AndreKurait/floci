@@ -1,0 +1,80 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+
+/** The logging of a vector bucket follows the template, for whoever may read the settings of the bucket it goes to. */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationS3VectorsLoggingIntegrationTest extends CloudFormationEnforcementFixture {
+
+    private static final String ENABLED = "vectorBucketLoggingStatus.loggingEnabled";
+
+    private final String target = "target-" + suffix;
+
+    @BeforeEach
+    void createTheTarget() {
+        EnforcementFixtures.createVersionedBucket(cleanup, port(), auth(account, "s3"), target);
+    }
+
+    @Test
+    void loggingFollowsTheTemplate() {
+        deploy("CreateStack", root, template(logging("first/"), ""), "CREATE_COMPLETE");
+        logged().statusCode(200).body(ENABLED + ".targetBucket", equalTo(target))
+                .body(ENABLED + ".targetPrefix", equalTo("first/"));
+
+        deploy("UpdateStack", root, template(logging("second/"), CfnStackWaits.failingResourceAfter("Vectors")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        logged().statusCode(200).body(ENABLED + ".targetPrefix", equalTo("first/"));
+
+        deploy("UpdateStack", root, template(logging("third/"), ""), "UPDATE_COMPLETE");
+        logged().statusCode(200).body(ENABLED + ".targetPrefix", equalTo("third/"));
+
+        deploy("UpdateStack", root, template("", ""), "UPDATE_COMPLETE");
+        logged().statusCode(200).body(ENABLED, equalTo(null));
+    }
+
+    @Test
+    void aCallerThatMayNotReadTheTargetsSettingsGetsNoVectorBucket() {
+        Map<String, String> caller = caller(STACKS_ONLY, allow("s3:ListBucket", "s3:GetBucketLocation",
+                "s3:GetEncryptionConfiguration"));
+
+        assertCreateRefused(caller, template(logging("first/"), ""), "s3:GetBucketObjectLockConfiguration", target);
+
+        logged().statusCode(404);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("s3:ListBucket", "s3:GetBucketLocation",
+                        "s3:GetEncryptionConfiguration", "s3:GetBucketObjectLockConfiguration")),
+                template(logging("first/"), ""), "CREATE_COMPLETE");
+    }
+
+    private ValidatableResponse logged() {
+        return given().port(port()).header("Authorization", auth(account, "s3vectors"))
+                .contentType("application/json").body(Map.of("vectorBucketName", "vectors-" + suffix))
+                .when().post("/GetVectorBucketLogging").then();
+    }
+
+    private String logging(String prefix) {
+        return """
+                , "LoggingConfiguration": {"TargetBucket": "%s", "TargetPrefix": "%s", "TargetObjectKeyFormat":
+                  {"PartitionedPrefix": {"PartitionDateSource": "DeliveryTime"}}}""".formatted(target, prefix);
+    }
+
+    private String template(String logging, String more) {
+        return """
+                {"Resources": {"Vectors": {"Type": "AWS::S3Vectors::VectorBucket", "Properties": {
+                  "VectorBucketName": "vectors-%s"%s}}%s}}""".formatted(suffix, logging, more);
+    }
+}
