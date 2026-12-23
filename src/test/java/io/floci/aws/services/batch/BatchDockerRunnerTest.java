@@ -2,8 +2,10 @@ package io.floci.aws.services.batch;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AuthConfig;
+import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -12,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
@@ -46,17 +49,21 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -628,6 +635,199 @@ class BatchDockerRunnerTest {
         verify(builder, never()).inVpcOf(any(), any(), any(), any());
         runner.run(job(), 1, JobSubnet.NONE);
         verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of());
+    }
+
+    // Catches: a closed account's job runs on after the purge, another account's purge stops it, or a container of
+    // another account, of another Floci or one Floci did not label goes with it.
+    @Test
+    void purgingAnAccountStopsItsJobAndRemovesItsContainersOnly() {
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        ContainerLifecycleManager lifecycle = purgeLifecycle(docker);
+        BatchDockerRunner runner = purgeRunner(lifecycle);
+        AtomicBoolean stopped = new AtomicBoolean();
+        doAnswer(invocation -> {
+            stopped.set(true);
+            return null;
+        }).when(lifecycle).stopAndRemove(eq("container-id"), isNull());
+        when(docker.inspectContainerCmd("container-id").exec().getState().getExitCodeLong()).thenReturn(137L);
+        Container unlabeled = mock(Container.class);
+        when(unlabeled.getId()).thenReturn("unlabeled");
+        when(unlabeled.getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "batch"));
+        String owner = ContainerStorageHelper.ownerIdentity(batchConfig());
+        Container stray = accountContainer("stray", "000000000000", owner);
+        Container ofAnotherAccount = accountContainer("others", "111111111111", owner);
+        Container ofAnotherFloci = accountContainer("another-floci", "000000000000", "another-floci/1");
+        List<Container> listed = List.of(stray, ofAnotherAccount, ofAnotherFloci, unlabeled);
+        when(docker.inspectContainerCmd("container-id").exec().getState().getRunning()).thenAnswer(look -> {
+            // Listed only now: a container of a previous run would have been removed when this job started.
+            listing(docker, listed);
+            runner.purgeAccount("111111111111");
+            verify(lifecycle, never()).stopAndRemove(anyString(), any());
+            verify(lifecycle, never()).removeIfExistsStrict(anyString(), anyBoolean());
+            runner.purgeAccount("000000000000");
+            return !stopped.get();
+        });
+
+        BatchRunResult result = runner.run(job(), 1, JobSubnet.NONE);
+
+        assertEquals(137, result.exitCode());
+        verify(lifecycle).stopAndRemove("container-id", null);
+        verify(lifecycle).removeIfExistsStrict("stray", true);
+        verify(lifecycle, never()).removeIfExistsStrict(eq("others"), anyBoolean());
+        verify(lifecycle, never()).removeIfExistsStrict(eq("another-floci"), anyBoolean());
+        verify(lifecycle, never()).removeIfExistsStrict(eq("unlabeled"), anyBoolean());
+    }
+
+    // Catches: a purge while a job's container is being created is taken for finished, or the job goes on running.
+    @Test
+    void aPurgeWhileAJobsContainerIsBeingCreatedFailsAndIsDoneOnceTheJobHasStopped() {
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        ContainerLifecycleManager lifecycle = purgeLifecycle(docker);
+        BatchDockerRunner runner = purgeRunner(lifecycle);
+        listing(docker, List.of());
+        when(lifecycle.create(any())).thenAnswer(creating -> {
+            assertThrows(IllegalStateException.class, () -> runner.purgeAccount("000000000000"));
+            return "container-id";
+        });
+
+        BatchRunResult result = runner.run(job(), 1, JobSubnet.NONE);
+
+        assertEquals(137, result.exitCode());
+        assertEquals("Job terminated", result.reason());
+        verify(lifecycle).stopAndRemove("container-id", null);
+        runner.purgeAccount("000000000000");
+        // A job handed over late starts no container either.
+        BatchJob late = job();
+        late.setJobId("job-2");
+        assertEquals(137, runner.run(late, 1, JobSubnet.NONE).exitCode());
+        verify(lifecycle, times(1)).create(any());
+    }
+
+    // Catches: a container that stays after the purge is taken for removed, so the purge is never tried again.
+    @Test
+    void aContainerThatCannotBeRemovedFailsThePurgeUntilItIsGone() {
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        ContainerLifecycleManager lifecycle = purgeLifecycle(docker);
+        BatchDockerRunner runner = purgeRunner(lifecycle);
+        when(docker.inspectContainerCmd("container-id").exec().getState().getRunning()).thenReturn(false);
+        when(docker.inspectContainerCmd("container-id").exec().getState().getExitCodeLong()).thenReturn(0L);
+        runner.run(job(), 1, JobSubnet.NONE);
+        Container left = accountContainer("left", "000000000000", ContainerStorageHelper.ownerIdentity(batchConfig()));
+        listing(docker, List.of(left));
+        doThrow(new IllegalStateException("daemon busy")).doNothing().when(lifecycle)
+                .removeIfExistsStrict("left", true);
+
+        assertThrows(IllegalStateException.class, () -> runner.purgeAccount("000000000000"));
+        runner.purgeAccount("000000000000");
+
+        verify(lifecycle, times(2)).removeIfExistsStrict("left", true);
+    }
+
+    // Catches: a job handed to the runner after its account's purge starts a container nothing will ever remove.
+    @Test
+    void aJobOfAPurgedAccountStartsNoContainerUntilTheNextReset() {
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        ContainerLifecycleManager lifecycle = purgeLifecycle(docker);
+        BatchDockerRunner runner = purgeRunner(lifecycle);
+        when(docker.inspectContainerCmd("container-id").exec().getState().getRunning()).thenReturn(false);
+        when(docker.inspectContainerCmd("container-id").exec().getState().getExitCodeLong()).thenReturn(0L);
+
+        runner.purgeAccount("000000000000");
+
+        assertEquals(137, runner.run(job(), 1, JobSubnet.NONE).exitCode());
+        verify(lifecycle, never()).create(any());
+        runner.stopManagedContainers();
+        assertEquals(0, runner.run(job(), 1, JobSubnet.NONE).exitCode());
+        verify(lifecycle).create(any());
+    }
+
+    // Catches: a purge in a deployment that runs no Batch jobs asks for Docker, and never finishes without it.
+    @Test
+    void purgingAnAccountThatRanNoJobAsksNothingOfDocker() {
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        BatchDockerRunner runner = purgeRunner(purgeLifecycle(docker));
+
+        runner.purgeAccount("000000000000");
+
+        verify(docker, never()).listContainersCmd();
+    }
+
+    // Catches: a purge stops one node of a multi-node job and leaves the others running.
+    @Test
+    void purgingAnAccountStopsEveryNodeOfItsMultiNodeJob() throws Exception {
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        ContainerLifecycleManager lifecycle = purgeLifecycle(docker);
+        BatchDockerRunner runner = purgeRunner(lifecycle);
+        CountDownLatch containersStarted = new CountDownLatch(2);
+        AtomicInteger containerSequence = new AtomicInteger();
+        Set<String> stoppedContainers = ConcurrentHashMap.newKeySet();
+        when(lifecycle.create(any())).thenAnswer(invocation -> "container-" + containerSequence.getAndIncrement());
+        when(lifecycle.startCreated(anyString(), any())).thenAnswer(invocation -> {
+            containersStarted.countDown();
+            return new ContainerLifecycleManager.ContainerInfo(invocation.getArgument(0), Map.of());
+        });
+        for (int i = 0; i < 2; i++) {
+            String containerId = "container-" + i;
+            when(docker.inspectContainerCmd(containerId).exec().getState().getRunning())
+                    .thenAnswer(invocation -> !stoppedContainers.contains(containerId));
+            when(docker.inspectContainerCmd(containerId).exec().getState().getExitCodeLong()).thenReturn(137L);
+            doAnswer(invocation -> {
+                stoppedContainers.add(containerId);
+                return null;
+            }).when(lifecycle).stopAndRemove(eq(containerId), isNull());
+        }
+        BatchJob job = job();
+        AtomicReference<BatchRunResult> firstResult = new AtomicReference<>();
+        AtomicReference<BatchRunResult> secondResult = new AtomicReference<>();
+        Thread firstThread = Thread.startVirtualThread(() ->
+                firstResult.set(runner.run(job, 1, node(0), JobSubnet.NONE)));
+        Thread secondThread = Thread.startVirtualThread(() ->
+                secondResult.set(runner.run(job, 1, node(1), JobSubnet.NONE)));
+        assertTrue(containersStarted.await(2, TimeUnit.SECONDS));
+
+        runner.purgeAccount("000000000000");
+        firstThread.join(2000);
+        secondThread.join(2000);
+
+        assertFalse(firstThread.isAlive());
+        assertFalse(secondThread.isAlive());
+        assertEquals(137, firstResult.get().exitCode());
+        assertEquals(137, secondResult.get().exitCode());
+        verify(lifecycle).stopAndRemove("container-0", null);
+        verify(lifecycle).stopAndRemove("container-1", null);
+    }
+
+    private ContainerLifecycleManager purgeLifecycle(DockerClient docker) {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        return lifecycleManager;
+    }
+
+    private BatchDockerRunner purgeRunner(ContainerLifecycleManager lifecycleManager) {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
+                batchConfig(), mock(ContainerDetector.class), null, null);
+    }
+
+    // A listing of its own: a deep stub chain that ran before (the job's leftover sweep) keeps answering for it.
+    private static void listing(DockerClient docker, List<Container> containers) {
+        ListContainersCmd command = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(command.exec()).thenReturn(containers);
+        when(docker.listContainersCmd()).thenReturn(command);
+    }
+
+    private Container accountContainer(String id, String accountId, String owner) {
+        Container container = mock(Container.class);
+        when(container.getId()).thenReturn(id);
+        when(container.getLabels()).thenReturn(Map.of(
+                ContainerStorageHelper.SERVICE_LABEL, "batch",
+                ContainerStorageHelper.OWNER_LABEL, owner,
+                ContainerStorageHelper.ACCOUNT_LABEL, accountId));
+        return container;
     }
 
     private static Map<String, String> withoutRunLabel(Map<String, String> labels) {

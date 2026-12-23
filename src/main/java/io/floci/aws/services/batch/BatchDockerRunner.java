@@ -3,9 +3,11 @@ package io.floci.aws.services.batch;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -38,18 +40,27 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 @ApplicationScoped
-public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvider {
+public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvider, AccountPurgeable {
 
     /** The label naming the Floci process that created a job container, set by {@link #jobLabels}. */
     static final String RUN_LABEL = "io.floci.batch.run";
 
     private static final Logger LOG = Logger.getLogger(BatchDockerRunner.class);
     private static final String LOG_GROUP = "/aws/batch/job";
+    private static final String SERVICE = "batch";
 
     // Containers of jobs currently inside run(); drained on emulator shutdown so a
     // SIGTERM mid-job does not orphan the container.
     private final ConcurrentHashMap<String, String> inFlightContainers = new ConcurrentHashMap<>();
     private final Set<String> stopRequestedJobs = ConcurrentHashMap.newKeySet();
+    /** The job and account of each run inside run(), by the key of its container in inFlightContainers. */
+    private final ConcurrentHashMap<String, ActiveRun> activeRuns = new ConcurrentHashMap<>();
+    /** The accounts that had a run since the last reset, the only ones whose containers a purge has to look for. */
+    private final Set<String> accountsWithRuns = ConcurrentHashMap.newKeySet();
+    /** The accounts closed since the last reset, whose jobs start no container. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
+
+    private record ActiveRun(String jobId, String accountId) { }
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -110,7 +121,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         this.containerDetector = containerDetector;
         this.regionResolver = regionResolver;
         this.vpcLeases = new VpcContainerLeases(ec2Service, "Batch job", () -> lifecycleManager.getDockerClient());
-        this.runContainers = new RunLabelledContainers(lifecycleManager, config, "batch", RUN_LABEL, LOG);
+        this.runContainers = new RunLabelledContainers(lifecycleManager, config, SERVICE, RUN_LABEL, LOG);
         this.timer = timer;
         this.imagePulls = imagePulls;
     }
@@ -181,7 +192,11 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         String containerId = null;
 
         try {
-            if (stopRequestedJobs.contains(job.getJobId())) {
+            // Recorded before the purge is read, so a purge that runs between the two finds this run, and one that ran
+            // before it is read here.
+            activeRuns.put(inFlightKey, new ActiveRun(job.getJobId(), job.getAccountId()));
+            accountsWithRuns.add(job.getAccountId());
+            if (purgedAccounts.contains(job.getAccountId()) || stopRequestedJobs.contains(job.getJobId())) {
                 return stopped(startedAt, logStreamName);
             }
             if (image == null || image.isBlank()) {
@@ -241,6 +256,8 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                 releaseAndStop(inFlightKey, containerId, logHandle);
             }
             return failed(startedAt, logStreamName, e.getMessage());
+        } finally {
+            activeRuns.remove(inFlightKey);
         }
     }
 
@@ -259,7 +276,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
     /** A job container's labels: its resource identity, and the deployment and run that created it. */
     private Map<String, String> jobLabels(BatchJob job) {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
-                "batch", job.getJobId(), job.getAccountId(), job.getRegion()));
+                SERVICE, job.getJobId(), job.getAccountId(), job.getRegion()));
         labels.putAll(runContainers.labels());
         return labels;
     }
@@ -335,6 +352,45 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                 }
             }
         }, "Could not stop every Batch container");
+        accountsWithRuns.clear();
+        purgedAccounts.clear();
+    }
+
+    /**
+     * Stops the account's running jobs and removes the containers Floci started for it, found by the labels it put on
+     * them, so another account's containers and ones Floci did not start stay. A job that has no container yet is asked
+     * to stop and starts none, which only a later purge can tell, so it fails the purge until that job has ended.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        Map<String, ActiveRun> own = new LinkedHashMap<>();
+        activeRuns.forEach((key, run) -> {
+            if (run.accountId().equals(accountId)) {
+                own.put(key, run);
+            }
+        });
+        // Read before the stop requests below: a run that sees one releases its own container, and would then count as
+        // a run whose container has yet to be created.
+        List<String> starting = own.keySet().stream().filter(key -> !inFlightContainers.containsKey(key)).toList();
+        own.values().forEach(run -> stopRequestedJobs.add(run.jobId()));
+        AccountPurgeable.purgeEach(own.keySet(), this::stopInFlight);
+        if (accountsWithRuns.contains(accountId)) {
+            new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(component -> true);
+        }
+        if (!starting.isEmpty()) {
+            throw new IllegalStateException("The containers of the Batch jobs " + starting + " are still starting");
+        }
+        accountsWithRuns.remove(accountId);
+    }
+
+    /** Stops and removes the container of one run inside {@link #run}, and gives its VPC address back. */
+    private void stopInFlight(String key) {
+        String containerId = inFlightContainers.get(key);
+        if (containerId != null && inFlightContainers.remove(key, containerId)) {
+            lifecycleManager.stopAndRemove(containerId, null);
+            vpcLeases.releaseIfGone(containerId);
+        }
     }
 
     private BatchRunResult failed(long startedAt, String logStreamName, String reason) {
