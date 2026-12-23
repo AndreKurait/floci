@@ -25,8 +25,12 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /** Frontend sockets live in the ALB's protected ENIs, alongside its native backend proxy. */
@@ -60,7 +64,7 @@ public class ElbV2FrontendManager {
                 && config.tls().httpsPort() != config.port();
     }
 
-    synchronized void prepare(LoadBalancer balancer, NetworkInterface eni, Attachment attachment) {
+    void prepare(LoadBalancer balancer, NetworkInterface eni, Attachment attachment) {
         if (!enabled()) {
             return;
         }
@@ -68,16 +72,27 @@ public class ElbV2FrontendManager {
         Node node = new Node(account, balancer.getRegion(), balancer.getVpcId(), balancer.getLoadBalancerArn(),
                 attachment, eni.getPrivateIpAddress(), eni.getSubnetId(),
                 "internet-facing".equals(balancer.getScheme()), ElbV2VpcNetworkManager.networkFrontend(balancer));
-        if (nodes.putIfAbsent(attachment.eniId(), node) != null) {
-            throw new IllegalStateException("An ALB frontend already owns this interface");
+        synchronized (this) {
+            if (nodes.putIfAbsent(attachment.eniId(), node) != null) {
+                throw new IllegalStateException("An ALB frontend already owns this interface");
+            }
         }
+        String publicAddress = null;
+        String publicTransport = null;
         if (node.publicFacing) {
-            node.ipv6 = frontendIpv6(balancer, attachment);
-            node.publicAddress = routing.attachPublicFrontend(account, node.region, eni, attachment.helperId());
-            node.publicTransport = routing.publicFrontendTransport(account, node.region, attachment.eniId())
+            // Without the monitor, so the zones make their interfaces at once; a node serves nothing until reconcile.
+            publicAddress = routing.attachPublicFrontend(account, node.region, eni, attachment.helperId());
+            publicTransport = routing.publicFrontendTransport(account, node.region, attachment.eniId())
                     .orElseThrow(() -> new IllegalStateException("ALB public frontend has no native transport"));
         }
-        dnsNodes = List.copyOf(nodes.values());
+        synchronized (this) {
+            if (node.publicFacing) {
+                node.ipv6 = frontendIpv6(balancer, attachment);
+                node.publicAddress = publicAddress;
+                node.publicTransport = publicTransport;
+            }
+            dnsNodes = List.copyOf(nodes.values());
+        }
     }
 
     synchronized void preparePrivateLink(String account, String region, String vpc, String balancer,
@@ -89,12 +104,11 @@ public class ElbV2FrontendManager {
         }
     }
 
-    synchronized void reconcile(String eni) {
-        Node node = nodes.get(eni);
-        if (node != null) {
-            node.registered = true;
-            synchronize(node);
-        }
+    /** Starts the frontends of one load balancer or endpoint that registered together; all of them serve, or none. */
+    synchronized void reconcile(List<String> enis) {
+        List<Node> batch = enis.stream().map(nodes::get).filter(Objects::nonNull).toList();
+        batch.forEach(node -> node.registered = true);
+        synchronize(batch);
     }
 
     private static String frontendIpv6(LoadBalancer balancer, Attachment attachment) {
@@ -103,12 +117,14 @@ public class ElbV2FrontendManager {
                 ? new Destination(address, 443).address() : null;
     }
 
-    synchronized void reconcile(String eni, LoadBalancer balancer) {
-        Node node = nodes.get(eni);
-        if (node != null && node.publicFacing) {
-            node.ipv6 = frontendIpv6(balancer, node.attachment);
+    synchronized void reconcile(List<String> enis, LoadBalancer balancer) {
+        for (String eni : enis) {
+            Node node = nodes.get(eni);
+            if (node != null && node.publicFacing) {
+                node.ipv6 = frontendIpv6(balancer, node.attachment);
+            }
         }
-        reconcile(eni);
+        reconcile(enis);
     }
 
     /** Select the whole ALB before its asynchronous native sockets are published. */
@@ -152,8 +168,7 @@ public class ElbV2FrontendManager {
         // Revoke every subnet admission together, before any Docker work or DNS fallback.
         for (Node node : nodes.values()) {
             if (node.balancer.equals(balancer)) {
-                node.ready = false;
-                sources.revoke(node);
+                withdraw(node);
             }
         }
     }
@@ -198,89 +213,136 @@ public class ElbV2FrontendManager {
     }
 
     private void synchronize(Node node) {
-        RequestScopes.runAs(node.account, node.region, () -> {
-            node.ready = false;
-            sources.revoke(node);
+        synchronize(List.of(node));
+    }
+
+    /**
+     * Brings nodes of one owner to the listeners of their load balancer. All of them refuse traffic before a listener
+     * changes in any, and serve again only once every one has its listeners.
+     */
+    private void synchronize(List<Node> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        Node owner = batch.getFirst();
+        RequestScopes.runAs(owner.account, owner.region, () -> {
+            batch.forEach(this::withdraw);
             try {
-                publishPorts(node, Set.of());
-                Map<Integer, Listener> selected = listeners.values().stream()
-                        .filter(listener -> node.balancer.equals(listener.balancer())
-                                && new RequestedListener(listener.balancer(), listener.port())
-                                .equals(requested.get(listener.arn()))
-                                && listener.backend().current().getAsBoolean())
-                        .collect(Collectors.toMap(Listener::port, value -> value, (first, second) -> {
-                            throw new IllegalStateException("An ALB frontend port has conflicting listeners");
-                        }, LinkedHashMap::new));
-                long expected = requested.values().stream()
-                        .filter(listener -> listener.balancer().equals(node.balancer)).count();
-                boolean complete = !usesSharedListener(node.balancer) && selected.size() == expected
-                        && (!node.requiresListener || !selected.isEmpty());
-                if (!complete) {
-                    selected.clear();
-                }
-                for (int port : Set.copyOf(node.running)) {
-                    if (!selected.containsKey(port) || !node.boundAddresses.equals(node.addresses())) {
-                        stopListener(node, port);
-                        node.running.remove(port);
+                publishPorts(batch, node -> Set.of());
+                Map<Node, Selection> selections = new LinkedHashMap<>();
+                batch.forEach(node -> selections.put(node, select(node)));
+                eachAtOnce(batch, node -> listen(node, selections.get(node).listeners().keySet()));
+                selections.forEach((node, selection) -> {
+                    if (selection.complete()) {
+                        sources.register(node, node.attachment.transportAddress(), admitted(node, selection.listeners()));
                     }
-                }
-                for (int port : selected.keySet()) {
-                    if (!node.running.contains(port)) {
-                        startListener(node, port);
-                        node.running.add(port);
-                    }
-                }
-                node.boundAddresses = node.addresses();
-                Map<Destination, Backend> admitted = new LinkedHashMap<>();
-                for (Map.Entry<Integer, Listener> entry : selected.entrySet()) {
-                    Backend target = entry.getValue().backend();
-                    BooleanSupplier current = () -> node.ready && target.current().getAsBoolean();
-                    for (String address : node.addresses()) {
-                        admitted.put(new Destination(address, entry.getKey()),
-                                new Backend(target.port(), target.tls(), current, target.stream()));
-                    }
-                }
-                if (complete) {
-                    sources.register(node, node.attachment.transportAddress(), admitted);
-                }
-                publishPorts(node, selected.keySet());
-                node.listeningIpv6 = selected.isEmpty() ? null : node.ipv6;
-                node.ready = complete;
+                });
+                publishPorts(batch, node -> selections.get(node).listeners().keySet());
+                selections.forEach((node, selection) -> {
+                    node.listeningIpv6 = selection.listeners().isEmpty() ? null : node.ipv6;
+                    node.ready = selection.complete();
+                });
             } catch (RuntimeException failure) {
-                sources.revoke(node);
-                try {
-                    publishPorts(node, Set.of());
-                } catch (RuntimeException cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
+                batch.forEach(this::withdraw);
+                // One by one, so that a node which cannot be withdrawn keeps no other published.
+                for (Node node : batch) {
+                    try {
+                        publishPorts(List.of(node), withdrawn -> Set.of());
+                    } catch (RuntimeException cleanupFailure) {
+                        failure.addSuppressed(cleanupFailure);
+                    }
                 }
                 throw failure;
             }
         });
     }
 
-    private void publishPorts(Node node, Set<Integer> ports) {
-        if (node.publicFacing && node.registered) {
-            routing.publishFrontendListeners(node.account, node.region, node.attachment.eniId(),
-                    node.attachment.helperId(), ports, node.attachment.transportAddress(), node.ipv6);
-        }
-    }
-
-    /** Withdraw identity before firewall retirement removes the helper and releases its route lease. */
-    synchronized void retire(String eni) {
-        Node node = nodes.get(eni);
-        if (node == null) {
-            return;
-        }
+    private void withdraw(Node node) {
         node.ready = false;
         sources.revoke(node);
-        RequestScopes.runAs(node.account, node.region, () -> {
-            publishPorts(node, Set.of());
-            for (int port : Set.copyOf(node.running)) {
+    }
+
+    /** The current listeners of a node's load balancer; none, and not complete, while one of them cannot be served. */
+    private Selection select(Node node) {
+        Map<Integer, Listener> selected = listeners.values().stream()
+                .filter(listener -> node.balancer.equals(listener.balancer())
+                        && new RequestedListener(listener.balancer(), listener.port())
+                        .equals(requested.get(listener.arn()))
+                        && listener.backend().current().getAsBoolean())
+                .collect(Collectors.toMap(Listener::port, value -> value, (first, second) -> {
+                    throw new IllegalStateException("An ALB frontend port has conflicting listeners");
+                }, LinkedHashMap::new));
+        long expected = requested.values().stream()
+                .filter(listener -> listener.balancer().equals(node.balancer)).count();
+        boolean complete = !usesSharedListener(node.balancer) && selected.size() == expected
+                && (!node.requiresListener || !selected.isEmpty());
+        return new Selection(complete ? selected : Map.of(), complete);
+    }
+
+    /** Runs with the monitor held, for several nodes at once: it changes nothing but its own node. */
+    private void listen(Node node, Set<Integer> ports) {
+        for (int port : Set.copyOf(node.running)) {
+            if (!ports.contains(port) || !node.boundAddresses.equals(node.addresses())) {
                 stopListener(node, port);
                 node.running.remove(port);
             }
+        }
+        for (int port : ports) {
+            if (!node.running.contains(port)) {
+                startListener(node, port);
+                node.running.add(port);
+            }
+        }
+        node.boundAddresses = node.addresses();
+    }
+
+    private static Map<Destination, Backend> admitted(Node node, Map<Integer, Listener> selected) {
+        Map<Destination, Backend> admitted = new LinkedHashMap<>();
+        for (Map.Entry<Integer, Listener> entry : selected.entrySet()) {
+            Backend target = entry.getValue().backend();
+            BooleanSupplier current = () -> node.ready && target.current().getAsBoolean();
+            for (String address : node.addresses()) {
+                admitted.put(new Destination(address, entry.getKey()),
+                        new Backend(target.port(), target.tls(), current, target.stream()));
+            }
+        }
+        return admitted;
+    }
+
+    private void publishPorts(List<Node> batch, Function<Node, Set<Integer>> ports) {
+        List<VpcRoutingManager.FrontendListeners> published = batch.stream()
+                .filter(node -> node.publicFacing && node.registered)
+                .map(node -> new VpcRoutingManager.FrontendListeners(node.account, node.region, node.attachment.eniId(),
+                        node.attachment.helperId(), Set.copyOf(ports.apply(node)), node.attachment.transportAddress(),
+                        node.ipv6)).toList();
+        if (!published.isEmpty()) {
+            routing.publishFrontendListeners(published);
+        }
+    }
+
+    private static void eachAtOnce(List<Node> batch, Consumer<Node> work) {
+        Node owner = batch.getFirst();
+        ElbV2VpcNetworkManager.together(owner.account, owner.region, batch.stream().<Supplier<Node>>map(node -> () -> {
+            work.accept(node);
+            return node;
+        }).toList());
+    }
+
+    /**
+     * Withdraws the identities of frontends that leave together, before firewall retirement removes their helpers and
+     * releases their route leases.
+     */
+    synchronized void retire(List<String> enis) {
+        List<Node> batch = enis.stream().map(nodes::get).filter(Objects::nonNull).toList();
+        if (batch.isEmpty()) {
+            return;
+        }
+        batch.forEach(this::withdraw);
+        RequestScopes.runAs(batch.getFirst().account, batch.getFirst().region, () -> {
+            publishPorts(batch, node -> Set.of());
+            eachAtOnce(batch, node -> listen(node, Set.of()));
         });
-        nodes.remove(eni, node);
+        batch.forEach(node -> nodes.remove(node.attachment.eniId(), node));
         dnsNodes = List.copyOf(nodes.values());
     }
 
@@ -294,8 +356,7 @@ public class ElbV2FrontendManager {
         if (node == null) {
             return;
         }
-        node.ready = false;
-        sources.revoke(node);
+        withdraw(node);
         dnsNodes = List.copyOf(nodes.values());
     }
 
@@ -445,6 +506,7 @@ public class ElbV2FrontendManager {
 
     private record Listener(String arn, String balancer, int port, Object owner, Backend backend) {}
     private record RequestedListener(String balancer, int port) {}
+    private record Selection(Map<Integer, Listener> listeners, boolean complete) {}
 
     private static final class Node {
         final String account;

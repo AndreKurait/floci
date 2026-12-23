@@ -1,0 +1,449 @@
+package io.floci.aws.services.elbv2;
+
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.ExecCreateCmd;
+import com.github.dockerjava.api.command.ExecCreateCmdResponse;
+import com.github.dockerjava.api.command.ExecStartCmd;
+import com.github.dockerjava.api.model.Frame;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.LoadBalancerProxySources;
+import io.floci.aws.config.LoadBalancerProxySources.Backend;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
+import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.ec2.net.VpcRoutingManager;
+import io.floci.aws.services.elbv2.model.AvailabilityZone;
+import io.floci.aws.services.elbv2.model.LoadBalancer;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** A load balancer's zones, and an endpoint's interfaces, connect and leave as one batch. */
+class ElbV2ZoneBatchTest {
+    private static final String ACCOUNT = "111111111111";
+    private static final String REGION = "us-east-1";
+    private static final String BALANCER =
+            "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123";
+    private static final List<String> ZONES = List.of("a", "b", "c");
+
+    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    private final Ec2Service ec2 = mock(Ec2Service.class);
+    private final SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+    private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+    private final VpcNetworkManager networks = mock(VpcNetworkManager.class);
+    private final VpcRoutingManager routing = mock(VpcRoutingManager.class);
+    private final LoadBalancerProxySources sources = new LoadBalancerProxySources();
+    private final ElbV2FrontendManager frontends = new ElbV2FrontendManager(config, lifecycle, routing, sources);
+    private final ElbV2VpcNetworkManager manager =
+            new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks, frontends);
+
+    /** Called with the step a zone takes and the zone, before the step has its effect. */
+    private volatile BiConsumer<String, String> onStep = (step, zone) -> { };
+    /** Each step a zone took, and "protected" once the batch holds its policies and routes. */
+    private final List<String> steps = Collections.synchronizedList(new ArrayList<>());
+    private final Map<String, List<String>> commands = new ConcurrentHashMap<>();
+    private final AtomicInteger execs = new AtomicInteger();
+
+    @BeforeEach
+    void nativeNetworks() {
+        when(firewall.enabled()).thenReturn(true);
+        when(networks.enabled()).thenReturn(true);
+        when(routing.enabled()).thenReturn(true);
+        when(config.port()).thenReturn(4566);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.of("this-run"));
+        when(config.services().ec2().vpcNetworks().enabled()).thenReturn(true);
+        when(config.services().ec2().awsFaithfulPrivateIp()).thenReturn(true);
+        when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
+        when(config.tls().enabled()).thenReturn(true);
+        when(config.tls().httpsPort()).thenReturn(443);
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
+                .thenAnswer(call -> eni(call.<String>getArgument(1).substring("subnet-".length())));
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-node");
+        when(ec2.describeSecurityGroups(REGION, List.of("sg-node"), List.of(), Map.of())).thenReturn(List.of(group));
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenAnswer(call -> {
+                    String zone = last(call.getArgument(1));
+                    step("create", zone);
+                    return new SecurityGroupFirewallManager.Namespace("helper-" + zone, transport(zone), null, null);
+                });
+        when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenAnswer(call -> {
+                    step("attach", last(call.getArgument(4)));
+                    return Optional.of("vpc-network");
+                });
+        when(routing.attachPublicFrontend(anyString(), anyString(), any(), anyString())).thenAnswer(call -> {
+            step("public", last(call.getArgument(3)));
+            return "198.51.100.1";
+        });
+        when(routing.publicFrontendTransport(anyString(), anyString(), anyString()))
+                .thenAnswer(call -> Optional.of("240.0.0.1" + ZONES.indexOf(last(call.getArgument(2)))));
+        doAnswer(call -> {
+            for (SecurityGroupFirewallManager.Protection member : call.<List<SecurityGroupFirewallManager.Protection>>getArgument(0)) {
+                step("protect", last(member.helperId()));
+            }
+            steps.add("protected");
+            return null;
+        }).when(firewall).registerAll(anyList());
+        doAnswer(call -> {
+            for (VpcRoutingManager.FrontendListeners member : call.<List<VpcRoutingManager.FrontendListeners>>getArgument(0)) {
+                step("publish", last(member.helper()));
+            }
+            return null;
+        }).when(routing).publishFrontendListeners(anyList());
+        DockerClient docker = docker();
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+    }
+
+    @Test
+    void theZonesTakeEachStepTogetherAndNothingRunsInOneBeforeAllAreProtected() {
+        togetherIn(Set.of("create", "attach", "public", "sockd"), 3);
+        LoadBalancer balancer = balancer();
+
+        manager.reconcile(balancer, () -> { });
+
+        int protectedAt = steps.indexOf("protected");
+        assertEquals(protectedAt, steps.lastIndexOf("protected"), "the zones share one registration");
+        for (int index = 0; index < protectedAt; index++) {
+            assertTrue(Set.of("create", "attach", "public", "protect").contains(steps.get(index).split(" ")[0]),
+                    steps.get(index) + " ran before the security groups' rules were in place");
+        }
+        assertEquals(List.of("protect a", "protect b", "protect c"), steps.subList(protectedAt - 3, protectedAt));
+        verify(firewall, never()).register(any(), anyString(), anyMap());
+        verify(firewall, never()).unregister(anyString());
+        assertEquals(List.of(transport("a"), transport("b"), transport("c")),
+                ZONES.stream().map(zone -> manager.backendProxy(BALANCER).host()).toList(), "the zones keep their order");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"create", "attach", "public", "protect", "sockd", "publish"})
+    void aZoneThatFailsLeavesNothingOfTheOthers(String failing) {
+        LoadBalancer balancer = balancer();
+        AtomicBoolean failed = new AtomicBoolean();
+        onStep = (step, zone) -> {
+            if (step.equals(failing) && zone.equals("b") && failed.compareAndSet(false, true)) {
+                throw new IllegalStateException(step + " failed");
+            }
+        };
+
+        assertEquals(failing + " failed", assertThrows(IllegalStateException.class,
+                () -> manager.reconcile(balancer, () -> { })).getMessage());
+
+        Set<String> started = new TreeSet<>(ZONES);
+        if (failing.equals("create")) {
+            started.remove("b");
+        }
+        verify(firewall).unregisterAll(any());
+        for (String zone : ZONES) {
+            verify(lifecycle, started.contains(zone) ? times(1) : never()).removeIfExistsStrict("helper-" + zone);
+            verify(routing, started.contains(zone) ? times(1) : never()).unregister(ACCOUNT, REGION, "eni-" + zone);
+        }
+        assertTrue(frontends.addresses(balancer, null).isEmpty());
+        assertThrows(IllegalStateException.class, () -> manager.backendProxy(BALANCER));
+        assertEquals(List.of("eni-a", "eni-b", "eni-c"), balancer.getBackendNetworkInterfaceIds(),
+                "every interface stays recorded for the delete that cleans up");
+
+        onStep = (step, zone) -> { };
+        when(ec2.describeNetworkInterfaces(anyString(), anyList(), anyMap())).thenAnswer(call -> new NetworkInterfaceListResult(
+                List.of(eni(last(call.<List<String>>getArgument(1).getFirst()))), null));
+        manager.reconcile(balancer, () -> { });
+        assertEquals(transport("a"), manager.backendProxy(BALANCER).host(), "a retry finds no leftover in its way");
+    }
+
+    @Test
+    void aBatchThatCannotBeWithdrawnTogetherIsWithdrawnZoneByZone() {
+        LoadBalancer balancer = balancer();
+        onStep = (step, zone) -> {
+            if (step.equals("sockd") && zone.equals("c")) {
+                throw new IllegalStateException("no proxy");
+            }
+        };
+        doThrow(new IllegalStateException("batch refresh failed")).when(firewall).unregisterAll(any());
+        doThrow(new IllegalStateException("still in use")).when(firewall).unregister("eni-b");
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.reconcile(balancer, () -> { }));
+
+        assertEquals("no proxy", failure.getMessage());
+        assertEquals(List.of("still in use"), Arrays.stream(failure.getSuppressed()).map(Throwable::getMessage).toList());
+        verify(lifecycle).removeIfExistsStrict("helper-a");
+        verify(lifecycle, never()).removeIfExistsStrict("helper-b");
+        verify(lifecycle).removeIfExistsStrict("helper-c");
+    }
+
+    @Test
+    void aReleaseWithdrawsAllZonesOnceBeforeItDeletesTheirInterfaces() {
+        LoadBalancer balancer = balancer();
+        manager.reconcile(balancer, () -> { });
+        List<List<String>> persisted = new ArrayList<>();
+
+        manager.release(balancer, () -> persisted.add(List.copyOf(balancer.getBackendNetworkInterfaceIds())));
+
+        InOrder ordered = inOrder(firewall, ec2);
+        ordered.verify(firewall).unregisterAll(List.of("eni-a", "eni-b", "eni-c"));
+        for (String zone : ZONES) {
+            ordered.verify(ec2).releaseNetworkInterfaceFromService(REGION, "eni-" + zone);
+            ordered.verify(ec2).deleteNetworkInterface(REGION, "eni-" + zone);
+        }
+        verify(firewall, never()).unregister(anyString());
+        assertEquals(List.of(List.of("eni-b", "eni-c"), List.of("eni-c"), List.of()), persisted);
+        assertTrue(frontends.addresses(balancer, null).isEmpty());
+    }
+
+    @Test
+    void aReleaseDuringTheConnectionLeavesNothingBehind() throws Exception {
+        LoadBalancer balancer = balancer();
+        CountDownLatch attaching = new CountDownLatch(3);
+        CountDownLatch proceed = new CountDownLatch(1);
+        onStep = (step, zone) -> {
+            if (step.equals("attach")) {
+                attaching.countDown();
+                await(proceed);
+            }
+        };
+        CompletableFuture<Void> connection = CompletableFuture.runAsync(
+                () -> manager.reconcile(balancer, () -> { }), Thread::startVirtualThread);
+        await(attaching);
+        CompletableFuture<Void> release = CompletableFuture.runAsync(
+                () -> manager.release(balancer, () -> { }), Thread::startVirtualThread);
+        assertThrows(TimeoutException.class, () -> release.get(200, TimeUnit.MILLISECONDS));
+        verify(firewall, never()).unregisterAll(any());
+
+        proceed.countDown();
+        connection.get(10, TimeUnit.SECONDS);
+        release.get(10, TimeUnit.SECONDS);
+
+        verify(firewall).unregisterAll(List.of("eni-a", "eni-b", "eni-c"));
+        assertEquals(List.of(), balancer.getBackendNetworkInterfaceIds());
+        assertTrue(frontends.addresses(balancer, null).isEmpty());
+        assertThrows(IllegalStateException.class, () -> manager.backendProxy(BALANCER));
+    }
+
+    @Test
+    void aReleaseWhoseBatchFailsKeepsOnlyTheInterfacesFromTheOneThatFailsOn() {
+        LoadBalancer balancer = balancer();
+        manager.reconcile(balancer, () -> { });
+        doThrow(new IllegalStateException("batch refresh failed")).when(firewall).unregisterAll(any());
+        doThrow(new IllegalStateException("still in use")).when(firewall).unregister("eni-b");
+
+        assertEquals("still in use", assertThrows(IllegalStateException.class,
+                () -> manager.release(balancer, () -> { })).getMessage());
+
+        assertEquals(List.of("eni-b", "eni-c"), balancer.getBackendNetworkInterfaceIds());
+        verify(ec2).deleteNetworkInterface(REGION, "eni-a");
+        verify(ec2, never()).deleteNetworkInterface(REGION, "eni-b");
+    }
+
+    @Test
+    void anEndpointsInterfacesListenTogetherOnlyAfterAllAreProtectedAndServeOnlyWhenAllListen() {
+        manager.selectFrontend("listener", BALANCER, 8443);
+        manager.publishFrontend("listener", BALANCER, 8443, this, new Backend(18443, false, () -> true));
+        togetherIn(Set.of("create", "attach", "listen"), 2);
+        BiConsumer<String, String> together = onStep;
+        onStep = (step, zone) -> {
+            together.accept(step, zone);
+            if (step.equals("listen")) {
+                assertTrue(steps.contains("protected"), "a listener started before the security groups' rules");
+                assertNull(sources.ticket(transport("a")));
+                assertNull(sources.ticket(transport("b")));
+            }
+        };
+
+        manager.attachPrivateLinks(ACCOUNT, REGION, List.of(launch("a"), launch("b")));
+
+        assertNotNull(sources.ticket(transport("a")));
+        assertNotNull(sources.ticket(transport("b")));
+        assertEquals(1, Collections.frequency(steps, "protected"));
+
+        clearInvocations(firewall);
+        manager.detachPrivateLinks(List.of("eni-a", "eni-b"));
+
+        verify(firewall).unregisterAll(List.of("eni-a", "eni-b"));
+        verify(firewall, never()).unregister(anyString());
+        assertNull(sources.ticket(transport("a")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"create", "attach", "protect", "listen"})
+    void anEndpointInterfaceThatFailsLeavesNothingOfTheOthers(String failing) {
+        manager.selectFrontend("listener", BALANCER, 8443);
+        manager.publishFrontend("listener", BALANCER, 8443, this, new Backend(18443, false, () -> true));
+        onStep = (step, zone) -> {
+            if (step.equals(failing) && zone.equals("b")) {
+                throw new IllegalStateException(step + " failed");
+            }
+        };
+
+        assertEquals(failing + " failed", assertThrows(IllegalStateException.class,
+                () -> manager.attachPrivateLinks(ACCOUNT, REGION, List.of(launch("a"), launch("b")))).getMessage());
+
+        verify(lifecycle).removeIfExistsStrict("helper-a");
+        verify(lifecycle, failing.equals("create") ? never() : times(1)).removeIfExistsStrict("helper-b");
+        assertNull(sources.ticket(transport("a")));
+        onStep = (step, zone) -> { };
+        manager.attachPrivateLinks(ACCOUNT, REGION, List.of(launch("a"), launch("b")));
+        assertNotNull(sources.ticket(transport("a")));
+    }
+
+    @Test
+    void noMoreInterfacesStartAtOnceThanTheBound() {
+        AtomicInteger running = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        CountDownLatch full = new CountDownLatch(ElbV2VpcNetworkManager.CONNECT_CONCURRENCY);
+        List<Integer> results = ElbV2VpcNetworkManager.together(ACCOUNT, REGION, Collections.nCopies(20, () -> {
+            most.accumulateAndGet(running.incrementAndGet(), Math::max);
+            full.countDown();
+            await(full);
+            return running.getAndDecrement();
+        }));
+
+        assertEquals(20, results.size());
+        assertEquals(ElbV2VpcNetworkManager.CONNECT_CONCURRENCY, most.get());
+    }
+
+    /** Lets a zone finish one of {@code together} only when all {@code zones} take it at the same time. */
+    private void togetherIn(Set<String> together, int zones) {
+        Map<String, CountDownLatch> waves = new ConcurrentHashMap<>();
+        together.forEach(step -> waves.put(step, new CountDownLatch(zones)));
+        onStep = (step, zone) -> {
+            CountDownLatch wave = waves.get(step);
+            if (wave != null) {
+                wave.countDown();
+                await(wave);
+            }
+        };
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS), "the zones did not take this step together");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
+    }
+
+    private void step(String step, String zone) {
+        onStep.accept(step, zone);
+        steps.add(step + " " + zone);
+    }
+
+    private static String last(String name) {
+        return name.substring(name.length() - 1);
+    }
+
+    private static String transport(String zone) {
+        return "127.0.0.1" + ZONES.indexOf(zone);
+    }
+
+    private static NetworkInterface eni(String zone) {
+        NetworkInterface eni = new NetworkInterface();
+        eni.setNetworkInterfaceId("eni-" + zone);
+        eni.setSubnetId("subnet-" + zone);
+        eni.setVpcId("vpc-a");
+        eni.setPrivateIpAddress("10.0." + ZONES.indexOf(zone) + ".10");
+        return eni;
+    }
+
+    private static ElbV2VpcNetworkManager.Launch launch(String zone) {
+        return new ElbV2VpcNetworkManager.Launch(BALANCER, eni(zone), List.of("sg-node"));
+    }
+
+    private static LoadBalancer balancer() {
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setType("network");
+        balancer.setScheme("internet-facing");
+        balancer.setRegion(REGION);
+        balancer.setVpcId("vpc-a");
+        balancer.setLoadBalancerArn(BALANCER);
+        balancer.setSecurityGroups(List.of("sg-node"));
+        balancer.setAvailabilityZones(ZONES.stream().map(name -> {
+            AvailabilityZone zone = new AvailabilityZone();
+            zone.setSubnetId("subnet-" + name);
+            return zone;
+        }).toList());
+        return balancer;
+    }
+
+    /** Runs every command at once and successfully; the start of a proxy or a listener is a step of its zone. */
+    private DockerClient docker() {
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(docker.copyArchiveToContainerCmd(anyString()))
+                .thenAnswer(call -> mock(CopyArchiveToContainerCmd.class, RETURNS_SELF));
+        when(docker.inspectExecCmd(anyString()).exec().getExitCodeLong()).thenReturn(0L);
+        when(docker.execCreateCmd(anyString())).thenAnswer(call -> {
+            String id = call.getArgument(0) + "/" + execs.incrementAndGet();
+            ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
+            when(create.withCmd(any(String[].class))).thenAnswer(cmd -> {
+                commands.put(id, Arrays.stream((String[]) cmd.getRawArguments()[0]).toList());
+                return create;
+            });
+            ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
+            when(created.getId()).thenReturn(id);
+            when(create.exec()).thenReturn(created);
+            return create;
+        });
+        when(docker.execStartCmd(anyString())).thenAnswer(call -> {
+            String id = call.getArgument(0);
+            ExecStartCmd start = mock(ExecStartCmd.class);
+            when(start.exec(any())).thenAnswer(run -> {
+                List<String> command = commands.get(id);
+                String step = command.getLast().contains("exec sockd") ? "sockd"
+                        : command.contains("floci-alb-start") ? "listen" : "command";
+                step(step, last(id.substring(0, id.indexOf('/'))));
+                ResultCallback.Adapter<Frame> callback = run.getArgument(0);
+                callback.onComplete();
+                return callback;
+            });
+            return start;
+        });
+        return docker;
+    }
+}

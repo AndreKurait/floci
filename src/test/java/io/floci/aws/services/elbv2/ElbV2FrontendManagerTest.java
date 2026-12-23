@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
@@ -50,7 +51,7 @@ class ElbV2FrontendManagerTest {
             assertTrue(manager.addresses(balancer, foreign).isEmpty());
         }
         assertTrue(manager.addresses(balancer, null).isEmpty());
-        manager.retire("eni-owned");
+        manager.retire(List.of("eni-owned"));
         assertTrue(manager.addresses(balancer, owner).isEmpty());
     }
 
@@ -64,7 +65,7 @@ class ElbV2FrontendManagerTest {
         prepare("internet-facing");
         assertEquals(List.of("172.16.0.10"), manager.addresses(balancer, null));
         doThrow(new IllegalStateException("VPC packet routing is shutting down or resetting")).when(routing)
-                .publishFrontendListeners(any(), any(), any(), any(), any(), any(), any());
+                .publishFrontendListeners(anyList());
 
         manager.retireWithHelper("eni-owned");
         manager.retireWithHelper("eni-owned");
@@ -198,6 +199,6 @@ class ElbV2FrontendManagerTest {
         eni.setVpcId("vpc-owned");
         manager.prepare(balancer, eni, new ElbV2VpcNetworkManager.Attachment(
                 "eni-owned", "owned-helper", "172.16.0.10", "172.16.0.2"));
-        manager.reconcile("eni-owned");
+        manager.reconcile(List.of("eni-owned"));
     }
 }

@@ -33,6 +33,7 @@ import io.vertx.core.net.ProxyOptions;
 import io.vertx.core.net.ProxyType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.net.DatagramSocket;
@@ -52,6 +53,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -59,7 +61,10 @@ import java.util.stream.Stream;
 /** Owns the ALB's backend connections in its VPC, including its health-check traffic. */
 @ApplicationScoped
 public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
+    private static final Logger LOG = Logger.getLogger(ElbV2VpcNetworkManager.class);
     static final int PROXY_PORT = 1080;
+    /** As many zones as a Region offers at most, so a load balancer's or an endpoint's zones all start at once. */
+    static final int CONNECT_CONCURRENCY = 8;
     static final String ENI_LABEL = "io.floci.elbv2.network-interface";
     static final String BALANCER_LABEL = "io.floci.elbv2.load-balancer";
     private final EmulatorConfig config;
@@ -181,13 +186,17 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     }
 
     private void retireFrontend(String eni) {
+        retireFrontends(List.of(eni));
+    }
+
+    private void retireFrontends(List<String> enis) {
         if (frontends == null) {
             return;
         }
         if (shuttingDown) {
-            frontends.retireWithHelper(eni);
+            enis.forEach(frontends::retireWithHelper);
         } else {
-            frontends.retire(eni);
+            frontends.retire(enis);
         }
     }
 
@@ -218,7 +227,10 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         List<Attachment> previous = attachments.remove(arn);
         Map<String, Attachment> live = previous == null ? new LinkedHashMap<>() : previous.stream()
                 .collect(Collectors.toMap(Attachment::eniId, value -> value));
-        List<Supplier<Attachment>> launches = new ArrayList<>();
+        List<Launch> launches = new ArrayList<>();
+        List<String> recovered = new ArrayList<>();
+        List<String> zones = new ArrayList<>();
+        Map<String, Attachment> ready = new LinkedHashMap<>();
         Map<String, NetworkInterface> interfaces = new LinkedHashMap<>();
         for (String eniId : List.copyOf(balancer.getBackendNetworkInterfaceIds())) {
             try {
@@ -230,9 +242,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                     throw failure;
                 }
                 // A previous deletion can finish before its updated owner record is saved.
-                retireFrontend(eniId);
-                firewall.unregister(eniId);
-                removeSavedHelpers(arn, eniId);
+                withdraw(arn, eniId, false);
                 balancer.getBackendNetworkInterfaceIds().remove(eniId);
                 persist.run();
             }
@@ -240,7 +250,8 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         try {
             for (AvailabilityZone zone : balancer.getAvailabilityZones()) {
                 NetworkInterface eni = interfaces.remove(zone.getSubnetId());
-                if (eni == null) {
+                boolean created = eni == null;
+                if (created) {
                     eni = ec2.createNetworkInterface(region, zone.getSubnetId(),
                             "ELB " + AwsArnUtils.parse(arn).resource().substring(ElbResourceType.LOAD_BALANCER.prefix().length()),
                             null, List.of(), balancer.getSecurityGroups(), List.of());
@@ -250,30 +261,32 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                 ec2.holdNetworkInterfaceForService(region, eni.getNetworkInterfaceId());
                 List<String> groups = nodeGroups(balancer, region, eni, persist);
                 Attachment attachment = live.remove(eni.getNetworkInterfaceId());
+                zones.add(eni.getNetworkInterfaceId());
                 if (attachment == null) {
-                    NetworkInterface node = eni;
-                    launches.add(() -> {
-                        retireFrontend(node.getNetworkInterfaceId());
-                        firewall.unregister(node.getNetworkInterfaceId());
-                        removeSavedHelpers(arn, node.getNetworkInterfaceId());
-                        return prepare(balancer, account, region, arn, node, groups);
-                    });
-                } else {
-                    register(account, region, eni, groups, attachment);
-                    if (frontendsEnabled()) {
-                        frontends.reconcile(eni.getNetworkInterfaceId(), balancer);
+                    launches.add(new Launch(arn, eni, groups));
+                    if (!created) {
+                        recovered.add(eni.getNetworkInterfaceId());
                     }
-                    launches.add(() -> attachment);
+                } else {
+                    SecurityGroupFirewallManager.Protection protection =
+                            protection(account, region, new Launch(arn, eni, groups), attachment);
+                    firewall.register(protection.endpoint(), protection.helperId(), protection.prefixLists());
+                    if (frontendsEnabled()) {
+                        frontends.reconcile(List.of(eni.getNetworkInterfaceId()), balancer);
+                    }
+                    ready.put(eni.getNetworkInterfaceId(), attachment);
                 }
             }
-            List<Attachment> ready = together(account, region, launches);
-            for (NetworkInterface obsolete : interfaces.values()) {
-                releaseInterface(balancer, obsolete.getNetworkInterfaceId(), persist);
-            }
+            // An interface this call created has no earlier helper to clear.
+            boolean withdrawn = withdrawTogether(recovered);
+            recovered.forEach(eniId -> withdraw(arn, eniId, withdrawn));
+            connect(balancer, account, region, launches).forEach(started -> ready.put(started.eniId(), started));
+            releaseInterfaces(balancer, interfaces.values().stream()
+                    .map(NetworkInterface::getNetworkInterfaceId).toList(), persist);
             if ("network".equals(balancer.getType()) && balancer.getVpcId() != null) {
                 probeVpcs.put(arn, balancer.getVpcId());
             }
-            attachments.put(arn, List.copyOf(ready));
+            attachments.put(arn, zones.stream().map(ready::get).toList());
         } catch (RuntimeException failure) {
             // Helpers and ENIs stay recorded for retry or deletion. There is no direct-network fallback.
             throw failure;
@@ -281,17 +294,20 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     }
 
     /**
-     * Runs {@code launches}, one for each interface of a load balancer or an endpoint, at once and returns their
-     * results in order. Each interface joins the policies of every protected namespace: those that register together
-     * share one refresh of them, where one after another each waited out its own. All end before a failure is thrown,
-     * so the caller's cleanup races none of them.
+     * Runs {@code launches}, one for each interface of a load balancer or an endpoint, at once, though no more than
+     * {@link #CONNECT_CONCURRENCY}, and returns their results in order. All end before a failure is thrown, so the
+     * caller's cleanup races none of them.
      */
     static <T> List<T> together(String account, String region, List<Supplier<T>> launches) {
+        if (launches.isEmpty()) {
+            return List.of();
+        }
         if (launches.size() == 1) {
             return List.of(launches.getFirst().get());
         }
         List<Future<T>> started = new ArrayList<>();
-        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+        try (ExecutorService workers = Executors.newFixedThreadPool(Math.min(CONNECT_CONCURRENCY, launches.size()),
+                Thread.ofVirtual().factory())) {
             for (Supplier<T> launch : launches) {
                 started.add(workers.submit(() -> RequestScopes.callAs(account, region, launch)));
             }
@@ -356,53 +372,148 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return none;
     }
 
-    private Attachment prepare(LoadBalancer balancer, String account, String region, String arn, NetworkInterface eni,
-                               List<String> groups) {
-        SecurityGroupFirewallManager.Namespace namespace = firewall.createNamespace("elbv2",
-                "alb-" + eni.getNetworkInterfaceId(), account, region, config.docker().network(), Map.of(),
-                Map.of(ENI_LABEL, eni.getNetworkInterfaceId(), BALANCER_LABEL, arn));
+    /** An interface to start a network process for, the load balancer it serves and the groups that protect it. */
+    record Launch(String balancer, NetworkInterface eni, List<String> groups) {
+        String eniId() {
+            return eni.getNetworkInterfaceId();
+        }
+    }
+
+    /**
+     * Starts the network processes of a load balancer's zones step by step, each step for all zones at once. The zones
+     * join the security groups' policies and the routes behind one refresh of each, and no zone listens before that.
+     * When one fails, none stays.
+     */
+    private List<Attachment> connect(LoadBalancer balancer, String account, String region, List<Launch> launches) {
+        if (launches.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> helpers = new ConcurrentHashMap<>();
         try {
-            if (vpcNetworks.attach(account, region, eni.getVpcId(), eni.getSubnetId(), namespace.helperId(),
-                    eni.getPrivateIpAddress()).isEmpty()) {
-                throw new IllegalStateException("ALB backend namespace could not attach to its VPC");
-            }
-            String controller = controllerAddress(namespace.transportAddress());
-            Attachment attachment = new Attachment(eni.getNetworkInterfaceId(), namespace.helperId(),
-                    namespace.transportAddress(), controller, namespace.transportIpv6Address());
-            if (frontendsEnabled()) {
-                frontends.prepare(balancer, eni, attachment);
-            }
-            register(account, region, eni, groups, attachment);
-            String contents = proxyConfiguration(controller, namespace.transportAddress(), eni.getPrivateIpAddress());
-            ContainerExec.Result configured = ContainerExec.run(lifecycle.getDockerClient(), namespace.helperId(),
-                    new String[]{"sh", "-c", "umask 077; printf '%s' \"$1\" > /tmp/floci-alb-sockd.conf",
-                            "floci-alb-proxy", contents}, 10).throwIfTimedOut(namespace.helperId());
-            requireSuccess(configured, "write ALB proxy configuration");
-            // sockd closes every file its limit allows when it starts. Where Docker sets no limit, that takes minutes.
-            requireSuccess(ContainerExec.run(lifecycle.getDockerClient(), namespace.helperId(),
-                    new String[]{"sh", "-c", "ulimit -n 65536; exec sockd -D -f /tmp/floci-alb-sockd.conf"}, 10)
-                    .throwIfTimedOut(namespace.helperId()), "start ALB backend proxy");
-            requireSuccess(ContainerExec.run(lifecycle.getDockerClient(), namespace.helperId(),
-                    new String[]{"sh", "-c",
-                            "for i in $(seq 1 50); do ss -ltnH 'sport = :1080' | grep -q . && exit 0;"
-                                    + " sleep 0.1; done; exit 1"}, 6)
-                    .throwIfTimedOut(namespace.helperId()), "wait for ALB backend proxy");
-            if (frontendsEnabled()) {
-                frontends.reconcile(eni.getNetworkInterfaceId());
-            }
-            return attachment;
-        } catch (RuntimeException failure) {
-            try {
-                retireFrontend(eni.getNetworkInterfaceId());
-                firewall.unregister(eni.getNetworkInterfaceId());
-                lifecycle.removeIfExistsStrict(namespace.helperId());
-                if (frontends != null) {
-                    frontends.releaseRoute(account, region, eni.getNetworkInterfaceId());
+            List<Attachment> started = eachAtOnce(account, region, launches, launch -> {
+                Attachment attachment = attach(account, region, "alb-", launch, helpers,
+                        "ALB backend namespace could not attach to its VPC");
+                if (frontendsEnabled()) {
+                    frontends.prepare(balancer, launch.eni(), attachment);
                 }
+                return attachment;
+            });
+            protect(account, region, launches, started);
+            List<Supplier<Attachment>> proxies = new ArrayList<>();
+            for (int zone = 0; zone < started.size(); zone++) {
+                Attachment attachment = started.get(zone);
+                String source = launches.get(zone).eni().getPrivateIpAddress();
+                proxies.add(() -> startProxy(attachment, source));
+            }
+            together(account, region, proxies);
+            if (frontendsEnabled()) {
+                frontends.reconcile(started.stream().map(Attachment::eniId).toList());
+            }
+            return started;
+        } catch (RuntimeException failure) {
+            discard(account, region, helpers, failure);
+            throw failure;
+        }
+    }
+
+    /** Creates the helper of an interface, closed until its policy is registered, and attaches it to its subnet. */
+    private Attachment attach(String account, String region, String prefix, Launch launch, Map<String, String> helpers,
+                              String unattached) {
+        NetworkInterface eni = launch.eni();
+        SecurityGroupFirewallManager.Namespace namespace = firewall.createNamespace("elbv2", prefix + launch.eniId(),
+                account, region, config.docker().network(), Map.of(),
+                Map.of(ENI_LABEL, launch.eniId(), BALANCER_LABEL, launch.balancer()));
+        helpers.put(launch.eniId(), namespace.helperId());
+        if (vpcNetworks.attach(account, region, eni.getVpcId(), eni.getSubnetId(), namespace.helperId(),
+                eni.getPrivateIpAddress()).isEmpty()) {
+            throw new IllegalStateException(unattached);
+        }
+        return new Attachment(launch.eniId(), namespace.helperId(), namespace.transportAddress(),
+                controllerAddress(namespace.transportAddress()), namespace.transportIpv6Address());
+    }
+
+    private void protect(String account, String region, List<Launch> launches, List<Attachment> started) {
+        List<SecurityGroupFirewallManager.Protection> protections = new ArrayList<>();
+        for (int index = 0; index < launches.size(); index++) {
+            protections.add(protection(account, region, launches.get(index), started.get(index)));
+        }
+        firewall.registerAll(protections);
+    }
+
+    private static <T> List<Attachment> eachAtOnce(String account, String region, List<T> batch,
+                                                   Function<T, Attachment> work) {
+        return together(account, region, batch.stream().<Supplier<Attachment>>map(member -> () -> work.apply(member))
+                .toList());
+    }
+
+    private Attachment startProxy(Attachment attachment, String source) {
+        String helper = attachment.helperId();
+        String contents = proxyConfiguration(attachment.controllerAddress(), attachment.transportAddress(), source);
+        ContainerExec.Result configured = ContainerExec.run(lifecycle.getDockerClient(), helper,
+                new String[]{"sh", "-c", "umask 077; printf '%s' \"$1\" > /tmp/floci-alb-sockd.conf",
+                        "floci-alb-proxy", contents}, 10).throwIfTimedOut(helper);
+        requireSuccess(configured, "write ALB proxy configuration");
+        // sockd closes every file its limit allows when it starts. Where Docker sets no limit, that takes minutes.
+        requireSuccess(ContainerExec.run(lifecycle.getDockerClient(), helper,
+                new String[]{"sh", "-c", "ulimit -n 65536; exec sockd -D -f /tmp/floci-alb-sockd.conf"}, 10)
+                .throwIfTimedOut(helper), "start ALB backend proxy");
+        requireSuccess(ContainerExec.run(lifecycle.getDockerClient(), helper,
+                new String[]{"sh", "-c",
+                        "for i in $(seq 1 50); do ss -ltnH 'sport = :1080' | grep -q . && exit 0;"
+                                + " sleep 0.1; done; exit 1"}, 6)
+                .throwIfTimedOut(helper), "wait for ALB backend proxy");
+        return attachment;
+    }
+
+    /** Leaves nothing of the interfaces a failed call started, by interface and helper. */
+    private void discard(String account, String region, Map<String, String> helpers, RuntimeException failure) {
+        List<String> enis = List.copyOf(helpers.keySet());
+        boolean withdrawn = withdrawTogether(enis);
+        for (String eniId : enis) {
+            try {
+                if (!withdrawn) {
+                    retireFrontend(eniId);
+                    firewall.unregister(eniId);
+                }
+                lifecycle.removeIfExistsStrict(helpers.get(eniId));
+                releaseRoute(account, region, eniId);
             } catch (RuntimeException cleanupFailure) {
                 failure.addSuppressed(cleanupFailure);
             }
-            throw failure;
+        }
+    }
+
+    /**
+     * Withdraws interfaces that leave together, behind one refresh of their peers' policies and one of the routes.
+     * False leaves all of it to the caller, one by one: the batch failed, and what fails again is the caller's error.
+     */
+    private boolean withdrawTogether(List<String> enis) {
+        if (enis.size() < 2) {
+            return false;
+        }
+        try {
+            retireFrontends(enis);
+            firewall.unregisterAll(enis);
+            return true;
+        } catch (RuntimeException failure) {
+            LOG.debugv(failure, "Could not withdraw interfaces {0} together, taking them one by one", enis);
+            return false;
+        }
+    }
+
+    private void withdraw(String arn, String eniId, boolean withdrawn) {
+        if (!withdrawn) {
+            retireFrontend(eniId);
+            firewall.unregister(eniId);
+        }
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(arn);
+        removeSavedHelpers(arn, eniId);
+        releaseRoute(owner.accountId(), owner.region(), eniId);
+    }
+
+    private void releaseRoute(String account, String region, String eniId) {
+        if (frontends != null) {
+            frontends.releaseRoute(account, region, eniId);
         }
     }
 
@@ -414,9 +525,11 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return groups;
     }
 
-    /** Registers the interface's policy: its security groups' rules, or with none everything. */
-    private void register(String account, String region, NetworkInterface eni, List<String> groupIds,
-                          Attachment attachment) {
+    /** The interface's policy: its security groups' rules, or with none everything. */
+    private SecurityGroupFirewallManager.Protection protection(String account, String region, Launch launch,
+                                                               Attachment attachment) {
+        NetworkInterface eni = launch.eni();
+        List<String> groupIds = launch.groups();
         List<SecurityGroup> groups = groupIds.isEmpty() ? List.of(unfiltered(account, eni.getVpcId()))
                 : securityGroups(region, groupIds);
         Map<String, List<String>> prefixLists = new LinkedHashMap<>();
@@ -427,9 +540,9 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                     .forEach(id -> prefixLists.put(id, ec2.getManagedPrefixListEntries(region, id, null)
                             .stream().map(PrefixListEntry::getCidr).toList()));
         }
-        firewall.register(new SecurityGroupNftCompiler.Endpoint(account, region, eni.getVpcId(),
-                eni.getNetworkInterfaceId(), eni.getPrivateIpAddress(), eni.getIpv6Addresses(), attachment.transportAddress(),
-                attachment.transportIpv6Address(),
+        return new SecurityGroupFirewallManager.Protection(new SecurityGroupNftCompiler.Endpoint(account, region,
+                eni.getVpcId(), eni.getNetworkInterfaceId(), eni.getPrivateIpAddress(), eni.getIpv6Addresses(),
+                attachment.transportAddress(), attachment.transportIpv6Address(),
                 Set.copyOf(groupIds), groups, frontendsEnabled() ? List.of(
                         new SecurityGroupNftCompiler.ControlConnection(attachment.controllerAddress(),
                                 config.tls().httpsPort())) : List.of(), false, Set.of(eni.getPrivateIpAddress()),
@@ -449,41 +562,37 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return privateLinks.resolveAliasTargetInVpc(name, zone, type, owner);
     }
 
-    void attachPrivateLink(String account, String region, String balancer, NetworkInterface eni,
-                           List<String> groups) {
-        if (groups.isEmpty()) {
+    /** Starts the interfaces of one endpoint, step by step as {@link #connect} does a load balancer's zones. */
+    void attachPrivateLinks(String account, String region, List<Launch> launches) {
+        if (launches.stream().anyMatch(launch -> launch.groups().isEmpty())) {
             throw new IllegalStateException("A PrivateLink interface needs a security group");
         }
-        String id = eni.getNetworkInterfaceId();
-        // Match the exact endpoint, provider and resource namespace when recovering after a killed parent.
-        removeSavedHelpers(balancer, id, account);
-        SecurityGroupFirewallManager.Namespace namespace = firewall.createNamespace("elbv2", "vpce-" + id,
-                account, region, config.docker().network(), Map.of(),
-                Map.of(ENI_LABEL, id, BALANCER_LABEL, balancer));
+        Map<String, String> helpers = new ConcurrentHashMap<>();
         try {
-            if (vpcNetworks.attach(account, region, eni.getVpcId(), eni.getSubnetId(), namespace.helperId(),
-                    eni.getPrivateIpAddress()).isEmpty()) {
-                throw new IllegalStateException("PrivateLink interface failed to attach to its consumer subnet");
-            }
-            String controller = controllerAddress(namespace.transportAddress());
-            Attachment attachment = new Attachment(id, namespace.helperId(), namespace.transportAddress(), controller, namespace.transportIpv6Address());
-            frontends.preparePrivateLink(account, region, eni.getVpcId(), balancer, eni, attachment);
-            register(account, region, eni, groups, attachment);
-            frontends.reconcile(id);
+            List<Attachment> started = eachAtOnce(account, region, launches, launch -> {
+                // Match the exact endpoint, provider and resource namespace when recovering after a killed parent.
+                removeSavedHelpers(launch.balancer(), launch.eniId());
+                Attachment attachment = attach(account, region, "vpce-", launch, helpers,
+                        "PrivateLink interface failed to attach to its consumer subnet");
+                frontends.preparePrivateLink(account, region, launch.eni().getVpcId(), launch.balancer(), launch.eni(),
+                        attachment);
+                return attachment;
+            });
+            protect(account, region, launches, started);
+            frontends.reconcile(started.stream().map(Attachment::eniId).toList());
         } catch (RuntimeException failure) {
-            try {
-                detachPrivateLink(id);
-                lifecycle.removeIfExistsStrict(namespace.helperId());
-            } catch (RuntimeException cleanup) {
-                failure.addSuppressed(cleanup);
-            }
+            discard(account, region, helpers, failure);
             throw failure;
         }
     }
 
-    void detachPrivateLink(String eni) {
-        retireFrontend(eni);
-        firewall.unregister(eni);
+    void detachPrivateLinks(List<String> enis) {
+        if (!withdrawTogether(enis)) {
+            for (String eniId : enis) {
+                retireFrontend(eniId);
+                firewall.unregister(eniId);
+            }
+        }
     }
 
     synchronized void release(LoadBalancer balancer, Runnable persist) {
@@ -491,43 +600,35 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         attachments.remove(balancer.getLoadBalancerArn());
         String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
         RequestScopes.callAs(account, balancer.getRegion(), () -> {
-            for (String eniId : List.copyOf(balancer.getBackendNetworkInterfaceIds())) {
-                releaseInterface(balancer, eniId, persist);
-            }
+            releaseInterfaces(balancer, List.copyOf(balancer.getBackendNetworkInterfaceIds()), persist);
             return null;
         });
     }
 
-    private void releaseInterface(LoadBalancer balancer, String eniId, Runnable persist) {
-        retireFrontend(eniId);
-        firewall.unregister(eniId);
-        removeSavedHelpers(balancer.getLoadBalancerArn(), eniId);
-        ec2.releaseNetworkInterfaceFromService(balancer.getRegion(), eniId);
-        try {
-            ec2.deleteNetworkInterface(balancer.getRegion(), eniId);
-        } catch (AwsException failure) {
-            if (!"InvalidNetworkInterfaceID.NotFound".equals(failure.getErrorCode())) {
-                throw failure;
+    private void releaseInterfaces(LoadBalancer balancer, List<String> enis, Runnable persist) {
+        boolean withdrawn = withdrawTogether(enis);
+        for (String eniId : enis) {
+            withdraw(balancer.getLoadBalancerArn(), eniId, withdrawn);
+            ec2.releaseNetworkInterfaceFromService(balancer.getRegion(), eniId);
+            try {
+                ec2.deleteNetworkInterface(balancer.getRegion(), eniId);
+            } catch (AwsException failure) {
+                if (!"InvalidNetworkInterfaceID.NotFound".equals(failure.getErrorCode())) {
+                    throw failure;
+                }
             }
+            balancer.getBackendNetworkInterfaceIds().remove(eniId);
+            persist.run();
         }
-        balancer.getBackendNetworkInterfaceIds().remove(eniId);
-        persist.run();
     }
 
     private void removeSavedHelpers(String arn, String eniId) {
-        removeSavedHelpers(arn, eniId, AwsArnUtils.parse(arn).accountId());
-    }
-
-    private void removeSavedHelpers(String arn, String eniId, String account) {
         Map<String, String> labels = Map.of(ContainerStorageHelper.OWNER_LABEL,
                 ContainerStorageHelper.ownerIdentity(config), ContainerStorageHelper.SERVICE_LABEL, "elbv2",
                 ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true", BALANCER_LABEL, arn, ENI_LABEL, eniId);
         for (Container helper : lifecycle.getDockerClient().listContainersCmd().withShowAll(true)
                 .withLabelFilter(labels).exec()) {
             lifecycle.removeIfExistsStrict(helper.getId());
-        }
-        if (frontends != null) {
-            frontends.releaseRoute(account, AwsArnUtils.parse(arn).region(), eniId);
         }
     }
 

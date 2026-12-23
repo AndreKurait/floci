@@ -248,12 +248,12 @@ class ElbV2VpcNetworkManagerTest {
                 .thenReturn(List.of(first));
 
         owner.stopManagedContainers();
-        verify(frontends).retire("eni-first");
+        verify(frontends).retire(List.of("eni-first"));
 
         owner.beginShutdown();
         owner.stopManagedContainers();
         verify(frontends).retireWithHelper("eni-first");
-        verify(frontends).retire("eni-first");
+        verify(frontends).retire(List.of("eni-first"));
         verify(lifecycle, times(2)).removeIfExistsStrict("first");
     }
 
@@ -404,18 +404,19 @@ class ElbV2VpcNetworkManagerTest {
                 .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "127.0.0.1"));
         when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Optional.of("10.0.1.10"));
-        ArgumentCaptor<SecurityGroupNftCompiler.Endpoint> node = ArgumentCaptor.forClass(SecurityGroupNftCompiler.Endpoint.class);
-        doThrow(new IllegalStateException("the test ends here")).when(firewall).register(node.capture(), anyString(), anyMap());
+        ArgumentCaptor<List<SecurityGroupFirewallManager.Protection>> batch = ArgumentCaptor.captor();
+        doThrow(new IllegalStateException("the test ends here")).when(firewall).registerAll(batch.capture());
 
         assertThrows(IllegalStateException.class, () -> manager.reconcile(balancer, () -> {}));
 
         verify(ec2).removeNetworkInterfaceGroupsForService("us-east-1", "eni-node");
         verify(ec2, never()).setNetworkInterfaceGroupsForService(anyString(), anyString(), anyList());
         assertEquals(List.of(), balancer.getSecurityGroups(), "the load balancer still has no security group");
-        assertEquals(Set.of(), node.getValue().groupIds());
+        SecurityGroupNftCompiler.Endpoint node = batch.getValue().getFirst().endpoint();
+        assertEquals(Set.of(), node.groupIds());
         SecurityGroupPolicy.Peer anyone = new SecurityGroupPolicy.Peer("203.0.113.9", null, null, Set.of());
         for (boolean egress : new boolean[]{false, true}) {
-            assertTrue(SecurityGroupPolicy.allows(node.getValue().groups(), egress, "tcp", 443, -1, anyone, Map.of()));
+            assertTrue(SecurityGroupPolicy.allows(node.groups(), egress, "tcp", 443, -1, anyone, Map.of()));
         }
     }
 

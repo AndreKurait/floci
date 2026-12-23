@@ -5,8 +5,10 @@ import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.*;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -61,29 +63,71 @@ class PrivateLinkFrontendsTest {
         links.reconcile(a.accountId(),first,ec2,services);
         assertTrue(links.resolve("vpce-first.example",1,a).isEmpty());
         assertFalse(links.resolve("vpce-second.example",1,b).orElseThrow().addresses().isEmpty());
-        verify(networks).detachPrivateLink("vpce-first0");
-        verify(networks).detachPrivateLink("vpce-first1");
+        verify(networks).detachPrivateLinks(List.of("vpce-first0", "vpce-first1"));
     }
 
-    @Test void anEndpointsInterfacesAttachTogetherAndAFailureDetachesThoseThatDid() {
+    @Test void anEndpointsInterfacesAttachInOneBatchAndOneThatFailsIsRetiredAndLeavesNoAnswer() {
         when(networks.frontendsEnabled()).thenReturn(true);
-        CountDownLatch attaching = new CountDownLatch(2);
-        doAnswer(invocation -> {
-            NetworkInterface eni = invocation.getArgument(3);
-            attaching.countDown();
-            assertTrue(attaching.await(10, TimeUnit.SECONDS), "every interface must attach at once");
-            if (eni.getNetworkInterfaceId().endsWith("1")) {
-                throw new IllegalStateException("no namespace for " + eni.getNetworkInterfaceId());
-            }
-            return null;
-        }).when(networks).attachPrivateLink(anyString(), anyString(), anyString(), any(), anyList());
+        doThrow(new IllegalStateException("no namespace for vpce-first1")).when(networks)
+                .attachPrivateLinks(anyString(), anyString(), anyList());
         ClientVpc owner = new ClientVpc("111", REGION, "vpc-a");
 
         assertEquals("no namespace for vpce-first1",
                 assertThrows(IllegalStateException.class, () -> create("vpce-first", owner)).getMessage());
 
-        verify(networks).detachPrivateLink("vpce-first0");
-        verify(networks, never()).detachPrivateLink("vpce-first1");
+        verify(networks).attachPrivateLinks(eq("111"), eq(REGION), argThat(batch ->
+                batch.stream().map(ElbV2VpcNetworkManager.Launch::eniId).toList().equals(List.of("vpce-first0", "vpce-first1"))
+                        && batch.stream().allMatch(launch -> launch.balancer().equals("nlb"))));
+        verify(networks).detachPrivateLinks(List.of("vpce-first0", "vpce-first1"));
+        assertTrue(links.resolve("vpce-first.example", 1, owner).isEmpty());
+    }
+
+    @Test void interfacesAFailedAttachCouldNotRetireAreRetiredByTheDeletion() {
+        when(networks.frontendsEnabled()).thenReturn(true);
+        IllegalStateException refused = new IllegalStateException("helper still in use");
+        doThrow(new IllegalStateException("no namespace")).when(networks)
+                .attachPrivateLinks(anyString(), anyString(), anyList());
+        doThrow(refused).doNothing().when(networks).detachPrivateLinks(anyList());
+        ClientVpc owner = new ClientVpc("111", REGION, "vpc-a");
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> create("vpce-first", owner));
+        assertEquals("no namespace", failure.getMessage());
+        assertEquals(List.of(refused), List.of(failure.getSuppressed()));
+
+        VpcEndpoint deleted = new VpcEndpoint();
+        deleted.setVpcEndpointId("vpce-first");
+        deleted.setState("deleted");
+        links.reconcile(owner.accountId(), deleted, ec2, services);
+        links.reconcile(owner.accountId(), deleted, ec2, services);
+
+        verify(networks, times(2)).detachPrivateLinks(List.of("vpce-first0", "vpce-first1"));
+    }
+
+    @Test void aDeletionDuringTheAttachmentRetiresWhatItAttached() throws Exception {
+        when(networks.frontendsEnabled()).thenReturn(true);
+        CountDownLatch attaching = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            attaching.countDown();
+            assertTrue(proceed.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(networks).attachPrivateLinks(anyString(), anyString(), anyList());
+        ClientVpc owner = new ClientVpc("111", REGION, "vpc-a");
+        CompletableFuture<VpcEndpoint> creation = CompletableFuture.supplyAsync(() -> create("vpce-first", owner),
+                Thread::startVirtualThread);
+        assertTrue(attaching.await(10, TimeUnit.SECONDS));
+        VpcEndpoint deleted = new VpcEndpoint();
+        deleted.setVpcEndpointId("vpce-first");
+        deleted.setState("deleted");
+        CompletableFuture<Void> deletion = CompletableFuture.runAsync(
+                () -> links.reconcile(owner.accountId(), deleted, ec2, services), Thread::startVirtualThread);
+        proceed.countDown();
+        creation.get(10, TimeUnit.SECONDS);
+        deletion.get(10, TimeUnit.SECONDS);
+
+        InOrder ordered = inOrder(networks);
+        ordered.verify(networks).attachPrivateLinks(anyString(), anyString(), anyList());
+        ordered.verify(networks).detachPrivateLinks(List.of("vpce-first0", "vpce-first1"));
         assertTrue(links.resolve("vpce-first.example", 1, owner).isEmpty());
     }
 }

@@ -13,13 +13,11 @@ import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
 import io.floci.core.lifecycle.Resettable;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.Supplier;
 
 /** Binds accepted consumer interfaces to frontend listeners owned by the authorized NLB. */
 public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
@@ -52,21 +50,18 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
         if (endpoint.getSubnetIds().isEmpty() || nodes.size() != endpoint.getSubnetIds().size()) {
             throw new IllegalStateException("PrivateLink endpoint lacks its subnet interfaces");
         }
-        List<String> started = Collections.synchronizedList(new ArrayList<>());
-        interfaces.put(id, started);
+        // Recorded first, so whatever a failure leaves behind is still retired by the next change or the deletion.
+        interfaces.put(id, nodes.stream().map(NetworkInterface::getNetworkInterfaceId).toList());
         try {
             int index = 0;
             List<String> providers = service.get().getNetworkLoadBalancerArns();
-            List<Supplier<Boolean>> launches = new ArrayList<>();
+            List<ElbV2VpcNetworkManager.Launch> launches = new ArrayList<>();
             for (NetworkInterface eni : nodes) {
                 String provider = providers.get(index++ % providers.size());
                 List<String> groups = eni.getGroups().stream().map(group -> group.getGroupId()).toList();
-                launches.add(() -> {
-                    networks.attachPrivateLink(account, region, provider, eni, groups);
-                    return started.add(eni.getNetworkInterfaceId());
-                });
+                launches.add(new ElbV2VpcNetworkManager.Launch(provider, eni, groups));
             }
-            ElbV2VpcNetworkManager.together(account, region, launches);
+            networks.attachPrivateLinks(account, region, launches);
             Map<String, Record> next = new HashMap<>(records);
             ClientVpc owner = new ClientVpc(account, region, endpoint.getVpcId());
             for (VpcEndpointDnsEntry entry : ec2.endpointDnsEntries(endpoint)) {
@@ -78,7 +73,11 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
             }
             records = Map.copyOf(next);
         } catch (RuntimeException failure) {
-            retire(id);
+            try {
+                retire(id);
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
             throw failure;
         }
     }
@@ -89,10 +88,7 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable {
         records = Map.copyOf(next);
         List<String> held = interfaces.get(id);
         if (held != null) {
-            for (String eni : List.copyOf(held)) {
-                networks.detachPrivateLink(eni);
-                held.remove(eni);
-            }
+            networks.detachPrivateLinks(held);
             interfaces.remove(id);
         }
     }

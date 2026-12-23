@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -27,9 +28,6 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anySet;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -81,10 +79,10 @@ class ElbV2FrontendScopeIntegrationTest {
                 CompletableFuture<Void> work = ElbV2DataPlane.frontendTask(() -> {
                     assertFalse(Arc.container().requestContext().isActive());
                     assertNull(inheritedCaller.get());
-                    manager.reconcile("eni-" + owner.name());
+                    manager.reconcile(List.of("eni-" + owner.name()));
                     assertFalse(Arc.container().requestContext().isActive(),
                             "The worker must terminate the resource scope it opened");
-                    manager.retire("eni-" + owner.name());
+                    manager.retire(List.of("eni-" + owner.name()));
                     assertFalse(Arc.container().requestContext().isActive());
                 });
                 work.whenComplete((ignored, failure) -> {
@@ -131,8 +129,8 @@ class ElbV2FrontendScopeIntegrationTest {
             assertEquals(owner.region(), regions.getRegion());
             assertEquals(owner.partition(), regions.getPartition());
             return null;
-        }).when(routing).publishFrontendListeners(eq(owner.account()), eq(owner.region()), eq(eniId),
-                eq(helperId), anySet(), eq("172.28.0.10"), isNull());
+        }).when(routing).publishFrontendListeners(List.of(new VpcRoutingManager.FrontendListeners(
+                owner.account(), owner.region(), eniId, helperId, Set.of(), "172.28.0.10", null)));
         LoadBalancer balancer = new LoadBalancer();
         balancer.setLoadBalancerArn("arn:" + owner.partition() + ":elasticloadbalancing:" + owner.region()
                 + ":" + owner.account() + ":loadbalancer/app/" + owner.name() + "/1");
