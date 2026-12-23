@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsKey;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -235,7 +234,7 @@ class KmsCfnProvisionerTest {
     }
 
     private void aliasPointsAt(String aliasName, String keyId) {
-        when(kms.listAliases(REGION)).thenReturn(List.of(new KmsAlias(aliasName, "arn:" + aliasName, keyId)));
+        when(kms.updateAlias(aliasName, "key-b", REGION)).thenReturn(keyId);
     }
 
     @Test
@@ -288,7 +287,7 @@ class KmsCfnProvisionerTest {
         aliasPointsAt("alias/app", "key-a");
         StackResource alias = aliasResource("alias/app");
         provisioner.provision(alias, aliasProps("alias/app", "key-b"), aliasUpdate("alias/app"));
-        doThrow(new AwsException("KMSInternalException", "unavailable", 500)).doNothing()
+        doThrow(new AwsException("KMSInternalException", "unavailable", 500)).doReturn("key-b")
                 .when(kms).updateAlias("alias/app", "key-a", REGION);
 
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(alias));

@@ -7,7 +7,6 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
@@ -442,8 +441,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
             if (retarget) {
                 // The alias keeps its name, so the stack already owns it: a changed TargetKeyId
                 // repoints it in place. CreateAlias refuses a name that exists.
-                String previousTarget = liveTarget(aliasName, ctx.region());
-                kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
+                String previousTarget = kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
                 snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("aliasName", aliasName)
                         .put("previousTargetKeyId", previousTarget);
             } else {
@@ -461,13 +459,6 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot != null) {
             r.getAttributes().put(ALIAS_SNAPSHOT_ATTR, snapshot.toString());
         }
-    }
-
-    private String liveTarget(String aliasName, String region) {
-        return kmsService.listAliases(region).stream()
-                .filter(alias -> aliasName.equals(alias.getAliasName()))
-                .map(KmsAlias::getTargetKeyId)
-                .findFirst().orElse(null);
     }
 
     /**
