@@ -993,8 +993,8 @@ account's root, as for [dynamic references](#stack-output-references-fngetstacko
 - `aws:CalledVia` names the database's service alone, not CloudFormation before it.
 - A stack set instance in another account is checked as that account's `AWSCloudFormationStackSetExecutionRole`, as
   [dynamic references](#stack-output-references-fngetstackoutput) are. It can have a password managed there only if that
-  role may use the secret and its key; without the role, or when the role does not trust the stack set's administrator,
-  the instance fails with `AccessDeniedException`.
+  role may use the secret and its key. Without the role, or when the role does not trust the stack set's administrator,
+  the managed password is refused with "The request names no caller."; a database that has none is created.
 
 ## RDS Associated Roles
 

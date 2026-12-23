@@ -31,6 +31,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackInstance;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.SecretListEntry;
 import tools.jackson.databind.JsonNode;
@@ -285,6 +286,31 @@ class CloudFormationManagedPasswordIamIntegrationTest {
     }
 
     @Test
+    void aStackSetInstanceNeedsThePermissionsOfTheExecutionRoleInItsAccount() {
+        String id = uniqueName("managed-");
+        String managed = cluster(id, "\"ManageMasterUserPassword\": true");
+        String target = "868700000001";
+
+        StackInstance withoutRole = deployInstance(target, managed);
+        assertEquals("FAILED", withoutRole.stackInstanceStatus().detailedStatusAsString());
+        assertTrue(withoutRole.statusReason().contains("The request names no caller."), withoutRole.statusReason());
+        StackInstance ownPassword = deployInstance(target,
+                cluster(uniqueName("own-"), "\"MasterUserPassword\": \"a-password-of-its-own\""));
+        assertEquals("SUCCEEDED", ownPassword.stackInstanceStatus().detailedStatusAsString(),
+                ownPassword::statusReason);
+
+        executionRole(target, statement("Allow", "rds:*", "*"));
+        StackInstance refused = deployInstance(target, managed);
+        assertEquals("FAILED", refused.stackInstanceStatus().detailedStatusAsString());
+        assertTrue(refused.statusReason().contains("AWSCloudFormationStackSetExecutionRole"), refused.statusReason());
+
+        String permitted = "868700000002";
+        executionRole(permitted, STORE + "," + statement("Allow", "kms:*", "*"));
+        StackInstance allowed = deployInstance(permitted, managed);
+        assertEquals("SUCCEEDED", allowed.stackInstanceStatus().detailedStatusAsString(), allowed::statusReason);
+    }
+
+    @Test
     void anOperationThatNamesNoCallerIsRefusedRatherThanMadeAsTheAccountsRoot() {
         String id = uniqueName("managed-");
         RequestScopes.runAs(ACCOUNT, REGION, () -> {
@@ -334,6 +360,39 @@ class CloudFormationManagedPasswordIamIntegrationTest {
         JsonNode created = createWithCloudControl(database, id, key, role);
         assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
         assertEquals(List.of(key), keysOfSecrets(id));
+    }
+
+    private static String cluster(String id, String password) {
+        return """
+                {"Resources": {"Database": {"Type": "AWS::RDS::DBCluster", "Properties": {"DBClusterIdentifier": "%s",
+                 "Engine": "aurora-postgresql", "MasterUsername": "dbadmin", %s}}}}
+                """.formatted(id, password);
+    }
+
+    /** The execution role of the stack sets of this account in {@code target}. */
+    private void executionRole(String target, String statements) {
+        EnforcementFixtures.createRole(cleanup, RestAssured.port, target, "/", "AWSCloudFormationStackSetExecutionRole",
+                """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                 "Principal": {"AWS": "arn:aws:iam::%s:root"}, "Action": "sts:AssumeRole"}]}
+                """.formatted(ACCOUNT), policyOf(statements));
+    }
+
+    /** Deploys {@code template} into {@code target} as the one instance of a new stack set. */
+    private StackInstance deployInstance(String target, String template) {
+        String stackSet = uniqueName("managed-set-");
+        root.createStackSet(request -> request.stackSetName(stackSet).templateBody(template));
+        cleanup.register(() -> {
+            try (CloudFormationClient admin = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                    Region.US_EAST_1)) {
+                admin.deleteStackInstances(request -> request.stackSetName(stackSet).accounts(target).regions(REGION)
+                        .retainStacks(false));
+                admin.deleteStackSet(request -> request.stackSetName(stackSet));
+            }
+        });
+        root.createStackInstances(request -> request.stackSetName(stackSet).accounts(target).regions(REGION));
+        return root.describeStackInstance(request -> request.stackSetName(stackSet).stackInstanceAccount(target)
+                .stackInstanceRegion(REGION)).stackInstance();
     }
 
     private static String stack(String database) {

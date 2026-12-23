@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
@@ -52,6 +53,14 @@ class CfnOperationCallerTest {
     @Test
     void anOperationThatNamesNobodyGivesACallerTheServiceRefusesAndNotNone() {
         when(roleAuthorizer.reader(ACCOUNT, "aws-cn")).thenReturn(Optional.empty());
+
+        assertEquals(new Caller.Session(null, null), operationCaller.caller("cn-north-1"));
+    }
+
+    @Test
+    void anOperationWhoseRoleIsNotToBeAssumedGivesACallerTheServiceRefusesToo() {
+        when(roleAuthorizer.reader(ACCOUNT, "aws-cn"))
+                .thenThrow(new AwsException("AccessDeniedException", "CloudFormation cannot assume the role.", 400));
 
         assertEquals(new Caller.Session(null, null), operationCaller.caller("cn-north-1"));
     }

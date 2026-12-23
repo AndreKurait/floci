@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
@@ -35,14 +36,20 @@ public class CfnOperationCaller {
 
     /**
      * The caller of a request to a service in {@code region}. Null with IAM enforcement off alone, which the services
-     * take for a request they check nobody for: an operation that names no caller is one they refuse.
+     * take for a request they check nobody for: an operation that names no caller is one they refuse, and so is a stack
+     * set instance whose execution role there is not to be assumed. Only what the service checks is refused then, not
+     * every database of the operation.
      */
     public Caller caller(String region) {
         if (!iamEnforcementFilter.enforces()) {
             return null;
         }
-        Optional<Caller.Session> known = roleAuthorizer.reader(regionResolver.getAccountId(),
-                regionResolver.partitionForRegion(region));
+        Optional<Caller.Session> known;
+        try {
+            known = roleAuthorizer.reader(regionResolver.getAccountId(), regionResolver.partitionForRegion(region));
+        } catch (AwsException e) {
+            return UNKNOWN;
+        }
         return known.isPresent() ? known.get() : UNKNOWN;
     }
 
@@ -51,7 +58,7 @@ public class CfnOperationCaller {
      * whatever thread it runs later: {@link #caller} then answers with that identity there. Nothing changes with IAM
      * enforcement off.
      *
-     * @throws io.floci.aws.core.common.AwsException where CloudFormation may not assume the role
+     * @throws AwsException where CloudFormation may not assume the role
      */
     public UnaryOperator<Runnable> asRequested(String roleArn, String accountId, String region) {
         if (!iamEnforcementFilter.enforces()) {
