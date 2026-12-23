@@ -163,7 +163,8 @@ class DynamoDbStreamsEventSourcePollerTest {
     private DynamoDbStreamsEventSourcePoller pollerOver(DynamoDbStreamReader streamReader, EsmStore store) {
         return new DynamoDbStreamsEventSourcePoller(
                 mock(Vertx.class), streamReader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
-                store, OBJECT_MAPPER, config, filterMatcher, batchFailures(), clock::get, polls);
+                store, OBJECT_MAPPER, config, filterMatcher, batchFailures(),
+                mock(EventSourceReadAccess.class), clock::get, polls);
     }
 
     private StreamBatchFailures batchFailures() {
@@ -271,7 +272,8 @@ class DynamoDbStreamsEventSourcePollerTest {
         Vertx vertx = mock(Vertx.class);
         DynamoDbStreamsEventSourcePoller p = new DynamoDbStreamsEventSourcePoller(
                 vertx, reader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
-                esmStore, OBJECT_MAPPER, config, filterMatcher, batchFailures(), clock::get);
+                esmStore, OBJECT_MAPPER, config, filterMatcher, batchFailures(),
+                mock(EventSourceReadAccess.class), clock::get);
 
         p.startPersistedPollers();
 
@@ -2615,8 +2617,8 @@ class DynamoDbStreamsEventSourcePollerTest {
     private DynamoDbStreamsEventSourcePoller timelinePoller(TestTime time) {
         return new DynamoDbStreamsEventSourcePoller(
                 TimelineVertx.timersOn(time), reader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
-                esmStore, OBJECT_MAPPER, config, filterMatcher, batchFailures(), time::currentTimeMillis,
-                PollExecutor.inline());
+                esmStore, OBJECT_MAPPER, config, filterMatcher, batchFailures(),
+                mock(EventSourceReadAccess.class), time::currentTimeMillis, PollExecutor.inline());
     }
 
     /** Polls that reached the stream: each lists the shards once. */
@@ -2798,7 +2800,8 @@ class DynamoDbStreamsEventSourcePollerTest {
         Vertx vertx = Vertx.vertx();
         DynamoDbStreamsEventSourcePoller real = new DynamoDbStreamsEventSourcePoller(
                 vertx, reader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
-                store, OBJECT_MAPPER, config, filterMatcher, batchFailures(), new EventSourceMappingActivity());
+                store, OBJECT_MAPPER, config, filterMatcher, batchFailures(),
+                mock(EventSourceReadAccess.class), new EventSourceMappingActivity());
         try {
             real.startPolling(esm);
 

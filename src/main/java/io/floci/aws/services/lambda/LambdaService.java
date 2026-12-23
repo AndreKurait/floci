@@ -2511,7 +2511,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String queueUrl = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? AwsArnUtils.arnToQueueUrl(eventSourceArn, config != null ? config.effectiveBaseUrl() : null)
                 : null;
-        if (queueUrl != null) {
+        if (queueUrl != null || AwsArnUtils.isArnFor(eventSourceArn, "dynamodb")) {
             requireReadableSource(target, eventSourceArn);
         }
         String filterKey = requestedFilterKey(request, target.functionArn());

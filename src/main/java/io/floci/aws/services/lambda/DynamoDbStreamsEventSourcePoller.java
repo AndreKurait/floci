@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -58,6 +59,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
     private final ObjectMapper objectMapper;
     private final PipesFilterMatcher filterMatcher;
     private final StreamBatchFailures batchFailures;
+    private final EventSourceReadAccess readAccess;
     private final long pollIntervalMs;
     private final LongSupplier clock;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
@@ -83,9 +85,10 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
                                             EmulatorConfig config,
                                             PipesFilterMatcher filterMatcher,
                                             StreamBatchFailures batchFailures,
+                                            EventSourceReadAccess readAccess,
                                             EventSourceMappingActivity activity) {
         this(vertx, streamReader, executorService, targetResolver, esmStore, objectMapper, config,
-                filterMatcher, batchFailures, System::currentTimeMillis, newPollExecutor(), activity);
+                filterMatcher, batchFailures, readAccess, System::currentTimeMillis, newPollExecutor(), activity);
     }
 
     DynamoDbStreamsEventSourcePoller(Vertx vertx, DynamoDbStreamReader streamReader,
@@ -96,9 +99,10 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
                                      EmulatorConfig config,
                                      PipesFilterMatcher filterMatcher,
                                      StreamBatchFailures batchFailures,
+                                     EventSourceReadAccess readAccess,
                                      LongSupplier clock) {
         this(vertx, streamReader, executorService, targetResolver, esmStore, objectMapper, config,
-                filterMatcher, batchFailures, clock, newPollExecutor());
+                filterMatcher, batchFailures, readAccess, clock, newPollExecutor());
     }
 
     /** Test seam: {@code pollExecutor} runs the polls, so a test can wait for them or run them inline. */
@@ -110,10 +114,11 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
                                      EmulatorConfig config,
                                      PipesFilterMatcher filterMatcher,
                                      StreamBatchFailures batchFailures,
+                                     EventSourceReadAccess readAccess,
                                      LongSupplier clock,
                                      ExecutorService pollExecutor) {
         this(vertx, streamReader, executorService, targetResolver, esmStore, objectMapper, config,
-                filterMatcher, batchFailures, clock, pollExecutor, new EventSourceMappingActivity());
+                filterMatcher, batchFailures, readAccess, clock, pollExecutor, new EventSourceMappingActivity());
     }
 
     /** Test seam: {@code activity} counts the events of each mapping for the event source mapping metrics. */
@@ -125,6 +130,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
                                      EmulatorConfig config,
                                      PipesFilterMatcher filterMatcher,
                                      StreamBatchFailures batchFailures,
+                                     EventSourceReadAccess readAccess,
                                      LongSupplier clock,
                                      ExecutorService pollExecutor,
                                      EventSourceMappingActivity activity) {
@@ -137,6 +143,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
         this.pollIntervalMs = config.services().lambda().pollIntervalMs();
         this.filterMatcher = filterMatcher;
         this.batchFailures = batchFailures;
+        this.readAccess = Objects.requireNonNull(readAccess, "readAccess");
         this.clock = clock;
         this.pollExecutor = pollExecutor;
         this.activity = activity;
@@ -308,6 +315,12 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
                 if (fn == null) {
                     LOG.warnv("DynamoDB Streams ESM {0}: function {1} not found, skipping",
                             esm.getUuid(), esm.getFunctionName());
+                    return;
+                }
+                Optional<String> refusal = readAccess.readRefusal(fn, esm.getEventSourceArn());
+                if (refusal.isPresent()) {
+                    LOG.warnv("DynamoDB Streams ESM {0}: the role of function {1} may not read stream {2}: {3}",
+                            esm.getUuid(), fn.getFunctionName(), esm.getEventSourceArn(), refusal.get());
                     return;
                 }
                 DynamoDbStreamReader.Stream stream = DynamoDbStreamReader.Stream.of(esm.getEventSourceArn());

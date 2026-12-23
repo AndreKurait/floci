@@ -9,6 +9,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -23,8 +24,15 @@ import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.BillingMode;
+import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
+import software.amazon.awssdk.services.dynamodb.model.StreamViewType;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.EventSourcePosition;
 import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
@@ -42,7 +50,9 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -52,9 +62,9 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 
 /**
- * With IAM enforcement on, an event source mapping reads its queue only as an execution role that Lambda may
+ * With IAM enforcement on, an event source mapping reads its queue or stream only as an execution role that Lambda may
  * assume and that may read it: when the mapping is created, and at each poll, as the role can lose the permission
- * later. A queue of another account needs that account's permission too, in the queue's own policy.
+ * later. A stream of another account needs that account's permission too, in the stream's own policy.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -68,7 +78,8 @@ class EventSourceMappingRoleReadIntegrationTest {
 
     /** Each source a mapping polls, with the actions its function's role needs to read it. */
     enum Source {
-        QUEUE("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes");
+        QUEUE("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"),
+        TABLE_STREAM("dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator");
 
         private final List<String> actions;
 
@@ -85,6 +96,9 @@ class EventSourceMappingRoleReadIntegrationTest {
 
     @Inject
     SqsEventSourcePoller queues;
+
+    @Inject
+    DynamoDbStreamsEventSourcePoller tableStreams;
 
     @Inject
     EsmStore mappings;
@@ -111,6 +125,26 @@ class EventSourceMappingRoleReadIntegrationTest {
                 .code(code -> code.zipFile(SdkBytes.fromByteArray(
                         LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'ok';")))));
         cleanup.register(() -> lambda.deleteFunction(r -> r.functionName(name)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Source.class, names = "QUEUE", mode = EnumSource.Mode.EXCLUDE)
+    void aStreamIsMappedOnlyToARoleThatMayReadIt(Source source) {
+        String arn = sourceIn(ACCOUNT, source, "own");
+
+        for (String missing : source.actions) {
+            allow(arn, source.actions.stream().filter(action -> !action.equals(missing)));
+
+            InvalidParameterValueException refused = assertThrows(InvalidParameterValueException.class,
+                    () -> map(arn), missing);
+            assertEquals(400, refused.statusCode());
+            assertEquals("Cannot access stream " + arn + ". Please ensure the role can perform the GetRecords, "
+                    + "GetShardIterator, DescribeStream, and ListStreams Actions on your stream in IAM.",
+                    refused.awsErrorDetails().errorMessage());
+        }
+
+        allow(arn, source.actions.stream());
+        assertNotNull(map(arn));
     }
 
     @ParameterizedTest
@@ -201,8 +235,12 @@ class EventSourceMappingRoleReadIntegrationTest {
 
     /** A disabled mapping of {@code arn} to the function, which only {@link #poll} polls, as if it were enabled. */
     private EventSourceMapping map(String arn) {
-        String uuid = lambda.createEventSourceMapping(r -> r.functionName(name).eventSourceArn(arn).enabled(false))
-                .uuid();
+        String uuid = lambda.createEventSourceMapping(r -> {
+            r.functionName(name).eventSourceArn(arn).enabled(false);
+            if (!arn.contains(":sqs:")) {
+                r.startingPosition(EventSourcePosition.TRIM_HORIZON);
+            }
+        }).uuid();
         cleanup.register(() -> lambda.deleteEventSourceMapping(r -> r.uuid(uuid)));
         EventSourceMapping mapping = mappings.getForAccount(ACCOUNT, uuid).orElseThrow();
         mapping.setEnabled(true);
@@ -214,6 +252,10 @@ class EventSourceMappingRoleReadIntegrationTest {
     private void poll(Source source, EventSourceMapping mapping) throws Exception {
         switch (source) {
             case QUEUE -> queues.pollAndInvoke(mapping).get(30, TimeUnit.SECONDS);
+            case TABLE_STREAM -> {
+                tableStreams.pollAndInvoke(mapping);
+                await().until(() -> !ClientProxy.unwrap(tableStreams).activePolls.containsKey(mapping.getUuid()));
+            }
         }
     }
 
@@ -245,6 +287,8 @@ class EventSourceMappingRoleReadIntegrationTest {
                 sqs.setQueueAttributes(r -> r.queueUrl(sqs.getQueueUrl(q -> q.queueName(name)).queueUrl())
                         .attributes(Map.of(QueueAttributeName.POLICY, sharing(source.actions, arn))));
             }
+            case TABLE_STREAM -> client(DynamoDbClient.builder(), OTHER_ACCOUNT).putResourcePolicy(
+                    r -> r.resourceArn(arn).policy(sharing(source.actions, arn)));
         }
     }
 
@@ -262,6 +306,19 @@ class EventSourceMappingRoleReadIntegrationTest {
                 String url = EnforcementFixtures.createQueue(cleanup, endpoint.getPort(), auth(account, "sqs"), name);
                 client(SqsClient.builder(), account).sendMessage(r -> r.queueUrl(url).messageBody(text));
                 yield "arn:aws:sqs:" + REGION.id() + ":" + account + ":" + name;
+            }
+            case TABLE_STREAM -> {
+                DynamoDbClient tables = client(DynamoDbClient.builder(), account);
+                String stream = tables.createTable(r -> r.tableName(name)
+                                .keySchema(k -> k.attributeName("pk").keyType(KeyType.HASH))
+                                .attributeDefinitions(a -> a.attributeName("pk").attributeType(ScalarAttributeType.S))
+                                .billingMode(BillingMode.PAY_PER_REQUEST)
+                                .streamSpecification(s -> s.streamEnabled(true)
+                                        .streamViewType(StreamViewType.KEYS_ONLY)))
+                        .tableDescription().latestStreamArn();
+                cleanup.register(() -> tables.deleteTable(r -> r.tableName(name)));
+                tables.putItem(r -> r.tableName(name).item(Map.of("pk", AttributeValue.fromS(text))));
+                yield stream;
             }
         };
     }

@@ -14,7 +14,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Whether an event source mapping may read its queue. Lambda reads it as the function's execution role, so
+ * Whether an event source mapping may read its queue or stream. Lambda reads it as the function's execution role, so
  * with IAM enforcement on the role has to be one Lambda can assume ({@link LambdaExecutionRoleTrust}) and needs each
  * action of the managed policy the Lambda developer guide names for the source
  * ({@link IamAuthorizedActions#eventSourceMappingRoleActions}); a source of another account has to allow the role in
@@ -39,7 +39,8 @@ public class EventSourceReadAccess {
      * Refuses CreateEventSourceMapping, for an enabled mapping and a disabled one alike, with
      * {@code InvalidParameterValueException}. For a queue, measured in us-east-1 on 2026-12-20, Lambda asks for
      * ReceiveMessage, then DeleteMessage, then GetQueueAttributes, the policy's order, and names the first the role
-     * lacks.
+     * lacks. For a stream the message names the same actions whichever is missing, as AWS's evaluation suite records
+     * it (https://github.com/aws/aws-emulator-evaluation-suite, "Cannot access stream").
      */
     void requireReadable(String roleArn, String functionArn, String sourceArn) {
         if (!enforced()) {
@@ -51,6 +52,10 @@ public class EventSourceReadAccess {
             return;
         }
         String action = refusal.get().action();
+        if (LambdaService.isStreamSource(sourceArn)) {
+            throw refused("Cannot access stream " + sourceArn + ". Please ensure the role can perform the GetRecords, "
+                    + "GetShardIterator, DescribeStream, and ListStreams Actions on your stream in IAM.");
+        }
         throw refused(action == null ? refusal.get().reason()
                 : "The function execution role does not have permissions to call "
                         + action.substring(action.indexOf(':') + 1) + " on SQS");
