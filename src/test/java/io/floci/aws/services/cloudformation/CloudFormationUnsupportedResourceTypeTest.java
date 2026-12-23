@@ -118,7 +118,9 @@ class CloudFormationUnsupportedResourceTypeTest {
         assertEquals("CREATE_COMPLETE", named.getStatus());
         assertEquals(STUB_REASON, named.getStatusReason());
         assertEquals("arn:aws:stub:::" + LOGICAL_ID, named.getAttributes().get("Arn"));
-        assertTrue(logged.stream().noneMatch(r -> r.getLevel().intValue() >= Level.WARNING.intValue()),
+        // Another class's stack may log to the same logger meanwhile.
+        assertTrue(logged.stream().noneMatch(r -> r.getLevel().intValue() >= Level.WARNING.intValue()
+                        && LogCapture.formatted(r).contains(LOGICAL_ID)),
                 "a type that is stubbed on purpose is no warning: " + rendered(logged));
         assertEquals("CREATE_FAILED", other.getStatus());
     }
