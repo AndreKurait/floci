@@ -8,6 +8,7 @@ import io.floci.aws.services.ecs.exec.EcsExecSessionRegistry;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsLoadBalancer;
+import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.TaskStatus;
@@ -445,8 +446,17 @@ class EcsGracefulStopConcurrencyServiceTest {
                 invocation.<EcsTask>getArgument(0).getTaskArn().equals(healthyTaskArn.get()));
         EcsService service = newService();
         createService(service, "checked", 1, List.of(loadBalancer("checked")));
+        EcsServiceModel checked = service.describeServices(CLUSTER, List.of("checked"), REGION).getFirst();
+        tick(service);
         tick(service);
         EcsTask old = onlyRunningTask(service, "checked");
+        assertEquals(List.of("PRIMARY IN_PROGRESS"), deployments(service, checked), "its target is in initial health");
+        assertTrue(service.eventsFor(checked).isEmpty());
+        healthyTaskArn.set(old.getTaskArn());
+        tick(service);
+        assertEquals(List.of("PRIMARY COMPLETED"), deployments(service, checked));
+        healthyTaskArn.set(null);
+        assertEquals(List.of("PRIMARY COMPLETED"), deployments(service, checked), "a target that fails later");
 
         service.updateService(CLUSTER, "checked", null, null, null, null, true, REGION);
         tick(service);
@@ -456,6 +466,7 @@ class EcsGracefulStopConcurrencyServiceTest {
         tick(service);
         tick(service);
         assertEquals("RUNNING", lastStatus(service, old), "the replacement's targets are still in initial health");
+        assertEquals(List.of("PRIMARY IN_PROGRESS", "ACTIVE COMPLETED"), deployments(service, checked));
         verify(lbRegistrar, never()).deregisterTask(argThat(task -> old.getTaskArn().equals(task.getTaskArn())),
                 any(), anyString());
 
@@ -465,9 +476,13 @@ class EcsGracefulStopConcurrencyServiceTest {
                 eq(REGION));
         await().atMost(TICK_BUDGET).until(() -> "STOPPED".equals(lastStatus(service, old)));
         assertEquals("RUNNING", lastStatus(service, replacement));
+        assertEquals(List.of("PRIMARY COMPLETED"), deployments(service, checked));
     }
 
-    
+    private static List<String> deployments(EcsService service, EcsServiceModel svc) {
+        return service.deploymentsFor(svc).stream()
+                .map(deployment -> deployment.getStatus() + " " + deployment.getRolloutState()).toList();
+    }
 
     @Test
     void preparationInterruptsTheScheduledPullBeforeWaitingForItsPass() throws Exception {

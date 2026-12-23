@@ -3599,10 +3599,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    private static boolean deploymentInProgress(ServiceDeployment deployment) {
-        return deployment != null && DEPLOYMENT_STATUS_IN_PROGRESS.equals(deployment.getStatus());
-    }
-
     /**
      * Stops one current task per tick with a load balancer target that has failed its checks for as long as its target
      * group asks, once its service's health check grace period has passed since it started, so the reconciler starts
@@ -6177,9 +6173,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * {@code length(services[?!(length(deployments) == `1` && runningCount == desiredCount)]) == `0`},
      * so reporting none leaves every SDK waiter polling until it times out.
      *
-     * <p>A task-definition change is applied in place rather than draining a previous
-     * deployment, so there is never a second ACTIVE entry beside the PRIMARY one. An INACTIVE
-     * service has no deployments. CodeDeploy services report their rollout in taskSets.
+     * <p>After it come the ACTIVE ones it is replacing ({@link #replacedDeployments}), so that waiter goes on until
+     * their tasks are gone. An INACTIVE service has no deployments. CodeDeploy services report their rollout in taskSets.
      */
     public List<Deployment> deploymentsFor(EcsServiceModel svc) {
         if (svc == null || !"ACTIVE".equals(svc.getStatus())
@@ -6190,13 +6185,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         String deploymentId = deploymentId(svc);
         // This deployment's own tasks: counting the ones still draining from the previous
         // deployment would report a task-definition change COMPLETED as soon as it was made.
-        long running = runningOnCurrentDeployment(svc);
-        boolean converged = running >= svc.getDesiredCount() && !hasProtectedStaleTask(svc);
+        int running = runningOnCurrentDeployment(svc).size();
         boolean rollbackPending = latestServiceDeployment(svc.getServiceArn(), candidate ->
                 DEPLOYMENT_STATUS_ROLLBACK_IN_PROGRESS.equals(candidate.getStatus())) != null;
         ServiceDeployment record = lockedCopyOf(deploymentRecordOf(svc));
-        boolean failed = deploymentId.equals(svc.getFailedDeploymentId());
-        ServiceDeployment failedRecord = failed ? failedDeploymentOf(svc) : null;
 
         Deployment d = new Deployment();
         d.setId(deploymentId);
@@ -6204,17 +6196,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         d.setTaskDefinition(svc.getTaskDefinition());
         d.setDesiredCount(svc.getDesiredCount());
         d.setPendingCount(svc.getPendingCount());
-        d.setRunningCount((int) running);
+        d.setRunningCount(running);
         d.setFailedTasks(record != null ? record.getFailedTasks() : 0);
-        if (failed) {
-            d.setRolloutState("FAILED");
-            d.setRolloutStateReason(failedRecord != null && failedRecord.getStatusReason() != null
-                    ? failedRecord.getStatusReason() : CIRCUIT_BREAKER_REASON);
-        } else {
-            d.setRolloutState(converged && !rollbackPending ? "COMPLETED" : "IN_PROGRESS");
-            d.setRolloutStateReason("ECS deployment " + deploymentId
-                    + (converged && !rollbackPending ? " completed." : " in progress."));
-        }
+        setRolloutState(d, svc, isAtSteadyState(svc) && !rollbackPending);
         // A deployment reports the placement it runs under the same way the service does: a
         // capacity provider strategy when there is one, a launch type otherwise, never both.
         if (svc.getCapacityProviderStrategy() != null && !svc.getCapacityProviderStrategy().isEmpty()) {
@@ -6235,7 +6219,72 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 : svc.getCreatedAt();
         d.setCreatedAt(startedAt);
         d.setUpdatedAt(startedAt);
-        return List.of(d);
+        return Stream.concat(Stream.of(d), replacedDeployments(svc)).toList();
+    }
+
+    private void setRolloutState(Deployment deployment, EcsServiceModel svc, boolean completed) {
+        if (deployment.getId().equals(svc.getFailedDeploymentId())) {
+            ServiceDeployment failed = failedDeploymentOf(svc);
+            deployment.setRolloutState("FAILED");
+            deployment.setRolloutStateReason(failed != null && failed.getStatusReason() != null
+                    ? failed.getStatusReason() : CIRCUIT_BREAKER_REASON);
+        } else {
+            deployment.setRolloutState(completed ? "COMPLETED" : "IN_PROGRESS");
+            deployment.setRolloutStateReason("ECS deployment " + deployment.getId()
+                    + (completed ? " completed." : " in progress."));
+        }
+    }
+
+    /**
+     * The earlier deployments whose tasks have not all stopped, the newest first. AWS lists each as ACTIVE, "a service
+     * deployment that still has running tasks, but are in the process of being replaced with a new PRIMARY deployment".
+     */
+    private Stream<Deployment> replacedDeployments(EcsServiceModel svc) {
+        Map<String, List<EcsTask>> tasksByDeployment = tasksOfEarlierDeployments(svc)
+                .collect(Collectors.groupingBy(t -> t.getDeploymentId() != null ? t.getDeploymentId()
+                        : legacyDeploymentId(svc.getServiceArn(), t.getTaskDefinitionArn())));
+        return tasksByDeployment.entrySet().stream()
+                .map(entry -> replacedDeployment(svc, entry.getKey(), entry.getValue()))
+                .sorted(Comparator.comparing(Deployment::getCreatedAt,
+                        Comparator.nullsFirst(Comparator.naturalOrder())).reversed());
+    }
+
+    /** @param remaining the tasks of the deployment that have not stopped, at least one */
+    private Deployment replacedDeployment(EcsServiceModel svc, String deploymentId, List<EcsTask> remaining) {
+        ServiceDeployment record = lockedCopyOf(deploymentRecordOf(svc.getServiceArn(), deploymentId));
+        ServiceRevision revision = record == null ? null : serviceRevisions.get(record.getTargetServiceRevisionArn());
+        EcsTask task = remaining.getFirst();
+
+        Deployment d = new Deployment();
+        d.setId(deploymentId);
+        d.setStatus("ACTIVE");
+        d.setTaskDefinition(task.getTaskDefinitionArn());
+        // Those the scheduler has not told to stop yet: it takes the number down as the replacements come up.
+        d.setDesiredCount((int) remaining.stream()
+                .filter(t -> !TaskStatus.STOPPED.name().equals(t.getDesiredStatus())).count());
+        d.setPendingCount((int) remaining.stream().filter(EcsService::isUnstarted).count());
+        d.setRunningCount((int) remaining.stream()
+                .filter(t -> TaskStatus.RUNNING.name().equals(t.getLastStatus())).count());
+        d.setFailedTasks(record != null ? record.getFailedTasks() : 0);
+        // One that was superseded before it had finished stays in progress.
+        setRolloutState(d, svc, record == null || DEPLOYMENT_STATUS_SUCCESSFUL.equals(record.getStatus()));
+        if (revision != null) {
+            if (revision.getCapacityProviderStrategy() != null && !revision.getCapacityProviderStrategy().isEmpty()) {
+                d.setCapacityProviderStrategy(revision.getCapacityProviderStrategy());
+            } else {
+                d.setLaunchType(revision.getLaunchType());
+            }
+            d.setNetworkConfiguration(revision.getNetworkConfiguration());
+            d.setServiceConnectConfiguration(revision.getServiceConnectConfiguration());
+        } else {
+            d.setLaunchType(task.getLaunchType());
+            d.setNetworkConfiguration(task.getNetworkConfiguration());
+        }
+        d.setPlatformVersion(task.getPlatformVersion());
+        d.setPlatformFamily(task.getPlatformFamily());
+        d.setCreatedAt(record != null ? record.getCreatedAt() : task.getCreatedAt());
+        d.setUpdatedAt(record != null ? record.getUpdatedAt() : task.getCreatedAt());
+        return d;
     }
 
     private ServiceDeployment failedDeploymentOf(EcsServiceModel svc) {
@@ -6269,13 +6318,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             return List.of();
         }
         String deploymentId = deploymentId(svc);
-        if (runningOnCurrentDeployment(svc) < svc.getDesiredCount()) {
+        if (runningOnCurrentDeployment(svc).size() < svc.getDesiredCount()) {
             Unplaced waiting = svc.getServiceArn() == null ? null : unplaced.get(svc.getServiceArn());
             return waiting == null || !waiting.deploymentId().equals(deploymentId) ? List.of()
                     : List.of(new ServiceEvent(UUID.nameUUIDFromBytes((deploymentId + ":unplaced:" + waiting.since())
                             .getBytes(StandardCharsets.UTF_8)).toString(), waiting.since(), unplacedMessage(svc)));
         }
-        if (hasProtectedStaleTask(svc)) {
+        if (!isAtSteadyState(svc)) {
             return List.of();
         }
         Instant at = svc.getLastDeploymentAt() != null ? svc.getLastDeploymentAt() : svc.getCreatedAt();
@@ -6301,9 +6350,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (svc.getDeploymentId() != null) {
             return svc.getDeploymentId();
         }
-        // Legacy fallback: services persisted before deploymentId was stored derive a stable
-        // id from the service ARN and task definition, so it still rolls over on a task-def change.
-        String seed = svc.getServiceArn() + ":" + svc.getTaskDefinition();
+        return legacyDeploymentId(svc.getServiceArn(), svc.getTaskDefinition());
+    }
+
+    /**
+     * Services persisted before deploymentId was stored derive a stable id from the service ARN and task definition, so
+     * it still rolls over on a task-def change.
+     */
+    private static String legacyDeploymentId(String serviceArn, String taskDefinition) {
+        String seed = serviceArn + ":" + taskDefinition;
         long hash = 0xcbf29ce484222325L;
         for (int i = 0; i < seed.length(); i++) {
             hash = (hash ^ seed.charAt(i)) * 0x100000001b3L;
@@ -6312,14 +6367,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * How many of the service's RUNNING tasks belong to the deployment it is currently on.
+     * The service's RUNNING tasks that belong to the deployment it is currently on.
      * Not {@code svc.getRunningCount()}, which also counts tasks still draining from the
      * previous deployment.
      */
-    private long runningOnCurrentDeployment(EcsServiceModel svc) {
+    private List<EcsTask> runningOnCurrentDeployment(EcsServiceModel svc) {
         EcsCluster cluster = resolveClusterByArn(svc.getClusterArn());
         if (cluster == null) {
-            return 0;
+            return List.of();
         }
         String currentDeploymentId = deploymentId(svc);
         String taskDefinitionArn = resolvedTaskDefinitionArn(svc, serviceRegion(svc));
@@ -6327,21 +6382,37 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(t -> ownedBy(t, svc, cluster))
                 .filter(t -> TaskStatus.RUNNING.name().equals(t.getLastStatus()))
                 .filter(t -> !isStaleForDeployment(t, currentDeploymentId, taskDefinitionArn))
-                .count();
+                .toList();
     }
 
-    private boolean hasProtectedStaleTask(EcsServiceModel svc) {
+    /**
+     * Whether the service "is healthy and at the desired number of tasks", with none left of an earlier deployment. ECS
+     * calls that a steady state, and it completes the deployment. A target that fails later does not take that back.
+     */
+    private boolean isAtSteadyState(EcsServiceModel svc) {
+        List<EcsTask> current = runningOnCurrentDeployment(svc);
+        return current.size() >= svc.getDesiredCount() && tasksOfEarlierDeployments(svc).findAny().isEmpty()
+                && (deploymentId(svc).equals(svc.getLastSettledDeploymentId())
+                        || current.stream().allMatch(task -> loadBalancerTargetsHealthy(task, svc)));
+    }
+
+    /**
+     * The tasks of earlier deployments that have not stopped. CodeDeploy itself decides when those it has replaced stop, so
+     * for its services only a protected one counts.
+     */
+    private Stream<EcsTask> tasksOfEarlierDeployments(EcsServiceModel svc) {
         EcsCluster cluster = resolveClusterByArn(svc.getClusterArn());
         if (cluster == null) {
-            return false;
+            return Stream.empty();
         }
+        boolean codeDeploy = "CODE_DEPLOY".equals(svc.getDeploymentController());
         String currentDeploymentId = deploymentId(svc);
         String taskDefinitionArn = resolvedTaskDefinitionArn(svc, serviceRegion(svc));
         return tasks.values().stream()
                 .filter(t -> ownedBy(t, svc, cluster))
-                .filter(t -> TaskStatus.RUNNING.name().equals(t.getLastStatus()))
+                .filter(t -> !TaskStatus.STOPPED.name().equals(t.getLastStatus()))
                 .filter(t -> isStaleForDeployment(t, currentDeploymentId, taskDefinitionArn))
-                .anyMatch(this::isProtectedTask);
+                .filter(t -> !codeDeploy || isProtectedTask(t));
     }
 
     /**
@@ -6477,20 +6548,20 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Marks the service's current deployment SUCCESSFUL once its own tasks are all running.
+     * Marks the service's current deployment SUCCESSFUL once the service has reached a steady state.
      * Only an IN_PROGRESS deployment moves, so a finished one never changes again.
      */
     private ServiceDeployment settleStatus(ServiceDeployment deployment) {
         EcsServiceModel svc = serviceByArn(deployment.getServiceArn());
         ServiceDeployment copy;
         boolean completedNow = false;
+        // Not under the deployment's lock, because it asks the load balancers for the health of their targets.
+        boolean steady = svc != null && isAtSteadyState(svc);
         synchronized (deployment) {
-            if (svc != null && deployment.getTargetServiceRevisionArn() != null
+            if (steady && deployment.getTargetServiceRevisionArn() != null
                     && deployment.getTargetServiceRevisionArn().endsWith("/" + taskSetId(svc))
                     && DEPLOYMENT_STATUS_IN_PROGRESS.equals(deployment.getStatus())
-                    && STATUS_ACTIVE.equals(svc.getStatus())
-                    && runningOnCurrentDeployment(svc) >= svc.getDesiredCount()
-                    && !hasProtectedStaleTask(svc)) {
+                    && STATUS_ACTIVE.equals(svc.getStatus())) {
                 Instant now = clock.instant();
                 deployment.setStatus(DEPLOYMENT_STATUS_SUCCESSFUL);
                 if (deployment.getAlarmNames() != null) {
@@ -6522,12 +6593,16 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /** The live record of the deployment the service is on, or null if none was recorded. */
     private ServiceDeployment deploymentRecordOf(EcsServiceModel svc) {
-        if (svc.getServiceArn() == null) {
+        return deploymentRecordOf(svc.getServiceArn(), deploymentId(svc));
+    }
+
+    private ServiceDeployment deploymentRecordOf(String serviceArn, String deploymentId) {
+        if (serviceArn == null) {
             return null;
         }
-        String suffix = "/" + taskSetId(svc);
+        String suffix = "/" + taskSetId(deploymentId);
         return serviceDeployments.values().stream()
-                .filter(d -> svc.getServiceArn().equals(d.getServiceArn()))
+                .filter(d -> serviceArn.equals(d.getServiceArn()))
                 .filter(d -> d.getTargetServiceRevisionArn() != null
                         && d.getTargetServiceRevisionArn().endsWith(suffix))
                 .findFirst().orElse(null);
@@ -6720,7 +6795,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             services.put(key, svc);
             return true;
         }
-        if (runningOnCurrentDeployment(svc) >= svc.getDesiredCount()
+        if (runningOnCurrentDeployment(svc).size() >= svc.getDesiredCount()
                 && !hasRunningTasksFromFailedDeployment(svc, pending)) {
             finishRollback(pending, true, null);
             services.put(key, svc);
@@ -7442,7 +7517,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // per active instance: equality means every instance runs the current deployment. A stale
         // task still RUNNING (protected from stopping) is in runningCount but not here. No
         // instances is vacuously converged, as REPLICA at desiredCount 0.
-        boolean converged = currentRunning == activeInstances.size() && !hasProtectedStaleTask(svc);
+        boolean converged = currentRunning == activeInstances.size() && isAtSteadyState(svc);
         // Under UpdateService's locks: a forced update that landed mid-pass leaves a launch stamped
         // with the deployment it replaced, which the count above takes for converged. Announce
         // only while the evaluated deployment is still the service's current one.
@@ -7709,8 +7784,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         svc.setRunningCount((int) running);
         svc.setPendingCount(startingTasks.size());
 
-        emitDeploymentProgress(key, svc, currentDeploymentId,
-                current >= svc.getDesiredCount() && !hasProtectedStaleTask(svc), region);
+        emitDeploymentProgress(key, svc, currentDeploymentId, isAtSteadyState(svc), region);
 
         if (current + startingTasks.size() < svc.getDesiredCount()) {
             if (!leftoverContainersCleared()) {
@@ -7804,7 +7878,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         }
                     });
         }
-        if (current >= svc.getDesiredCount() && !deploymentInProgress(deployment)) {
+        if (current >= svc.getDesiredCount()) {
             replaceTasksFailingLoadBalancerChecks(svc,
                     runningTasks.stream().filter(t -> !staleTasks.contains(t)).toList(), region);
         }

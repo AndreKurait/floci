@@ -776,14 +776,18 @@ have been drained.
 
 #### Service deployments
 
-An `ACTIVE` service reports exactly one `PRIMARY` entry in `services[].deployments`,
-synthesized from the service's current state rather than tracked as a rollout. This is
-what AWS's `ServicesStable` waiter accepts on, so `aws ecs wait services-stable`, the
-SDK waiters, and Terraform's `aws_ecs_service` all converge normally. A deleted
-(`INACTIVE`) service reports an empty list.
+An `ACTIVE` service reports one `PRIMARY` entry in `services[].deployments`, the most
+recent deployment, synthesized from the service's current state. While tasks of an earlier
+deployment have not all stopped, that one follows as `ACTIVE`, with its own task definition
+and counts. AWS's `ServicesStable` waiter wants a single deployment, so
+`aws ecs wait services-stable`, the SDK waiters, and Terraform's `aws_ecs_service` go on
+until the new tasks have taken over. A deleted (`INACTIVE`) service reports an empty list.
 
-`rolloutState` is `COMPLETED` once `runningCount` reaches `desiredCount`, and
-`IN_PROGRESS` before that. The deployment `id` is derived from the service ARN and its
+`rolloutState` of the `PRIMARY` one is `COMPLETED` once the service has reached a steady
+state, and `IN_PROGRESS` before that: `desiredCount` of its tasks run, no task of an earlier
+deployment is left, and behind a load balancer their targets are `healthy`. The steady-state
+event, `SUCCESSFUL` in `DescribeServiceDeployments` and `SERVICE_DEPLOYMENT_COMPLETED` follow
+the same rule. The deployment `id` is derived from the service ARN and its
 task definition, so it is stable across calls and across restarts, and rolls over when
 the task definition changes. `createdAt` tracks the deployment rather than the service:
 it is the service's creation time until a task-definition change starts a new
@@ -791,10 +795,10 @@ deployment, and moves with it thereafter.
 
 Known differences from AWS:
 
-- There is never a second `ACTIVE` deployment draining alongside the `PRIMARY` one.
-  The running tasks *are* rolled onto a changed task definition (replacements on the new
-  revision normally start first, then the stale tasks are drained, one reconciler tick apart), but
-  the deployments list reports only the single `PRIMARY` throughout.
+- A CloudFormation stack goes on once a service's tasks run. AWS also waits until their load
+  balancer targets are `healthy`.
+- The running tasks are rolled onto a changed task definition all at once: replacements on the
+  new revision normally start first, then the stale tasks are drained, one reconciler tick apart.
   A Docker-backed `REPLICA` service with an explicit `minimumHealthyPercent: 0` stops
   stale tasks first when their fixed published ports conflict with the replacement's ports.
   See [stable-port replacement](#stable-port-replacement) below.
@@ -812,8 +816,7 @@ Known differences from AWS:
 - `pendingCount` is always `0`, matching the top-level service field.
 - `forceNewDeployment` (with an unchanged task definition) mints a new deployment `id`
   and rolls the running tasks: a replacement on the new deployment normally starts first, then
-  the task from the previous deployment is drained one reconciler tick later. The
-  `deployments` list still reports a single `PRIMARY` throughout.
+  the task from the previous deployment is drained one reconciler tick later.
 - A task of a service with `loadBalancers` that runs on a container instance is registered in a
   target group of target type `instance` as ECS registers it on AWS: the container instance's
   `ec2InstanceId` on the container's host port. The load balancer and its health checks reach

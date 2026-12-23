@@ -745,7 +745,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
      * starts from scratch.
      */
     @Test
-    void anUpdateThatCannotStartFailsWithoutTouchingTheDeploymentBeforeIt() {
+    void anUpdateThatCannotStartFailsWithoutTouchingTheDeploymentBeforeIt() throws Exception {
         EcsService service = newService();
         healthy = true;
         String first = createService(service, "cb-upd", 1, breaker(true, false)).getDeploymentId();
@@ -773,6 +773,8 @@ class EcsServiceDeploymentCircuitBreakerTest {
         String third = service.updateService("cb-upd-cluster", "cb-upd",
                 "cb-upd-fam:" + fixed.getRevision(), null, null, REGION).getDeploymentId();
         service.reconcileServices();
+        service.reconcileServices();
+        service.awaitPendingStops();
 
         assertEquals("SUCCESSFUL", deploymentOf(service, "cb-upd", third).getStatus(),
                 "a new deployment is not held back by the failed one before it");
