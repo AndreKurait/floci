@@ -88,7 +88,8 @@ addressed by these reader checks.
 
 `ListExecutions` honors `statusFilter` when listing a state machine's executions. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
 Omitting the filter returns all statuses. Invalid filter values or types return
-`ValidationException`. Map Run execution listing and `PENDING_REDRIVE` filtering are not
+`ValidationException`. With a `mapRunArn`, it lists the child executions of that Distributed Map run, Standard and
+Express (see [Distributed Map child executions](#distributed-map-child-executions)). `PENDING_REDRIVE` filtering is not
 supported; `PENDING_REDRIVE` returns `ValidationException` even when a `mapRunArn` is supplied.
 
 Lambda task invocation retains the alias or version from `FunctionName`, the
@@ -386,10 +387,25 @@ way a cut `Parallel` branch does.
 Each item, or batch, of a Distributed `Map` runs as an execution of its own, and that is the one its states read in the
 Context Object. `$$.Execution.Id` and `$$.Execution.Name` are the ARN and name a `ResultWriter` gives the child, as
 [AWS's evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite) expects, `$$.Execution.Input` is the
-child's input and `$$.Execution.StartTime` its start. The fields of the Map state itself, `ItemSelector` among them,
-read the parent execution, and `$$.StateMachine` is the parent's in both. Floci does not store the children, so
-`DescribeExecution`, `GetExecutionHistory` and `StopExecution` find none by its ARN. Stopping the parent stops the tasks
-its children wait on.
+child's input and `$$.Execution.StartTime` its start. The fields of the Map state itself, `ItemSelector` among them, read the
+parent execution. In a child, `$$.StateMachine.Id` is the ARN of the child's state machine, named
+`<parent name>/<label>` as `$$.StateMachine.Name` is; AWS's documents do not give that name, so it is Floci's reading.
+
+Floci keeps the children for the API to find, in memory only, so a restart forgets them and `DescribeMapRun` keeps its
+counts. It keeps at most 10,000 finished children across all runs, dropping the oldest closed run whole, and never a
+child that is running.
+
+- `DescribeExecution` answers for a child, Standard or Express, with its `mapRunArn` and `itemCount`.
+- `ListExecutions` with a `mapRunArn` lists the children of that run, Standard and Express, as AWS documents.
+- `GetExecutionHistory` and `StopExecution` answer for a Standard child only: its history runs from `ExecutionStarted`
+  to its outcome, and a stop aborts it and fails its item with `States.TaskFailed`, so the Map's tolerated-failure
+  settings decide what follows. AWS does not support either operation for an Express state machine, and the error it
+  gives for an Express child is not documented; Floci answers `ExecutionDoesNotExist`, as for an execution it never
+  ran. The events of an Express child go to the log group of the parent.
+- A child belongs to the account and Region of its ARN: another account, or another Region, finds it with none of
+  these operations.
+
+Stopping the parent stops the tasks its children wait on, and a child still running when its Map Run ends is aborted.
 
 ## Distributed Map ItemReader
 
@@ -743,7 +759,8 @@ after the name (`express:<stateMachine>:<name>:<id>`). Reusing an Express name n
 earlier execution and never fails with `ExecutionAlreadyExists`.
 
 One more. AWS keeps no record of an Express execution once it ends, only its logs, and does not serve
-`DescribeExecution`, `GetExecutionHistory` or `ListExecutions` for one. Floci keeps every Express
+`DescribeExecution`, `GetExecutionHistory` or `ListExecutions` for one, bar the children of a Distributed Map
+run. Floci keeps every Express
 execution, running or finished, in its execution store (and, in persistent mode, in
 `sfn-executions.json`), and nothing evicts them while the emulator runs. A workload that
 starts the same Express name in a tight loop therefore grows that store without bound.

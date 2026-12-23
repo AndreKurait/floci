@@ -35,7 +35,8 @@ import static org.junit.jupiter.api.Assertions.fail;
  * with a {@code mapRunArn} and StopExecution, and read their own state machine from the Context Object. The AWS
  * guide for Distributed Map describes each child as a workflow execution of its own, and the ListExecutions
  * reference describes the {@code mapRunArn} filter and the {@code mapRunArn} and {@code itemCount} of what it
- * returns. A child of an Express child workflow is not listed.
+ * returns. A child of an Express child workflow is listed and described too, and has no history and cannot be
+ * stopped. A child belongs to the account and Region of its Map run.
  */
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -44,6 +45,10 @@ class StepFunctionsMapRunChildExecutionsIntegrationTest {
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String PARENT = "child-executions-parent";
+    private static final String ACCOUNT = "000000000000";
+    private static final String OTHER_ACCOUNT = "111111111111";
+    private static final String REGION = "us-east-1";
+    private static final String OTHER_REGION = "eu-west-1";
     private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String stateMachineArn;
@@ -310,16 +315,36 @@ class StepFunctionsMapRunChildExecutionsIntegrationTest {
 
     @Test
     @Order(17)
-    void anExpressChildIsNeitherStoredNorListed() throws Exception {
+    void anExpressChildIsListedAndDescribedButHasNoHistoryAndCannotBeStopped() throws Exception {
         String expressArn = createStateMachine(PARENT + "-express", mapDefinition("EXPRESS", "",
                 "{\"Keep\": {\"Type\": \"Pass\", \"End\": true}}", "Keep"));
         String execArn = startExecution(expressArn, "{}");
         assertEquals("SUCCEEDED", waitForTerminalState(execArn).jsonPath().getString("status"));
         String expressRun = mapRunArnFromHistory(execArn);
 
-        Response listed = listExecutions("{\"mapRunArn\": \"" + expressRun + "\"}");
-        listed.then().statusCode(200);
-        assertEquals(0, children(listed).size());
+        List<JsonNode> listed = children(listExecutions("{\"mapRunArn\": \"" + expressRun + "\"}"));
+        assertEquals(3, listed.size());
+        for (JsonNode child : listed) {
+            assertEquals(expressRun, child.path("mapRunArn").asString());
+            assertEquals(1, child.path("itemCount").asInt());
+            assertEquals("SUCCEEDED", child.path("status").asString());
+            assertTrue(child.path("executionArn").asString().contains(":execution:" + PARENT + "-express/Fan:"),
+                    "unexpected child ARN: " + child.path("executionArn"));
+        }
+        assertEquals(3, children(listExecutions(
+                "{\"mapRunArn\": \"" + expressRun + "\", \"statusFilter\": \"SUCCEEDED\"}")).size());
+
+        String childArn = listed.get(0).path("executionArn").asString();
+        Response described = describeExecution(childArn);
+        assertEquals("SUCCEEDED", described.jsonPath().getString("status"));
+        assertEquals(expressRun, described.jsonPath().getString("mapRunArn"));
+        assertEquals(listed.get(0).path("stateMachineArn").asString(),
+                described.jsonPath().getString("stateMachineArn"));
+        assertNotNull(described.jsonPath().getString("output"));
+
+        assertExecutionDoesNotExist(sfn("GetExecutionHistory", "{\"executionArn\": \"" + childArn + "\"}"));
+        assertExecutionDoesNotExist(sfn("StopExecution", "{\"executionArn\": \"" + childArn + "\"}"));
+        assertEquals("SUCCEEDED", describeExecution(childArn).jsonPath().getString("status"));
     }
 
     @Test
@@ -401,7 +426,88 @@ class StepFunctionsMapRunChildExecutionsIntegrationTest {
         assertEquals(List.of("ABORTED", "FAILED"), statuses);
     }
 
+    @Test
+    @Order(20)
+    void anotherAccountCannotDescribeReadOrListAChild() throws Exception {
+        String childArn = children(listExecutions("{\"mapRunArn\": \"" + mapRunArn + "\"}"))
+                .get(0).path("executionArn").asString();
+        String body = "{\"executionArn\": \"" + childArn + "\"}";
+        String list = "{\"mapRunArn\": \"" + mapRunArn + "\"}";
+
+        assertExecutionDoesNotExist(sfnAs(OTHER_ACCOUNT, REGION, "DescribeExecution", body));
+        assertExecutionDoesNotExist(sfnAs(OTHER_ACCOUNT, REGION, "GetExecutionHistory", body));
+        assertExecutionDoesNotExist(sfnAs(OTHER_ACCOUNT, REGION, "StopExecution", body));
+        assertResourceNotFound(sfnAs(OTHER_ACCOUNT, REGION, "ListExecutions", list));
+        assertEquals("SUCCEEDED", describeExecution(childArn).jsonPath().getString("status"));
+    }
+
+    @Test
+    @Order(21)
+    void anotherRegionCannotDescribeReadOrListAChild() throws Exception {
+        String childArn = children(listExecutions("{\"mapRunArn\": \"" + mapRunArn + "\"}"))
+                .get(0).path("executionArn").asString();
+        String body = "{\"executionArn\": \"" + childArn + "\"}";
+        String list = "{\"mapRunArn\": \"" + mapRunArn + "\"}";
+
+        Response described = sfnAs(ACCOUNT, OTHER_REGION, "DescribeExecution", body);
+        described.then().statusCode(400);
+        assertEquals("InvalidArn", described.jsonPath().getString("__type"));
+        assertExecutionDoesNotExist(sfnAs(ACCOUNT, OTHER_REGION, "GetExecutionHistory", body));
+        assertExecutionDoesNotExist(sfnAs(ACCOUNT, OTHER_REGION, "StopExecution", body));
+        assertResourceNotFound(sfnAs(ACCOUNT, OTHER_REGION, "ListExecutions", list));
+    }
+
+    @Test
+    @Order(22)
+    void anotherAccountCannotStopARunningChild() throws Exception {
+        String waitingArn = createStateMachine(PARENT + "-foreign-stop", mapDefinition("STANDARD",
+                "\"ToleratedFailureCount\": 3,", "{\"Hold\": {\"Type\": \"Wait\", \"Seconds\": 60, \"End\": true}}",
+                "Hold", "[1]"));
+        String execArn = startExecution(waitingArn, "{}");
+        String waitingRun = await("the child to be running")
+                .atMost(Duration.ofSeconds(15))
+                .pollInterval(Duration.ofMillis(20))
+                .until(() -> findMapRunArn(execArn), arn -> arn != null && !runningChildren(arn).isEmpty());
+        String childArn = runningChildren(waitingRun).get(0).path("executionArn").asString();
+        String body = "{\"executionArn\": \"" + childArn + "\"}";
+
+        assertExecutionDoesNotExist(sfnAs(OTHER_ACCOUNT, REGION, "StopExecution", body));
+        assertEquals("RUNNING", describeExecution(childArn).jsonPath().getString("status"));
+
+        sfn("StopExecution", body).then().statusCode(200);
+        assertEquals("ABORTED", describeExecution(childArn).jsonPath().getString("status"));
+        assertEquals("SUCCEEDED", waitForTerminalState(execArn).jsonPath().getString("status"));
+    }
+
     // ──────────────────────────── Helpers ────────────────────────────
+
+    private static Response sfn(String operation, String body) {
+        return given()
+                .header("X-Amz-Target", "AWSStepFunctions." + operation)
+                .contentType(SFN_CONTENT_TYPE)
+                .body(body)
+                .when().post("/");
+    }
+
+    private static Response sfnAs(String account, String region, String operation, String body) {
+        return given()
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account + "/20260101/" + region
+                        + "/states/aws4_request, SignedHeaders=host, Signature=abc")
+                .header("X-Amz-Target", "AWSStepFunctions." + operation)
+                .contentType(SFN_CONTENT_TYPE)
+                .body(body)
+                .when().post("/");
+    }
+
+    private static void assertExecutionDoesNotExist(Response response) {
+        response.then().statusCode(400);
+        assertEquals("ExecutionDoesNotExist", response.jsonPath().getString("__type"));
+    }
+
+    private static void assertResourceNotFound(Response response) {
+        response.then().statusCode(400);
+        assertEquals("ResourceNotFound", response.jsonPath().getString("__type"));
+    }
 
     private static List<JsonNode> runningChildren(String mapRun) {
         try {

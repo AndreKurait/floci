@@ -4126,10 +4126,10 @@ public class AslExecutor {
         DistributedChildren distributedChildren = null;
         if (distributed) {
             // AWS documents that the parent's logging covers Express children, and says nothing of Standard ones.
-            // It lists none of an Express child's own, so only a Standard child is kept for the API to find.
-            distributedChildren = new DistributedChildren(mapRun, chain,
-                    expressChildren || childCount == 0 ? null : childStore(),
-                    expressChildren ? sfnService.get().loggedChildren(sm) : null, childCount);
+            // Both kinds are kept for DescribeExecution and ListExecutions to find; only a Standard child has a
+            // history for GetExecutionHistory.
+            distributedChildren = new DistributedChildren(mapRun, chain, childCount == 0 ? null : childStore(),
+                    expressChildren ? sfnService.get().loggedChildren(sm) : null, expressChildren, childCount);
             distributedChildren.open();
         } else {
             for (int i = 0; i < childCount; i++) {
@@ -4657,31 +4657,33 @@ public class AslExecutor {
                 StepFunctionsResourceType.MAP_RUN.prefix() + smName + "/" + label + ":" + id).toString());
     }
 
-    /** Where a Standard child execution is kept for the API to find, null where there is no service to keep it. */
+    /** Where a child execution is kept for the API to find, null where there is no service to keep it. */
     private StepFunctionsService childStore() {
         return sfnService == null || !sfnService.isResolvable() ? null : sfnService.get();
     }
 
     /**
-     * The child executions of one Distributed Map run. A Standard child is kept by {@link StepFunctionsService} for
-     * as long as the run and its retained children are, so DescribeExecution, GetExecutionHistory, ListExecutions
-     * and StopExecution find it. An Express child's events go to the log group of the parent, as AWS documents, and
-     * the API lists none of them.
+     * The child executions of one Distributed Map run. {@link StepFunctionsService} keeps every child, for as long as
+     * the run and its retained children are, so DescribeExecution and ListExecutions find it. A Standard child also
+     * has its history, so GetExecutionHistory and StopExecution find it too. An Express child has none: its events go
+     * to the log group of the parent, as AWS documents, and the API answers neither of those for it.
      */
     private final class DistributedChildren {
         private final MapRunIdentity mapRun;
         private final HistoryChain parent;
         private final StepFunctionsService store;
         private final BiConsumer<String, HistoryEvent> log;
+        private final boolean express;
         private final AtomicReferenceArray<HistoryChain> chains;
         private final HistoryChain released;
 
         DistributedChildren(MapRunIdentity mapRun, HistoryChain parent, StepFunctionsService store,
-                            BiConsumer<String, HistoryEvent> log, int childCount) {
+                            BiConsumer<String, HistoryEvent> log, boolean express, int childCount) {
             this.mapRun = mapRun;
             this.parent = parent;
             this.store = store;
             this.log = log;
+            this.express = express;
             this.chains = new AtomicReferenceArray<>(childCount);
             this.released = parent.childExecution();
             this.released.abandon();
@@ -4701,18 +4703,20 @@ public class AslExecutor {
             child.setStartDate(EpochSeconds.fromMillis(clock.millis()));
             child.setInput(input.toString());
             MapRunChildren.Child registered = null;
-            HistoryChain chain;
-            if (store == null) {
-                chain = log == null
-                        ? parent.childExecution()
-                        : parent.childExecution(event -> log.accept(child.getExecutionArn(), event));
-            } else {
-                registered = store.startMapRunChild(mapRun.arn(), child, sm);
+            if (store != null) {
+                registered = store.startMapRunChild(mapRun.arn(), child, sm, express);
                 if (registered == null) {
                     throw new InterruptedException("The map run " + mapRun.arn() + " has ended.");
                 }
                 registered.bind(Thread.currentThread());
+            }
+            HistoryChain chain;
+            if (!express && registered != null) {
                 chain = parent.childExecution(registered.history());
+            } else {
+                chain = log == null
+                        ? parent.childExecution()
+                        : parent.childExecution(event -> log.accept(child.getExecutionArn(), event));
             }
             // Recorded before the child can be cut, so a child cut before its first state still has its start.
             chain.startChild(StepFunctionsService.startedEvent(child, sm));
