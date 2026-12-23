@@ -251,6 +251,43 @@ class EcsTaskRoleCredentialsTest {
         assertNotEquals(first.getAccessKeyId(), second.getAccessKeyId());
     }
 
+    // Catches: a refused renewal handing out the session of a role that was deleted, as the renewal poll revokes it.
+    @Test
+    void aRefusedRenewalRevokesTheSessionOfARoleThatWasDeleted() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(60L);
+        credentials = new EcsTaskRoleCredentials(iamService, config);
+        Instant now = clock.instant();
+        String path = credentials.issue(TASK_ARN, roleArn, "000000000000", now).orElseThrow();
+        SessionCredential first = credentials.resolveByPath(path, now).orElseThrow();
+        credentials.requireTrustOnRenewal(TASK_ARN, () -> false);
+        iamService.deleteRole("ecsTaskRole");
+
+        assertTrue(credentials.resolveByPath(path, at(now.plusSeconds(59))).isEmpty());
+
+        assertTrue(iamService.findSecretKey(first.getAccessKeyId(), first.getSessionToken()).isEmpty());
+        assertTrue(sessions.scan(key -> true).isEmpty());
+    }
+
+    // Catches: a refused renewal handing out the session of a role made again under the name of the one it was for.
+    @Test
+    void aRefusedRenewalRevokesTheSessionOfARoleThatWasMadeAgain() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(60L);
+        credentials = new EcsTaskRoleCredentials(iamService, config);
+        Instant now = clock.instant();
+        String path = credentials.issue(TASK_ARN, roleArn, "000000000000", now).orElseThrow();
+        SessionCredential first = credentials.resolveByPath(path, now).orElseThrow();
+        credentials.requireTrustOnRenewal(TASK_ARN, () -> false);
+        iamService.deleteRole("ecsTaskRole");
+        iamService.createRole("ecsTaskRole", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+
+        assertTrue(credentials.resolveByPath(path, at(now.plusSeconds(59))).isEmpty());
+
+        assertTrue(iamService.findSecretKey(first.getAccessKeyId(), first.getSessionToken()).isEmpty());
+        assertTrue(sessions.scan(key -> true).isEmpty());
+    }
+
     @Test
     void oneSecondTtlReusesTheSessionUntilItExpires() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);

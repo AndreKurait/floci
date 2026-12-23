@@ -124,13 +124,7 @@ public class EcsTaskRoleCredentials {
             return Optional.empty();
         }
         if (current != null) {
-            current.previous.removeIf(session -> {
-                if (!session.getExpiration().isAfter(now)) {
-                    iamService.unregisterSession(accountId, session.getAccessKeyId());
-                    return true;
-                }
-                return false;
-            });
+            dropExpiredGenerations(current, accountId, now);
             if (current.session.getExpiration().isAfter(now.plusSeconds(rotationWindowSeconds()))) {
                 return Optional.of(current.path);
             }
@@ -162,6 +156,16 @@ public class EcsTaskRoleCredentials {
         return Optional.of(path);
     }
 
+    private void dropExpiredGenerations(Issued current, String accountId, Instant now) {
+        current.previous.removeIf(session -> {
+            if (!session.getExpiration().isAfter(now)) {
+                iamService.unregisterSession(accountId, session.getAccessKeyId());
+                return true;
+            }
+            return false;
+        });
+    }
+
     /** How long before a session ends the next one is minted, which a workload handed its sessions must ask within. */
     public long rotationWindowSeconds() {
         return Math.min(ROTATE_WITHIN_SECONDS, ttlSeconds / 10);
@@ -177,6 +181,13 @@ public class EcsTaskRoleCredentials {
             return Optional.empty();
         }
         if (rotationDue(issued, now) && !stillTrusted(issued)) {
+            Optional<IamRole> role = resolveRole(issued.session.getRoleArn(), issued.session.getOriginAccountId());
+            if (role.isEmpty() || !Objects.equals(issued.roleId, role.get().getRoleId())) {
+                // A role that is gone, or made again under the name, loses its session at once, as a renewal does.
+                revoke(issued);
+                return Optional.empty();
+            }
+            dropExpiredGenerations(issued, issued.session.getOriginAccountId(), now);
             return issued.session.getExpiration().isAfter(now) ? Optional.of(issued.session) : Optional.empty();
         }
         return issue(issued.session.getEcsTaskArn(), issued.session.getRoleArn(),
@@ -187,8 +198,9 @@ public class EcsTaskRoleCredentials {
 
     /**
      * Has {@link #resolveByPath} ask {@code stillTrusted} before it mints the workload's next session, which the
-     * workload's service did before its first: a refusal mints nothing, and the session the workload has runs out.
-     * Dropped with the workload's sessions, on {@link #revoke(String)}.
+     * workload's service did before its first: a refusal mints nothing, and the session the workload has runs out,
+     * unless the role is gone or was made again, which revokes it at once. Dropped with the workload's sessions, on
+     * {@link #revoke(String)}.
      */
     public synchronized void requireTrustOnRenewal(String workloadArn, BooleanSupplier stillTrusted) {
         if (workloadArn != null && byWorkloadArn.containsKey(workloadArn)) {

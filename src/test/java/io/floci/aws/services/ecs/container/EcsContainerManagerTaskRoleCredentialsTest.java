@@ -16,7 +16,10 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.KeyValuePair;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskOverride;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
@@ -72,6 +75,9 @@ class EcsContainerManagerTaskRoleCredentialsTest {
 
     private ContainerBuilder.Builder builder;
     private ContainerBuilder containerBuilder;
+    private ContainerLifecycleManager launchLifecycle;
+    private EcrRegistryManager launchRegistry;
+    private RegionResolver launchRegions;
     private EmulatorConfig config;
     private EcsTaskRoleCredentials taskRoleCredentials;
     private EcsCredentialsProxy credentialsProxy;
@@ -112,12 +118,19 @@ class EcsContainerManagerTaskRoleCredentialsTest {
         credentialsProxy = mock(EcsCredentialsProxy.class);
         linkLocalAddresses = new EcsTaskLinkLocalAddresses();
 
-        manager = new EcsContainerManager(containerBuilder, lifecycleManager,
+        launchLifecycle = lifecycleManager;
+        launchRegistry = ecrRegistryManager;
+        launchRegions = mock(RegionResolver.class);
+        manager = managerIssuingWith(taskRoleCredentials);
+    }
+
+    private EcsContainerManager managerIssuingWith(EcsTaskRoleCredentials credentials) {
+        return new EcsContainerManager(containerBuilder, launchLifecycle,
                 mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
-                mock(RegionResolver.class), awsEnv, mock(SsmService.class),
-                mock(SecretsManagerService.class), mock(S3Service.class), ecrRegistryManager,
+                launchRegions, awsEnv, mock(SsmService.class),
+                mock(SecretsManagerService.class), mock(S3Service.class), launchRegistry,
                 mock(HostVolumePolicy.class), null, null,
-                taskRoleCredentials, credentialsProxy, linkLocalAddresses);
+                credentials, credentialsProxy, linkLocalAddresses);
     }
 
     @Test
@@ -592,6 +605,54 @@ class EcsContainerManagerTaskRoleCredentialsTest {
 
         assertEquals("ResourceInitializationError", stopped.getErrorCode());
         verify(taskRoleCredentials, never()).issue(any(), any(), any(), any());
+    }
+
+    // Catches: a role whose trust was removed after the task started still minting the task's next session.
+    @Test
+    void aRoleThatStopsTrustingEcsTasksGetsNoNewSessionWhenTheTasksCredentialsRenew() {
+        EcsTaskRoleCredentials sessions = realSessionsOfTheRole();
+        manager = managerIssuingWith(sessions);
+        ServiceRoleAuthorizer roles = enforcingRoles();
+        manager.startTask(task(), taskDef(ROLE_ARN, "app"), null, "us-east-1");
+        Instant started = Instant.now();
+        String path = sessions.issue(TASK_ARN, ROLE_ARN, "000000000000", started).orElseThrow();
+        SessionCredential first = sessions.resolveByPath(path, started).orElseThrow();
+        when(roles.refusal(eq(ROLE_ARN), any(), any(), any(), any()))
+                .thenReturn(Optional.of("The role " + ROLE_ARN + " does not trust " + ECS_TASKS + "."));
+
+        SessionCredential kept = sessions.resolveByPath(path, started.plusSeconds(570)).orElseThrow();
+
+        assertEquals(first.getAccessKeyId(), kept.getAccessKeyId());
+        verify(roles, times(2)).refusal(ROLE_ARN, "000000000000", ECS_TASKS, TASK_ARN, List.of());
+        assertTrue(sessions.resolveByPath(path, started.plusSeconds(601)).isEmpty());
+    }
+
+    // Guard, passes without the renewal check too: a role that still trusts ECS tasks renews.
+    @Test
+    void aRoleThatStillTrustsEcsTasksRenewsTheTasksSession() {
+        EcsTaskRoleCredentials sessions = realSessionsOfTheRole();
+        manager = managerIssuingWith(sessions);
+        enforcingRoles();
+        manager.startTask(task(), taskDef(ROLE_ARN, "app"), null, "us-east-1");
+        Instant started = Instant.now();
+        String path = sessions.issue(TASK_ARN, ROLE_ARN, "000000000000", started).orElseThrow();
+        SessionCredential first = sessions.resolveByPath(path, started).orElseThrow();
+
+        SessionCredential renewed = sessions.resolveByPath(path, started.plusSeconds(570)).orElseThrow();
+
+        assertNotEquals(first.getAccessKeyId(), renewed.getAccessKeyId());
+    }
+
+    /** The sessions of the task role as ECS mints them, with a short TTL so a renewal falls due within the test. */
+    private EcsTaskRoleCredentials realSessionsOfTheRole() {
+        IamRole role = new IamRole();
+        role.setRoleId("AROAEXAMPLEROLEID");
+        role.setArn(ROLE_ARN);
+        IamService iam = mock(IamService.class);
+        when(iam.findRole("000000000000", "ecsTaskRole")).thenReturn(Optional.of(role));
+        when(launchRegions.getAccountId()).thenReturn("000000000000");
+        when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(600L);
+        return new EcsTaskRoleCredentials(iam, config);
     }
 
     private ServiceRoleAuthorizer enforcingRoles() {

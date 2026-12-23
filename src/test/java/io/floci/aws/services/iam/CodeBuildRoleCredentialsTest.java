@@ -10,6 +10,7 @@ import io.floci.aws.services.ecs.container.EcsCredentialsProxy;
 import io.floci.aws.services.ecs.container.EcsTaskLinkLocalAddresses;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
+import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.testing.NoResourceKeys;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +23,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -212,6 +214,53 @@ class CodeBuildRoleCredentialsTest {
                         Optional.of("builds"));
 
         assertTrue(handed.env().containsKey(RELATIVE_URI), handed.env().toString());
+    }
+
+    // Catches: a role whose trust was removed after the build started still minting the build's next session.
+    @Test
+    void underEnforcementARoleThatStopsTrustingCodeBuildGetsNoNewSessionWhenTheBuildsCredentialsRenew() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        CodeBuildRoleCredentials.BuildCredentials handed =
+                credentials.provision(project, BUILD_ARN, "project:7", roleArn, ACCOUNT, Optional.of("builds"));
+        String path = handed.env().get(RELATIVE_URI);
+        Instant provisioned = Instant.now();
+        SessionCredential first = sessions.resolveByPath(path, provisioned).orElseThrow();
+        iamService.updateAssumeRolePolicy("build-role", trustPolicy("ecs-tasks.amazonaws.com", ""));
+
+        SessionCredential kept = sessions.resolveByPath(path, provisioned.plusSeconds(21500)).orElseThrow();
+
+        assertEquals(first.getAccessKeyId(), kept.getAccessKeyId());
+        assertTrue(sessions.resolveByPath(path, provisioned.plusSeconds(21601)).isEmpty());
+    }
+
+    // Guard, passes without the renewal check too: a role that still trusts CodeBuild renews.
+    @Test
+    void underEnforcementARoleThatStillTrustsCodeBuildRenewsTheBuildsSession() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        CodeBuildRoleCredentials.BuildCredentials handed =
+                credentials.provision(project, BUILD_ARN, "project:7", roleArn, ACCOUNT, Optional.of("builds"));
+        String path = handed.env().get(RELATIVE_URI);
+        Instant provisioned = Instant.now();
+        SessionCredential first = sessions.resolveByPath(path, provisioned).orElseThrow();
+
+        SessionCredential renewed = sessions.resolveByPath(path, provisioned.plusSeconds(21500)).orElseThrow();
+
+        assertNotEquals(first.getAccessKeyId(), renewed.getAccessKeyId());
+    }
+
+    // Guard, passes without the renewal check too: with enforcement off the trust is not asked at renewal either.
+    @Test
+    void withEnforcementOffARenewalDoesNotAskTheTrustPolicy() {
+        CodeBuildRoleCredentials.BuildCredentials handed =
+                credentials.provision(project, BUILD_ARN, "project:7", roleArn, ACCOUNT, Optional.of("builds"));
+        String path = handed.env().get(RELATIVE_URI);
+        Instant provisioned = Instant.now();
+        SessionCredential first = sessions.resolveByPath(path, provisioned).orElseThrow();
+        iamService.updateAssumeRolePolicy("build-role", trustPolicy("ecs-tasks.amazonaws.com", ""));
+
+        SessionCredential renewed = sessions.resolveByPath(path, provisioned.plusSeconds(21500)).orElseThrow();
+
+        assertNotEquals(first.getAccessKeyId(), renewed.getAccessKeyId());
     }
 
     /** A trust policy that lets {@code principal} assume the role, with {@code condition}, a JSON member or empty. */
