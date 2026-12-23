@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -113,6 +114,23 @@ class Ec2VpcPeeringRoutersTest {
         order.verify(routers).retire(new VpcPeeringRouters.Side(ACCOUNT, REGION, vpc));
         order.verify(routers).remove(pcx);
         verify(routers).ensure(anyString(), any(), any());
+    }
+
+    /** The connection's update finds its VPC retired, so it removes the router: again, when Docker refused before. */
+    @Test
+    void aClosedAccountsConnectionsAreUpdatedOnceItsVpcsAreRetired() throws Exception {
+        String pcx = service.createVpcPeeringConnection(REGION, vpcA, vpcB, null, PEER_REGION, List.of())
+                .getVpcPeeringConnectionId();
+        service.acceptVpcPeeringConnection(PEER_REGION, pcx);
+        service.awaitRouterUpdates();
+        clearInvocations(routers);
+
+        service.purgeAccount(ACCOUNT);
+
+        InOrder order = inOrder(routers);
+        order.verify(routers).retire(new VpcPeeringRouters.Side(ACCOUNT, REGION, vpcA));
+        order.verify(routers).ensure(eq(pcx), any(), any());
+        verify(routers).retire(new VpcPeeringRouters.Side(ACCOUNT, PEER_REGION, vpcB));
     }
 
     @Test

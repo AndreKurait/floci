@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -220,7 +221,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInRecordAc
 import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
 
 @ApplicationScoped
-public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettable {
+public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettable, AccountPurgeable {
 
     // CDI Instance is qualified because EC2 also has an Instance model.
     private jakarta.enterprise.inject.Instance<Ec2LaunchTemplateSelections> launchTemplateSelections;
@@ -563,6 +564,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders;
     // Only the CDI constructor receives it; null on the hand-built constructors, which seed every account.
     private jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup;
+    /** Closed accounts that launch nothing more, while a service such as Auto Scaling still reads their records. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
+    /** How long the purge of an account waits for the removal of its routers. */
+    private static final int ROUTER_REMOVAL_WAIT_SECONDS = 120;
 
     public void addRouteTableListener(VpcRouteTableListener listener) {
         if (listener != null && !this.routeTableListeners.contains(listener)) {
@@ -3029,6 +3034,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             capacityGroupInstanceIds.clear();
         }
         seededAccountRegions.clear();
+        purgedAccounts.clear();
         gpuDeviceHolds.forgetAll();
         if (instanceRoutes != null) {
             instanceRoutes.clear();
@@ -3053,6 +3059,160 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         awaitEbsDataCopiesCutShort();
         snapshotFileHolds.clear();
         seedDefaultRegionIfEnabled();
+    }
+
+    /** After the services that hold the instances' ports and addresses, and before the networks they are on. */
+    @Override
+    public int purgeOrder() {
+        return 1;
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        // The lock a launch checks this and stores its instances under.
+        synchronized (imageRegistryLock) {
+            purgedAccounts.add(accountId);
+        }
+        purgeInstances(accountId);
+        AccountPurgeable.purgeEach(List.<Consumer<String>>of(this::purgeEbsData, this::purgeCapturedImages,
+                this::purgeRouters), purge -> purge.accept(accountId));
+        String prefix = accountId + "::";
+        synchronized (capacityReservationLock) {
+            capacityGroupInstanceIds.keySet().removeIf(key -> key.startsWith(prefix));
+        }
+        synchronized (privateIpAllocationLock) {
+            containerPrivateIps.keySet().removeIf(key -> key.startsWith(prefix));
+        }
+    }
+
+    private static <T> List<AccountAwareStorageBackend.AccountEntry<T>> entriesOf(StorageBackend<String, T> store,
+                                                                                String accountId) {
+        return entriesOfEveryAccount(store).stream()
+                .filter(entry -> accountId.equals(entry.accountId()) && entry.value() != null).toList();
+    }
+
+    /** Removes the account's instance containers. A cluster's own node is left to EKS, which removes the cluster. */
+    private void purgeInstances(String accountId) {
+        if (config.services().ec2().mock()) {
+            return;
+        }
+        AccountPurgeable.purgeEach(entriesOf(instances, accountId), entry -> {
+            Instance instance = entry.value();
+            if (instance.isClusterNodeCopy()) {
+                return;
+            }
+            RequestScopes.runAs(accountId, instance.getRegion(), () -> {
+                containerManager.terminateForShutdown(instance);
+                if (guestVm(instance) && guestVmVolumes() != null) {
+                    guestVmVolumes().removeAll(instance);
+                }
+                forgetInstanceRoutes(instance);
+            });
+            // Terminated now: a later purge of the account must not release what the instance held once more.
+            putForOwner(instances, entry, instance);
+        });
+    }
+
+    /** Deletes the files of the account's volumes and snapshots, whose instances are gone. */
+    private void purgeEbsData(String accountId) {
+        List<AccountAwareStorageBackend.AccountEntry<Volume>> ownVolumes = entriesOf(volumes, accountId);
+        List<AccountAwareStorageBackend.AccountEntry<Snapshot>> ownSnapshots = entriesOf(snapshots, accountId);
+        if (ownVolumes.isEmpty() && ownSnapshots.isEmpty()) {
+            return;
+        }
+        if (blockDevicesConfigured() && !blockDevicesAvailable()) {
+            throw new IllegalStateException("Docker does not answer: the volume files of account " + accountId
+                    + " could not be deleted");
+        }
+        if (ebsDataCopiesByResource.keySet().stream().anyMatch(key -> key.startsWith(accountId + "::"))) {
+            throw new IllegalStateException("The data of a volume or snapshot of account " + accountId
+                    + " is still being copied");
+        }
+        Set<String> rootVolumeIds = entriesOf(instances, accountId).stream()
+                .map(entry -> entry.value().getRootVolumeId()).filter(Objects::nonNull).collect(Collectors.toSet());
+        List<Runnable> deletions = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<Volume> entry : ownVolumes) {
+            Volume volume = entry.value();
+            boolean root = rootVolumeIds.contains(volume.getVolumeId());
+            deletions.add(() -> RequestScopes.runAs(accountId, volume.getRegion(),
+                    () -> withVolumeLock(volume.getVolumeId(), () -> deleteVolumeStorage(volume, root))));
+        }
+        for (AccountAwareStorageBackend.AccountEntry<Snapshot> entry : ownSnapshots) {
+            deletions.add(() -> {
+                synchronized (imageRegistryLock) {
+                    if (!deleteSnapshotData(entry.value())) {
+                        throw new IllegalStateException("Could not delete the data of snapshot " + entry.key());
+                    }
+                }
+            });
+        }
+        AccountPurgeable.purgeEach(deletions, Runnable::run);
+    }
+
+    /** Removes the Docker images the account's AMIs were captured in, except those another account's copy shares. */
+    private void purgeCapturedImages(String accountId) {
+        if (config.services().ec2().mock()) {
+            return;
+        }
+        Set<String> captured = entriesOf(registeredImages, accountId).stream()
+                .map(entry -> entry.value().getDockerImage()).filter(Objects::nonNull).collect(Collectors.toSet());
+        AccountPurgeable.purgeEach(captured, reference -> {
+            synchronized (imageRegistryLock) {
+                boolean shared = entriesOfEveryAccount(registeredImages).stream()
+                        .anyMatch(entry -> !accountId.equals(entry.accountId()) && entry.value() != null
+                                && reference.equals(entry.value().getDockerImage()));
+                if (!shared && !containerManager.removeCommittedImage(reference)) {
+                    throw new IllegalStateException("Could not remove captured image " + reference);
+                }
+            }
+        });
+    }
+
+    /**
+     * Removes the routers of the account's transit gateways, and takes those that others share off the account's VPC
+     * networks. Every router is asked for again by each purge, one that Docker did not remove the last time included.
+     */
+    private void purgeRouters(String accountId) {
+        List<VpcRouters.Side> sides = entriesOf(vpcs, accountId).stream()
+                .map(entry -> new VpcRouters.Side(accountId, entry.value().getRegion(), entry.value().getVpcId()))
+                .toList();
+        if (peeringRouters != null && peeringRouters.enabled()) {
+            sides.forEach(peeringRouters::retire);
+            allVpcPeeringConnections().stream().filter(Ec2Service::isActive)
+                    .filter(pcx -> peeringSides(pcx).filter(both -> accountId.equals(both.requester().accountId())
+                            || accountId.equals(both.accepter().accountId())).isPresent())
+                    .forEach(this::updatePeeringRouter);
+        }
+        List<Runnable> removals = new ArrayList<>();
+        if (transitGatewayRouters != null && transitGatewayRouters.enabled()) {
+            sides.forEach(transitGatewayRouters::retire);
+            Set<String> gateways = entriesOf(transitGateways, accountId).stream()
+                    .map(entry -> entry.value().getTransitGatewayId()).collect(Collectors.toSet());
+            entriesOf(transitGatewayVpcAttachments, accountId).stream()
+                    .map(AccountAwareStorageBackend.AccountEntry::value)
+                    .filter(attachment -> !gateways.contains(attachment.getTransitGatewayId()))
+                    .forEach(attachment -> updateTransitGatewayRouter(attachment.getRegion(),
+                            attachment.getTransitGatewayId()));
+            gateways.forEach(gateway -> removals.add(() -> transitGatewayRouters.remove(gateway)));
+            allPeeringAttachments().stream()
+                    .filter(peering -> gateways.contains(peering.getRequesterTgwInfo().getTransitGatewayId())
+                            || gateways.contains(peering.getAccepterTgwInfo().getTransitGatewayId()))
+                    .forEach(peering -> removals.add(
+                            () -> transitGatewayRouters.removeLink(peering.getTransitGatewayAttachmentId())));
+        }
+        if (sides.isEmpty() && removals.isEmpty()) {
+            return;
+        }
+        try {
+            // Behind the updates queued so far, which would set the account's routers up again.
+            routerUpdates().submit(() -> removals.forEach(Runnable::run))
+                    .get(ROUTER_REMOVAL_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while removing the VPC routers of account " + accountId, e);
+        } catch (ExecutionException | TimeoutException | RejectedExecutionException e) {
+            throw new IllegalStateException("Could not remove the VPC routers of account " + accountId, e);
+        }
     }
 
     /**
@@ -7162,6 +7322,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         Map<String, String> restorePins = new LinkedHashMap<>();
         synchronized (imageRegistryLock) {
+            if (purgedAccounts.contains(callerAccountId())) {
+                throw new AwsException("Blocked", "Your account is currently blocked.", 400);
+            }
             requireNotDeregistered(region, imageId);
             // Planned under the lock DeregisterImage deletes snapshots under, so a snapshot a
             // mapping names is still there when its volume is stored.
@@ -17900,14 +18063,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Deletes the data a deleted snapshot held, or a copy into it that was cut short; under {@link #imageRegistryLock}.
      * A file read without a pin is left to its last reader to delete.
+     *
+     * @return false when there is data that could not be deleted
      */
-    private void deleteSnapshotData(Snapshot snapshot) {
-        if ((snapshot.isHoldsData() || !"completed".equals(snapshot.getState())) && blockDevicesAvailable()) {
-            if (snapshotFileHolds.deferDelete(snapshot.getSnapshotId())) {
-                return;
-            }
-            volumeBlockDeviceManager.deleteSnapshotData(snapshot.getSnapshotId());
+    private boolean deleteSnapshotData(Snapshot snapshot) {
+        if (!snapshot.isHoldsData() && "completed".equals(snapshot.getState()) || !blockDevicesAvailable()) {
+            return true;
         }
+        return snapshotFileHolds.deferDelete(snapshot.getSnapshotId())
+                || volumeBlockDeviceManager.deleteSnapshotData(snapshot.getSnapshotId());
     }
 
     /**
@@ -29868,6 +30032,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Deletes metadata and tags, plus backing storage for data volumes. Called under the volume's lock. */
     private void deleteVolumeRecord(String region, String storeKey, Volume vol, boolean logicalRoot) {
+        deleteVolumeStorage(vol, logicalRoot);
+        volumes.delete(storeKey);
+        removeTags(region, vol.getVolumeId());
+    }
+
+    /** Deletes what a volume keeps beside its record: a root has no file. As its owner, under the volume's lock. */
+    private void deleteVolumeStorage(Volume vol, boolean logicalRoot) {
         if (vol.getManagedFilesystem() != null) {
             if (volumeBlockDeviceManager == null) {
                 throw new AwsException("InternalError", "Managed volume storage is unavailable", 500);
@@ -29884,8 +30055,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // A guest VM had it: its backing file, which the loop-device path may not know, goes through the store.
             guestVmVolumes().deleteBackingFile(vol.getVolumeId());
         }
-        volumes.delete(storeKey);
-        removeTags(region, vol.getVolumeId());
     }
 
     /**

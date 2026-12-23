@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 
@@ -18,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Memory only: the tasks that publish these ports do not survive a restart either.
  */
 @ApplicationScoped
-public class Ec2InstancePorts implements Resettable {
+public class Ec2InstancePorts implements Resettable, AccountPurgeable {
 
     /** Where a published instance port is reachable from the Floci process. */
     public record Endpoint(String host, int port) {}
@@ -56,5 +57,10 @@ public class Ec2InstancePorts implements Resettable {
     @Override
     public void clear() {
         endpoints.clear();
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        endpoints.keySet().removeIf(key -> accountId.equals(key.accountId()));
     }
 }

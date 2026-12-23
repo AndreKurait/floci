@@ -399,6 +399,33 @@ class VpcRoutingRetirementTest {
         verifyNoInteractions(docker, ec2);
     }
 
+    @Test
+    void aClosedAccountsGatewaysAndInterfacesGoOnceTheirNamespacesHave() throws Exception {
+        installNat(new NetworkNamespaceLease("nat-helper", "/nat-helper"));
+        installEndpoint();
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(docker.inspectContainerCmd(anyString())).thenReturn(inspect);
+        when(inspect.exec()).thenThrow(new NotFoundException("removed"));
+        InspectContainerCmd running = mock(InspectContainerCmd.class);
+        when(docker.inspectContainerCmd("helper")).thenReturn(running);
+        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(docker.listContainersCmd()).thenReturn(list);
+        when(list.exec()).thenReturn(List.of());
+
+        manager.purgeAccount("222222222222");
+        verifyNoInteractions(lifecycle);
+
+        assertThrows(IllegalStateException.class, () -> manager.purgeAccount(ACCOUNT),
+                "The namespace of its interface is still there");
+        verify(lifecycle).removeIfExistsStrict("nat-helper");
+
+        when(docker.inspectContainerCmd("helper")).thenReturn(inspect);
+        manager.purgeAccount(ACCOUNT);
+
+        manager.beforeReset();
+        assertDoesNotThrow(((Resettable) manager)::clear, "Nothing of the account is left");
+    }
+
     private void installEndpoint() throws Exception {
         installEndpoint("eni");
     }

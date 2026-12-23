@@ -16,6 +16,7 @@ import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.SweepWorker;
 import io.floci.aws.core.common.dns.DnsAnswer;
@@ -29,6 +30,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
+import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.TransientDockerFailure;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -91,7 +93,8 @@ import java.util.stream.Stream;
 
 /** Owns the protected namespace and the Floci-only nftables table for each managed ENI. */
 @ApplicationScoped
-public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClientVpcSource, Resettable {
+public class SecurityGroupFirewallManager
+        implements ContainerTeardown, DnsClientVpcSource, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SecurityGroupFirewallManager.class);
     private static final int MIN_NAMESPACE_SETUP_TIMEOUT_SECONDS = 10;
@@ -1682,6 +1685,22 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         // A pending identity is never discarded as successful cleanup by reset.
         checkReset();
         completedOwnerCleanups.clear();
+    }
+
+    /** After the containers that run in the namespaces, the instances' included. */
+    @Override
+    public int purgeOrder() {
+        return 2;
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        List<ProtectedEndpoint> owned = endpoints.values().stream()
+                .filter(protectedEndpoint -> accountId.equals(protectedEndpoint.endpoint().accountId())).toList();
+        AccountPurgeable.purgeEach(owned, protectedEndpoint -> {
+            new NetworkNamespaceLease(protectedEndpoint.helperId(), null).requireUnused(dockerClient);
+            unregister(protectedEndpoint.endpoint().eniId());
+        });
     }
 
     /** Runs even when an earlier hook or the storage wipe failed, so admission always resumes. */

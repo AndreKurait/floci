@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -156,6 +157,25 @@ class SecurityGroupFirewallRetirementTest {
         }).when(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
 
         manager.unregister("eni-0");
+
+        verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
+    }
+
+    @Test
+    void aClosedAccountsNamespaceGoesOnceNoContainerUsesIt() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        manager.register(fixture.endpoint(0), fixture.helper(0), Map.of());
+        Container workload = mock(Container.class, RETURNS_DEEP_STUBS);
+        when(workload.getHostConfig().getNetworkMode()).thenReturn("container:" + fixture.helper(0));
+        fixture.listed.add(workload);
+
+        manager.purgeAccount("999999999999");
+        assertThrows(IllegalStateException.class, () -> manager.purgeAccount(fixture.endpoint(0).accountId()));
+        verify(fixture.lifecycle, never()).removeIfExistsStrict(anyString());
+
+        fixture.listed.clear();
+        manager.purgeAccount(fixture.endpoint(0).accountId());
 
         verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
     }

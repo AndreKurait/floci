@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.DockerObjectAccessor;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -67,7 +68,7 @@ import java.util.regex.Pattern;
  * Docker implementation and needs separate qualification on Docker Desktop and OrbStack.
  */
 @ApplicationScoped
-public class VpcNetworkManager {
+public class VpcNetworkManager implements AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(VpcNetworkManager.class);
     private static final ObjectMapper LINKS_JSON = JacksonConfig.jsonMapper();
@@ -1932,21 +1933,57 @@ public class VpcNetworkManager {
         }
     }
 
+    /** After everything that attaches to a VPC network: Docker refuses to remove one that is still used. */
+    @Override
+    public int purgeOrder() {
+        return 4;
+    }
+
+    /** Keeps the VPC of a network that could not be removed, so that the next purge of the account finds it. */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<VpcBinding> owned = bindings.values().stream()
+                .filter(vpc -> accountId.equals(vpc.accountId)).toList();
+        AccountPurgeable.purgeEach(owned, vpc -> {
+            String flociContainerId = flociContainerOn(vpc);
+            networksOf(vpc).forEach((network, name) -> removeNetwork(network, name, flociContainerId));
+            forgetVpc(vpc);
+        });
+    }
+
     /** Drops the VPC's plan and removes its Docker network, retrying while endpoints drain. */
     public void deleteVpcNetwork(String accountId, String region, String vpcId) {
         VpcBinding vpc = bindings.remove(key(accountId, region, vpcId));
         if (vpc == null) {
             return;
         }
-        synchronized (vpc.declarationLock) {
-            vpc.subnetDeclarations.keySet().forEach(subnetId -> subnetOwner.remove(key(accountId, region, subnetId)));
+        Map<String, String> networks = networksOf(vpc);
+        forgetVpc(vpc);
+        if (networks.isEmpty()) {
+            return;
         }
+        String flociContainerId = flociContainerOn(vpc);
+        for (Map.Entry<String, String> network : networks.entrySet()) {
+            removeNetworkWithRetry(network.getKey(), network.getValue(), flociContainerId, 1);
+        }
+    }
+
+    private void forgetVpc(VpcBinding vpc) {
+        bindings.remove(vpc.key, vpc);
+        synchronized (vpc.declarationLock) {
+            vpc.subnetDeclarations.keySet()
+                    .forEach(subnetId -> subnetOwner.remove(key(vpc.accountId, vpc.region, subnetId)));
+        }
+        networksFromPreviousRun.remove(vpc.key);
+    }
+
+    /** The Docker networks of a VPC: what Docker removes each by, its id or its name, and its name. */
+    private Map<String, String> networksOf(VpcBinding vpc) {
         // A network this process never materialised can still exist: one a previous run created
         // for a VPC none of whose instances has started since. Startup reconciliation noted it,
         // under its own name, which an older version spelled differently from vpc.networkName.
         // An upgrade can leave both spellings behind, so every one noted is removed.
-        Map<String, String> previousRunNetworks = networksFromPreviousRun.remove(key(accountId, region, vpcId));
-        // The networks to remove: what Docker removes each by, its id or its name, and its name.
+        Map<String, String> previousRunNetworks = networksFromPreviousRun.get(vpc.key);
         Map<String, String> networks = new LinkedHashMap<>();
         synchronized (vpc) {
             // An in-flight Docker create must finish before its network is collected for removal.
@@ -1972,16 +2009,15 @@ public class VpcNetworkManager {
         if (previousRunNetworks != null) {
             networks.putAll(previousRunNetworks);
         }
-        if (networks.isEmpty()) {
-            return;
+        return networks;
+    }
+
+    /** The container Floci runs in, when it may be on the VPC's network. */
+    private String flociContainerOn(VpcBinding vpc) {
+        if (!isolatesAddressSpaces() && vpc.flociContainerId == null && currentContainerNetworkResolver != null) {
+            return currentContainerNetworkResolver.resolveContainerId().orElse(null);
         }
-        String flociContainerId = vpc.flociContainerId;
-        if (!isolatesAddressSpaces() && flociContainerId == null && currentContainerNetworkResolver != null) {
-            flociContainerId = currentContainerNetworkResolver.resolveContainerId().orElse(null);
-        }
-        for (Map.Entry<String, String> network : networks.entrySet()) {
-            removeNetworkWithRetry(network.getKey(), network.getValue(), flociContainerId, 1);
-        }
+        return vpc.flociContainerId;
     }
 
     /**
@@ -2000,8 +2036,11 @@ public class VpcNetworkManager {
 
     private volatile String ipv6RouterContainerId;
 
-    /** Removes the network {@code name}, which Docker knows by {@code network} too: its id, or the same name. */
-    private void removeNetworkWithRetry(String network, String name, String flociContainerId, int attempt) {
+    /**
+     * Removes the network {@code name}, which Docker knows by {@code network} too: its id, or the same name. Throws
+     * when Docker refuses, as it does while a container is on it.
+     */
+    private void removeNetwork(String network, String name, String flociContainerId) {
         if (flociContainerId != null && disconnect(network, flociContainerId) == Disconnect.DISCONNECTED
                 && currentContainerNetworkResolver != null) {
             currentContainerNetworkResolver.membershipChanged();
@@ -2012,10 +2051,16 @@ public class VpcNetworkManager {
         }
         try {
             dockerClient.removeNetworkCmd(network).exec();
-            DockerNetworkSubnets.PROCESS.unregisterOwned(name);
             LOG.infov("Removed Docker network {0}", name);
         } catch (NotFoundException alreadyGone) {
-            DockerNetworkSubnets.PROCESS.unregisterOwned(name);
+            LOG.debugv("Docker network {0} was gone already", name);
+        }
+        DockerNetworkSubnets.PROCESS.unregisterOwned(name);
+    }
+
+    private void removeNetworkWithRetry(String network, String name, String flociContainerId, int attempt) {
+        try {
+            removeNetwork(network, name, flociContainerId);
         } catch (Exception e) {
             // Containers terminated moments earlier still hold endpoints for a beat.
             if (attempt < NETWORK_REMOVAL_ATTEMPTS && !retries.isShutdown()) {
