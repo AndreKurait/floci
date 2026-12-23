@@ -817,7 +817,7 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED` | `true` | Deliver the access logs of Application Load Balancers whose `access_logs.s3.*` attributes enable them |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often waiting access log entries are delivered to their buckets |
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable the Auto Scaling service |
-| `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES` | `false` | Let `DeleteAutoScalingGroup` with `ForceDelete` answer only once the group's instances are terminated and their network interfaces are gone. See [requests that wait for instances](../services/autoscaling.md#requests-that-wait-for-instances) |
+| `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES` | `false` | Let `DeleteAutoScalingGroup` with `ForceDelete` answer only once none of the group's instances uses a network interface any more. See [requests that wait for instances](../services/autoscaling.md#requests-that-wait-for-instances) |
 | `FLOCI_SERVICES_AUTOSCALING_UPDATE_AWAITS_INSTANCES` | `false` | Let `UpdateAutoScalingGroup` answer only once the group has its desired number of instances in service. See [requests that wait for instances](../services/autoscaling.md#requests-that-wait-for-instances) |
 | `FLOCI_SERVICES_CODEBUILD_ENABLED` | `true` | Enable the CodeBuild service |
 | `FLOCI_SERVICES_CODEBUILD_DOCKER_NETWORK` | _(none)_ | Docker network for CodeBuild build containers |

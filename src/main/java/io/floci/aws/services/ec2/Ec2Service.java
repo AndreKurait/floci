@@ -8214,15 +8214,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Waits until each of these instances is terminated and has no network interface any more, for {@code timeout} at
-     * most. What has not ended by then goes on ending.
+     * Waits until none of these terminating instances uses a network interface any more, for {@code timeout} at most.
+     * One that goes with its instance is {@link #isFreed free} once the guest has stopped, some seconds before the
+     * instance is terminated. What still uses one by then goes on ending.
      */
-    public void awaitTermination(String region, List<String> instanceIds, Duration timeout) {
+    public void awaitFreedInterfaces(String region, List<String> instanceIds, Duration timeout) {
         long deadline = launchDeadline.nanoTime() + timeout.toNanos();
         for (String id : instanceIds) {
             // Asked again each time: a store may answer with a copy, and the interfaces go after the last notification.
             for (Instance instance = instances.get(key(region, id)).orElse(null);
-                    instance != null && !hasEnded(instance);
+                    instance != null && usesAnInterface(instance);
                     instance = instances.get(key(region, id)).orElse(null)) {
                 long remaining = deadline - launchDeadline.nanoTime();
                 if (remaining <= 0) {
@@ -8241,8 +8242,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    private static boolean hasEnded(Instance instance) {
-        return "terminated".equals(instance.getState().getName()) && instance.getNetworkInterfaces().isEmpty();
+    private static boolean usesAnInterface(Instance instance) {
+        return instance.getNetworkInterfaces().stream().anyMatch(eni -> !isFreed(instance, eni));
     }
 
     private static AwsException launchFailure(Instance instance, String reason) {

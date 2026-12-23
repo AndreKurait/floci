@@ -604,7 +604,7 @@ Target tracking policies preserve `TargetTrackingConfiguration` for predefined m
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES` | `false` | Let `DeleteAutoScalingGroup` with `ForceDelete` answer only once the group's instances are terminated. See [requests that wait for instances](#requests-that-wait-for-instances) |
+| `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES` | `false` | Let `DeleteAutoScalingGroup` with `ForceDelete` answer only once none of the group's instances uses a network interface any more. See [requests that wait for instances](#requests-that-wait-for-instances) |
 | `FLOCI_SERVICES_AUTOSCALING_UPDATE_AWAITS_INSTANCES` | `false` | Let `UpdateAutoScalingGroup` answer only once the group has its desired number of instances in service. See [requests that wait for instances](#requests-that-wait-for-instances) |
 
 ## Usage Example
@@ -661,7 +661,8 @@ what AWS does**, so both are off by default:
   group smaller waits until the instances it removes are terminated, so a client that sets the capacity to 0 before it
   deletes the group can take longer with this setting than without.
 - `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES=true`: `DeleteAutoScalingGroup` with `ForceDelete=true`
-  answers once the instances are terminated and their network interfaces are gone.
+  answers once the instances have stopped and none uses a network interface any more. An interface that goes with
+  its instance is `available` then until it is deleted, and the instance is `terminated` some seconds later.
 
 ### Reconciliation scheduling
 

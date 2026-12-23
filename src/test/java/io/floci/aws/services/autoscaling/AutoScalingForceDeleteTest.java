@@ -55,13 +55,13 @@ class AutoScalingForceDeleteTest {
         doAnswer(call -> {
             assertEquals(List.of(), service.describeAutoScalingGroups(REGION, List.of(GROUP)), "The group goes first");
             return null;
-        }).when(ec2).awaitTermination(anyString(), any(), any());
+        }).when(ec2).awaitFreedInterfaces(anyString(), any(), any());
 
         service.deleteAutoScalingGroup(REGION, GROUP, true);
 
         verify(ec2).terminateInstances(REGION, List.of("i-1"));
         verify(ec2).terminateInstances(REGION, List.of("i-2"));
         verify(ec2, times(awaitsInstances ? 1 : 0))
-                .awaitTermination(REGION, List.of("i-1", "i-2"), Duration.ofSeconds(25));
+                .awaitFreedInterfaces(REGION, List.of("i-1", "i-2"), Duration.ofSeconds(25));
     }
 }
