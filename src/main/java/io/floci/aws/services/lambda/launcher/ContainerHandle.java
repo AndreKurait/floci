@@ -134,6 +134,11 @@ public class ContainerHandle {
         return captureLogs ? logTailReader.apply(initialization) : null;
     }
 
+    /** The invocation begun first has moved to another environment, so the next one is the first here. */
+    public void withdrawFirstInvocation() {
+        invoked.set(false);
+    }
+
     /**
      * True once an extension in this container reported an init or exit error. Real AWS treats
      * both as fatal to the execution environment, so {@code WarmPool} must retire the container

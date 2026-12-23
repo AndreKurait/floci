@@ -64,6 +64,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -438,6 +439,67 @@ class LambdaExecutorServiceTest {
 
         verify(warmPool).acquire(fn);
         assertNull(result.getFunctionError());
+    }
+
+    /** The call has started an environment, and another one becomes free while that initializes. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCallMovesToAFreedEnvironmentUnlessItsRuntimeHasTheInvocation(boolean stillQueued) {
+        RuntimeApiServer starting = mock(RuntimeApiServer.class);
+        RuntimeApiServer free = mock(RuntimeApiServer.class);
+        ContainerHandle own = new ContainerHandle("cid-own", "test-fn", starting, ContainerState.WARM);
+        ContainerHandle freed = new ContainerHandle("cid-freed", "test-fn", free, ContainerState.WARM);
+        when(warmPool.acquire(any())).thenReturn(own);
+        when(warmPool.freedBefore(own)).thenReturn(CompletableFuture.completedFuture(freed));
+        when(starting.withdraw(any())).thenReturn(stillQueued);
+        for (RuntimeApiServer runtime : List.of(starting, free)) {
+            lenient().doAnswer(inv -> {
+                PendingInvocation invocation = inv.getArgument(0);
+                if (runtime == free || !stillQueued) {
+                    invocation.getResultFuture().complete(new InvokeResult(200, null,
+                            (runtime == free ? "free" : "own").getBytes(), null, invocation.getRequestId()));
+                }
+                return invocation.getResultFuture();
+            }).when(runtime).enqueue(any(PendingInvocation.class));
+        }
+
+        InvokeResult result = timedExecutor(null, null, RETRY_DELAY)
+                .invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
+
+        assertEquals(stillQueued ? "free" : "own", new String(result.getPayload()));
+        verify(warmPool).release(stillQueued ? freed : own);
+        verify(warmPool, times(stillQueued ? 1 : 0)).leaveOwn(fn, own);
+        verify(warmPool, times(stillQueued ? 0 : 1)).keepOwn(own);
+        verify(warmPool, never()).destroyHandle(any());
+    }
+
+    /** Concurrency counts the calls at once, so the environment that a call has left starts without a share of it. */
+    @Test
+    void aCallThatMovedLeavesTheReservedConcurrencyToTheNextOne() {
+        fn.setReservedConcurrentExecutions(1);
+        LambdaConcurrencyLimiter limiter = new LambdaConcurrencyLimiter();
+        RuntimeApiServer starting = mock(RuntimeApiServer.class);
+        RuntimeApiServer free = mock(RuntimeApiServer.class);
+        ContainerHandle own = new ContainerHandle("cid-own", "test-fn", starting, ContainerState.WARM);
+        when(warmPool.acquire(any())).thenReturn(own);
+        when(warmPool.freedBefore(own)).thenReturn(CompletableFuture.completedFuture(
+                new ContainerHandle("cid-freed", "test-fn", free, ContainerState.WARM)));
+        when(starting.withdraw(any())).thenReturn(true);
+        doAnswer(call -> {
+            PendingInvocation invocation = call.getArgument(0);
+            assertThrows(AwsException.class, () -> limiter.acquire(fn), "the call that runs is the one that is allowed");
+            invocation.getResultFuture().complete(
+                    new InvokeResult(200, null, "{}".getBytes(), null, invocation.getRequestId()));
+            return invocation.getResultFuture();
+        }).when(free).enqueue(any(PendingInvocation.class));
+        LambdaExecutorService limited = new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), limiter);
+        executors.add(limited);
+
+        for (int call = 0; call < 2; call++) {
+            assertEquals(200, limited.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse).getStatusCode());
+        }
+
+        verify(warmPool, times(2)).leaveOwn(fn, own);
     }
 
     @Test
