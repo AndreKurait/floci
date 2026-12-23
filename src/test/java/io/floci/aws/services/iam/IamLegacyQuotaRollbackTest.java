@@ -167,6 +167,7 @@ class IamLegacyQuotaRollbackTest {
     private ProvisionContext context(String previous) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> ((JsonNode) inv.getArgument(0)).asString());
+        when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> inv.getArgument(0).toString());
         return new ProvisionContext(engine, "us-east-1", "000000000000", "stack", previous);
     }
