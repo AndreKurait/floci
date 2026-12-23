@@ -24,6 +24,7 @@ class MarketplaceServiceTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final InMemoryStorage<String, JsonNode> entityEntries = new InMemoryStorage<>();
     private final InMemoryStorage<String, JsonNode> tagEntries = new InMemoryStorage<>();
+    private final AccountAwareStorageBackend<JsonNode> policies = AccountAwareStorageBackend.inMemory("000000000000");
     private MarketplaceService service;
 
     @BeforeEach
@@ -32,7 +33,7 @@ class MarketplaceServiceTest {
                 mapper,
                 new AccountAwareStorageBackend<>(entityEntries, null, "000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
-                AccountAwareStorageBackend.inMemory("000000000000"),
+                policies,
                 new AccountAwareStorageBackend<>(tagEntries, null, "000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 null);
@@ -134,6 +135,29 @@ class MarketplaceServiceTest {
         service.catalogTagResource(mapper.readTree("{\"ResourceArn\":\"" + changeSet
                 + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"web\"}]}"), "us-east-1");
         assertEquals(Map.of("team", "web"), service.storedTags(changeSet));
+    }
+
+    /**
+     * Catches: IAM reading a resource policy stored on a change set's ARN before the resource policy calls refused that
+     * ARN. Nothing can take such a policy off any more, so IAM reads none there, and still reads an entity's.
+     */
+    @Test
+    void iamReadsNoResourcePolicyOfAChangeSetsArnEvenOneStoredBeforeTheRefusal() throws Exception {
+        JsonNode started = service.startChangeSet(mapper.readTree("""
+                {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
+                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}]}
+                """), "us-east-1");
+        String changeSet = JsonNodes.asText(started.path("ChangeSetArn"));
+        JsonNode described = service.describeChangeSet("AWSMarketplace", JsonNodes.asText(started.path("ChangeSetId")),
+                "us-east-1");
+        String entity = JsonNodes.asText(described.path("ChangeSet").get(0).path("EntityArn"));
+        String policy = "{\"Version\":\"2012-10-17\"}";
+
+        policies.put(changeSet, mapper.getNodeFactory().textNode(policy));
+        service.putResourcePolicy(putRequest(entity), "us-east-1");
+
+        assertEquals(Optional.empty(), service.storedResourcePolicy(changeSet));
+        assertEquals(Optional.of(policy), service.storedResourcePolicy(entity));
     }
 
     private JsonNode putRequest(String arn) throws Exception {

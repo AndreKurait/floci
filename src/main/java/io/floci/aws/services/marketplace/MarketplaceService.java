@@ -319,14 +319,18 @@ public class MarketplaceService implements Resettable {
 
     /**
      * The resource policy of the entity {@code arn} names, read in the account the ARN names, whichever account asks;
-     * empty for another ARN or one with no policy. A change set's ARN has one only if it was stored before the
-     * resource policy calls refused that ARN.
+     * empty for another ARN or one with no policy. A change set's ARN has none to read: the resource policy calls
+     * refuse that ARN, so a policy stored under it before they did could never be taken off again.
      */
     public Optional<String> storedResourcePolicy(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "aws-marketplace")) {
             return Optional.empty();
         }
-        return AccountAwareStorageBackend.readInAccount(resourcePolicies, AwsArnUtils.parse(arn).accountId(), arn)
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (parsed.resource().startsWith(MarketplaceResourceType.CHANGE_SET.prefix())) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(resourcePolicies, parsed.accountId(), arn)
                 .map(JsonNodes::asText);
     }
 
