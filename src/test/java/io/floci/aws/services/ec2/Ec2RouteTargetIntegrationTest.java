@@ -23,7 +23,8 @@ class Ec2RouteTargetIntegrationTest {
 
     private static final String CIDR_INST = "10.10.1.0/24";
     private static final String CIDR_ENI = "10.10.2.0/24";
-    private static final String CIDR_REPLACE = "10.10.3.0/24";
+    // Outside the VPC: a route inside its CIDR block cannot start out at an internet gateway.
+    private static final String CIDR_REPLACE = "192.168.3.0/24";
     private static final String ENI_ID = "eni-0123456789abcdef0";
 
     private static String routeTableId;

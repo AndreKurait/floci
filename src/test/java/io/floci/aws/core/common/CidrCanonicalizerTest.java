@@ -223,4 +223,39 @@ class CidrCanonicalizerTest {
         assertFalse(CidrCanonicalizer.sameAddress("fe80::1%1", "fe80::1%2"));
         assertFalse(CidrCanonicalizer.sameAddress("fe80::1%1", "fe80::1%1"));
     }
+
+    @Test
+    void containsBlock_aBlockInsideAnotherOrEqualToItIsContained() {
+        assertTrue(CidrCanonicalizer.containsBlock("10.0.0.0/16", "10.0.1.0/24"));
+        assertTrue(CidrCanonicalizer.containsBlock("10.0.0.0/16", "10.0.0.0/16"));
+        assertTrue(CidrCanonicalizer.containsBlock("10.0.0.0/16", "10.0.255.255/32"));
+        assertTrue(CidrCanonicalizer.containsBlock("0.0.0.0/0", "10.0.0.0/8"));
+        assertTrue(CidrCanonicalizer.containsBlock("2001:db8::/56", "2001:db8:0:0::/64"));
+        assertTrue(CidrCanonicalizer.containsBlock("2001:db8::/56", "2001:db8:0:ff::/64"));
+        assertTrue(CidrCanonicalizer.containsBlock("::/0", "2001:db8::/32"));
+    }
+
+    @Test
+    void containsBlock_hostBitsOnEitherSideAreIgnored() {
+        assertTrue(CidrCanonicalizer.containsBlock("10.0.9.9/16", "10.0.1.7/24"));
+    }
+
+    @Test
+    void containsBlock_aWiderOrNeighbouringBlockIsNotContained() {
+        assertFalse(CidrCanonicalizer.containsBlock("10.0.1.0/24", "10.0.0.0/16"));
+        assertFalse(CidrCanonicalizer.containsBlock("10.0.0.0/16", "10.1.0.0/24"));
+        assertFalse(CidrCanonicalizer.containsBlock("2001:db8::/56", "2001:db8:0:100::/64"));
+        assertFalse(CidrCanonicalizer.containsBlock("2001:db8::/64", "2001:db8::/56"));
+    }
+
+    @Test
+    void containsBlock_otherFamiliesAndMalformedInputsAreNeverContained() {
+        assertFalse(CidrCanonicalizer.containsBlock("0.0.0.0/0", "2001:db8::/32"));
+        assertFalse(CidrCanonicalizer.containsBlock("::/0", "10.0.0.0/8"));
+        assertFalse(CidrCanonicalizer.containsBlock("not-a-cidr", "10.0.0.0/8"));
+        assertFalse(CidrCanonicalizer.containsBlock("10.0.0.0/8", "10.0.0.0/33"));
+        assertFalse(CidrCanonicalizer.containsBlock(null, "10.0.0.0/8"));
+        assertFalse(CidrCanonicalizer.containsBlock("10.0.0.0/8", null));
+        assertFalse(CidrCanonicalizer.containsBlock("10.0.0.0/8", "10.0.0.1"));
+    }
 }
