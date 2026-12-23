@@ -171,8 +171,10 @@ public class SessionCredential implements VerifiedRequestCredential {
      * minted with a source identity carries it as {@code aws:SourceIdentity}, the key the generated
      * {@code iam-authorized-actions.json} gives the value its operation set. "After a source identity is set, the
      * aws:SourceIdentity key is present in all subsequent requests made during the role session", and the value
-     * "persists when a role is used to assume another role", so a session assumed from this one carries it too. Empty
-     * for a session minted with none and for one stored before Floci recorded them.
+     * "persists when a role is used to assume another role", so a session assumed from this one carries it too. A
+     * session whose role was assumed with a web identity token carries the token's provider as
+     * {@code aws:FederatedProvider}, and passes it to no other session. Empty for a session minted with none and for
+     * one stored before Floci recorded them.
      */
     private Map<String, String> carriedKeys = new LinkedHashMap<>();
     /**

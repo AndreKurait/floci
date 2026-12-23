@@ -130,6 +130,20 @@ import java.util.stream.Stream;
 @ApplicationScoped
 public class IamConditionContextResolver {
 
+    /**
+     * The OpenID Connect provider a role is assumed through: "present in the role-session of a role that was assumed
+     * using OpenID Connect (OIDC) provider, and in the role-trust policy when an OIDC provider is used to call
+     * AssumeRoleWithWebIdentity"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html).
+     */
+    public static final String FEDERATED_PROVIDER_KEY = "aws:FederatedProvider";
+    /**
+     * Who issued the identity a role is assumed with, which the same page has "present when AWS STS evaluates the role
+     * trust policy" for a SAML assertion or an OIDC token: the token's {@code iss} without {@code https://}, or "the
+     * lowercase hexadecimal SHA-384 hash of the DER-encoded public key" the assertion was verified with. A session
+     * carries it with trusted identity propagation alone.
+     */
+    public static final String ORIGIN_ISSUER_KEY = "aws:OriginIdentity/Issuer";
     private static final Logger LOG = Logger.getLogger(IamConditionContextResolver.class);
     /** Reads the JSON document a request member holds as a string (an EventBridge rule's event pattern). */
     private static final ObjectMapper DOCUMENT_MAPPER = JacksonConfig.jsonMapper();

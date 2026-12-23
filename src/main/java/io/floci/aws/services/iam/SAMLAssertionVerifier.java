@@ -73,12 +73,13 @@ final class SAMLAssertionVerifier {
      * accepted for, the endpoint a trust policy tests as {@code saml:aud}. {@code attributes} holds
      * every attribute of the assertion's statement, by its name, with the values it carries in order,
      * for an attribute a caller names itself: the source identity the generated table says an
-     * assertion carries.
+     * assertion carries. {@code signingKeyHash} is the SHA-384 hash of the public key the signature was
+     * verified with, in lowercase hex, which a trust policy tests as {@code aws:OriginIdentity/Issuer}.
      */
     record Verified(String issuer, String subject, String subjectType, String nameQualifier,
                     Instant expiration, List<RolePair> roles, String roleSessionName,
                     Map<String, String> principalTags, List<String> transitiveTagKeys, String recipient,
-                    Map<String, List<String>> attributes) {}
+                    Map<String, List<String>> attributes, String signingKeyHash) {}
     record RolePair(String roleArn, String principalArn) {}
 
     /**
@@ -223,7 +224,7 @@ final class SAMLAssertionVerifier {
                     Digests.sha1((issuer + provider.getArn()).getBytes(StandardCharsets.UTF_8)));
             return new Verified(issuer, name, subjectType, nameQualifier, notOnOrAfter, roles,
                     roleSessionName, principalTags(attributes), transitiveTagKeys(attributes), acceptedRecipient,
-                    attributeValues(attributes));
+                    attributeValues(attributes), Digests.sha384Hex(certificate.getPublicKey().getEncoded()));
         } catch (InvalidAssertionException e) {
             throw e;
         } catch (Exception e) {

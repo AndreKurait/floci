@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.ClosedAccountLookup;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.IamResourceType;
@@ -6341,15 +6342,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Records the values {@code sessionAccessKeyId} was minted with that its requests carry, under the global keys
-     * they are carried as ({@link SessionCredential#getCarriedKeys}): its source identity as
-     * {@code aws:SourceIdentity}.
+     * Records a value {@code sessionAccessKeyId} was minted with that its requests carry, under the global key it is
+     * carried as ({@link SessionCredential#getCarriedKeys}), beside those recorded before it: its source identity as
+     * {@code aws:SourceIdentity}, the OIDC provider its role was assumed through as {@code aws:FederatedProvider}.
      */
-    public void recordCarriedKeys(String sessionAccessKeyId, Map<String, String> keys) {
-        if (sessionAccessKeyId == null || keys == null || keys.isEmpty()) {
+    public void recordCarriedKey(String sessionAccessKeyId, String key, String value) {
+        if (sessionAccessKeyId == null || key == null || value == null) {
             return;
         }
         sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            Map<String, String> keys = new LinkedHashMap<>(session.getCarriedKeys());
+            keys.put(key, value);
             session.setCarriedKeys(keys);
             sessions.put(sessionAccessKeyId, session);
         });
@@ -7702,6 +7705,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         session.setRoleSessionName(sessionName);
         session.setAssumedRoleId(assumedRoleId);
         session.setCognitoIdentityClaims(claims);
+        session.setCarriedKeys(Map.of(IamConditionContextResolver.FEDERATED_PROVIDER_KEY,
+                ServicePrincipals.of("cognito-identity")));
         session.setSessionTags(tags);
         session.setTransitiveTagKeys(transitiveTagKeys);
         putSessionForAccount(ownerAccountId, accessKeyId, session);

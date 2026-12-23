@@ -16,6 +16,8 @@ class DigestsTest {
     private static final String ABC_MD5 = "900150983cd24fb0d6963f7d28e17f72";
     private static final String ABC_SHA1 = "a9993e364706816aba3e25717850c26c9cd0d89d";
     private static final String ABC_SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    private static final String ABC_SHA384 = "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded163"
+            + "1a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7";
 
     @Test
     void md5MatchesTheRfc1321TestVector() {
@@ -48,6 +50,11 @@ class DigestsTest {
     @Test
     void sha256HexIsLowercaseHexOfTheDigest() {
         assertEquals(ABC_SHA256, Digests.sha256Hex("abc".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void sha384HexMatchesTheFipsTestVector() {
+        assertEquals(ABC_SHA384, Digests.sha384Hex("abc".getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test

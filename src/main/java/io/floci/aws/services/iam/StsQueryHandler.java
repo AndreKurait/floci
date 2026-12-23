@@ -1048,6 +1048,10 @@ public class StsQueryHandler {
                 verified != null ? verified.transitiveTagKeys() : List.of());
         recordSourceIdentity(accessKeyId, federatedSourceIdentity("sts:AssumeRoleWithWebIdentity").orElse(null),
                 sourceIdentity);
+        if (verified != null) {
+            iamService.recordCarriedKey(accessKeyId, IamConditionContextResolver.FEDERATED_PROVIDER_KEY,
+                    verified.oidcProviderArn());
+        }
         iamService.recordWebIdentityProvider(accessKeyId,
                 webIdentityProvider(verified, provider, sessionRoleArn, accountId));
 
@@ -1072,7 +1076,7 @@ public class StsQueryHandler {
     private void recordSourceIdentity(String accessKeyId, IamAuthorizedActions.Companion key,
                                       String sourceIdentity) {
         if (sourceIdentity != null && key != null) {
-            iamService.recordCarriedKeys(accessKeyId, Map.of(key.carried(), sourceIdentity));
+            iamService.recordCarriedKey(accessKeyId, key.carried(), sourceIdentity);
         }
     }
 
@@ -1122,7 +1126,8 @@ public class StsQueryHandler {
     private record VerifiedWebIdentity(String issuer, String subject, String audience,
                                        Map<String, String> principalTags,
                                        List<String> transitiveTagKeys, String sourceIdentity,
-                                       String sessionName, Integer sessionDuration) {}
+                                       String sessionName, Integer sessionDuration,
+                                       String oidcProviderArn) {}
 
     private record WebIdentityOutcome(VerifiedWebIdentity verified, IamRole role, Response denial) {
 
@@ -1283,6 +1288,8 @@ public class StsQueryHandler {
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role.get()), sourceIdentityKey,
                 sourceIdentity), claims.principalTags()));
         requestKeys.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
+        requestKeys.put(IamConditionContextResolver.FEDERATED_PROVIDER_KEY, List.of(oidcProviderArn));
+        requestKeys.put(IamConditionContextResolver.ORIGIN_ISSUER_KEY, List.of(issuerKeyPrefix));
         if (sourceIdentity != null && !webIdentityTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
                 sessionName, requestKeys)) {
@@ -1305,7 +1312,7 @@ public class StsQueryHandler {
         return WebIdentityOutcome.allow(
                 new VerifiedWebIdentity(claims.issuer(), claims.subject(), audience,
                         claims.principalTags(), claims.transitiveTagKeys(), sourceIdentity, sessionName,
-                        sessionDuration), role.get());
+                        sessionDuration, oidcProviderArn), role.get());
     }
 
     /**
@@ -1547,6 +1554,7 @@ public class StsQueryHandler {
         Map<String, List<String>> requestKeys = federatedRequestKeys("sts:AssumeRoleWithSAML", roleArn, accountId);
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity),
                 verified.principalTags()));
+        requestKeys.put(IamConditionContextResolver.ORIGIN_ISSUER_KEY, List.of(verified.signingKeyHash()));
         if (sourceIdentity != null && !samlTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.getAssumeRolePolicyDocument(), principalArn, assertionClaims, verified.roleSessionName(),
                 requestKeys)) {

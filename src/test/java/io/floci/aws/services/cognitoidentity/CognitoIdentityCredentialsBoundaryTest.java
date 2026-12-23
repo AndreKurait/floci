@@ -113,14 +113,18 @@ class CognitoIdentityCredentialsBoundaryTest {
                 "{\"StringEquals\":{\"aws:ResourceAccount\":\"" + ACCOUNT + "\"}}",
                 "{\"DateGreaterThan\":{\"aws:CurrentTime\":\"2020-01-01T00:00:00Z\"}}",
                 "{\"NumericGreaterThan\":{\"aws:EpochTime\":\"1577836800\"}}",
-                "{\"Bool\":{\"aws:ViaAWSService\":\"false\"}}")) {
+                "{\"Bool\":{\"aws:ViaAWSService\":\"false\"}}",
+                "{\"StringEquals\":{\"aws:FederatedProvider\":\"" + PRINCIPAL + "\"}}",
+                "{\"StringEquals\":{\"aws:OriginIdentity/Issuer\":\"" + PRINCIPAL + "\"}}")) {
             role.setAssumeRolePolicyDocument(trustDenying(met));
             assertEquals("InvalidIdentityPoolConfigurationException", assertThrows(AwsException.class,
                     () -> credentials.enhanced(IDENTITY, Map.of(), null, "us-east-1"), met).getErrorCode());
         }
         for (String notMet : List.of("{\"Bool\":{\"aws:SecureTransport\":\"false\"}}",
                 "{\"IpAddress\":{\"aws:SourceIp\":[\"0.0.0.0/0\",\"::/0\"]}}",
-                "{\"Null\":{\"aws:PrincipalIsAWSService\":\"false\"}}")) {
+                "{\"Null\":{\"aws:PrincipalIsAWSService\":\"false\"}}",
+                "{\"StringNotEquals\":{\"aws:FederatedProvider\":\"" + PRINCIPAL + "\"}}",
+                "{\"StringNotEquals\":{\"aws:OriginIdentity/Issuer\":\"" + PRINCIPAL + "\"}}")) {
             role.setAssumeRolePolicyDocument(trustDenying(notMet));
             assertEquals("arn:aws:sts::" + ACCOUNT + ":assumed-role/pool-role/CognitoIdentityCredentials",
                     credentials.enhanced(IDENTITY, Map.of(), null, "us-east-1").assumedRoleArn());

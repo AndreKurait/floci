@@ -237,6 +237,9 @@ public class CognitoIdentityCredentials {
         Map<String, String> tags = validatedTags(verified);
         Map<String, List<String>> context = new LinkedHashMap<>(requestKeys);
         context.putAll(StsSessionTags.context(tags));
+        // "If you're using a built-in AWS IdP, like Amazon Cognito, the key value will be a string", no provider's ARN.
+        context.put(IamConditionContextResolver.FEDERATED_PROVIDER_KEY, List.of(PRINCIPAL));
+        context.put(IamConditionContextResolver.ORIGIN_ISSUER_KEY, List.of(verified.issuer()));
         if (!trust.allows(document, PRINCIPAL, PRINCIPAL, verified.trustClaims(), sessionName, context)) {
             throw new AwsException("AccessDenied", "The role does not trust this Cognito identity.", 403);
         }
