@@ -1989,10 +1989,11 @@ Floci initializes a new access-point volume from `RootDirectory.CreationInfo`.
 A separate Docker metadata volume records completion, so the Lambda mount
 starts empty and root permission changes survive emulator restarts. Floci
 omits its cleanup labels from the metadata volume so Floci-scoped Docker
-pruning preserves it. Keep it while its access-point volumes exist. Volumes
-created by older Floci versions keep their existing root permissions and can
-be initialized explicitly. A failed initialization stops the launch and retries
-on the next cold start.
+pruning preserves it. Keep it while its access-point volumes exist. With EFS in
+`memory` storage, no file system outlives the emulator, so a stopping Floci
+removes the metadata volume it created. Volumes created by older Floci versions
+keep their existing root permissions and can be initialized explicitly. A failed
+initialization stops the launch and retries on the next cold start.
 
 The access point's primary and secondary GIDs become supplementary groups.
 Docker group IDs must be in the range 0 to 2147483647. The process keeps its
