@@ -2224,7 +2224,8 @@ template applies. `<api-logical-id>.UsagePlan`, `.ApiKey` and `.UsagePlanKey` re
 Other resource-policy selectors, including IP and VPC lists, and external definitions are rejected. A resource-policy
 merge also rejects a whole `DefinitionBody` or inline policy supplied as an intrinsic
 function, because generated sibling statements would otherwise be discarded during
-CloudFormation resolution. Intrinsics inside account lists and statements are preserved.
+CloudFormation resolution. Intrinsics inside account lists and statements are preserved. A parameter that holds a
+list is given as the list, not as an item of one: a list inside a list fails the stack.
 When a default applies, the transform also rejects unresolved or malformed security requirements, method
 override markers, a nested `Fn::If` around a path item, a body or security
 scheme map written as an intrinsic function, an `AWS_IAM` or `api_key` scheme that contains

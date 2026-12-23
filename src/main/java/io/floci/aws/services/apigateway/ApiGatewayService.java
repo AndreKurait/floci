@@ -402,7 +402,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     .filter(String.class::isInstance).map(String.class::cast).toList());
         }
         if (request.get("policy") instanceof String policy && !policy.isEmpty()) {
-            api.setPolicy(policy);
+            api.setPolicy(resourcePolicy(policy));
         }
         if (request.get("apiKeySource") != null) {
             api.setApiKeySource(apiKeySource(request.get("apiKeySource")));
@@ -484,6 +484,29 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             return Boolean.parseBoolean(value);
         }
         throw new AwsException("BadRequestException", "Invalid value for " + member + ": expected true or false.", 400);
+    }
+
+    /**
+     * Refuses a list inside a list. No element of a policy takes one and an evaluation passes over it, so a
+     * statement that denies the callers in it would deny nobody.
+     */
+    private static String resourcePolicy(String policy) {
+        JsonNode document;
+        try {
+            document = JSON.readTree(policy);
+        } catch (JacksonException e) {
+            LOG.debugv(e, "REST API policy is no JSON document");
+            return policy;
+        }
+        if (holdsNestedList(document)) {
+            throw new AwsException("BadRequestException", "Invalid policy document. Please check the policy syntax "
+                    + "and ensure that Principals are valid.", 400);
+        }
+        return policy;
+    }
+
+    private static boolean holdsNestedList(JsonNode node) {
+        return node.valueStream().anyMatch(value -> node.isArray() && value.isArray() || holdsNestedList(value));
     }
 
     /** A {@code securityPolicy} naming a policy: a non-blank string, kept as sent. */
@@ -5232,6 +5255,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     minimumCompressionSize(op.get("value"));
                 } else if (DISABLE_EXECUTE_API_PATH.equals(op.get("path"))) {
                     booleanValue("disableExecuteApiEndpoint", op.get("value"));
+                } else if ("/policy".equals(op.get("path")) && op.get("value") != null) {
+                    resourcePolicy(op.get("value"));
                 } else if (SECURITY_POLICY_PATH.equals(op.get("path")) && !clearsSetting(op.get("value"))) {
                     securityPolicy(op.get("value"));
                 } else if (ENDPOINT_ACCESS_MODE_PATH.equals(op.get("path")) && !clearsSetting(op.get("value"))) {
@@ -6627,7 +6652,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
             Object policy = topExtensions.get("x-amazon-apigateway-policy");
             if (policy != null) {
-                api.setPolicy(JSON.valueToTree(policy).toString());
+                api.setPolicy(resourcePolicy(JSON.valueToTree(policy).toString()));
             }
             Object keySource = topExtensions.get("x-amazon-apigateway-api-key-source");
             if (keySource != null) {
