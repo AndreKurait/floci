@@ -74,6 +74,24 @@ class CloudFormationAliasOfAnotherAccountIntegrationTest extends AnotherAccounts
         assertEquals(ownBefore, state(own));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anAliasWithTheLongestNameIsDeletedWithItsStack(boolean anotherAccounts) {
+        Map<String, String> caller = caller(EVERYTHING);
+        grantAliases();
+        String longest = "a".repeat(128);
+        String before = state(theirs);
+        deploy("CreateStack", caller, template(anotherAccounts ? function : name, "long", 0)
+                .replace("\"live\"", "\"" + longest + "\""), "CREATE_COMPLETE");
+        assertEquals("long", (anotherAccounts ? theirs : own)
+                .getAlias(request -> request.functionName(name).name(longest)).description());
+
+        deleteStack(caller);
+
+        assertEquals(before, state(theirs));
+        assertEquals(ownBefore, state(own));
+    }
+
     @Test
     void capacityIsNeitherSetNorDroppedWithoutItsOwnGrant() {
         Map<String, String> caller = caller(EVERYTHING);

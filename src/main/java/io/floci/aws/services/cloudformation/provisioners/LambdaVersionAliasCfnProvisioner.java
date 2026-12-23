@@ -151,15 +151,15 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             return;
         }
         // The physical id is the alias ARN (arn:…:function:<name>:<alias>), so the function name
-        // and alias name come back out of it.
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(physicalId);
-        if (ref.qualifier() == null) {
+        // and alias name come back out of it. It is taken apart here, since an alias of up to 128 characters
+        // makes it longer than a FunctionName can be.
+        String functionArn = AwsArnUtils.isArn(physicalId) ? LambdaArnUtils.unqualifiedArn(physicalId) : physicalId;
+        if (Objects.equals(functionArn, physicalId)) {
             LOG.debugv("Not an alias ARN, nothing to delete: {0}", physicalId);
             return;
         }
         try {
-            deleteAlias(region, AwsArnUtils.isArn(physicalId) ? functions.functionOf(physicalId) : ref.name(),
-                    ref.qualifier());
+            deleteAlias(region, functions.functionOf(physicalId), physicalId.substring(functionArn.length() + 1));
         } catch (AwsException e) {
             if (e.getHttpStatus() != 404 || !"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;

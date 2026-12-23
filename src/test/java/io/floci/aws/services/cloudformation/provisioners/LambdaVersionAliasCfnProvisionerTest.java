@@ -644,6 +644,16 @@ class LambdaVersionAliasCfnProvisionerTest {
         verify(lambda).deleteAlias("us-east-1", "my-fn", "production");
     }
 
+    /** A function name has at most 64 characters and an alias 128; a FunctionName may have 140 in all. */
+    @Test
+    void deleteTakesTheLongestAliasArn() {
+        String function = "f".repeat(64);
+        String alias = "a".repeat(128);
+        provisioner.delete("AWS::Lambda::Alias",
+                "arn:aws:lambda:us-east-1:000000000000:function:" + function + ":" + alias, "us-east-1");
+        verify(lambda).deleteAlias("us-east-1", function, alias);
+    }
+
     @Test
     void deleteAliasAlreadyGoneIsIdempotent() {
         // The function may have been deleted first, taking its aliases with it; a stack delete has
