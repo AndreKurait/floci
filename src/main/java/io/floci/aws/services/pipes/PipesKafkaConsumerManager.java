@@ -92,6 +92,17 @@ public class PipesKafkaConsumerManager {
         }
     }
 
+    /** Closes the consumers of the account's pipes. */
+    void closeAll(String accountId) {
+        for (String pipeArn : consumers.keySet()) {
+            KafkaConsumerHandle consumer = accountId.equals(AwsArnUtils.accountOrDefault(pipeArn, null))
+                    ? consumers.remove(pipeArn) : null;
+            if (consumer != null) {
+                closeQuietly(consumer);
+            }
+        }
+    }
+
     String resolveBootstrapServers(Pipe pipe) {
         if (isSelfManagedSource(pipe)) {
             List<String> servers = new ArrayList<>();

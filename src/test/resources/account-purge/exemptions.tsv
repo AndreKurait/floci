@@ -124,7 +124,6 @@ services.msk.MskService	to do: broker containers and their volumes
 services.observabilityadmin.ObservabilityAdminService	storage only
 services.organizations.OrganizationsPostClosureScheduler	no account state: a sweep over stored records
 services.paymentcryptography.PaymentCryptographyService	storage only
-services.pipes.PipesPoller	to do: pipe timers and stream positions
 services.quicksight.QuickSightService	storage only
 services.quicksight.QuickSightSessionExpirationScheduler	no account state: a sweep over stored records
 services.rds.RdsEndpointAddresses	to do: endpoint relays

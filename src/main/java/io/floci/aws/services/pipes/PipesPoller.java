@@ -1,6 +1,7 @@
 package io.floci.aws.services.pipes;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -55,7 +56,7 @@ import java.util.concurrent.Executors;
 import java.util.function.LongSupplier;
 
 @ApplicationScoped
-public class PipesPoller implements Resettable {
+public class PipesPoller implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(PipesPoller.class);
     static final long POLL_INTERVAL_MS = 1000;
@@ -178,6 +179,26 @@ public class PipesPoller implements Resettable {
         activePolls.clear();
         kinesisProgress.clear();
         dynamoDbProgress.clear();
+    }
+
+    /** Stops the account's pipes, drops where they stood in their streams and closes their Kafka consumers. */
+    @Override
+    public void purgeAccount(String accountId) {
+        for (String pipeKey : timerIds.keySet()) {
+            Long timerId = isPipeOf(accountId, pipeKey) ? timerIds.remove(pipeKey) : null;
+            if (timerId != null) {
+                vertx.cancelTimer(timerId);
+            }
+        }
+        for (Map<String, ?> pipeState : List.of(kinesisProgress, dynamoDbProgress, sourceRefusals)) {
+            pipeState.keySet().removeIf(pipeKey -> isPipeOf(accountId, pipeKey));
+        }
+        kafkaConsumerManager.closeAll(accountId);
+    }
+
+    // A key is a pipe ARN with the pipe's creation time after it, so it parses as an ARN of the pipe's account.
+    private static boolean isPipeOf(String accountId, String pipeKey) {
+        return accountId.equals(AwsArnUtils.accountOrDefault(pipeKey, null));
     }
 
     public void startPolling(Pipe pipe) {
