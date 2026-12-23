@@ -1931,8 +1931,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 executorService.dropPending(fn);
             }
             reclaimLegacyCodeDirectoryIfUnused(functionName);
-            versionCounters.remove(versionCounterKey(region, fn));
-            versionCounters.remove(legacyVersionCounterKey(region, functionName));
+            // The version counter stays: "Lambda never reuses version numbers, even after you delete and recreate a
+            // function" (Lambda Developer Guide, "Creating function versions").
             failedReactiveSyncs.remove(arn);
             eventInvokeEntries(region, arn).forEach(entry -> eventInvokeConfigs.remove(entry.getKey()));
             if (aliasStore != null) {
