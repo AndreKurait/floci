@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -1176,6 +1177,37 @@ class IamServiceTest {
                 Instant.now().plusSeconds(3600), null, "000000000000", "AKIAFOREIGNEXAMPLE");
 
         assertNotACredential(service, "ASIAFROMFOREIGNKEY");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aLongTermKeyOfAClosedAccountHasNoSecretWhereTheRequestIsNotCheckedForItsAccount() {
+        AccountAwareStorageBackend<AccessKey> accessKeys = new AccountAwareStorageBackend<>(
+                new InMemoryStorage<>(), null, "000000000000");
+        accessKeys.putForAccount("111122223333", "AKIACLOSEDEXAMPLE",
+                new AccessKey("AKIACLOSEDEXAMPLE", "closed-secret", "worker"));
+        accessKeys.put("AKIAOWNEXAMPLE", new AccessKey("AKIAOWNEXAMPLE", "own-secret", "worker"));
+        IamService service = iamService(false, accessKeys, new InMemoryStorage<>());
+        assertEquals("closed-secret",
+                service.findSecretKeyInAnyAccount("AKIACLOSEDEXAMPLE", null).orElseThrow().secretAccessKey());
+        assertEquals("own-secret", service.findSecretKey("AKIAOWNEXAMPLE").orElseThrow());
+        Instance<ClosedAccountLookup> lookup = Mockito.mock(Instance.class);
+        Mockito.when(lookup.isResolvable()).thenReturn(true);
+        service.closedAccountLookup = lookup;
+
+        Mockito.when(lookup.get()).thenReturn("111122223333"::equals);
+        assertTrue(service.findSecretKeyInAnyAccount("AKIACLOSEDEXAMPLE", null).isEmpty());
+        assertTrue(service.findSecretKeyInAnyAccount("AKIAOWNEXAMPLE", null).isPresent());
+        assertTrue(service.findSecretKey("AKIAOWNEXAMPLE").isPresent());
+
+        Mockito.when(lookup.get()).thenReturn("000000000000"::equals);
+        assertTrue(service.findSecretKey("AKIAOWNEXAMPLE").isEmpty());
+        assertTrue(service.findSecretKey("AKIAOWNEXAMPLE", null).isEmpty());
+        assertTrue(service.findSecretKeyForVerification("AKIAOWNEXAMPLE", null, "s3").isEmpty());
+        assertTrue(service.findSecretKeyInAnyAccount("AKIAOWNEXAMPLE", null).isEmpty());
+        assertTrue(service.findSecretKeyInAnyAccount("AKIACLOSEDEXAMPLE", null).isPresent());
+        // The key still names its account, which is how a request carrying it is refused where the account is checked.
+        assertEquals(Optional.of("111122223333"), service.resolveAccountId("AKIACLOSEDEXAMPLE"));
     }
 
     @Test
