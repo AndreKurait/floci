@@ -9,6 +9,8 @@ import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndexDescription;
+import software.amazon.awssdk.services.dynamodb.model.Projection;
+import software.amazon.awssdk.services.dynamodb.model.ProjectionType;
 import software.amazon.awssdk.services.dynamodb.model.SSEStatus;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 
@@ -87,6 +89,22 @@ class CloudFormationDynamoDbTableShapeIntegrationTest {
         assertNotEquals(name, id("Table"));
         assertEquals("key", table().keySchema().getFirst().attributeName());
         assertTrue(!stack.client(DynamoDbClient.builder()).listTables().tableNames().contains(name), name);
+    }
+
+    @Test
+    void aLocalIndexKeepsTheAttributesItsProjectionIncludes() {
+        stack.create("""
+                {'Resources':{'Table':{'Type':'AWS::DynamoDB::Table','Properties':{'BillingMode':'PAY_PER_REQUEST',
+                  'AttributeDefinitions':[{'AttributeName':'pk','AttributeType':'S'},
+                    {'AttributeName':'sk','AttributeType':'S'},{'AttributeName':'size','AttributeType':'N'}],
+                  'KeySchema':[{'AttributeName':'pk','KeyType':'HASH'},{'AttributeName':'sk','KeyType':'RANGE'}],
+                  'LocalSecondaryIndexes':[{'IndexName':'by-size','KeySchema':[{'AttributeName':'pk','KeyType':'HASH'},
+                    {'AttributeName':'size','KeyType':'RANGE'}],'Projection':{'ProjectionType':'INCLUDE',
+                    'NonKeyAttributes':['title',{'Fn::Sub':'${AWS::Region}-price'}]}}]}}}}""".replace('\'', '"'));
+
+        Projection projection = table().localSecondaryIndexes().getFirst().projection();
+        assertEquals(ProjectionType.INCLUDE, projection.projectionType());
+        assertEquals(List.of("title", "us-east-1-price"), projection.nonKeyAttributes());
     }
 
     /** A table with these settings and keys, and an index named after each attribute in {@code indexed}. */

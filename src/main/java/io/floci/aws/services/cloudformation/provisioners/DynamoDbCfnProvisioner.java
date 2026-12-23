@@ -323,18 +323,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 }
                 String projectionType = "ALL";
                 JsonNode projection = gsiNode.get("Projection");
-                List<String> nonKeyAttributes = new ArrayList<>();
                 if (projection != null && projection.has("ProjectionType")) {
                     projectionType = engine.resolve(projection.get("ProjectionType"));
-                    JsonNode nonKeyAttrArray = projection.path("NonKeyAttributes");
-                    if (!nonKeyAttrArray.isMissingNode() && nonKeyAttrArray.isArray()) {
-                        for (JsonNode nonKeyAttr : nonKeyAttrArray) {
-                            nonKeyAttributes.add(JsonNodes.asText(nonKeyAttr));
-                        }
-                    }
                 }
                 GlobalSecondaryIndex gsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType,
-                        nonKeyAttributes);
+                        nonKeyAttributes(projection, engine));
                 ThroughputSpec declared = declaredThroughput(gsiNode, "#/GlobalSecondaryIndexes/" + indexPosition, ctx);
                 if (declared.capacity() != null) {
                     gsi.setProvisionedThroughput(new ProvisionedThroughput(
@@ -366,7 +359,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 if (projection != null && projection.has("ProjectionType")) {
                     projectionType = engine.resolve(projection.get("ProjectionType"));
                 }
-                lsis.add(new LocalSecondaryIndex(indexName, lsiKeySchema, null, projectionType));
+                lsis.add(new LocalSecondaryIndex(indexName, lsiKeySchema, null, projectionType,
+                        nonKeyAttributes(projection, engine)));
             }
         }
 
@@ -557,6 +551,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
             throw failure;
         }
+    }
+
+    /** The attributes an index with the projection type INCLUDE projects beside its keys. */
+    private static List<String> nonKeyAttributes(JsonNode projection, CloudFormationTemplateEngine engine) {
+        List<String> names = new ArrayList<>();
+        JsonNode declared = projection == null ? null
+                : engine.resolveNodeOmittingNoValue(projection.path("NonKeyAttributes"));
+        if (declared != null && declared.isArray()) {
+            declared.forEach(name -> names.add(JsonNodes.asText(name)));
+        }
+        return names;
     }
 
     /** The global secondary indexes the previous template declared; an index made outside the stack stays. */
