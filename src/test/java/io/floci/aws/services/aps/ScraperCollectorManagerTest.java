@@ -4,7 +4,9 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectNetworkCmd;
+import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
@@ -15,6 +17,7 @@ import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -62,10 +65,14 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1446,6 +1453,7 @@ class ScraperCollectorManagerTest {
         final ContainerCredentialsEndpoint endpoint = Mockito.mock(ContainerCredentialsEndpoint.class);
         final Clock clock = Mockito.mock(Clock.class);
         final MskService msk = Mockito.mock(MskService.class);
+        final EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         final DockerClient client = Mockito.mock(DockerClient.class);
         final Map<String, String> copied = new HashMap<>();
         final Scraper scraper = scraper("s-1");
@@ -1498,7 +1506,6 @@ class ScraperCollectorManagerTest {
             ApsService aps = Mockito.mock(ApsService.class);
             when(aps.workspaceExists(WORKSPACE)).thenReturn(true);
 
-            EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
             when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
             when(config.services().aps().cloudwatchCollectorImage()).thenReturn("adot:test");
             when(config.services().aps().scraperImage()).thenReturn("prom/prometheus:test");
@@ -1545,6 +1552,34 @@ class ScraperCollectorManagerTest {
             manager = new ScraperCollectorManager(containers, docker, config, null, eksWith(cluster), ec2, aps,
                     sessions, endpoint, floci, networks, logShipper, msk,
                     Mockito.mock(RedpandaManager.class), Mockito.mock(OpenSearchService.class), null, null, clock);
+            listing(List.of());
+        }
+
+        /** Docker lists {@code containers} for any listing a purge asks for. */
+        void listing(List<Container> containers) {
+            ListContainersCmd command = Mockito.mock(ListContainersCmd.class, Mockito.RETURNS_SELF);
+            when(command.exec()).thenReturn(containers);
+            when(client.listContainersCmd()).thenReturn(command);
+        }
+
+        /** The next start waits in createAndStart, once it has counted down {@code inCreate}, until {@code proceed}. */
+        void createWaits(CountDownLatch inCreate, CountDownLatch proceed) {
+            Mockito.doAnswer(call -> {
+                inCreate.countDown();
+                assertTrue(proceed.await(5, TimeUnit.SECONDS));
+                call.<Consumer<String>>getArgument(1).accept("c-1");
+                return null;
+            }).when(docker).createAndStart(any(), Mockito.<Consumer<String>>any());
+        }
+
+        /** Purges the account the scraper is of, as a closed account's purge does. */
+        void purge() {
+            manager.purgeAccount("000000000000");
+        }
+
+        /** What a reset does. */
+        void reset() {
+            manager.stopManagedContainers();
         }
 
         /** To the workspace instead, as the Prometheus agent. */
@@ -2037,6 +2072,194 @@ class ScraperCollectorManagerTest {
         manager.removeLeftovers();
 
         verify(docker, never()).stopAndRemoveStrict(anyString(), Mockito.any());
+    }
+
+    // Catches: a closed account's collector left running, with its sessions still valid and its address held.
+    @Test
+    void purgingAnAccountStopsItsCollectorAndRevokesItsSessions() {
+        Map<String, SessionCredential> registered = new ConcurrentHashMap<>();
+        Start start = new Start("scrape_configs: []\n", recordingIam(registered));
+        assertEquals(Optional.empty(), start.run());
+        assertTrue(start.runs());
+        assertFalse(registered.isEmpty());
+
+        start.purge();
+
+        assertFalse(start.runs());
+        assertTrue(registered.isEmpty(), registered.keySet().toString());
+        verify(start.docker).stopAndConfirmRemoved(Mockito.eq("c-1"), any(), Mockito.eq(5), Mockito.eq(true));
+        verify(start.endpoint).release(anyString());
+    }
+
+    // Catches: a purge that stops every account's collectors, or one that wipes the shared state.
+    @Test
+    void purgingAnAccountLeavesAnotherAccountsCollectorRunning() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.getDockerClient()).thenReturn(Mockito.mock(DockerClient.class, Mockito.RETURNS_DEEP_STUBS));
+        when(docker.stopAndConfirmRemoved(anyString(), any(), anyInt(), Mockito.anyBoolean())).thenReturn(true);
+        Clock clock = Mockito.mock(Clock.class);
+        when(clock.instant()).thenReturn(MINTED);
+        Scraper own = cloudWatchScraper("s-1");
+        Scraper another = cloudWatchScraper("s-2");
+        another.setArn("arn:aws:aps:eu-west-1:111111111111:scraper/s-2");
+        ScraperCollectorManager manager = renewingManager(docker, Mockito.mock(ContainerCredentialsEndpoint.class),
+                clock, own);
+        another.setRoleArn(own.getRoleArn());
+        manager.keepRunning("000000000000", "eu-west-1", own, namedCluster(), "c-1", true, false);
+        manager.keepRunning("111111111111", "eu-west-1", another, namedCluster(), "c-2", true, false);
+
+        manager.purgeAccount("000000000000");
+
+        assertFalse(manager.runs(own.getArn()));
+        assertTrue(manager.runs(another.getArn()));
+        verify(docker).stopAndConfirmRemoved("c-1", null, 5, true);
+        verify(docker, never()).stopAndConfirmRemoved(Mockito.eq("c-2"), any(), anyInt(), Mockito.anyBoolean());
+    }
+
+    // Catches: a collector Docker did not confirm removed, which may still run, left behind by the purge, or one of
+    // another account removed with it.
+    @Test
+    void purgingAnAccountRemovesItsCollectorsDockerDidNotConfirmRemovedAndNoOthers() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.getDockerClient()).thenReturn(Mockito.mock(DockerClient.class, Mockito.RETURNS_DEEP_STUBS));
+        ContainerCredentialsEndpoint endpoint = Mockito.mock(ContainerCredentialsEndpoint.class);
+        ScraperCollectorManager manager = manager(docker, null, endpoint);
+        manager.keepUnremoved("arn:aws:aps:eu-west-1:000000000000:scraper/s-1", "s-1", "c-1", null, "owner-1", "e-1");
+        manager.keepUnremoved("arn:aws:aps:eu-west-1:111111111111:scraper/s-2", "s-2", "c-2", null, "owner-2");
+
+        manager.purgeAccount("000000000000");
+        manager.purgeAccount("000000000000");
+
+        InOrder order = Mockito.inOrder(docker, endpoint);
+        order.verify(docker).stopAndRemoveStrict("e-1", null);
+        order.verify(docker).stopAndRemoveStrict("c-1", null);
+        order.verify(endpoint).release("owner-1");
+        verify(docker, Mockito.times(1)).stopAndRemoveStrict("c-1", null);
+        verify(docker, never()).stopAndRemoveStrict(Mockito.eq("c-2"), any());
+        verify(endpoint, never()).release("owner-2");
+    }
+
+    // Catches: a purge reported done while Docker still has the container, so it is never tried again.
+    @Test
+    void aCollectorDockerCannotRemoveFailsThePurgeUntilItIsGone() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.getDockerClient()).thenReturn(Mockito.mock(DockerClient.class, Mockito.RETURNS_DEEP_STUBS));
+        Mockito.doThrow(new IllegalStateException("Docker did not remove it")).doNothing().when(docker)
+                .stopAndRemoveStrict("c-1", null);
+        ContainerCredentialsEndpoint endpoint = Mockito.mock(ContainerCredentialsEndpoint.class);
+        ScraperCollectorManager manager = manager(docker, null, endpoint);
+        manager.keepUnremoved("arn:aws:aps:eu-west-1:000000000000:scraper/s-1", "s-1", "c-1", null, "owner-1");
+
+        assertThrows(IllegalStateException.class, () -> manager.purgeAccount("000000000000"));
+        // The container may still answer at its link-local address: no other container takes it yet.
+        verify(endpoint, never()).release(anyString());
+        manager.purgeAccount("000000000000");
+
+        verify(docker, Mockito.times(2)).stopAndRemoveStrict("c-1", null);
+        verify(endpoint).release("owner-1");
+    }
+
+    // Catches: a collector this process no longer tracks, such as one a failed removal of its start left, outliving
+    // the account; or a container of another account, another Floci or another component removed with it.
+    @Test
+    void purgingAnAccountRemovesTheContainersCarryingItsLabelsOnly() {
+        Start start = new Start("scrape_configs: []\n");
+        assertEquals(Optional.empty(), start.run());
+        String owner = ContainerStorageHelper.ownerIdentity(start.config);
+        Container unlabelled = Mockito.mock(Container.class);
+        when(unlabelled.getId()).thenReturn("unlabelled");
+        when(unlabelled.getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "aps"));
+        start.listing(List.of(
+                labelled("own", "000000000000", owner, ScraperCollectorManager.COMPONENT),
+                labelled("of-another-account", "111111111111", owner, ScraperCollectorManager.COMPONENT),
+                labelled("of-another-floci", "000000000000", "another-floci/1", ScraperCollectorManager.COMPONENT),
+                labelled("of-another-component", "000000000000", owner, "cortex"),
+                unlabelled));
+
+        start.purge();
+
+        verify(start.docker).removeIfExistsStrict("own", true);
+        verify(start.docker, never()).removeIfExistsStrict(Mockito.eq("of-another-account"), Mockito.anyBoolean());
+        verify(start.docker, never()).removeIfExistsStrict(Mockito.eq("of-another-floci"), Mockito.anyBoolean());
+        verify(start.docker, never()).removeIfExistsStrict(Mockito.eq("of-another-component"),
+                Mockito.anyBoolean());
+        verify(start.docker, never()).removeIfExistsStrict(Mockito.eq("unlabelled"), Mockito.anyBoolean());
+    }
+
+    // Catches: the labels a start gives its containers are not the ones a purge looks for, so none is ever removed.
+    @Test
+    void theContainersAStartLabelsAreTheOnesAPurgeOfItsAccountRemoves() {
+        Start start = new Start("scrape_configs: []\n");
+        assertEquals(Optional.empty(), start.run());
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
+        verify(start.spec).withLabels(labels.capture());
+        Container created = Mockito.mock(Container.class);
+        when(created.getId()).thenReturn("created");
+        when(created.getLabels()).thenReturn(labels.getValue());
+        start.listing(List.of(created));
+
+        start.purge();
+
+        verify(start.docker).removeIfExistsStrict("created", true);
+    }
+
+    // Catches: a collector started after its account was purged, which nothing would remove again.
+    @Test
+    void aStartOfAPurgedAccountBringsUpNothingUntilTheNextReset() {
+        Start start = new Start("scrape_configs: []\n");
+        start.purge();
+
+        assertThrows(ScraperCollectors.Stopped.class, start::run);
+        verify(start.docker, never()).createAndStart(any(), Mockito.<Consumer<String>>any());
+
+        start.reset();
+        assertEquals(Optional.empty(), start.run());
+        assertTrue(start.runs());
+    }
+
+    // Catches: a start in progress when the purge runs, which registers its collector after the purge swept the
+    // account's, or creates a container no purge removes: the purge is reported failed and the start is stopped.
+    @Test
+    void aStartInProgressFailsThePurgeOfItsAccountAndKeepsNoCollector() throws Exception {
+        Start start = new Start("scrape_configs: []\n");
+        CountDownLatch inCreate = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        start.createWaits(inCreate, proceed);
+        CompletableFuture<Optional<String>> started = CompletableFuture.supplyAsync(start::run);
+        assertTrue(inCreate.await(5, TimeUnit.SECONDS));
+
+        assertThrows(IllegalStateException.class, start::purge);
+        proceed.countDown();
+        ExecutionException stopped = assertThrows(ExecutionException.class, () -> started.get(5, TimeUnit.SECONDS));
+
+        assertInstanceOf(ScraperCollectors.Stopped.class, stopped.getCause());
+        assertFalse(start.runs());
+        verify(start.docker, atLeastOnce()).stopAndConfirmRemoved(Mockito.eq("c-1"), any(), Mockito.eq(5),
+                Mockito.eq(true));
+        // Nothing of the account is left running or starting, so the purge is done on its next try.
+        start.purge();
+    }
+
+    // Catches: a purge of an account that never ran a collector listing or removing the containers of Docker's daemon.
+    @Test
+    void purgingAnAccountThatRanNoCollectorAsksNothingOfDocker() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        ScraperCollectorManager manager = manager(docker);
+
+        manager.purgeAccount("000000000000");
+
+        verifyNoInteractions(docker);
+    }
+
+    private static Container labelled(String id, String accountId, String owner, String component) {
+        Container container = Mockito.mock(Container.class);
+        when(container.getId()).thenReturn(id);
+        when(container.getLabels()).thenReturn(Map.of(
+                ContainerStorageHelper.SERVICE_LABEL, "aps",
+                ContainerStorageHelper.OWNER_LABEL, owner,
+                ContainerStorageHelper.ACCOUNT_LABEL, accountId,
+                ContainerStorageHelper.COMPONENT_LABEL, component));
+        return container;
     }
 
     @Test

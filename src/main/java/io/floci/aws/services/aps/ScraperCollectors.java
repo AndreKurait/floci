@@ -16,8 +16,8 @@ interface ScraperCollectors {
      *
      * @return empty once it runs, or once there is nothing for it to run against, a source cluster without an API server
      *         as in EKS's metadata-only mode; else why it cannot run, which leaves no collector running
-     * @throws Stopped when a reset or the shutdown stopped the collectors while this one started, which leaves none
-     *         running and the scraper's status for the next start to settle
+     * @throws Stopped when a reset, the shutdown or the purge of the scraper's closed account stopped the collectors
+     *         while this one started, which leaves none running and the scraper's status for the next start to settle
      */
     Optional<String> start(String accountId, String region, Scraper scraper);
 
@@ -49,7 +49,10 @@ interface ScraperCollectors {
      */
     void removeLeftovers();
 
-    /** A start a reset or the shutdown stopped: no collector runs, and nothing about the scraper is settled. */
+    /**
+     * A start a reset, the shutdown or an account purge stopped: no collector runs, and nothing about the scraper is
+     * settled.
+     */
     final class Stopped extends RuntimeException {
         Stopped() {
             super("Floci stopped its collectors while this one started.");

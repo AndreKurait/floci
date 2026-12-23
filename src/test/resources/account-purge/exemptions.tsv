@@ -23,7 +23,6 @@ services.appsync.GraphqlSidecarManager	no account state: one stateless container
 services.appsync.graphql.js.NodeAppSyncJsRuntime	no account state: one stateless container that every account shares
 services.aps.CortexSidecarManager	to do: the samples of its workspaces in the shared Cortex container
 services.aps.RcfSidecarManager	no account state: one stateless container that every account shares
-services.aps.ScraperCollectorManager	to do: scraper containers
 services.autoscaling.AutoScalingMetricsPublisher	to do: metric samples waiting to be published
 services.batch.BatchDockerRunner	to do: job containers
 services.budgets.BudgetsService	storage only

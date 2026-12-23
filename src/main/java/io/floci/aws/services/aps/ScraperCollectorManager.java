@@ -3,6 +3,7 @@ package io.floci.aws.services.aps;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -13,6 +14,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -126,8 +128,9 @@ import java.util.regex.Pattern;
  */
 @ApplicationScoped
 public class ScraperCollectorManager
-        implements ScraperCollectors, ContainerTeardown, VpcDependencyProvider, DnsClientVpcSource {
+        implements ScraperCollectors, ContainerTeardown, VpcDependencyProvider, DnsClientVpcSource, AccountPurgeable {
 
+    private static final String SERVICE = "aps";
     static final String COMPONENT = "aps-scraper";
     static final String API_SERVER_HOST = "kubernetes.default.svc";
     static final String SERVICE_ACCOUNT = "var/run/secrets/kubernetes.io/serviceaccount";
@@ -236,6 +239,12 @@ public class ScraperCollectorManager
     /** Bumped by each teardown, a reset's or the shutdown's, so a collector that started across one is not kept. */
     private long generation;
     private volatile boolean shuttingDown;
+    /** The starts in progress, of every account, so a purge of one waits for what its own would still make. */
+    private final Set<ActiveStart> starts = ConcurrentHashMap.newKeySet();
+    /** The accounts a start was made for since the last reset: only they can have a collector's container. */
+    private final Set<String> accountsWithCollectors = ConcurrentHashMap.newKeySet();
+    /** The accounts purged since the last reset, which no start brings a collector up for. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     @Inject
     public ScraperCollectorManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -281,6 +290,20 @@ public class ScraperCollectorManager
 
     @Override
     public Optional<String> start(String accountId, String region, Scraper scraper) {
+        ActiveStart active = new ActiveStart(accountId);
+        starts.add(active);
+        try {
+            accountsWithCollectors.add(accountId);
+            if (purgedAccounts.contains(accountId)) {
+                throw new Stopped();
+            }
+            return startCollector(accountId, region, scraper);
+        } finally {
+            starts.remove(active);
+        }
+    }
+
+    private Optional<String> startCollector(String accountId, String region, Scraper scraper) {
         Collector previous = running.remove(scraper.getArn());
         if (previous != null) {
             discard(previous);
@@ -503,13 +526,13 @@ public class ScraperCollectorManager
         }
         boolean registered;
         synchronized (registration) {
-            registered = !shuttingDown && generation == admitted;
+            registered = !shuttingDown && generation == admitted && !purgedAccounts.contains(collector.accountId);
             if (registered) {
                 running.put(collector.scraperArn, collector);
             }
         }
         if (!registered) {
-            // A teardown swept the collectors while this one started, so it goes as they did.
+            // A teardown or a purge of its account swept the collectors while this one started, so it goes as they did.
             discard(collector);
             throw new Stopped();
         }
@@ -653,7 +676,7 @@ public class ScraperCollectorManager
      * and owner a sweep of leftovers selects them by.
      */
     private Map<String, String> labels(String scraperId, String accountId, String region) {
-        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels("aps",
+        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels(SERVICE,
                 scraperId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
         labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
@@ -1211,7 +1234,7 @@ public class ScraperCollectorManager
         }
         // This deployment's collectors only: another Floci on the same Docker daemon keeps its own.
         leftoversGone = leftovers.reconcile(
-                Map.of(ContainerStorageHelper.SERVICE_LABEL, "aps",
+                Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE,
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)),
                 container -> container.getLabels() != null
                         && COMPONENT.equals(container.getLabels().get(ContainerStorageHelper.COMPONENT_LABEL))
@@ -1331,7 +1354,9 @@ public class ScraperCollectorManager
     public void stopManagedContainers() {
         synchronized (registration) {
             generation++;
+            purgedAccounts.clear();
         }
+        accountsWithCollectors.clear();
         ContainerTeardowns.stopContainers(List.copyOf(running.keySet()), arn -> {
             Collector collector = running.remove(arn);
             if (collector != null) {
@@ -1339,6 +1364,45 @@ public class ScraperCollectorManager
                 discard(collector);
             }
         }, "Could not stop every AMP scraper collector");
+    }
+
+    /**
+     * Stops the account's collectors and removes their containers: the ones this process runs, those Docker did not
+     * confirm removed, and any other that carries the account's labels. Throws while a start of the account is in
+     * progress, which brings up nothing more once the account is purged, and while Docker cannot remove a container, so
+     * the purge is tried again. A collector is stopped with its sessions revoked and its addresses given back; the
+     * scrapers' records are deleted with the account's storage.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (registration) {
+            // Under the lock a start registers with, so its collector is either found below or never kept.
+            purgedAccounts.add(accountId);
+        }
+        AccountPurgeable.purgeEach(running.values().stream()
+                .filter(collector -> accountId.equals(collector.accountId)).toList(), collector -> {
+                    if (running.remove(collector.scraperArn, collector)) {
+                        discard(collector);
+                    }
+                });
+        // After the running ones: a collector Docker did not confirm removed is kept here, and removed strictly.
+        AccountPurgeable.purgeEach(List.copyOf(unremoved.entrySet()), left -> {
+            if (accountId.equals(AwsArnUtils.parse(left.getKey()).accountId())) {
+                remove(left.getKey(), left.getValue());
+            }
+        });
+        if (accountsWithCollectors.contains(accountId)) {
+            new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(COMPONENT::equals);
+        }
+        if (isStarting(accountId)) {
+            throw new IllegalStateException("Collectors of the account are still starting");
+        }
+        accountsWithCollectors.remove(accountId);
+    }
+
+    /** Whether a start of a collector of the account is in progress. */
+    boolean isStarting(String accountId) {
+        return starts.stream().anyMatch(start -> accountId.equals(start.accountId));
     }
 
     /** A collector's address is in its subnet, so DeleteSubnet refuses the subnet while the collector runs. */
@@ -2131,6 +2195,15 @@ public class ScraperCollectorManager
 
         void revoke(EcsTaskRoleCredentials sessions) {
             sessions.revoke(workload);
+        }
+    }
+
+    /** A start of a collector in progress; two alike are two, so it is compared by identity. */
+    private static final class ActiveStart {
+        final String accountId;
+
+        ActiveStart(String accountId) {
+            this.accountId = accountId;
         }
     }
 
