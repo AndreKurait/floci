@@ -1,7 +1,6 @@
 AWS::ApiGateway::Authorizer	JwtConfiguration	accepted and ignored: a JWT authorizer needs token validation against the issuer's keys, which Floci does not do, and the service refuses type JWT
 AWS::ApiGateway::RestApi	CloneFrom	accepted and ignored
 AWS::ApiGateway::RestApi	Parameters	accepted and ignored
-AWS::ApplicationAutoScaling::ScalingPolicy	PredictiveScalingPolicyConfiguration	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	NotificationConfigurations	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	SkipZonalShiftValidation	accepted and ignored
 AWS::Batch::ComputeEnvironment	ReplaceComputeEnvironment	accepted and ignored

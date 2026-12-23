@@ -239,6 +239,8 @@ public class ApplicationAutoScalingJsonHandler {
                 text(request, "ScalableDimension"),
                 parseTargetTracking(request.path("TargetTrackingScalingPolicyConfiguration")),
                 parseStepScaling(request.path("StepScalingPolicyConfiguration")),
+                ScalingConfigurationParser.parsePredictiveScaling(
+                        request.path("PredictiveScalingPolicyConfiguration"), objectMapper),
                 region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -350,6 +352,10 @@ public class ApplicationAutoScalingJsonHandler {
         }
         if (p.getStepScalingConfiguration() != null) {
             node.set("StepScalingPolicyConfiguration", stepScalingJson(p.getStepScalingConfiguration()));
+        }
+        if (p.getPredictiveScalingPolicyConfiguration() != null) {
+            node.set("PredictiveScalingPolicyConfiguration",
+                    objectMapper.valueToTree(p.getPredictiveScalingPolicyConfiguration()));
         }
         return node;
     }

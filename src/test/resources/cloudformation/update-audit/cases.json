@@ -186,6 +186,13 @@
     "a": {"PolicyType": "TargetTrackingScaling", "TargetTrackingScalingPolicyConfiguration": {"TargetValue": 70, "PredefinedMetricSpecification": {"PredefinedMetricType": "DynamoDBReadCapacityUtilization"}}},
     "b": {"PolicyType": "TargetTrackingScaling", "TargetTrackingScalingPolicyConfiguration": {"TargetValue": 50, "ScaleInCooldown": 60, "DisableScaleIn": true, "PredefinedMetricSpecification": {"PredefinedMetricType": "DynamoDBReadCapacityUtilization"}}}
   },
+  "PredictiveScalingPolicy": {
+    "type": "AWS::ApplicationAutoScaling::ScalingPolicy",
+    "fixed": {"PolicyName": "p-{S}", "PolicyType": "PredictiveScaling", "ScalingTargetId": {"Ref": "G"}},
+    "extra": {"G": {"Type": "AWS::ApplicationAutoScaling::ScalableTarget", "Properties": {"MinCapacity": 1, "MaxCapacity": 5, "RoleARN": "@{RoleAArn}", "ResourceId": "service/{S}/svc", "ScalableDimension": "ecs:service:DesiredCount", "ServiceNamespace": "ecs"}}},
+    "a": {"PredictiveScalingPolicyConfiguration": {"MetricSpecifications": [{"TargetValue": 50, "PredefinedMetricPairSpecification": {"PredefinedMetricType": "ECSServiceCPUUtilization"}}]}},
+    "b": {"PredictiveScalingPolicyConfiguration": {"Mode": "ForecastAndScale", "SchedulingBufferTime": 600, "MaxCapacityBreachBehavior": "IncreaseMaxCapacity", "MaxCapacityBuffer": 20, "MetricSpecifications": [{"TargetValue": 65, "PredefinedMetricPairSpecification": {"PredefinedMetricType": "ECSServiceCPUUtilization"}}]}}
+  },
   "Certificate": {
     "type": "AWS::CertificateManager::Certificate",
     "fixed": {"DomainName": "{S}.example"},

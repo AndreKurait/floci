@@ -72,7 +72,8 @@
     "ApiStageTwo": {"Type": "AWS::ApiGateway::Stage", "Properties": {"RestApiId": {"Ref": "Api"}, "DeploymentId": {"Ref": "ApiDeployment"}, "StageName": "two"}},
     "ApiStageB": {"Type": "AWS::ApiGateway::Stage", "Properties": {"RestApiId": {"Ref": "ApiB"}, "DeploymentId": {"Ref": "ApiDeploymentC"}, "StageName": "one"}},
     "Validator": {"Type": "AWS::ApiGateway::RequestValidator", "Properties": {"RestApiId": {"Ref": "Api"}, "Name": "v"}},
-    "Users": {"Type": "AWS::Cognito::UserPool", "Properties": {"UserPoolName": "audit"}}
+    "Users": {"Type": "AWS::Cognito::UserPool", "Properties": {"UserPoolName": "audit"}},
+    "EcsScalingRole": {"Type": "AWS::IAM::ServiceLinkedRole", "Properties": {"AWSServiceName": "ecs.application-autoscaling.amazonaws.com"}}
   },
   "Outputs": {
     "Vpc": {"Value": {"Ref": "Vpc"}},

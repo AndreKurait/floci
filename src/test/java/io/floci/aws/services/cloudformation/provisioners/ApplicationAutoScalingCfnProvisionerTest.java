@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -117,7 +118,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
 
     @Test
     void aPolicyFollowsScalingTargetIdBackToItsTargetsTriple() {
-        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any()))
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(aPolicy("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc"));
         StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
         ObjectNode props = mapper.createObjectNode()
@@ -134,7 +135,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
 
         verify(service).putScalingPolicy(eq("cpu-target-tracking"), eq("TargetTrackingScaling"),
                 eq("ecs"), eq("service/my-cluster/my-service"), eq("ecs:service:DesiredCount"),
-                any(), isNull(), eq("us-east-1"));
+                any(), isNull(), isNull(), eq("us-east-1"));
         // Ref on a scaling policy is its ARN, not its name.
         assertEquals("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc", r.getPhysicalId());
         assertEquals("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc", r.getAttributes().get("Arn"));
@@ -142,7 +143,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
 
     @Test
     void theTargetTrackingConfigurationReachesTheServiceIntact() {
-        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any()))
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(aPolicy("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc"));
         StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
         ObjectNode props = mapper.createObjectNode()
@@ -159,7 +160,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
 
         ArgumentCaptor<TargetTrackingConfiguration> captor =
                 ArgumentCaptor.forClass(TargetTrackingConfiguration.class);
-        verify(service).putScalingPolicy(any(), any(), any(), any(), any(), captor.capture(), isNull(), any());
+        verify(service).putScalingPolicy(any(), any(), any(), any(), any(), captor.capture(), isNull(), isNull(), any());
         assertEquals(60.0, captor.getValue().getTargetValue());
         assertEquals(300, captor.getValue().getScaleInCooldown());
         assertEquals("ECSServiceAverageCPUUtilization",
@@ -168,7 +169,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
 
     @Test
     void aPolicyMayNameItsTargetDirectlyInsteadOfReferencingIt() {
-        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any()))
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(aPolicy("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc"));
         StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
         ObjectNode props = targetProps().put("PolicyName", "step").put("PolicyType", "StepScaling");
@@ -178,7 +179,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
 
         verify(service).putScalingPolicy(eq("step"), eq("StepScaling"), eq("ecs"),
                 eq("service/my-cluster/my-service"), eq("ecs:service:DesiredCount"),
-                isNull(), any(), eq("us-east-1"));
+                isNull(), any(), isNull(), eq("us-east-1"));
     }
 
     @Test
@@ -263,7 +264,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
 
     @Test
     void anIntrinsicInsideTheTargetTrackingBlockIsResolvedRatherThanReadRaw() {
-        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any()))
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(aPolicy("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc"));
         StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
         ObjectNode props = mapper.createObjectNode()
@@ -279,7 +280,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
 
         ArgumentCaptor<TargetTrackingConfiguration> captor =
                 ArgumentCaptor.forClass(TargetTrackingConfiguration.class);
-        verify(service).putScalingPolicy(any(), any(), any(), any(), any(), captor.capture(), isNull(), any());
+        verify(service).putScalingPolicy(any(), any(), any(), any(), any(), captor.capture(), isNull(), isNull(), any());
         // Read raw, {"Ref": "TargetCpu"} is a non-null node whose asDouble() is 0, so the guard
         // passes and the policy silently targets 0% rather than failing.
         assertEquals(70.0, captor.getValue().getTargetValue());
@@ -334,5 +335,89 @@ class ApplicationAutoScalingCfnProvisionerTest {
 
         verify(service).registerScalableTarget(any(), any(), any(), any(), any(), any(), any(),
                 eq(Map.of("Owner", "platform", "Env", "prod")), any());
+    }
+
+    private ObjectNode predictiveProps(JsonNode targetValue) {
+        ObjectNode props = mapper.createObjectNode()
+                .put("PolicyName", "forecast")
+                .put("PolicyType", "PredictiveScaling")
+                .put("ScalingTargetId", TARGET_ID);
+        ObjectNode config = props.putObject("PredictiveScalingPolicyConfiguration");
+        config.put("Mode", "ForecastAndScale").put("SchedulingBufferTime", 120);
+        ObjectNode specification = config.putArray("MetricSpecifications").addObject();
+        specification.set("TargetValue", targetValue);
+        specification.putObject("PredefinedMetricPairSpecification")
+                .put("PredefinedMetricType", "ECSServiceCPUUtilization");
+        return props;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> capturedPredictiveConfiguration() {
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(service).putScalingPolicy(any(), any(), any(), any(), any(), isNull(), isNull(),
+                captor.capture(), any());
+        return captor.getValue();
+    }
+
+    @Test
+    void thePredictiveScalingConfigurationReachesTheServiceWithItsNamesIntact() {
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(aPolicy("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc"));
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
+
+        provisioner.provision(r, predictiveProps(mapper.getNodeFactory().numberNode(50)), ctx());
+
+        Map<String, Object> config = capturedPredictiveConfiguration();
+        assertEquals("ForecastAndScale", config.get("Mode"));
+        assertEquals(120, config.get("SchedulingBufferTime"));
+        Map<?, ?> specification = (Map<?, ?>) ((List<?>) config.get("MetricSpecifications")).get(0);
+        assertEquals(50.0, specification.get("TargetValue"));
+        assertEquals(Map.of("PredefinedMetricType", "ECSServiceCPUUtilization"),
+                specification.get("PredefinedMetricPairSpecification"));
+    }
+
+    @Test
+    void anIntrinsicInsideThePredictiveScalingBlockIsResolvedRatherThanReadRaw() {
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(aPolicy("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc"));
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
+        ObjectNode targetValue = mapper.createObjectNode().put("Ref", "TargetCpu");
+
+        provisioner.provision(r, predictiveProps(targetValue), ctx());
+
+        Map<?, ?> specification =
+                (Map<?, ?>) ((List<?>) capturedPredictiveConfiguration().get("MetricSpecifications")).get(0);
+        assertEquals(70.0, specification.get("TargetValue"));
+    }
+
+    @Test
+    void aPredictiveScalingConfigurationWithoutMetricSpecificationsIsRefused() {
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
+        ObjectNode props = mapper.createObjectNode()
+                .put("PolicyName", "forecast")
+                .put("PolicyType", "PredictiveScaling")
+                .put("ScalingTargetId", TARGET_ID);
+        props.putObject("PredictiveScalingPolicyConfiguration").put("Mode", "ForecastOnly");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        assertEquals("ValidationException", e.getErrorCode());
+    }
+
+    @Test
+    void anUpdateAppliesTheChangedPredictiveScalingConfiguration() throws Exception {
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(aPolicy("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc"));
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
+        ObjectNode before = predictiveProps(mapper.getNodeFactory().numberNode(40));
+        ObjectNode after = predictiveProps(mapper.getNodeFactory().numberNode(55));
+        ((ObjectNode) after.get("PredictiveScalingPolicyConfiguration")).put("Mode", "ForecastOnly");
+
+        provisioner.provision(r, after, ProvisionContexts.update("us-east-1", "000000000000", "my-stack",
+                "arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc", before.toString()));
+
+        Map<String, Object> config = capturedPredictiveConfiguration();
+        assertEquals("ForecastOnly", config.get("Mode"));
+        Map<?, ?> specification = (Map<?, ?>) ((List<?>) config.get("MetricSpecifications")).get(0);
+        assertEquals(55.0, specification.get("TargetValue"));
     }
 }

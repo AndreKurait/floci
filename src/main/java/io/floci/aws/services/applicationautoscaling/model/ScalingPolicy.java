@@ -4,6 +4,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * A scaling policy attached to a scalable target.
@@ -28,6 +29,7 @@ public class ScalingPolicy {
     private List<Alarm> pendingAlarmDeletions = new ArrayList<>();
     private TargetTrackingConfiguration targetTrackingConfiguration;
     private StepScalingConfiguration stepScalingConfiguration;
+    private Map<String, Object> predictiveScalingPolicyConfiguration;
     private double lastScaleOutTime;
     private double lastScaleInTime;
     private Integer lastAppliedCapacity;
@@ -68,6 +70,13 @@ public class ScalingPolicy {
 
     public StepScalingConfiguration getStepScalingConfiguration() { return stepScalingConfiguration; }
     public void setStepScalingConfiguration(StepScalingConfiguration v) { this.stepScalingConfiguration = v; }
+
+    /** The {@code PredictiveScalingPolicyConfiguration} a predictive scaling policy was put with, as the request
+     * spelled it; null for any other policy type. */
+    public Map<String, Object> getPredictiveScalingPolicyConfiguration() { return predictiveScalingPolicyConfiguration; }
+    public void setPredictiveScalingPolicyConfiguration(Map<String, Object> v) {
+        this.predictiveScalingPolicyConfiguration = v;
+    }
 
     /** Epoch seconds of this policy's last scale-out action; 0 if it has never scaled out.
      * Used to enforce {@code ScaleOutCooldown} / {@code Cooldown}. */

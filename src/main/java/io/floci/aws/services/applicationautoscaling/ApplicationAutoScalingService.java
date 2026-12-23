@@ -884,20 +884,30 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                           String resourceId, String scalableDimension,
                                           TargetTrackingConfiguration targetTracking,
                                           StepScalingConfiguration stepScaling, String region) {
+        return putScalingPolicy(policyName, policyType, serviceNamespace, resourceId, scalableDimension,
+                targetTracking, stepScaling, null, region);
+    }
+
+    public ScalingPolicy putScalingPolicy(String policyName, String policyType, String serviceNamespace,
+                                          String resourceId, String scalableDimension,
+                                          TargetTrackingConfiguration targetTracking,
+                                          StepScalingConfiguration stepScaling,
+                                          Map<String, Object> predictiveScaling, String region) {
         if (DynamoDbRegistrationTarget.supports(serviceNamespace, scalableDimension)) {
             synchronized (targetLock(region, serviceNamespace, resourceId, scalableDimension)) {
                 return putScalingPolicyCurrent(policyName, policyType, serviceNamespace, resourceId,
-                        scalableDimension, targetTracking, stepScaling, region);
+                        scalableDimension, targetTracking, stepScaling, predictiveScaling, region);
             }
         }
         return putScalingPolicyCurrent(policyName, policyType, serviceNamespace, resourceId,
-                scalableDimension, targetTracking, stepScaling, region);
+                scalableDimension, targetTracking, stepScaling, predictiveScaling, region);
     }
 
     private ScalingPolicy putScalingPolicyCurrent(String policyName, String policyType, String serviceNamespace,
                                           String resourceId, String scalableDimension,
                                           TargetTrackingConfiguration targetTracking,
-                                          StepScalingConfiguration stepScaling, String region) {
+                                          StepScalingConfiguration stepScaling,
+                                          Map<String, Object> predictiveScaling, String region) {
         validateTriple(serviceNamespace, resourceId, scalableDimension);
         requirePolicyName(policyName);
         if (policyType != null && !POLICY_TYPES.contains(policyType)) {
@@ -939,6 +949,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         policy.setScalableDimension(scalableDimension);
         policy.setTargetTrackingConfiguration(targetTracking);
         policy.setStepScalingConfiguration(stepScaling);
+        policy.setPredictiveScalingPolicyConfiguration(predictiveScaling);
         if (existing == null) {
             policy.setCreationTime(nowEpochSeconds());
             policy.setPolicyArn(buildPolicyArn(region, serviceNamespace, resourceId, policyName));
