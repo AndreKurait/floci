@@ -146,6 +146,12 @@
     "a": {"Statistic": "Sum", "Period": 60, "Threshold": 1, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"ExtendedStatistic": "p90", "Period": 300, "Threshold": 2, "ActionsEnabled": false, "AlarmActions": ["@{TopicA}"], "AlarmDescription": "changed", "DatapointsToAlarm": 1, "Dimensions": [{"Name": "d", "Value": "v"}], "EvaluateLowSampleCountPercentile": "ignore", "InsufficientDataActions": ["@{TopicB}"], "OKActions": ["@{TopicA}"], "TreatMissingData": "breaching", "Unit": "Count", "WarmUpConfiguration": {"WarmUpPeriodDurationInMinutes": 30, "OnlyStartEvaluatingAfterWarmUpPeriodEnds": true}, "ActionConfiguration": {"AlarmTagsPropagation": {"Enabled": true, "IncludedTagKeys": ["kept"]}}, "EvaluationWindow": {"WallClockWindow": {"Timezone": "UTC"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "MetricStream": {
+    "type": "AWS::CloudWatch::MetricStream",
+    "fixed": {"Name": "s-{S}"},
+    "a": {"FirehoseArn": "arn:aws:firehose:us-east-1:000000000000:deliverystream/audit-a", "RoleArn": "@{RoleAArn}", "OutputFormat": "json", "IncludeFilters": [{"Namespace": "AWS/SQS", "MetricNames": ["NumberOfMessagesSent"]}], "IncludeLinkedAccountsMetrics": true, "StatisticsConfigurations": [{"IncludeMetrics": [{"Namespace": "AWS/SQS", "MetricName": "NumberOfMessagesSent"}], "AdditionalStatistics": ["p90"]}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"FirehoseArn": "arn:aws:firehose:us-east-1:000000000000:deliverystream/audit-b", "RoleArn": "@{RoleBArn}", "OutputFormat": "opentelemetry1.0", "ExcludeFilters": [{"Namespace": "AWS/EC2"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "AlarmMetrics": {
     "type": "AWS::CloudWatch::Alarm",
     "fixed": {"EvaluationPeriods": 1, "Threshold": 1},

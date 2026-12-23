@@ -79,6 +79,7 @@ AWS::CloudWatch::Alarm	unchecked:not read yet
 AWS::CloudWatch::CompositeAlarm	provisioner
 AWS::CloudWatch::Dashboard	provisioner
 AWS::CloudWatch::InsightRule	provisioner
+AWS::CloudWatch::MetricStream	engine
 AWS::CloudWatch::OTelEnrichment	unchecked:not read yet
 AWS::CloudWatch::ResourceMetricsConfiguration	engine
 AWS::CodeBuild::Project	unchecked:not read yet

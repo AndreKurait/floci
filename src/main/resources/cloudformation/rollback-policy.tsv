@@ -79,6 +79,7 @@ AWS::CloudWatch::Alarm	replay
 AWS::CloudWatch::CompositeAlarm	own
 AWS::CloudWatch::Dashboard	own
 AWS::CloudWatch::InsightRule	own
+AWS::CloudWatch::MetricStream	own
 AWS::CloudWatch::OTelEnrichment	own
 AWS::CloudWatch::ResourceMetricsConfiguration	own
 AWS::CodeBuild::Project	none:the update keeps a property the template drops

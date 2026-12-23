@@ -75,6 +75,7 @@ final class CfnRoleRequests {
             entry("AWS::CloudFormation::StackSet",
                     same("cloudformation:CreateStackSet", "AdministrationRoleARN", "PermissionModel")),
             entry("AWS::CloudTrail::Trail", same("cloudtrail:CreateTrail", "CloudWatchLogsRoleArn")),
+            entry("AWS::CloudWatch::MetricStream", same("cloudwatch:PutMetricStream", "RoleArn")),
             entry("AWS::CodeBuild::Project",
                     new Roles(List.of("ServiceRole", "BuildBatchConfig", "ResourceAccessRole"),
                             CfnRoleRequests::project)),

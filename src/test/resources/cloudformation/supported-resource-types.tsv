@@ -79,6 +79,7 @@ AWS::CloudWatch::Alarm	CloudWatchCfnProvisioner
 AWS::CloudWatch::CompositeAlarm	CloudWatchCompositeAlarmCfnProvisioner
 AWS::CloudWatch::Dashboard	CloudWatchDashboardCfnProvisioner
 AWS::CloudWatch::InsightRule	CloudWatchInsightRuleCfnProvisioner
+AWS::CloudWatch::MetricStream	CloudWatchMetricStreamCfnProvisioner
 AWS::CloudWatch::OTelEnrichment	CloudWatchOTelEnrichmentCfnProvisioner
 AWS::CloudWatch::ResourceMetricsConfiguration	CloudWatchResourceMetricsConfigurationCfnProvisioner
 AWS::CodeBuild::Project	CodeBuildCfnProvisioner

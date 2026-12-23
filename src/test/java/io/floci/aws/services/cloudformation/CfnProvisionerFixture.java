@@ -60,6 +60,7 @@ import io.floci.aws.services.cloudformation.provisioners.CloudWatchCfnProvisione
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchCompositeAlarmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchDashboardCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchInsightRuleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CloudWatchMetricStreamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchOTelEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchResourceMetricsConfigurationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
@@ -232,6 +233,7 @@ import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
+import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
@@ -657,6 +659,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new CloudWatchCompositeAlarmCfnProvisioner(cloudWatchMetricsService));
             }
             if (cloudWatchDashboardsService != null) {
+                discovered.add(new CloudWatchMetricStreamCfnProvisioner(mock(CloudWatchMetricStreamsService.class)));
                 discovered.add(new CloudWatchDashboardCfnProvisioner(cloudWatchDashboardsService));
             }
             if (cloudWatchInsightRulesService != null) {

@@ -78,6 +78,7 @@ class CfnRoleRequestsTest {
             AWS::BedrockAgentCore::Runtime | {"RoleArn":"@a"} | a>bedrock-agentcore
             AWS::CloudFormation::StackSet | {"AdministrationRoleARN":"@a"} | a>cloudformation
             AWS::CloudTrail::Trail | {"CloudWatchLogsRoleArn":"@a"} | a>cloudtrail
+            AWS::CloudWatch::MetricStream | {"RoleArn":"@a"} | a>streams.metrics.cloudwatch
             AWS::CodeBuild::Project | {"ServiceRole":"@a","BuildBatchConfig":{"ServiceRole":"@b"},"ResourceAccessRole":"@c"} | \
             a>codebuild b>codebuild c>codebuild
             AWS::CodeDeploy::DeploymentGroup | {"ServiceRoleArn":"@a"} | a>codedeploy

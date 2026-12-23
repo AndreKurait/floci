@@ -1197,7 +1197,7 @@ public class CloudWatchMetricsJsonHandler {
         return array;
     }
 
-    private List<MetricStreamFilter> parseStreamFiltersJson(JsonNode node) {
+    public static List<MetricStreamFilter> parseStreamFiltersJson(JsonNode node) {
         List<MetricStreamFilter> filters = new ArrayList<>();
         for (JsonNode entry : listMember(node)) {
             List<String> metricNames = new ArrayList<>();
@@ -1223,7 +1223,7 @@ public class CloudWatchMetricsJsonHandler {
                 ? "Start of structure or map found where not expected." : "Expected list or null", 400);
     }
 
-    private List<MetricStreamStatisticsConfiguration> parseStatisticsConfigurationsJson(JsonNode node) {
+    public static List<MetricStreamStatisticsConfiguration> parseStatisticsConfigurationsJson(JsonNode node) {
         List<MetricStreamStatisticsConfiguration> configurations = new ArrayList<>();
         if (!node.isArray()) {
             return configurations;

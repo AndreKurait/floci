@@ -252,6 +252,7 @@ notes:
   AWS::EC2::TransitGatewayPeeringAttachment: '`Tags` update in place, every other change replaces it; it is complete once it waits for the peer to accept it with `AcceptTransitGatewayPeeringAttachment`; `Options` are accepted and ignored'
   AWS::AutoScaling::WarmPool: '`Ref` returns the group''s name; an update puts the whole pool, so a dropped setting goes back to its default; configuration only, as no instances are warmed'
   AWS::RDS::DBClusterEndpoint: '`Ref` returns the endpoint''s ARN; `CustomEndpointType`, `StaticMembers`, `ExcludedMembers` and `Tags` update in place, and an update without either member list leaves the endpoint''s members as they are, as `ModifyDBClusterEndpoint` does'
+  AWS::CloudWatch::MetricStream: 'named by `Name`, else by a generated name; another `Name` replaces it, everything else updates in place and a dropped property goes back to its default; no metrics are sent'
   AWS::ECR::PullThroughCacheRule: 'every change replaces it, and one that keeps `EcrRepositoryPrefix` fails; `UpstreamRoleArn` is accepted and ignored'
   AWS::ECR::RegistryScanningConfiguration: 'the one scanning configuration of the registry in the stack''s Region, whatever it held before; deleting it leaves basic scanning without rules'
   AWS::ECR::ReplicationConfiguration: 'the one replication configuration of the registry in the stack''s Region, whatever it held before; deleting it removes every rule'

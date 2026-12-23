@@ -303,6 +303,9 @@
   "AWS::CloudWatch::InsightRule": [
     "RuleName"
   ],
+  "AWS::CloudWatch::MetricStream": [
+    "Name"
+  ],
   "AWS::CloudWatch::OTelEnrichment": [],
   "AWS::CloudWatch::ResourceMetricsConfiguration": [
     "ResourceArn"
