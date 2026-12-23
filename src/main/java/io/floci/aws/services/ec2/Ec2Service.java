@@ -12598,6 +12598,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 Vpc vpc = getRequiredVpc(region, vpcId);
                 rejectRestrictedVpcCidrAssociation(vpc, cidrBlock);
                 rejectBlockCoveringARoute(region, vpcId, cidrBlock);
+                rejectBlockOverlappingTheVpcsBlocks(vpc, cidrBlock);
                 assoc = new VpcCidrBlockAssociation("vpc-cidr-assoc-" + randomHex(8), cidrBlock);
                 List<VpcCidrBlockAssociation> next = new ArrayList<>(vpc.getCidrBlockAssociationSet());
                 next.add(assoc);
@@ -12692,6 +12693,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             + table.getRouteTableId() + ". See "
                             + "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-cidr-blocks.html", 400);
                 }
+            }
+        }
+    }
+
+    /**
+     * The VPC User Guide's rule for a block added to a VPC: "The CIDR block must not overlap with any existing CIDR
+     * block that's associated with the VPC." A block the same as or larger than one the VPC holds is already
+     * refused by {@link #rejectBlockCoveringARoute}, through that block's local route; this refuses the rest, a
+     * block inside one the VPC holds. The guide names no error for it, so it is answered as the method's other
+     * refusals of a block are, InvalidVpc.Range. An IPv6 block is not looked at: it has no IPv4 block to overlap.
+     */
+    private void rejectBlockOverlappingTheVpcsBlocks(Vpc vpc, String cidrBlock) {
+        if (!Ipv4Cidrs.isIpv4(cidrBlock)) {
+            return;
+        }
+        for (String held : vpcCidrBlocks(vpc)) {
+            if (Ipv4Cidrs.isIpv4(held) && Ipv4Cidrs.overlaps(cidrBlock, held)) {
+                throw new AwsException("InvalidVpc.Range", "The CIDR '" + cidrBlock + "' overlaps the CIDR block "
+                        + held + " of the VPC. See "
+                        + "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-cidr-blocks.html", 400);
             }
         }
     }
