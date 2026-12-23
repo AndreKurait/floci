@@ -392,7 +392,8 @@ public class EcrRegistryAuthorization {
         }
         PullGrant grant = pullGrants.get(hash(password));
         if (grant != null) {
-            if (region != null && !grant.token().region().equals(region)) {
+            if (region != null && !grant.token().region().equals(region)
+                    || iam.accountClosed(grant.token().accountId())) {
                 throw unauthorized();
             }
             return roleIdentity(grant);
@@ -402,6 +403,10 @@ public class EcrRegistryAuthorization {
         if (!stored.account().equals(token.accountId()) || !token.expiresAt().isAfter(clock.instant())
                 || token.region() == null || token.region().isBlank()
                 || region != null && !token.region().equals(region)) {
+            throw unauthorized();
+        }
+        // A token issued before its account closed goes on holding its hours; it is refused once the account is closed.
+        if (iam.accountClosed(token.accountId())) {
             throw unauthorized();
         }
         if (token.enforcementDisabled()) {

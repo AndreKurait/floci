@@ -2,6 +2,7 @@ package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -11,7 +12,10 @@ import io.floci.aws.services.codeartifact.model.CodeArtifactPackageVersion;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
 import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.TokenCreator;
 import io.floci.aws.testing.ParallelLocks;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -82,6 +86,48 @@ class CodeArtifactServiceAccountPurgeTest {
 
         assertTrue(service.resolveAuthorizationToken(closed.token().token(), "dom").isEmpty());
         assertEquals(OTHER, service.resolveAuthorizationToken(other.token().token(), "dom").orElseThrow().owner());
+    }
+
+    @Test
+    void closedAccount_authorizationToken_isRefusedFromTheMomentItCloses() {
+        Seeded closed = seed(CLOSED);
+        Seeded other = seed(OTHER);
+        assertTrue(service.resolveAuthorizationToken(closed.token().token(), "dom").isPresent());
+
+        close(CLOSED);
+
+        assertTrue(service.resolveAuthorizationToken(closed.token().token(), "dom").isEmpty());
+        assertEquals(OTHER, service.resolveAuthorizationToken(other.token().token(), "dom").orElseThrow().owner());
+    }
+
+    @Test
+    void closedCallerAccount_tokenForAnotherAccountsDomain_isRefused() {
+        Seeded domainOwner = seed(OTHER);
+        as(CLOSED);
+        AuthorizationToken token = service.getAuthorizationToken(REGION, "dom", OTHER, null, creatorIn(CLOSED), null);
+        assertEquals(OTHER, service.resolveAuthorizationToken(token.token(), "dom").orElseThrow().owner());
+
+        close(CLOSED);
+
+        assertTrue(service.resolveAuthorizationToken(token.token(), "dom").isEmpty());
+        assertEquals(OTHER, service.resolveAuthorizationToken(domainOwner.token().token(), "dom").orElseThrow()
+                .owner());
+    }
+
+    @Test
+    void purgeAccount_tokensIssuedToItsCallersForAnotherAccountsDomain_areDropped() {
+        Seeded domainOwner = seed(OTHER);
+        as(CLOSED);
+        AuthorizationToken closedCallers = service.getAuthorizationToken(REGION, "dom", OTHER, null,
+                creatorIn(CLOSED), null);
+        AuthorizationToken ownersCallers = service.getAuthorizationToken(REGION, "dom", OTHER, null,
+                creatorIn(OTHER), null);
+
+        service.purgeAccount(CLOSED);
+
+        assertTrue(service.resolveAuthorizationToken(closedCallers.token(), "dom").isEmpty());
+        assertTrue(service.resolveAuthorizationToken(ownersCallers.token(), "dom").isPresent());
+        assertTrue(service.resolveAuthorizationToken(domainOwner.token().token(), "dom").isPresent());
     }
 
     @Test
@@ -213,6 +259,20 @@ class CodeArtifactServiceAccountPurgeTest {
 
     private void as(String account) {
         when(regionResolver.getAccountId()).thenReturn(account);
+    }
+
+    private static TokenCreator creatorIn(String account) {
+        String arn = "arn:aws:iam::" + account + ":user/dev";
+        return new TokenCreator(new IamService.CallerArns(arn, arn, "User", "AIDADEV", "dev", false, Map.of()),
+                account, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void close(String accountId) {
+        Instance<ClosedAccountLookup> lookup = mock(Instance.class);
+        when(lookup.isResolvable()).thenReturn(true);
+        when(lookup.get()).thenReturn(accountId::equals);
+        service.closedAccountLookup = lookup;
     }
 
     private static String mavenId(Seeded seeded) {

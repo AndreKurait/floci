@@ -10,6 +10,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateMaterialException;
+import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.IamResourceType;
@@ -644,6 +645,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     @Inject
     Instance<PrincipalOrganization> principalOrganizations;
+
+    /**
+     * Which accounts are closed, whose sessions no lookup that accepts a credential finds ({@link #accountClosed}). Lazy
+     * for the same reason as {@link #principalOrganizations}; null when the service is built by hand, where no account
+     * is closed.
+     */
+    @Inject
+    Instance<ClosedAccountLookup> closedAccountLookup;
 
     @Inject
     Instance<ScpProvider> scpProvider;
@@ -6766,7 +6775,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     public Optional<String> findSecretKey(String accessKeyId) {
         return activeAccessKeySecret(accessKeyId)
-                .or(() -> currentSession(accessKeyId).filter(session -> !s3VerificationOnly(session))
+                .or(() -> acceptedSession(accessKeyId).filter(session -> !s3VerificationOnly(session))
                         .map(SessionCredential::getSecretAccessKey))
                 .or(() -> servicePrincipalKey(accessKeyId).map(ServicePrincipalKeys.Key::secretAccessKey));
     }
@@ -6777,7 +6786,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * checks may verify ({@link #findSecretKeyForVerification}) has none here, as for a key IAM does not know.
      */
     public Optional<String> findSecretKey(String accessKeyId, String sessionToken) {
-        return activeAccessKeySecret(accessKeyId).or(() -> currentSession(accessKeyId)
+        return activeAccessKeySecret(accessKeyId).or(() -> acceptedSession(accessKeyId)
                 .filter(session -> !s3VerificationOnly(session))
                 .filter(session -> hasMatchingSessionToken(session, sessionToken))
                 .map(SessionCredential::getSecretAccessKey))
@@ -6813,7 +6822,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public Optional<String> findSecretKeyForVerification(String accessKeyId, String sessionToken,
                                                          String signingService) {
         return activeAccessKeySecret(accessKeyId)
-                .or(() -> currentSession(accessKeyId)
+                .or(() -> acceptedSession(accessKeyId)
                         .filter(session -> !s3VerificationOnly(session) || "s3".equals(signingService))
                         .filter(session -> hasMatchingSessionToken(session, sessionToken))
                         .map(SessionCredential::getSecretAccessKey))
@@ -6863,7 +6872,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** Role chaining requires a live role credential with this request's matching issued token. */
     public boolean isRoleSession(String accessKeyId, String sessionToken) {
-        return currentSession(accessKeyId)
+        return acceptedSession(accessKeyId)
                 .filter(session -> hasMatchingSessionToken(session, sessionToken))
                 // An EC2 instance-profile session is the instance's own identity, not role chaining.
                 .filter(session -> session.getEc2InstanceId() == null)
@@ -6924,19 +6933,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** The EC2 node for which IMDS issued this live credential, when it is an instance session. */
     public Optional<String> findEc2SessionInstanceId(String accessKeyId) {
-        return currentSession(accessKeyId).map(SessionCredential::getEc2InstanceId);
+        return acceptedSession(accessKeyId).map(SessionCredential::getEc2InstanceId);
     }
 
     /** Live instance-profile provenance, never inferred from an assumed role's session name. */
     public Optional<SessionCredential> ec2InstanceProfileSession(String accessKeyId) {
-        return currentSession(accessKeyId)
+        return acceptedSession(accessKeyId)
                 .filter(session -> session.getEc2RoleId() != null && !session.getEc2RoleId().isBlank())
                 .filter(session -> session.getEc2InstanceArn() != null);
     }
 
     /** Live IMDS instance-identity credentials, without an IAM policy grant. */
     public Optional<SessionCredential> ec2InstanceIdentitySession(String accessKeyId) {
-        return currentSession(accessKeyId).filter(session -> {
+        return acceptedSession(accessKeyId).filter(session -> {
             if (session.getEc2InstanceArn() == null || session.getEc2InstanceId() == null
                     || !session.getEc2InstanceId().matches("i-(?:[0-9a-f]{8}|[0-9a-f]{17})")
                     || session.getEc2RoleId() != null || session.getExpiration() == null
@@ -6977,7 +6986,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .map(secret -> new OwnedSecretKey(secret, accessKeys instanceof AccountAwareStorageBackend<AccessKey> aware
                         ? aware.accountId() : null));
         return own
-                .or(() -> currentSession(accessKeyId)
+                .or(() -> acceptedSession(accessKeyId)
                         .filter(session -> !s3VerificationOnly(session))
                         .filter(session -> hasMatchingSessionToken(session, sessionToken))
                         .map(session -> new OwnedSecretKey(session.getSecretAccessKey(), null)))
@@ -7116,7 +7125,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** Returns only identity metadata, never the session secret or token. */
     public Optional<EksSessionIdentity> findEksSessionIdentity(String accessKeyId) {
-        return currentSession(accessKeyId).map(session -> new EksSessionIdentity(
+        return acceptedSession(accessKeyId).map(session -> new EksSessionIdentity(
                 session.getOriginAccountId(), session.getRoleArn(), session.getEc2RoleId(), session.getEc2InstanceId()));
     }
 
@@ -7127,7 +7136,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (sessionToken == null || sessionToken.isBlank()) {
             return Optional.empty();
         }
-        return currentSession(accessKeyId)
+        return acceptedSession(accessKeyId)
                 .filter(session -> session.getEc2InstanceId() != null && !session.getEc2InstanceId().isBlank())
                 .filter(session -> hasMatchingSessionToken(session, sessionToken))
                 .map(session -> new Ec2InstanceIdentity(session.getOriginAccountId(), session.getEc2InstanceId()));
@@ -7135,6 +7144,30 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     private Optional<SessionCredential> currentSession(String accessKeyId) {
         return findSessionAnyAccount(accessKeyId).filter(session -> !isExpired(session, clock.instant()));
+    }
+
+    /**
+     * The live session {@code accessKeyId} names, none once the account it belongs to is closed or purged: a lookup
+     * that accepts a credential, for its secret or for the identity it stands for, uses this one. A lookup that only
+     * narrows what a session may do ({@link #currentSession}) must not: for it an empty answer means no restriction,
+     * which would make a closed account's session less restricted instead of refused.
+     */
+    private Optional<SessionCredential> acceptedSession(String accessKeyId) {
+        return currentSession(accessKeyId).filter(session -> !accountClosed(sessionAccountId(session)));
+    }
+
+    /** The account a session acts in: the one its role names, else the one it was minted for. */
+    private static String sessionAccountId(SessionCredential session) {
+        return AwsArnUtils.accountOrDefault(session.getRoleArn(), session.getOriginAccountId());
+    }
+
+    /**
+     * Whether {@code accountId} is closed, in its post-closure period or for good (purged), so that its credentials and
+     * sessions are no longer accepted. False for no account and when Organizations is not deployed.
+     */
+    public boolean accountClosed(String accountId) {
+        return accountId != null && !accountId.isBlank() && closedAccountLookup != null
+                && closedAccountLookup.isResolvable() && closedAccountLookup.get().isClosed(accountId);
     }
 
     /**
@@ -7309,6 +7342,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return Optional.empty();
         }
         SessionCredential session = candidates.getFirst();
+        if (accountClosed(sessionAccountId(session))) {
+            return Optional.empty();
+        }
         return (session.isLambdaExecutionRole() && session.getLambdaExecution() != null
                 || session.isAssumeRoleIssued() && session.getLambdaParentSession() != null)
                 ? Optional.of(session) : Optional.empty();
@@ -8163,7 +8199,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (isExpired(session, clock.instant())) {
             return Optional.empty();
         }
-        String account = AwsArnUtils.accountOrDefault(session.getRoleArn(), session.getOriginAccountId());
+        String account = sessionAccountId(session);
         return account == null || account.isBlank() ? Optional.empty() : Optional.of(account);
     }
 
