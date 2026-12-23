@@ -57,7 +57,6 @@ services.ec2.Ec2VolumeBlockDeviceManager	to do: volume files and loop devices
 services.ec2.SecurityGroupFirewallManager	to do: the firewalls of its containers and their helpers
 services.ec2.net.VpcRoutingManager	to do: VPC routers, NAT gateways and public addresses
 services.ecr.EcrLifecycleScheduler	no account state: a sweep over stored records
-services.ecr.EcrService	to do: image layers in the registry and lifecycle evaluations
 services.ecs.container.EcsCredentialsProxy	no account state: one forwarding container per Docker network
 services.efs.EfsService	storage only
 services.elasticache.ElastiCacheServerlessService	storage only
