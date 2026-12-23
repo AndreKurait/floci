@@ -170,4 +170,21 @@ class ApiGatewayOpenApiWarningsIntegrationTest {
                 .then().statusCode(400).body("message", containsString("security"));
         assertEquals(before, apiIds());
     }
+
+    @Test
+    void aRequirementThatIsNotAnObjectIsRefusedNotDropped() {
+        // The parser leaves a requirement that is not an object out of the operation without a message, and the method
+        // would then be created with no authorizer, so it is public.
+        String spec = """
+                {"openapi":"3.0.1","info":{"title":"NotAnObjectApi","version":"1.0"},
+                 "components":{"securitySchemes":{"sigv4":{"type":"apiKey","name":"Authorization","in":"header",
+                   "x-amazon-apigateway-authtype":"awsSigv4"}}},
+                 "paths":{"/p":{"get":{"security":["sigv4"],
+                   "responses":{"200":{"description":"ok"}}}}}}
+                """;
+        List<String> before = apiIds();
+        given().queryParam("mode", "import").body(spec).post("/restapis")
+                .then().statusCode(400).body("message", containsString("security"));
+        assertEquals(before, apiIds());
+    }
 }

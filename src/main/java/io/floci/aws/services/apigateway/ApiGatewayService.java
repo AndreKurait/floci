@@ -6409,7 +6409,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             return;
         }
         for (Object requirement : requirements) {
-            if (requirement instanceof Map<?, ?> schemes && schemes.values().stream()
+            if (!(requirement instanceof Map<?, ?> schemes) || schemes.values().stream()
                     .anyMatch(scopes -> !(scopes instanceof List<?> names
                             && names.stream().allMatch(String.class::isInstance)))) {
                 throw new AwsException("BadRequestException", "The security of " + owner + " must be an array of "
