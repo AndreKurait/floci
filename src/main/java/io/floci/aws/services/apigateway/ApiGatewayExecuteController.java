@@ -3778,6 +3778,17 @@ public class ApiGatewayExecuteController {
             iamIdentity = iamResult.identity();
         }
 
+        // A JWT or CUSTOM route that names no authorizer has nothing to check the request with, so it is refused, not
+        // served as if it were NONE. CreateRoute and UpdateRoute refuse such a route now, so this is for one stored
+        // before that.
+        if (("JWT".equalsIgnoreCase(route.getAuthorizationType())
+                || "CUSTOM".equalsIgnoreCase(route.getAuthorizationType()))
+                && (route.getAuthorizerId() == null || route.getAuthorizerId().isBlank())) {
+            return Response.status(500)
+                    .entity(jsonMessage("Authorizer not found"))
+                    .type(MediaType.APPLICATION_JSON).build();
+        }
+
         Map<String, String> jwtClaims = null;
         List<String> jwtScopes = null;
         if ("JWT".equalsIgnoreCase(route.getAuthorizationType()) && route.getAuthorizerId() != null) {

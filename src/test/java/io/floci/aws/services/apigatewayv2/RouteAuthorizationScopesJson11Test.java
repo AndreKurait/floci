@@ -48,7 +48,7 @@ class RouteAuthorizationScopesJson11Test {
                 .header("X-Amz-Target", TARGET_PREFIX + "CreateRoute")
                 .header("Authorization", AUTH_HEADER)
                 .body("""
-                        {"ApiId":"%s","RouteKey":"GET /scoped","AuthorizationType":"JWT","AuthorizationScopes":["orders/read","orders/write"]}
+                        {"ApiId":"%s","RouteKey":"GET /scoped","AuthorizationType":"JWT","AuthorizerId":"auth-1","AuthorizationScopes":["orders/read","orders/write"]}
                         """.formatted(apiId))
                 .when().post("/")
                 .then().statusCode(201)

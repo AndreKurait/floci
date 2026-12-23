@@ -37,6 +37,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -662,6 +663,7 @@ public class ApiGatewayV2Service {
         route.setAuthorizerId((String) request.get("authorizerId"));
         route.setAuthorizationScopes(toStringList(request.get("authorizationScopes")));
         requireScopesAllowed(route.getAuthorizationType(), route.getAuthorizationScopes());
+        requireAuthorizerFor(route.getAuthorizationType(), route.getAuthorizerId());
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
         setRequestSettings(route, request);
@@ -679,6 +681,19 @@ public class ApiGatewayV2Service {
         if (scopes != null && !scopes.isEmpty() && !"JWT".equalsIgnoreCase(authorizationType)) {
             throw new AwsException("BadRequestException", "Invalid Route authorization type specified. Authorization "
                     + "Scopes are only valid for COGNITO_USER_POOLS and JWT authorization types", 400);
+        }
+    }
+
+    /**
+     * Refuses a JWT or CUSTOM route that names no authorizer. Such a route has nothing to ask about a request, so a
+     * request to it would be served without any check.
+     */
+    static void requireAuthorizerFor(String authorizationType, String authorizerId) {
+        if (("JWT".equalsIgnoreCase(authorizationType) || "CUSTOM".equalsIgnoreCase(authorizationType))
+                && (authorizerId == null || authorizerId.isBlank())) {
+            throw new AwsException("BadRequestException",
+                    "Invalid Route: a " + authorizationType.toUpperCase(Locale.ROOT)
+                            + " route needs an authorizerId, the authorizer that checks its requests", 400);
         }
     }
 
@@ -770,6 +785,12 @@ public class ApiGatewayV2Service {
 
     public Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request) {
         Route route = getRoute(region, apiId, routeId);
+        // Checked on the route the update leaves, before any of it is applied.
+        String authorizationType = request.containsKey("authorizationType") && request.get("authorizationType") != null
+                ? (String) request.get("authorizationType") : route.getAuthorizationType();
+        String authorizerId = request.containsKey("authorizerId") && request.get("authorizerId") != null
+                ? (String) request.get("authorizerId") : route.getAuthorizerId();
+        requireAuthorizerFor(authorizationType, authorizerId);
 
         if (request.containsKey("routeKey") && request.get("routeKey") != null) {
             String requestedRouteKey = (String) request.get("routeKey");
