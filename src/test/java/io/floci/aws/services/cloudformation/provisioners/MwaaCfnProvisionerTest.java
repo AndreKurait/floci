@@ -2,8 +2,11 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.mwaa.MwaaEnvironmentKeys;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
@@ -29,6 +32,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -61,8 +65,12 @@ class MwaaCfnProvisionerTest {
             """;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
+    private static final String KEY = "11111111-2222-3333-4444-555555555555";
+
     private final MwaaService mwaa = mock(MwaaService.class);
-    private final MwaaCfnProvisioner provisioner = new MwaaCfnProvisioner(mwaa);
+    private final MwaaEnvironmentKeys keys = mock(MwaaEnvironmentKeys.class);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final MwaaCfnProvisioner provisioner = new MwaaCfnProvisioner(mwaa, keys, operationCaller);
 
     private static ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
         return new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", REGION, "my-stack",
@@ -133,13 +141,13 @@ class MwaaCfnProvisionerTest {
         creating.setWebserverUrl(null);
         when(mwaa.getEnvironment("etl")).thenThrow(notFound()).thenReturn(creating)
                 .thenReturn(environment(EnvironmentStatus.AVAILABLE));
-        when(mwaa.createEnvironment(eq("etl"), any())).thenReturn(creating);
+        when(mwaa.createEnvironment(eq("etl"), any(), any())).thenReturn(creating);
         StackResource r = resource();
 
         provisioner.provision(r, template(), ctx(null, null));
 
         ArgumentCaptor<CreateEnvironmentRequest> sent = ArgumentCaptor.forClass(CreateEnvironmentRequest.class);
-        verify(mwaa).createEnvironment(eq("etl"), sent.capture());
+        verify(mwaa).createEnvironment(eq("etl"), sent.capture(), any());
         assertEquals(5, sent.getValue().getMaxWorkers());
         assertEquals(Map.of("core.parallelism", "16", "core.load_examples", "false"),
                 sent.getValue().getAirflowConfigurationOptions());
@@ -157,7 +165,7 @@ class MwaaCfnProvisionerTest {
         Environment pending = environment(EnvironmentStatus.PENDING);
         pending.setDatabaseVpcEndpointService("com.amazonaws.vpce.us-east-1.vpce-svc-1");
         when(mwaa.getEnvironment("etl")).thenThrow(notFound()).thenReturn(pending);
-        when(mwaa.createEnvironment(eq("etl"), any())).thenReturn(pending);
+        when(mwaa.createEnvironment(eq("etl"), any(), any())).thenReturn(pending);
         StackResource r = resource();
         ObjectNode template = template();
         template.put("EndpointManagement", "CUSTOMER");
@@ -165,7 +173,7 @@ class MwaaCfnProvisionerTest {
         provisioner.provision(r, template, ctx(null, null));
 
         ArgumentCaptor<CreateEnvironmentRequest> sent = ArgumentCaptor.forClass(CreateEnvironmentRequest.class);
-        verify(mwaa).createEnvironment(eq("etl"), sent.capture());
+        verify(mwaa).createEnvironment(eq("etl"), sent.capture(), any());
         assertEquals("CUSTOMER", sent.getValue().getEndpointManagement());
         assertEquals("com.amazonaws.vpce.us-east-1.vpce-svc-1", r.getAttributes().get("DatabaseVpcEndpointService"));
         assertFalse(r.getAttributes().containsKey("WebserverVpcEndpointService"));
@@ -187,7 +195,7 @@ class MwaaCfnProvisionerTest {
     @Test
     void anEnvironmentWithoutEndpointServicesKeepsNoneOfAnEarlierOne() {
         when(mwaa.getEnvironment("etl")).thenThrow(notFound()).thenReturn(environment(EnvironmentStatus.AVAILABLE));
-        when(mwaa.createEnvironment(eq("etl"), any())).thenReturn(environment(EnvironmentStatus.CREATING));
+        when(mwaa.createEnvironment(eq("etl"), any(), any())).thenReturn(environment(EnvironmentStatus.CREATING));
         StackResource r = resource();
         r.getAttributes().put("DatabaseVpcEndpointService", "com.amazonaws.vpce.us-east-1.vpce-svc-1");
         r.getAttributes().put("WebserverVpcEndpointService", "com.amazonaws.vpce.us-east-1.vpce-svc-2");
@@ -202,7 +210,7 @@ class MwaaCfnProvisionerTest {
     void aCreateThatFailsRemovesTheEnvironment() {
         when(mwaa.getEnvironment("etl")).thenThrow(notFound())
                 .thenReturn(environment(EnvironmentStatus.CREATE_FAILED)).thenThrow(notFound());
-        when(mwaa.createEnvironment(eq("etl"), any())).thenReturn(environment(EnvironmentStatus.CREATING));
+        when(mwaa.createEnvironment(eq("etl"), any(), any())).thenReturn(environment(EnvironmentStatus.CREATING));
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.provision(resource(), template(), ctx(null, null)));
@@ -210,6 +218,47 @@ class MwaaCfnProvisionerTest {
         assertEquals("NotStabilized", failure.getErrorCode());
         assertEquals("Creation failed", failure.getMessage());
         verify(mwaa).deleteEnvironment("etl");
+    }
+
+    // Catches: a stack names any customer managed key as long as its caller may create stacks, because only the
+    // CreateEnvironment request asked who may use the key.
+    @Test
+    void aCreateAsksTheKeyOfWhoRunsTheStackAsTheEnvironmentIsMade() {
+        Caller stackCaller = Caller.signer("stack-caller");
+        when(operationCaller.caller(REGION)).thenReturn(stackCaller);
+        when(mwaa.getEnvironment("etl")).thenThrow(notFound()).thenReturn(environment(EnvironmentStatus.AVAILABLE));
+        when(mwaa.createEnvironment(eq("etl"), any(), any())).thenAnswer(call -> {
+            Consumer<String> authorizeKey = call.getArgument(2);
+            authorizeKey.accept(ARN);
+            return environment(EnvironmentStatus.CREATING);
+        });
+
+        provisioner.provision(resource(), template().put("KmsKey", KEY), ctx(null, null));
+
+        verify(keys).authorize(KEY, ARN, stackCaller);
+    }
+
+    // Catches: a key the caller may not use still gets its environment and grants, as the stack ran past the refusal.
+    @Test
+    void aCreateTheKeyRefusesMakesNoEnvironmentAndFailsTheResource() {
+        when(operationCaller.caller(REGION)).thenReturn(Caller.signer("stack-caller"));
+        when(mwaa.getEnvironment("etl")).thenThrow(notFound());
+        when(mwaa.createEnvironment(eq("etl"), any(), any())).thenAnswer(call -> {
+            Consumer<String> authorizeKey = call.getArgument(2);
+            authorizeKey.accept(ARN);
+            return environment(EnvironmentStatus.CREATING);
+        });
+        doThrow(new AwsException("AccessDeniedException", "not allowed to use the key", 403))
+                .when(keys).authorize(eq(KEY), eq(ARN), any(Caller.class));
+        StackResource r = resource();
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, template().put("KmsKey", KEY), ctx(null, null)));
+
+        assertEquals("AccessDeniedException", failure.getErrorCode());
+        assertNull(r.getPhysicalId());
+        verify(mwaa, times(1)).getEnvironment("etl");
+        verify(mwaa, never()).deleteEnvironment(any());
     }
 
     @Test
@@ -220,7 +269,7 @@ class MwaaCfnProvisionerTest {
                 () -> provisioner.provision(resource(), template(), ctx(null, null)));
 
         assertEquals("AlreadyExists", failure.getErrorCode());
-        verify(mwaa, never()).createEnvironment(any(), any());
+        verify(mwaa, never()).createEnvironment(any(), any(), any());
         verify(mwaa, never()).deleteEnvironment(any());
     }
 
@@ -240,7 +289,7 @@ class MwaaCfnProvisionerTest {
                 template().put("WebserverAccessMode", "EVERYONE"), ctx(null, null)));
 
         assertEquals("ValidationException", failure.getErrorCode());
-        verify(mwaa, never()).createEnvironment(any(), any());
+        verify(mwaa, never()).createEnvironment(any(), any(), any());
     }
 
     @Test
@@ -260,7 +309,7 @@ class MwaaCfnProvisionerTest {
         verify(mwaa).untagResource(REGION, ARN, List.of("cost"));
         verify(mwaa).tagResource(REGION, ARN, Map.of("team", "ml"));
         assertEquals("[\"team\"]", r.getAttributes().get(MwaaCfnProvisioner.MANAGED_TAGS_ATTR));
-        verify(mwaa, never()).createEnvironment(any(), any());
+        verify(mwaa, never()).createEnvironment(any(), any(), any());
     }
 
     @Test

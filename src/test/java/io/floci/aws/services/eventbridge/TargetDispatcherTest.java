@@ -3,14 +3,26 @@ package io.floci.aws.services.eventbridge;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.redshiftdata.RedshiftDataService;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,15 +35,18 @@ import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Executors;
+import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -46,29 +61,32 @@ class TargetDispatcherTest {
     private static final String RULE_ARN = "arn:aws:events:us-east-1:000000000000:rule/orders";
     private static final String TARGET_ARN = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String TARGET_URL = BASE_URL + "/000000000000/orders";
+    private static final String BUS_ARN = "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus";
     private static final String DLQ_ARN = "arn:aws:sqs:us-east-1:000000000000:orders-dlq";
     private static final String DLQ_URL = BASE_URL + "/000000000000/orders-dlq";
     private static final String EVENT = "{\"id\":\"e-1\",\"source\":\"orders\",\"detail\":{\"orderId\":\"o-1\"}}";
 
     private LambdaService lambdaService;
     private SqsService sqsService;
-    private AtomicReference<Instant> clockNow;
+    private TestTime time;
     private EventBridgeInvoker invoker;
     private Clock clock;
     private TargetDispatcher dispatcher;
+    private EventBridgeTargetAccess targetAccess;
 
     @BeforeEach
     void setUp() {
         lambdaService = mock(LambdaService.class);
         sqsService = mock(SqsService.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.baseUrl()).thenReturn(BASE_URL);
         invoker = new EventBridgeInvoker(
-                lambdaService, sqsService, mock(SnsService.class), JacksonConfig.jsonMapper(), config);
-        clockNow = new AtomicReference<>(T0);
-        clock = mock(Clock.class);
-        when(clock.instant()).thenAnswer(invocation -> clockNow.get());
-        dispatcher = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, null);
+                lambdaService, sqsService, mock(SnsService.class), allowing(RedshiftTargetAuthorizer.class),
+                JacksonConfig.jsonMapper(), config);
+        targetAccess = EventBridgeTargetAccess.withoutIam(config);
+        time = TestTime.startingAt(T0);
+        clock = time.clock();
+        dispatcher = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock, null);
     }
 
     @ParameterizedTest
@@ -101,14 +119,15 @@ class TargetDispatcherTest {
         EventBridgeInvoker managedInvoker = mock(EventBridgeInvoker.class);
         doThrow(unavailable()).doNothing().when(managedInvoker)
                 .invokeManagedTarget(any(), anyString(), anyString(), anyString());
-        TargetDispatcher managed = new TargetDispatcher(managedInvoker, sqsService, BASE_URL, clock, null);
+        TargetDispatcher managed = new TargetDispatcher(managedInvoker, targetAccess, sqsService, BASE_URL, clock,
+                null);
         Target target = sqsTarget(null, DLQ_ARN);
 
         managed.dispatchManaged(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
-        clockNow.set(T0.plusSeconds(1));
+        time.advanceTo(T0.plusSeconds(1));
         managed.tick();
 
-        verify(managedInvoker, times(2)).invokeManagedTarget(target, EVENT, REGION, RULE_ARN);
+        verify(managedInvoker, times(2)).invokeManagedTarget(refEq(target), eq(EVENT), eq(REGION), eq(RULE_ARN));
         verify(managedInvoker, never()).invokeTarget(any(), any(), any(), any());
     }
 
@@ -138,27 +157,28 @@ class TargetDispatcherTest {
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION))
                 .thenThrow(unavailable())
                 .thenReturn(null);
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        when(config.baseUrl()).thenReturn(BASE_URL);
-        EventBridgeInvoker invoker = new EventBridgeInvoker(
-                lambdaService, sqsService, mock(SnsService.class), JacksonConfig.jsonMapper(), config);
-        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
-        TargetDispatcher scheduled = new TargetDispatcher(invoker, sqsService, BASE_URL, Clock.systemUTC(), executor);
+        TargetDispatcher scheduled = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock,
+                time.scheduler());
         Target target = sqsTarget(null, DLQ_ARN);
-        try {
-            scheduled.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
 
-            verify(sqsService, timeout(5000).times(2)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
-        } finally {
-            executor.shutdownNow();
-        }
+        scheduled.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
+        verify(sqsService, times(1)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
+
+        time.advance(Duration.ofSeconds(1).minusNanos(1));
+        verify(sqsService, times(1)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
+
+        time.advance(Duration.ofNanos(1));
+        verify(sqsService, times(2)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
         verifyNoDeadLetter();
+
+        scheduled.shutdown();
+        assertEquals(0, time.pendingTasks());
     }
 
     @Test
     void retriesRunFromOnePeriodicTickRatherThanATimerEach() {
         ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
-        TargetDispatcher scheduled = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, executor);
+        TargetDispatcher scheduled = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock, executor);
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
         Target target = sqsTarget(null, DLQ_ARN);
 
@@ -259,6 +279,47 @@ class TargetDispatcherTest {
     }
 
     @Test
+    void anEventABusCouldNotProcessGoesToTheBusDeadLetterQueueWithTheError() {
+        dispatcher.deadLetterBusEvent(BUS_ARN, "000000000000", DLQ_ARN, EVENT, REGION, "EVENT_ENCRYPTION_FAILURE",
+                "Key 'arn:aws:kms:us-east-1:000000000000:key/k' is disabled");
+
+        Map<String, MessageAttributeValue> attributes = deadLetterAttributes();
+        assertAttribute(attributes, "ERROR_CODE", "EVENT_ENCRYPTION_FAILURE");
+        assertAttribute(attributes, "ERROR_MESSAGE", "Key 'arn:aws:kms:us-east-1:000000000000:key/k' is disabled");
+    }
+
+    @Test
+    void anEventABusCouldNotProcessIsDroppedWhenTheBusHasNoDeadLetterQueue() {
+        assertDoesNotThrow(() -> dispatcher.deadLetterBusEvent(BUS_ARN, "000000000000", null, EVENT, REGION,
+                "EVENT_ENCRYPTION_FAILURE", "disabled"));
+
+        verifyNoDeadLetter();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:sqs:us-east-1:000000000000:orders-dlq.fifo",
+            "arn:aws:sns:us-east-1:000000000000:orders-dlq",
+            "arn:aws:sqs:eu-west-1:000000000000:orders-dlq"
+    })
+    void aBusDeadLetterQueueThatIsNotAStandardQueueOfTheBusRegionIsSkipped(String deadLetterArn) {
+        dispatcher.deadLetterBusEvent(BUS_ARN, "000000000000", deadLetterArn, EVENT, REGION,
+                "EVENT_ENCRYPTION_FAILURE", "disabled");
+
+        verifyNoDeadLetter();
+    }
+
+    @Test
+    void aFailedBusDeadLetterDeliveryDoesNotEscape() {
+        when(sqsService.sendMessage(eq(DLQ_URL), anyString(), isNull(), any(), any(), anyMap(), anyString()))
+                .thenThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400));
+
+        assertDoesNotThrow(() -> dispatcher.deadLetterBusEvent(BUS_ARN, "000000000000", DLQ_ARN, EVENT, REGION,
+                "EVENT_ENCRYPTION_FAILURE", "disabled"));
+    }
+
+    @Test
     void retryUsesTheCurrentTargetDefinition() {
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
         Target original = sqsTarget(null, null);
@@ -271,6 +332,30 @@ class TargetDispatcherTest {
 
         verify(sqsService, times(1)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
         verify(sqsService).sendMessage(BASE_URL + "/000000000000/orders-v2", EVENT, null, null, null, REGION);
+    }
+
+    @Test
+    void appSyncDeliveryAndRetryKeepTheCurrentGraphqlOperation() {
+        invoker = mock(EventBridgeInvoker.class);
+        dispatcher = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock, null);
+        doThrow(unavailable()).doNothing().when(invoker)
+                .invokeTarget(any(Target.class), eq(EVENT), eq(REGION), eq(RULE_ARN));
+        String endpoint = "arn:aws:appsync:us-east-1:000000000000:endpoints/graphql-api/orders";
+        Target original = new Target("appsync", endpoint, null, null);
+        original.setAppSyncParameters(new Target.AppSyncParameters("mutation { first }"));
+        Target updated = new Target("appsync", endpoint, null, null);
+        updated.setAppSyncParameters(new Target.AppSyncParameters("mutation { second }"));
+        AtomicReference<List<Target>> current = new AtomicReference<>(List.of(original));
+
+        dispatcher.dispatch(RULE_ARN, original, EVENT, REGION, current::get);
+        current.set(List.of(updated));
+        tickAt(T0.plusSeconds(1));
+
+        ArgumentCaptor<Target> delivered = ArgumentCaptor.forClass(Target.class);
+        verify(invoker, times(2)).invokeTarget(delivered.capture(), eq(EVENT), eq(REGION), eq(RULE_ARN));
+        assertEquals(original.getAppSyncParameters(), delivered.getAllValues().get(0).getAppSyncParameters());
+        assertEquals(updated.getAppSyncParameters(), delivered.getAllValues().get(1).getAppSyncParameters());
+        verifyNoDeadLetter();
     }
 
     @Test
@@ -297,13 +382,13 @@ class TargetDispatcherTest {
         when(sqsService.sendMessage(slowUrl, EVENT, null, null, null, REGION))
                 .thenThrow(unavailable())
                 .thenAnswer(invocation -> {
-                    clockNow.set(T0.plusSeconds(100));
+                    time.advanceTo(T0.plusSeconds(100));
                     return null;
                 });
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
 
         dispatcher.dispatch(RULE_ARN, slow, EVENT, REGION, () -> List.of(slow, aged));
-        clockNow.set(T0.plusMillis(500));
+        time.advanceTo(T0.plusMillis(500));
         dispatcher.dispatch(RULE_ARN, aged, EVENT, REGION, () -> List.of(slow, aged));
         tickAt(T0.plusSeconds(2));
 
@@ -326,7 +411,7 @@ class TargetDispatcherTest {
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
 
         dispatcher.dispatch(RULE_ARN, first, EVENT, REGION, () -> List.of(first, second));
-        clockNow.set(T0.plusMillis(500));
+        time.advanceTo(T0.plusMillis(500));
         dispatcher.dispatch(RULE_ARN, second, EVENT, REGION, () -> List.of(first, second));
         tickAt(T0.plusSeconds(2));
 
@@ -418,6 +503,25 @@ class TargetDispatcherTest {
         verifyNoDeadLetter();
     }
 
+    // Catches: a closed account's events delivered, or dead-lettered, by a retry after the account is gone.
+    @Test
+    void purgeAccountDropsTheRetriesOfTheAccountsRulesAlone() {
+        when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
+        Target target = sqsTarget(null, DLQ_ARN);
+        dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
+        dispatcher.dispatch("arn:aws:events:us-east-1:111111111111:rule/orders", target, EVENT, REGION,
+                () -> List.of(target));
+
+        dispatcher.purgeAccount("111111111111");
+        tickAt(T0.plusSeconds(1));
+        verify(sqsService, times(3)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
+
+        dispatcher.purgeAccount("000000000000");
+        tickAt(T0.plusSeconds(3600));
+        verify(sqsService, times(3)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
+        verifyNoDeadLetter();
+    }
+
     @Test
     void attemptFailingAfterAResetIsNeitherRetriedNorDeadLettered() {
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenAnswer(invocation -> {
@@ -440,7 +544,7 @@ class TargetDispatcherTest {
                 .thenThrow(failure).thenThrow(failure).thenReturn(null);
         Target target = sqsTarget(null, DLQ_ARN);
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class, () -> {
             dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
             tickAt(T0.plusSeconds(1));
             tickAt(T0.plusSeconds(3));
@@ -468,7 +572,7 @@ class TargetDispatcherTest {
                 .thenThrow(failure);
         Target target = sqsTarget(null, DLQ_ARN);
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class,
                 () -> dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target)));
         tickAt(T0.plusSeconds(10));
 
@@ -489,7 +593,7 @@ class TargetDispatcherTest {
                 .thenThrow(failure).thenReturn(null);
         Target target = sqsTarget(null, DLQ_ARN);
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class,
                 () -> dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target)));
         tickAt(T0.plusSeconds(1));
 
@@ -508,7 +612,7 @@ class TargetDispatcherTest {
                 .thenThrow(failure);
         Target target = sqsTarget(null, DLQ_ARN);
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class,
                 () -> dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target)));
         tickAt(T0.plusSeconds(10));
 
@@ -522,6 +626,39 @@ class TargetDispatcherTest {
     }
 
     @Test
+    void aRoleEventBridgeCannotAssumeIsDeadLetteredAsFailedToAssumeRole() {
+        String roleArn = "arn:aws:iam::000000000000:role/delivery";
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.baseUrl()).thenReturn(BASE_URL);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        ServiceRoleAuthorizer serviceRoles = mock(ServiceRoleAuthorizer.class);
+        when(serviceRoles.refusal(roleArn, "000000000000", "events.amazonaws.com", RULE_ARN, List.of()))
+                .thenReturn(Optional.of("The role " + roleArn + " does not trust events.amazonaws.com."));
+        EventBridgeTargetAccess enforced = new EventBridgeTargetAccess(config, serviceRoles,
+                mock(RoleResourceAccessAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(ServiceCallAuthorizer.class), allowQueueKeys(), allowing(SnsKeyAuthorizer.class),
+                allowing(KinesisKeyAuthorizer.class));
+        StepFunctionsService stepFunctions = mock(StepFunctionsService.class);
+        invoker = new EventBridgeInvoker(lambdaService, sqsService, mock(SnsService.class), null, null, null, null, null,
+                null, stepFunctions, mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class),
+                mock(ServiceRegistry.class), mock(RegionResolver.class), JacksonConfig.jsonMapper(), config, null, null,
+                enforced);
+        // The dead-letter queue's own policy is not what this is about.
+        dispatcher = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock, null);
+        Target target = new Target("machine", "arn:aws:states:us-east-1:000000000000:stateMachine:orders", null, null);
+        target.setRoleArn(roleArn);
+        target.setDeadLetterConfig(new Target.DeadLetterConfig(DLQ_ARN));
+
+        dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
+
+        Map<String, MessageAttributeValue> attributes = deadLetterAttributes();
+        assertAttribute(attributes, "ERROR_CODE", "FAILED_TO_ASSUME_ROLE");
+        assertAttribute(attributes, "ERROR_MESSAGE", "events.amazonaws.com could not perform sts:AssumeRole: The role "
+                + roleArn + " does not trust events.amazonaws.com.");
+        verifyNoInteractions(stepFunctions);
+    }
+
+    @Test
     void retryLookupFailureRetainsCauseAndAllowsOtherPendingDelivery() {
         RuntimeException failure = new IllegalStateException("lookup unavailable", new IllegalArgumentException("nested"));
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION))
@@ -530,7 +667,8 @@ class TargetDispatcherTest {
         dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> { throw failure; });
         dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class, () -> tickAt(T0.plusSeconds(1)));
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class,
+                () -> tickAt(T0.plusSeconds(1)));
         verify(sqsService, times(3)).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
         tickAt(T0.plusSeconds(10));
 
@@ -548,7 +686,7 @@ class TargetDispatcherTest {
         Target target = sqsTarget(retryPolicy, DLQ_ARN);
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
 
-        List<LogRecord> records = LogCapture.capture(TargetDispatcher.class,
+        List<LogRecord> records = LogCapture.captureFromThisThread(TargetDispatcher.class,
                 () -> assertDoesNotThrow(() -> dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target))));
         tickAt(T0.plusSeconds(10));
 
@@ -684,7 +822,7 @@ class TargetDispatcherTest {
     }
 
     private void tickAt(Instant now) {
-        clockNow.set(now);
+        time.advanceTo(now);
         dispatcher.tick();
     }
 

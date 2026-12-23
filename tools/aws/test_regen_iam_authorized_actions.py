@@ -54,7 +54,6 @@ LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
                                                           "lambda:FunctionArn", "lambda:FunctionUrlAuthType"]}]}
 
 
-
 def connect(namespace: str, formats: dict[str, str]) -> dict:
     """A namespace's Connect action, on the resource types `formats` gives the ARN formats of, as the reference lists
     the action an IAM authentication token needs."""
@@ -152,7 +151,6 @@ BEDROCK_ANCHOR = {**BEDROCK_BEARER, "Operations": [
 ORGANIZATIONS_ANCHOR = {"Name": "organizations", "Operations": [], "Actions": [{"Name": "DescribeOrganization"}]}
 
 
-
 def with_resource(document: dict, action: str, kind: str, arn_format: str) -> dict:
     """`document` with `action` acting on the resource type `kind`, whose ARNs `arn_format` gives."""
     for each in document["Actions"]:
@@ -172,6 +170,8 @@ def acting_on(document: dict, actions: list[str], kind: str) -> dict:
 
 # The reads of a queue an SQS event source mapping's execution role needs, as the reference lists them on a queue.
 QUEUE_READS = ["ReceiveMessage", "DeleteMessage", "GetQueueAttributes"]
+# The reads of a DynamoDB stream a pipe's execution role needs, as the reference lists them on a stream.
+STREAM_READS = ["DescribeStream", "GetRecords", "GetShardIterator"]
 
 
 # The Data API's statement operation, on the cluster a request names, and the read of the secret it names, which the
@@ -201,7 +201,8 @@ ANCHOR_SERVICES = [
               QUEUE_READS, "queue"),
     with_resource(service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish", "GetTopicAttributes"]),
                   "Publish", "topic", "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"),
-    service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem"]),
+    acting_on(service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem", "ListStreams", *STREAM_READS]),
+              STREAM_READS, "stream"),
     service("budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"],
                         "DescribeBudgets": ["aws-portal:ViewBilling", "budgets:ViewBudget"]},
             ["ModifyBudget", "TagResource", "ViewBudget"]),
@@ -328,6 +329,56 @@ def test_an_operation_named_for_no_action_is_the_one_of_its_actions_its_name_sta
         "cloudfront:CreateConnectionGroup", "cloudfront:CreateDistribution", "cloudfront:GetVpcOrigin",
         "cloudfront:TagResource"]}, ["CreateConnectionGroup", "CreateDistribution", "GetVpcOrigin", "TagResource"])])
     assert found == {"cloudfront": {"CreateDistributionWithTags": "cloudfront:CreateDistribution"}}
+
+
+def bulk_put_items(*actions: str, **types: list[str]) -> list[dict]:
+    """DynamoDB as the reference lists StartBulkPutItems, authorized as `actions`, each on its resource types."""
+    of = {"BulkPutItems": ["table"], "StartBulkOperation": ["bulk-operation"], **types}
+    return [{**service("dynamodb", {"StartBulkPutItems": [f"dynamodb:{action}" for action in actions]}),
+             "Actions": [{"Name": name, "Resources": [{"Name": kind} for kind in kinds]}
+                         for name, kinds in of.items()]}]
+
+
+def test_an_operation_named_for_no_action_is_the_one_of_its_actions_its_name_ends_with():
+    documents = bulk_put_items("BulkPutItems", "StartBulkOperation")
+    assert r.authorized_actions_from(documents) == {"dynamodb": {"StartBulkPutItems": "dynamodb:BulkPutItems"}}
+    assert r.authorized_actions_from([service("svc", {"Rebuild": ["svc:build", "svc:Other"]},
+                                              ["build", "Other"])]) == {}
+
+
+def test_starting_bulk_put_items_needs_what_the_guide_says_beside_the_action_it_is_checked_as():
+    documents = bulk_put_items("BulkPutItems", "StartBulkOperation")
+    source = r.load_required_permissions(r.DYNAMODB_REQUIRED_PERMISSIONS)
+    renamed = r.authorized_actions_from(documents)
+    needed = [{"action": "dynamodb:StartBulkOperation", "always": True, "types": ["bulk-operation"],
+               "callerPolicyWhenChained": False}]
+    assert r.bulk_companions(documents, source, renamed) == {"dynamodb": {"StartBulkPutItems": needed}}
+    assert r._companion_source_holds("dynamodb", needed[0])
+    assert not r._companion_source_holds("dynamodb", {**needed[0], "types": []})
+    assert r.bulk_companions([service("dynamodb", {})], source, {}) == {}
+    assert r.bulk_companions(documents, None, renamed) == {}
+
+
+@pytest.mark.parametrize("documents, message", [
+    (bulk_put_items("BulkPutItems", "StartBulkOperation", "PutItem", PutItem=["table"]), "but the reference lists"),
+    (bulk_put_items("BulkPutItems", "StartBulkOperation", StartBulkOperation=["table"]), "not on every resource")])
+def test_bulk_permissions_the_reference_does_not_bear_out_are_refused(documents, message):
+    source = r.load_required_permissions(r.DYNAMODB_REQUIRED_PERMISSIONS)
+    with pytest.raises(ValueError, match=message):
+        r.bulk_companions(documents, source, {"dynamodb": {"StartBulkPutItems": "dynamodb:BulkPutItems"}})
+
+
+def test_an_operation_the_reference_authorizes_as_others_and_nothing_maps_is_listed():
+    documents = [BILLING_CONSOLE, service("svc", {
+        "Mapped": ["svc:One"], "ByMethod": ["svc:POST"], "ByModel": ["svc:One"], "Versioned": ["svc:One", "svc:Two"],
+        "Own": ["svc:One"], "Unlisted": [], "Elsewhere": ["other:Elsewhere", "other:Two"],
+        "Tagged": ["svc:TagResource"], "Passed": ["iam:PassRole"], "Console": ["aws-portal:ViewBilling"],
+        "New": ["svc:Two", "iam:PassRole"]}, ["One", "Two", "POST", "own", "TagResource"])]
+    sections = {"authorizedActions": {"svc": {"Mapped": "svc:One"}}, "authorizedByMethod": {"svc": ["ByMethod"]},
+                "authorizedByModel": {"svc": {"client": {"ByModel": "svc:One"}}},
+                "versioned": {"svc": {"Versioned": {}}}, "perEntry": {}}
+    assert r.unmapped_operations(documents, sections) == {"svc": {"New": ["iam:PassRole", "svc:Two"]}}
+
 
 
 def test_an_action_matching_a_name_only_in_case_is_not_its_prefix():
@@ -951,8 +1002,9 @@ def test_the_page_answers_an_s3_operation_the_reference_does_not_and_a_disagreem
     assert r.authorized_actions([with_sdk_clients(shared, "s3", "s3control")], S3_PAGE, S3_MODELS, S3_QUERY) == {}
     with pytest.raises(ValueError):
         r.authorized_actions([disagreeing], S3_PAGE, S3_MODELS, S3_QUERY)
-    # References without S3's read nothing of the page.
-    assert r.authorized_actions(ANCHOR_SERVICES, S3_PAGE, S3_MODELS, S3_QUERY) == r.authorized_actions_from(ANCHOR_SERVICES)
+    # References without S3's read nothing of the page. (Bedrock's inference operations, which the reference lists
+    # with bedrock:ApplyGuardrail beside their action, are answered by their API reference pages either way.)
+    assert r.authorized_actions(ANCHOR_SERVICES, S3_PAGE, S3_MODELS, S3_QUERY) == r.authorized_actions(ANCHOR_SERVICES)
 
 
 def test_the_namesake_client_takes_the_one_answer_of_an_operation_several_clients_list():
@@ -1074,9 +1126,10 @@ def test_a_required_permission_needed_when_the_request_does_something_is_a_compa
 
 
 def test_a_dynamodb_create_table_with_a_resource_policy_needs_put_resource_policy():
-    dynamodb = service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"],
-                                    "CreateTable": ["dynamodb:CreateTable", "dynamodb:PutResourcePolicy"]},
-                       ["GetItem", "CreateTable", "PutResourcePolicy"])
+    dynamodb = acting_on(service("dynamodb", {
+        "TransactGetItems": ["dynamodb:GetItem"],
+        "CreateTable": ["dynamodb:CreateTable", "dynamodb:PutResourcePolicy"]},
+        ["GetItem", "CreateTable", "PutResourcePolicy", "ListStreams", *STREAM_READS]), STREAM_READS, "stream")
     others = [each for each in ANCHOR_SERVICES if each["Name"] != "dynamodb"]
     requests = {"dynamodb": {"CreateTable": {"TableName", "ResourcePolicy"}}}
     document = r.build([dynamodb, *others], "a test", [], requests=requests)
@@ -1208,6 +1261,48 @@ def test_an_each_clause_naming_no_type_of_its_action_or_an_action_not_authorizin
         if operation["Name"] == "BatchGetSecretValue":
             operation["AuthorizedActions"] = [{"Service": "secretsmanager", "Name": "BatchGetSecretValue"}]
     assert r.per_entry_actions([unlisted], REQUIRED) == {}
+
+
+TAGGING_API = service("tag", {"TagResources": ["tag:TagResources"], "UntagResources": ["tag:UntagResources"],
+                              "GetResources": ["tag:GetResources"]},
+                      ["TagResources", "UntagResources", "GetResources"])
+TAGGING_API_PERMISSIONS = {"operations": [
+    {"operation": "TagResources", "action": "tag:TagResources", "side": "tag",
+     "sentence": "In addition to the tag:TagResources permission required by this operation, you must also have the "
+                 "tagging permission defined by the service that created the resource."},
+    {"operation": "UntagResources", "action": "tag:UntagResources", "side": "untag",
+     "sentence": "In addition to the tag:UntagResources permission required by this operation, you must also have the "
+                 "remove tags permission defined by the service that created the resource."}]}
+
+
+def test_each_tagging_api_write_needs_on_each_entry_the_owning_service_s_action_chosen_by_its_resource_type():
+    # "you must also have the tagging permission defined by the service that created the resource"
+    assert r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS) == {"tag": {
+        "TagResources": [{"byResourceType": "tag"}], "UntagResources": [{"byResourceType": "untag"}]}}
+    assert r.tagging_api_per_entry([TAGGING_API], None) == {}
+    unlisted = service("tag", {"GetResources": ["tag:GetResources"]}, ["GetResources"])
+    assert r.tagging_api_per_entry([unlisted], TAGGING_API_PERMISSIONS) == {}
+    reworded = copy.deepcopy(TAGGING_API_PERMISSIONS)
+    reworded["operations"][0]["sentence"] = "You also need the owning service's permission."
+    assert r.tagging_api_per_entry([TAGGING_API], reworded) == {"tag": {
+        "UntagResources": [{"byResourceType": "untag"}]}}
+
+
+def test_a_per_entry_row_chosen_by_resource_type_validates_only_with_a_side_of_the_tagging_api_table():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    baseline = r.validate(vendored, [])
+    assert not any(problem.startswith("perEntry tag:") for problem in baseline)
+    for malformed in ({"byResourceType": "both"}, {"byResourceType": "tag", "action": "tag:TagResources"}):
+        edited = copy.deepcopy(vendored)
+        edited["perEntry"]["tag"]["TagResources"] = [malformed]
+        assert any("perEntry tag:TagResources chooses its action by resource type" in problem
+                   for problem in r.validate(edited, []) if problem not in baseline)
+
+
+def test_the_vendored_table_gives_each_tagging_api_write_its_per_entry_row():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert vendored["perEntry"]["tag"] == {"TagResources": [{"byResourceType": "tag"}],
+                                           "UntagResources": [{"byResourceType": "untag"}]}
 
 
 RETURNED = {"returnedOnlyIf": [{"operation": "GetFunction", "element": "Tags", "action": "lambda:ListTags",
@@ -2150,7 +2245,7 @@ def test_a_malformed_api_invocation_is_rejected(invocation):
 
 
 # --------------------------------------------------------------------------- #
-# event_source_mapping_role_actions: what an event source mapping's execution role needs on the queue it reads
+# event_source_mapping_role_actions: what an event source mapping's execution role needs on the source it reads
 # --------------------------------------------------------------------------- #
 SQS_ANCHOR = ANCHOR_SERVICES[0]
 LOGS = with_resource(service("logs", {}, ["CreateLogGroup", "PutLogEvents"]), "CreateLogGroup", "log-group",
@@ -2158,21 +2253,62 @@ LOGS = with_resource(service("logs", {}, ["CreateLogGroup", "PutLogEvents"]), "C
 
 
 def sqs_mapping_permissions(policy: str = "AWSLambdaSQSQueueExecutionRole", resource: str = "queue") -> dict:
-    return {"executionRole": {"sentence": f"The {policy} AWS managed policy includes the permissions that Lambda needs "
-                                          f"to read from your Amazon SQS {resource}.",
-                              "policy": policy, "service": "Amazon SQS", "resource": resource}}
+    return {"executionRoles": [mapping_role(policy, resource)]}
 
 
-def execution_policy(*actions: str, effect: str = "Allow") -> dict:
-    return {"AWSLambdaSQSQueueExecutionRole": {"Version": "2012-10-17", "Statement": [
-        {"Effect": effect, "Action": list(actions), "Resource": "*"}]}}
+def mapping_role(policy: str, resource: str) -> dict:
+    return {"sentence": f"The {policy} AWS managed policy includes the permissions that Lambda needs to read from your "
+                        f"{resource}.", "policy": policy, "service": "Amazon SQS", "resource": resource}
+
+
+def execution_policy(*actions: str, policy: str = "AWSLambdaSQSQueueExecutionRole") -> dict:
+    return {policy: {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": list(actions), "Resource": "*"}]}}
 
 
 def test_a_mapping_role_needs_the_named_policys_actions_on_the_queue_in_its_order():
     policies = execution_policy("sqs:GetQueueAttributes", "logs:CreateLogGroup", "sqs:ReceiveMessage",
                                 "sqs:DeleteMessage", "logs:PutLogEvents")
     assert r.event_source_mapping_role_actions([SQS_ANCHOR, LOGS], sqs_mapping_permissions(), policies) == {
-        "sqs": ["sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:DeleteMessage"]}
+        "sqs": {"queue": ["sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:DeleteMessage"]}}
+
+
+def test_a_stream_mapping_role_needs_the_policys_actions_each_on_the_type_it_acts_on():
+    kinesis = acting_on(acting_on(service("kinesis", {}, ["DescribeStreamSummary", "GetRecords", "ListStreams",
+                                                          "SubscribeToShard"]),
+                                  ["DescribeStreamSummary", "GetRecords"], "stream"), ["SubscribeToShard"], "consumer")
+    dynamodb = acting_on(service("dynamodb", {}, ["GetRecords"]), ["GetRecords"], "stream")
+    source = {"executionRoles": [mapping_role("AWSLambdaKinesisExecutionRole", "stream"),
+                                 mapping_role("AWSLambdaDynamoDBExecutionRole", "stream")]}
+    policies = {**execution_policy("kinesis:DescribeStreamSummary", "kinesis:GetRecords", "kinesis:ListStreams",
+                                   "kinesis:SubscribeToShard", "logs:PutLogEvents",
+                                   policy="AWSLambdaKinesisExecutionRole"),
+                **execution_policy("dynamodb:GetRecords", policy="AWSLambdaDynamoDBExecutionRole")}
+    assert r.event_source_mapping_role_actions([kinesis, dynamodb, LOGS], source, policies) == {
+        "dynamodb": {"stream": ["dynamodb:GetRecords"]},
+        "kinesis": {"consumer": ["kinesis:SubscribeToShard"], "stream": ["kinesis:GetRecords"]}}
+    # A policy that no longer allows what was measured as not needed is read again by hand.
+    with pytest.raises(ValueError, match="no longer allows \\['kinesis:DescribeStreamSummary'\\]"):
+        r.event_source_mapping_role_actions([kinesis, LOGS], {"executionRoles": source["executionRoles"][:1]},
+                                            execution_policy("kinesis:GetRecords",
+                                                             policy="AWSLambdaKinesisExecutionRole"))
+    # A source whose service the reference documents do not hold is left out, as every other section does.
+    assert r.event_source_mapping_role_actions([dynamodb, LOGS], source, policies) == {
+        "dynamodb": {"stream": ["dynamodb:GetRecords"]}}
+
+
+def test_two_policies_for_one_source_fail_the_generation():
+    source = {"executionRoles": [mapping_role("AWSLambdaSQSQueueExecutionRole", "queue")] * 2}
+    with pytest.raises(ValueError, match="two policies for event sources of sqs"):
+        r.event_source_mapping_role_actions([SQS_ANCHOR], source, execution_policy("sqs:ReceiveMessage"))
+
+
+def test_an_action_on_several_resource_types_fails_the_generation():
+    queue = copy.deepcopy(SQS_ANCHOR)
+    next(action for action in queue["Actions"] if action["Name"] == "ReceiveMessage")["Resources"].append(
+        {"Name": "other"})
+    with pytest.raises(ValueError, match="sqs:ReceiveMessage, which the Service Reference gives the resource types"):
+        r.event_source_mapping_role_actions([queue], sqs_mapping_permissions(), execution_policy("sqs:ReceiveMessage"))
 
 
 def test_a_statement_given_as_one_action_counts_and_a_denying_one_does_not():
@@ -2180,7 +2316,7 @@ def test_a_statement_given_as_one_action_counts_and_a_denying_one_does_not():
         {"Effect": "Allow", "Action": "sqs:ReceiveMessage", "Resource": "*"},
         {"Effect": "Deny", "Action": ["sqs:DeleteMessage"], "Resource": "*"}]}}
     assert r.event_source_mapping_role_actions([SQS_ANCHOR], sqs_mapping_permissions(), policies) == {
-        "sqs": ["sqs:ReceiveMessage"]}
+        "sqs": {"queue": ["sqs:ReceiveMessage"]}}
 
 
 def test_no_guide_gives_no_mapping_role_actions():
@@ -2190,7 +2326,7 @@ def test_no_guide_gives_no_mapping_role_actions():
 @pytest.mark.parametrize(("permissions", "policies", "message"), [
     # The page names a policy the catalog does not hold.
     (sqs_mapping_permissions(policy="AWSLambdaSQSExecutionRole"), execution_policy("sqs:ReceiveMessage"),
-     "names AWSLambdaSQSExecutionRole, which the managed policy catalog does not hold"),
+     "names AWSLambdaSQSExecutionRole for an event source mapping, which the managed policy catalog does not hold"),
     # A wildcard names no one action to check.
     (sqs_mapping_permissions(), execution_policy("sqs:*"), "allows \\['sqs:\\*'\\], which name no one action"),
     # The policy allows nothing on the resource the sentence reads, or the sentence names a resource no action is on.
@@ -2212,18 +2348,22 @@ def test_actions_on_the_resource_of_several_namespaces_fail_the_generation():
 def test_the_vendored_sources_give_what_was_measured():
     assert r.event_source_mapping_role_actions(ANCHOR_SERVICES, r.load_sqs_mapping_permissions(),
                                                r.load_managed_policy_documents()) == {
-        "sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]}
+        "sqs": {"queue": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]},
+        "dynamodb": {"stream": ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator"]}}
 
 
 @pytest.mark.parametrize("roles", [
     None,
     # The server refuses a table without the actions, so a missing guide is no table.
     {},
-    {"sqs": []},
-    {"sqs": "sqs:ReceiveMessage"},
-    {"sqs": ["ReceiveMessage"]},
-    {"sqs": ["sns:Publish"]},
-    {"sqs": ["sqs:ReceiveMessage", "sqs:ReceiveMessage"]},
+    {"sqs": {}},
+    {"sqs": ["sqs:ReceiveMessage"]},
+    {"sqs": {"queue": []}},
+    {"sqs": {"queue": "sqs:ReceiveMessage"}},
+    {"sqs": {"queue": ["ReceiveMessage"]}},
+    {"sqs": {"queue": ["sns:Publish"]}},
+    {"sqs": {"queue": ["sqs:ReceiveMessage"], "dead-letter-queue": []}},
+    {"sqs": {"queue": ["sqs:ReceiveMessage", "sqs:ReceiveMessage"]}},
 ])
 def test_malformed_mapping_role_actions_are_rejected(roles):
     document = anchored()
@@ -3710,6 +3850,84 @@ def test_two_pages_giving_a_call_for_targets_of_one_service_are_refused():
         r.subscriber_delivery(TARGET_DOCUMENTS, twice, TARGET_RENAMED)
 
 
+def linked(operation: str, invocation_type: str | None = None, default: bool = False) -> dict:
+    """A paragraph of the parameters of a pipe's target that links `operation`, for one InvocationType if given."""
+    about = {"invocationType": invocation_type, "default": default} if invocation_type else {}
+    return {"operation": operation, **about, "sentence": "..."}
+
+
+PIPE_SOURCE = {
+    "sources": [
+        {"title": "Amazon SQS execution role permissions", "sentence": "...",
+         "actions": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ListQueues", "logs:PutLogEvents"]},
+        {"title": "Amazon MQ execution role permissions", "sentence": "...", "actions": ["mq:DescribeBroker"]}],
+    "batch": {"sentence": "...", "targets": ["Amazon SQS queue", "Lambda function", "EventBridge event bus"]},
+    "calls": [
+        {"parameters": "LambdaFunctionParameters", "calls": [linked("Invoke", "REQUEST_RESPONSE", True)]},
+        {"parameters": "StepFunctionStateMachineParameters", "calls": [
+            linked("StartSyncExecution", "REQUEST_RESPONSE", True), linked("StartExecution", "FIRE_AND_FORGET")]},
+        {"parameters": "EventBridgeEventBusParameters", "calls": [linked("PutEvents")]},
+        {"parameters": "EcsTaskParameters", "calls": [linked("RunTask")]}]}
+PIPE_DOCUMENTS = [
+    {**TARGET_DOCUMENTS[0], "Actions": [
+        *TARGET_DOCUMENTS[0]["Actions"], {"Name": "ListQueues", "Resources": []},
+        *({"Name": name, "Resources": [{"Name": "queue"}]} for name in ("ReceiveMessage", "DeleteMessage"))]},
+    TARGET_DOCUMENTS[1],
+    {"Name": "states", "Operations": [{"Name": "StartExecution"}, {"Name": "StartSyncExecution"}],
+     "Actions": [{"Name": name, "Resources": [{"Name": "statemachine"}]}
+                 for name in ("StartExecution", "StartSyncExecution")],
+     "Resources": [{"Name": "statemachine",
+                    "ARNFormats": ["arn:${Partition}:states:${Region}:${Account}:stateMachine:${StateMachineName}"]}]},
+    *({"Name": namespace, "Operations": [{"Name": "PutEvents"}],
+       "Actions": [{"Name": "PutEvents", "Resources": [{"Name": kind}]}],
+       "Resources": [{"Name": kind, "ARNFormats": ["arn:${Partition}:" + namespace + ":${Region}:${Account}:x/${X}"]}]}
+      for namespace, kind in (("events", "event-bus"), ("personalize", "eventTracker")))]
+
+
+def pipe_calls(*calls: dict) -> dict:
+    return {**PIPE_SOURCE, "calls": [{"parameters": "StepFunctionStateMachineParameters", "calls": list(calls)}]}
+
+
+def test_a_pipes_role_is_checked_for_its_sources_own_actions_and_the_call_its_target_gets():
+    role = r.pipe_role(PIPE_DOCUMENTS, PIPE_SOURCE, TARGET_SOURCE, TARGET_RENAMED)
+    assert role == {
+        # An action on no resource, another service's and a source whose reference is not read are left out.
+        "sources": {"sqs": {"queue": ["sqs:ReceiveMessage", "sqs:DeleteMessage"]}},
+        "targets": {"events": {"default": "events:PutEvents"},
+                    "lambda": {"REQUEST_RESPONSE": "lambda:Invoke", "default": "lambda:Invoke"},
+                    "sqs": {"default": "sqs:SendMessageBatch"},
+                    "states": {"FIRE_AND_FORGET": "states:StartExecution",
+                               "REQUEST_RESPONSE": "states:StartSyncExecution",
+                               "default": "states:StartSyncExecution"}}}
+    document = anchored()
+    document["pipeRole"] = role
+    assert r.validate(document, []) == []
+    for broken in ({**role, "sources": {"sqs": {"queue": ["logs:PutLogEvents"]}}},
+                   {**role, "targets": {"states": {"FIRE_AND_FORGET": "states:StartExecution"}}}):
+        document["pipeRole"] = broken
+        assert any("pipeRole" in problem for problem in r.validate(document, []))
+
+
+def test_a_target_the_batching_page_does_not_list_gets_no_call_of_the_other_guide_page():
+    unlisted = {**PIPE_SOURCE, "batch": {"sentence": "...", "targets": ["Lambda function"]}}
+    assert "sqs" not in r.pipe_role(PIPE_DOCUMENTS, unlisted, TARGET_SOURCE, TARGET_RENAMED)["targets"]
+
+
+@pytest.mark.parametrize("source, problem", [
+    ({**PIPE_SOURCE, "sources": [PIPE_SOURCE["sources"][0]] * 2}, "gives two sources of sqs"),
+    ({**PIPE_SOURCE, "sources": [{"title": "SQS", "sentence": "...", "actions": ["sqs:ReadMessage"]}]},
+     "needs sqs:ReadMessage, which the Service Reference"),
+    ({**PIPE_SOURCE, "sources": [{"title": "SQS", "sentence": "...", "actions": ["sqs:ListQueues"]}]},
+     "list for SQS has no action on a resource"),
+    (pipe_calls(linked("StartSyncExecution"), linked("StartExecution")), "links two calls for default"),
+    (pipe_calls(linked("StartExecution", "FIRE_AND_FORGET")), "links no default call"),
+    ({**PIPE_SOURCE, "calls": [{"parameters": "SqsQueueParameters", "calls": [linked("SendMessage")]}]},
+     "links sqs:SendMessage for sqs targets, and the EventBridge user guide gives sqs:SendMessageBatch")])
+def test_a_pipes_source_or_target_the_pages_no_longer_say_one_thing_of_is_refused(source, problem):
+    with pytest.raises(ValueError, match=problem):
+        r.pipe_role(PIPE_DOCUMENTS, source, TARGET_SOURCE, TARGET_RENAMED)
+
+
 RULE_TARGET_SOURCE = {
     "roles": [{"sentence": "Specify an IAM execution role using the EventBridge console, or by setting the RoleARN "
                            "parameter in PutTargets."}],
@@ -3802,11 +4020,12 @@ def test_a_guide_row_naming_a_customer_managed_keys_action_is_forwarded_to_the_t
     documents = [service("s3", {"CopyObject": ["s3:PutObject", "s3:GetObject"], "PutObject": ["s3:PutObject"]}),
                  KMS_KEY_ACTIONS, ORGANIZATIONS_ACCOUNT]
     found = r.forwarded(documents, FORWARDING_ROWS, "s3", ENCRYPTION_CONTEXT, KMS_REQUESTS)
+    # S3 makes the request, so aws:CalledVia names its principal.
     assert found == {"s3": {"CopyObject": [
-        {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "s3", "source": True,
-         "context": OBJECT_CONTEXT},
+        {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "s3",
+         "calledVia": "s3.amazonaws.com", "source": True, "context": OBJECT_CONTEXT},
         {"action": "kms:GenerateDataKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "s3",
-         "context": OBJECT_CONTEXT}]}}
+         "calledVia": "s3.amazonaws.com", "context": OBJECT_CONTEXT}]}}
     document = anchored()
     document["forwarded"] = found
     assert r.validate(document, []) == []
@@ -3848,6 +4067,92 @@ def test_a_forwarded_context_holds_the_bucket_arn_under_a_bucket_key_and_the_pai
     keyless = {**ENCRYPTION_CONTEXT, "values": ENCRYPTION_CONTEXT["values"][:1]}
     with pytest.raises(ValueError, match="encryption context with an S3 Bucket Key"):
         r.forwarded(documents, rows, "s3", keyless, KMS_REQUESTS)
+
+
+def test_a_forwarded_request_names_the_principal_it_is_called_via():
+    use = {"action": "kms:Decrypt", "type": "key", "endpoint": "dynamodb", "calledVia": "dynamodb.amazonaws.com"}
+
+    def told(used):
+        return [each for each in r._section_problems({"forwarded": {"dynamodb": {"GetItem": [used]}}}, {})
+                if each.startswith("forwarded ")]
+    assert not told(use)
+    assert told({**use, "calledVia": "dynamodb"})
+
+
+def test_a_forwarded_context_of_pairs_holds_what_the_arn_gives_or_the_service_does():
+    # DynamoDB's: "The value is the name of the table", and "The value is the account ID".
+    context = {"member": "EncryptionContext",
+               "pairs": {"aws:dynamodb:tableName": "name", "aws:dynamodb:subscriberId": "account"}}
+    assert r._forwarded_context_holds(context)
+    assert r._forwarded_context_holds({**context, "pairs": {"SecretARN": "arn", "SecretVersionId": "given"}})
+    assert r._forwarded_context_holds({**context, "pairs": {"aws:lambda:EventSourceArn": "givenOrNone"}})
+    for changed in ({"pairs": {}}, {"pairs": {"aws:ebs:id": "region"}}, {"pairs": {"": "name"}}, {"key": "aws:ebs:id"},
+                    {"member": None}, {"pairs": ["name"]}):
+        assert not r._forwarded_context_holds({**context, **changed})
+
+
+def test_a_grants_context_is_held_in_its_constraints():
+    context = {"member": "Constraints.EncryptionContextSubset", "pairs": {"aws:ebs:id": "name"}}
+    assert r._forwarded_context_holds(context)
+    for member in ("Constraints.", ".EncryptionContextSubset", "Constraints..EncryptionContextSubset", "constraints.X"):
+        assert not r._forwarded_context_holds({**context, "member": member})
+
+
+GRANT_CALLS = [{"key": "kms:GrantIsForAWSResource", "operations": ["CreateGrant", "RevokeGrant"]}]
+
+
+def test_a_key_of_the_calls_a_service_makes_for_its_caller_is_given_to_the_actions_the_reference_lists_it_for():
+    kms = {"Name": "kms", "Actions": [
+        {"Name": name, "ActionConditionKeys": ["kms:ViaService", "kms:GrantIsForAWSResource"]}
+        for name in ("CreateGrant", "RevokeGrant")]}
+    found = r.forwarded_keys([kms], GRANT_CALLS)
+    assert found == {"kms:CreateGrant": ["kms:GrantIsForAWSResource"], "kms:RevokeGrant": ["kms:GrantIsForAWSResource"]}
+    document = anchored()
+    document["forwardedKeys"] = found
+    assert not any("forwardedKeys" in problem for problem in r.validate(document, []))
+    assert r.forwarded_keys([], GRANT_CALLS) == {}
+    del kms["Actions"][1]
+    with pytest.raises(ValueError, match="RevokeGrant the key kms:GrantIsForAWSResource"):
+        r.forwarded_keys([kms], GRANT_CALLS)
+
+
+@pytest.mark.parametrize("keys", [{"kms:CreateGrant": []}, {"kms:CreateGrant": ["s3:prefix"]},
+                                  {"CreateGrant": ["kms:GrantIsForAWSResource"]},
+                                  {"kms:CreateGrant": "kms:GrantIsForAWSResource"}])
+def test_forwarded_keys_that_are_not_an_action_s_own_are_refused(keys):
+    document = anchored()
+    document["forwardedKeys"] = keys
+    assert any("forwardedKeys" in problem for problem in r.validate(document, []))
+
+
+def test_a_forwarded_request_may_name_the_service_it_is_called_via_and_give_members_of_its_body():
+    document = anchored()
+    use = {"action": "kms:CreateGrant", "type": "key", "endpoint": "dynamodb", "calledVia": "dynamodb.amazonaws.com",
+           "request": {"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": ["Decrypt"]}}
+    document["forwarded"] = {"dynamodb": {"CreateTable": [use]}}
+    assert not any("forwarded dynamodb" in problem for problem in r.validate(document, []))
+    for changed in ({"calledVia": "dynamodb"}, {"request": {}}, {"request": {"Operations": []}},
+                    {"request": {"Operations": [1]}}, {"request": ["Decrypt"]}):
+        document["forwarded"] = {"dynamodb": {"CreateTable": [{**use, **changed}]}}
+        assert any("forwarded dynamodb:CreateTable" in problem for problem in r.validate(document, []))
+
+
+@pytest.mark.parametrize("request_, holds", [
+    ({"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": ["Decrypt"]}, True),
+    ({"GranteePrincipal": None, "Operations": ["Decrypt"]}, True),
+    (None, False),
+    ({"GranteePrincipal": "dynamodb.<Region>.amazonaws.com"}, False),
+    ({"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": "Decrypt"}, False),
+    ({"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": None}, False),
+    ({"Operations": ["Decrypt"]}, False),
+    ({"GranteePrincipal": ["dynamodb.<Region>.amazonaws.com"], "Operations": ["Decrypt"]}, False),
+    ({"GranteePrincipal": None, "Constraints": None, "Operations": ["Decrypt"]}, True),
+])
+def test_a_forwarded_grant_must_give_its_operations_and_its_grantee(request_, holds):
+    document = anchored()
+    use = {"action": "kms:CreateGrant", "type": "key", "endpoint": "dynamodb"}
+    document["forwarded"] = {"dynamodb": {"CreateTable": [use if request_ is None else {**use, "request": request_}]}}
+    assert holds is not any("forwarded dynamodb:CreateTable" in problem for problem in r.validate(document, []))
 
 
 @pytest.mark.parametrize("rows, kms", [
@@ -3900,7 +4205,8 @@ def states_forwarded(source=STATES_KMS, documents=STATES_REFERENCE, model=STATES
 
 
 def test_a_step_functions_operation_is_forwarded_for_the_actions_its_row_gives_in_their_order():
-    used = {"type": "key", "viaService": "kms:ViaService", "endpoint": "states"}
+    # The guide shows Step Functions' requests to AWS KMS as invoked by its principal, which aws:CalledVia names.
+    used = {"type": "key", "viaService": "kms:ViaService", "endpoint": "states", "calledVia": "states.amazonaws.com"}
     context = {"member": "EncryptionContext", "key": "aws:states:stateMachineArn", "arn": "resource"}
     found = states_forwarded()
     assert found == {"states": {
@@ -4121,10 +4427,13 @@ def test_a_workspace_naming_a_customer_managed_key_has_amp_make_the_caller_s_req
     found = aps_forwarded()
     # The key policy's order, the caller's requests alone: AMP makes GenerateDataKey and Decrypt as itself.
     assert found == {"aps": {"CreateWorkspace": [
-        {"action": "kms:DescribeKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "aps"},
+        {"action": "kms:DescribeKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "aps",
+         "calledVia": "aps.amazonaws.com"},
         {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "aps",
-         "request": {"RetiringPrincipal": "${ViaService}", "Operations": ["GenerateDataKey", "Decrypt", "DescribeKey"],
-                     "GranteePrincipal": "${ViaService}"}}]}}
+         "calledVia": "aps.amazonaws.com",
+         "request": {"RetiringPrincipal": "aps.<Region>.amazonaws.com",
+                     "Operations": ["GenerateDataKey", "Decrypt", "DescribeKey"],
+                     "GranteePrincipal": "aps.<Region>.amazonaws.com"}}]}}
     document = anchored()
     document["forwarded"] = found
     assert r.validate(document, []) == []
@@ -4165,6 +4474,127 @@ def test_an_amp_page_the_generator_cannot_read_fails_rather_than_dropping_a_chec
                                                                                    message):
     with pytest.raises(ValueError, match=message):
         aps_forwarded(source=source, kms_model=kms_model, documents=documents)
+
+
+# The Amazon MWAA user guide's pages, as tools/aws/fetch_mwaa_kms_permissions.py copies them.
+MWAA_PRINCIPAL = "airflow.us-east-1.amazonaws.com"
+MWAA_KMS = {
+    "callers": {"policies": ["AmazonMWAAFullConsoleAccess", "AmazonMWAAFullApiAccess"], "resourceType": "key",
+                "actions": ["kms:DescribeKey", "kms:ListGrants", "kms:CreateGrant", "kms:RevokeGrant", "kms:Decrypt",
+                            "kms:Encrypt", "kms:GenerateDataKey*", "kms:ReEncrypt*"]},
+    "grants": {"region": "us-east-1", "grants": [
+        {"number": 1, "name": "mwaa-grant-for-env-mgmt-role-", "granteePrincipal": MWAA_PRINCIPAL,
+         "retiringPrincipal": MWAA_PRINCIPAL,
+         "operations": ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:CreateGrant",
+                        "kms:DescribeKey", "kms:RetireGrant"]},
+        {"number": 2, "name": "mwaa-grant-for-cfn-mgmt-", "granteePrincipal": MWAA_PRINCIPAL,
+         "retiringPrincipal": MWAA_PRINCIPAL,
+         "operations": ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"]}]},
+    "keyMember": {"operation": "CreateEnvironment", "member": "KmsKey"}}
+MWAA_VIA_NAME = "Amazon Managed Workflows for Apache Airflow (MWAA)"
+MWAA_VIA = {MWAA_VIA_NAME: "airflow.AWS_region.amazonaws.com"}
+MWAA_MODEL = {
+    "metadata": {"endpointPrefix": "airflow"},
+    "operations": {"CreateEnvironment": {"input": {"shape": "CreateEnvironmentInput"}},
+                   "UpdateEnvironment": {"input": {"shape": "UpdateEnvironmentInput"}}},
+    "shapes": {"CreateEnvironmentInput": {"members": {"Name": {"shape": "S"}, "KmsKey": {"shape": "S"}}},
+               "UpdateEnvironmentInput": {"members": {"Name": {"shape": "S"}}}, "S": {"type": "string"}}}
+MWAA_KMS_MODEL = {
+    "operations": {"CreateGrant": {"input": {"shape": "CreateGrantRequest"}}},
+    "shapes": {"CreateGrantRequest": {"members": {name: {"shape": "S"} for name in (
+                   "KeyId", "GranteePrincipal", "RetiringPrincipal", "Operations", "Constraints")}},
+               "GrantOperation": {"type": "string", "enum": [
+                   "Decrypt", "Encrypt", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "ReEncryptFrom",
+                   "ReEncryptTo", "Sign", "CreateGrant", "RetireGrant", "DescribeKey", "GenerateDataKeyPair",
+                   "GenerateDataKeyPairWithoutPlaintext", "GenerateMac"]}, "S": {"type": "string"}}}
+MWAA_KMS_ACTIONS = [{"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+                    for name in ("CreateGrant", "DescribeKey", "Decrypt")]
+MWAA_REFERENCE = [service("airflow", {"CreateEnvironment": ["airflow:CreateEnvironment"]}),
+                  {"Name": "kms", "Operations": [], "Actions": MWAA_KMS_ACTIONS}]
+
+
+def mwaa_forwarded(source=MWAA_KMS, documents=MWAA_REFERENCE, via=MWAA_VIA, model=MWAA_MODEL,
+                   kms_model=MWAA_KMS_MODEL):
+    return r.mwaa_forwarded(documents, source, via, model, kms_model)
+
+
+def test_an_environment_naming_a_customer_managed_key_has_the_caller_asked_for_describe_key_and_each_grant():
+    found = mwaa_forwarded()
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "airflow"}
+    # DescribeKey, then CreateGrant for each grant the guide lists, with its operations, a trailing * standing for the
+    # model's operations that start so, in the model's order.
+    assert found == {"airflow": {"CreateEnvironment": [
+        {"action": "kms:DescribeKey", **use},
+        {"action": "kms:CreateGrant", **use,
+         "request": {"Operations": ["Encrypt", "Decrypt", "ReEncryptFrom", "ReEncryptTo", "GenerateDataKey",
+                                    "GenerateDataKeyWithoutPlaintext", "GenerateDataKeyPair",
+                                    "GenerateDataKeyPairWithoutPlaintext", "CreateGrant", "DescribeKey",
+                                    "RetireGrant"],
+                     "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+                     "RetiringPrincipal": "airflow.<Region>.amazonaws.com"}},
+        {"action": "kms:CreateGrant", **use,
+         "request": {"Operations": ["Encrypt", "Decrypt", "DescribeKey"],
+                     "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+                     "RetiringPrincipal": "airflow.<Region>.amazonaws.com"}}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert "UpdateEnvironment" not in found["airflow"]
+    assert mwaa_forwarded(documents=MWAA_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_mwaa_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_mwaa_kms_permissions(tmp_path / "mwaa-kms-permissions.json")
+
+
+def test_the_vendored_mwaa_source_names_the_two_actions_the_generator_asks_for():
+    source = r.load_mwaa_kms_permissions()
+    assert set(r.MWAA_CALLER_ACTIONS) <= set(source["callers"]["actions"])
+    assert source["keyMember"]["operation"] == "CreateEnvironment"
+
+
+@pytest.mark.parametrize("source, via, model, kms_model, documents, message", [
+    # The AWS KMS guide naming another endpoint, and a statement without an action the generator asks for.
+    (MWAA_KMS, {MWAA_VIA_NAME: "mwaa.AWS_region.amazonaws.com"}, MWAA_MODEL, MWAA_KMS_MODEL, MWAA_REFERENCE,
+     "mwaa.AWS_region.amazonaws.com"),
+    (MWAA_KMS, {}, MWAA_MODEL, MWAA_KMS_MODEL, MWAA_REFERENCE, "ViaService value None"),
+    ({**MWAA_KMS, "callers": {**MWAA_KMS["callers"], "actions": ["kms:DescribeKey", "kms:Decrypt"]}}, MWAA_VIA,
+     MWAA_MODEL, MWAA_KMS_MODEL, MWAA_REFERENCE, r"does not list \['kms:CreateGrant'\]"),
+    # The key member on no operation, on another one, or on one the reference does not list for MWAA.
+    (MWAA_KMS, MWAA_VIA, {**MWAA_MODEL, "shapes": {**MWAA_MODEL["shapes"], "CreateEnvironmentInput": {"members": {}}}},
+     MWAA_KMS_MODEL, MWAA_REFERENCE, r"member of \[\]"),
+    (MWAA_KMS, MWAA_VIA, {**MWAA_MODEL, "shapes": {**MWAA_MODEL["shapes"], "UpdateEnvironmentInput": {
+        "members": {"KmsKey": {"shape": "S"}}}}}, MWAA_KMS_MODEL, MWAA_REFERENCE,
+     r"member of \['CreateEnvironment', 'UpdateEnvironment'\]"),
+    (MWAA_KMS, MWAA_VIA, MWAA_MODEL, MWAA_KMS_MODEL, [service("airflow", {"UpdateEnvironment": []}),
+                                                      MWAA_REFERENCE[1]], "does not list for Amazon MWAA"),
+    # An action the reference does not give a key alone, or without the ViaService key.
+    (MWAA_KMS, MWAA_VIA, MWAA_MODEL, MWAA_KMS_MODEL, [MWAA_REFERENCE[0], {"Name": "kms", "Operations": [], "Actions": [
+        {"Name": "CreateGrant", "Resources": [{"Name": "alias"}], "ActionConditionKeys": ["kms:ViaService"]},
+        {"Name": "DescribeKey", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}],
+     "key alone"),
+    (MWAA_KMS, MWAA_VIA, MWAA_MODEL, MWAA_KMS_MODEL, [MWAA_REFERENCE[0], {"Name": "kms", "Operations": [], "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}]} for name in ("CreateGrant", "DescribeKey")]}],
+     "no kms:ViaService key"),
+    # A grant for another principal, an operation that is not an AWS KMS action or no grant can carry, and a CreateGrant
+    # request botocore's model gives no such member.
+    ({**MWAA_KMS, "grants": {**MWAA_KMS["grants"], "grants": [
+        {**MWAA_KMS["grants"]["grants"][0], "granteePrincipal": "airflow.eu-west-1.amazonaws.com"}]}}, MWAA_VIA,
+     MWAA_MODEL, MWAA_KMS_MODEL, MWAA_REFERENCE, "is for airflow.eu-west-1.amazonaws.com"),
+    ({**MWAA_KMS, "grants": {**MWAA_KMS["grants"], "grants": [
+        {**MWAA_KMS["grants"]["grants"][0], "operations": ["Encrypt"]}]}}, MWAA_VIA, MWAA_MODEL, MWAA_KMS_MODEL,
+     MWAA_REFERENCE, "not an AWS KMS action"),
+    ({**MWAA_KMS, "grants": {**MWAA_KMS["grants"], "grants": [
+        {**MWAA_KMS["grants"]["grants"][0], "operations": ["kms:Verify"]}]}}, MWAA_VIA, MWAA_MODEL, MWAA_KMS_MODEL,
+     MWAA_REFERENCE, "does not give a grant"),
+    (MWAA_KMS, MWAA_VIA, MWAA_MODEL, {**MWAA_KMS_MODEL, "shapes": {**MWAA_KMS_MODEL["shapes"], "CreateGrantRequest": {
+        "members": {"KeyId": {"shape": "S"}}}}}, MWAA_REFERENCE, "has no member"),
+])
+def test_an_mwaa_page_the_generator_cannot_read_fails_rather_than_dropping_a_check(source, via, model, kms_model,
+                                                                                    documents, message):
+    with pytest.raises(ValueError, match=message):
+        mwaa_forwarded(source=source, via=via, model=model, kms_model=kms_model, documents=documents)
 
 
 @pytest.mark.parametrize("request_members", [{}, [], "GranteePrincipal", {"Granted Principal": "x"},
@@ -5709,6 +6139,617 @@ def test_a_data_api_request_needs_reading_the_secret_it_names():
 def test_a_minimum_policy_pairing_in_no_way_or_several_fails_the_generation(statements):
     with pytest.raises(ValueError):
         r.rds_data_companions([RDS_DATA, SECRETS_OPERATIONS], data_api_source(*statements), data_api_models())
+
+
+def secretsmanager_documents() -> list[dict]:
+    """The Service Reference's Secrets Manager operations and the AWS KMS actions they have Secrets Manager ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    return [{"Name": "secretsmanager", "Operations": [{"Name": name} for name in (
+                "BatchGetSecretValue", "CreateSecret", "GetSecretValue", "PutSecretValue", "ReplicateSecretToRegions",
+                "UpdateSecret")]},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in (
+                "Decrypt", "Encrypt", "GenerateDataKey")]}]
+
+
+def test_a_secretsmanager_read_asks_kms_to_decrypt_and_a_write_for_a_data_key_via_secretsmanager() -> None:
+    found = r.secretsmanager_forwarded(secretsmanager_documents(), r.load_secretsmanager_kms_permissions())
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "secretsmanager",
+           "calledVia": "secretsmanager.amazonaws.com",
+           "context": {"member": "EncryptionContext", "pairs": {"SecretARN": "arn", "SecretVersionId": "given"}}}
+    assert found == {"secretsmanager": {
+        "BatchGetSecretValue": [{"action": "kms:Decrypt", **use}],
+        "CreateSecret": [{"action": "kms:GenerateDataKey", **use}, {"action": "kms:Decrypt", **use}],
+        "GetSecretValue": [{"action": "kms:Decrypt", **use}],
+        "PutSecretValue": [{"action": "kms:GenerateDataKey", **use}],
+        "ReplicateSecretToRegions": [{"action": "kms:Decrypt", **use}, {"action": "kms:GenerateDataKey", **use},
+                                     {"action": "kms:Encrypt", **use}],
+        "UpdateSecret": [{"action": "kms:GenerateDataKey", **use}, {"action": "kms:Decrypt", **use}],
+    }}
+    assert r.secretsmanager_forwarded([document for document in secretsmanager_documents()
+                                       if document["Name"] != "secretsmanager"],
+                                      r.load_secretsmanager_kms_permissions()) == {}
+
+
+def test_secretsmanager_kms_uses_the_pages_do_not_give_are_refused() -> None:
+    source = r.load_secretsmanager_kms_permissions()
+    # PutSecretValue's API reference names no KMS action, so the encryption page decides.
+    unlisted = {**source, "calls": {**source["calls"], "GenerateDataKey": {
+        **source["calls"]["GenerateDataKey"], "operations": {"CreateSecret": "x"}}}}
+    with pytest.raises(ValueError, match="does not list PutSecretValue"):
+        r.secretsmanager_forwarded(secretsmanager_documents(), unlisted)
+    # The API reference saying an action is not needed after all, or that one more is, fails rather than being ignored.
+    update = source["required"]["UpdateSecret"]
+    for changed in ({"notNeeded": [{"sentence": "x", "actions": ["kms:Decrypt"]}]},
+                    {"needed": update["needed"] + [{"sentence": "x", "actions": ["kms:DescribeKey"]}]}):
+        contradicted = {**source, "required": {**source["required"], "UpdateSecret": {**update, **changed}}}
+        with pytest.raises(ValueError, match="the UpdateSecret API reference says"):
+            r.secretsmanager_forwarded(secretsmanager_documents(), contradicted)
+    # So does a page giving the requests another encryption context than the two pairs the table carries.
+    for pairs in ({"SecretARN": "secret"}, {**source["context"]["pairs"], "SecretName": "name"}):
+        with pytest.raises(ValueError, match="encryption context is not"):
+            r.secretsmanager_forwarded(secretsmanager_documents(),
+                                       {**source, "context": {**source["context"], "pairs": pairs}})
+    # An operation the reference does not list is left out, as `forwarded` leaves one out.
+    assert r.secretsmanager_forwarded(secretsmanager_documents(), source, {"RotateSecret": ("kms:Decrypt",)}) == {}
+
+
+def logs_documents(**changed: dict) -> list[dict]:
+    """The Service Reference's CloudWatch Logs operations and the AWS KMS actions the guide's statements match."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    written = {"FilterLogEvents": False, "GetLogEvents": False, "PutLogEvents": True, "StartQuery": False}
+    return [{"Name": "logs",
+             "Operations": [{"Name": name} for name in ("AssociateKmsKey", "CreateLogGroup", *written)],
+             "Actions": [{"Name": name, "Annotations": {"Properties": {"IsWrite": writes}}}
+                         for name, writes in written.items()], **changed},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in (
+                "Decrypt", "DescribeKey", "Encrypt", "GenerateDataKey", "GenerateMac", "ReEncryptFrom", "ReEncryptTo")]
+                + [{"Name": "DescribeCustomKeyStores"}]}]
+
+
+LOGS_KMS_REQUESTS = {"kms": {"DescribeKey": {"KeyId": None}, "ReEncrypt": {"SourceEncryptionContext": None}, **{
+    name: {"KeyId": None, "EncryptionContext": None} for name in ("Decrypt", "Encrypt", "GenerateDataKey")}}}
+
+
+def test_a_log_groups_reads_need_decrypt_and_its_writes_one_of_what_the_guide_gives_a_caller() -> None:
+    source = r.load_logs_kms_permissions()
+    found = r.logs_forwarded(logs_documents(), source, LOGS_KMS_REQUESTS)
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "logs", "calledVia": "logs.amazonaws.com"}
+    data = {**use, "context": {"member": "EncryptionContext", "key": "aws:logs:arn", "arn": "resource"}}
+    assert found == {"logs": {
+        "AssociateKmsKey": [{"action": "kms:DescribeKey", **use}],
+        "CreateLogGroup": [{"action": "kms:DescribeKey", **use}],
+        "FilterLogEvents": [{"action": "kms:Decrypt", **data}],
+        "GetLogEvents": [{"action": "kms:Decrypt", **data}],
+        "PutLogEvents": [{"action": f"kms:{name}", **data} for name in ("Decrypt", "Encrypt", "GenerateDataKey")],
+        "StartQuery": [{"action": "kms:Decrypt", **data}],
+    }}
+    assert r.logs_forwarded(logs_documents()[1:], source, LOGS_KMS_REQUESTS) == {}
+    grants = r.service_grants(logs_documents(), r.with_logs_grant({"grants": []}, source))
+    assert grants == {"logs": {"kms": [f"kms:{name}" for name in (
+        "Decrypt", "DescribeCustomKeyStores", "DescribeKey", "Encrypt", "GenerateDataKey", "ReEncryptFrom",
+        "ReEncryptTo")]}}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"viaService": {"key": "kms:ViaService", "value": "s3.region.amazonaws.com"}}, "endpoint"),
+    ({"context": {"key": "aws:logs:arn", "arn": "log stream"}}, "not of the log group"),
+    ({"associate": {"operations": ["CreateLogGroup"], "action": "kms:Decrypt", "statement": ["kms:Describe*"]}},
+     "which its statement does not allow"),
+    ({"service": {"reading": ["kms:GenerateMac"]}}, "not one action"),
+    ({"readWrite": {"operations": ["GetLogEvents"], "statement": ["kms:Unlisted*", "kms:Decrypt"]}},
+     "does not list"),
+    ({"readWrite": {"operations": ["GetLogRecord"], "statement": ["kms:Decrypt"]}}, "does not say whether"),
+])
+def test_logs_kms_permissions_the_reference_does_not_bear_out_are_refused(changed: dict, message: str) -> None:
+    source = {**r.load_logs_kms_permissions(), **changed}
+    with pytest.raises(ValueError, match=message):
+        r.logs_forwarded(logs_documents(), source, LOGS_KMS_REQUESTS)
+
+
+def test_a_logs_operation_the_reference_does_not_list_or_a_read_with_no_context_is_refused() -> None:
+    source = r.load_logs_kms_permissions()
+    with pytest.raises(ValueError, match="names .'AssociateKmsKey', 'CreateLogGroup'"):
+        r.logs_forwarded(logs_documents(Operations=[{"Name": name} for name in source["readWrite"]["operations"]]),
+                         source, LOGS_KMS_REQUESTS)
+    with pytest.raises(ValueError, match="an encryption context"):
+        r.logs_forwarded(logs_documents(), source, {"kms": {}})
+
+
+def dynamodb_documents(**changed: dict) -> list[dict]:
+    """The Service Reference's DynamoDB operations of each kind and the AWS KMS actions the guide lists."""
+    def action(name: str, kind: str, data: bool) -> dict:
+        return {"Name": name, "Resources": [{"Name": kind}], "Annotations": {"Properties": {"IsDataPlane": data}}}
+
+    context = ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys", "kms:ViaService"]
+    return [{"Name": "dynamodb",
+             "Operations": [{"Name": name, "AuthorizedActions": [{"Name": name}]} for name in (
+                 "CreateTable", "DescribeTable", "ExportTableToPointInTime", "GetItem", "GetRecords", "PutItem",
+                 "SearchVectors", "StartBulkPutItems")],
+             "Actions": [action("CreateTable", "table", False), action("DescribeTable", "table", False),
+                         action("ExportTableToPointInTime", "table", False), action("GetItem", "table", True),
+                         action("GetRecords", "stream", True), action("PutItem", "table", True),
+                         action("SearchVectors", "index", True), action("StartBulkPutItems", "table", False)],
+             **changed},
+            {"Name": "kms", "Actions": [
+                {"Name": name, "Resources": [{"Name": "key"}],
+                 "ActionConditionKeys": ["kms:ViaService"] if name == "DescribeKey" else context}
+                for name in ("CreateGrant", "Decrypt", "DescribeKey", "Encrypt", "GenerateDataKey",
+                             "GenerateDataKeyWithoutPlaintext", "ReEncryptFrom", "ReEncryptTo")]}]
+
+
+DYNAMODB_KMS_REQUESTS = {"kms": {
+    "CreateGrant": {name: None for name in ("KeyId", "GranteePrincipal", "GranteeServicePrincipal", "RetiringPrincipal",
+                                            "RetiringServicePrincipal", "Operations", "Constraints")},
+    "ReEncrypt": {"SourceEncryptionContext": None, "DestinationEncryptionContext": None},
+    **{name: {"KeyId": None, "EncryptionContext": None} for name in ("Decrypt", "Encrypt", "GenerateDataKey",
+                                                                     "GenerateDataKeyWithoutPlaintext")}}}
+DYNAMODB_MODEL = {
+    "metadata": {"endpointPrefix": "dynamodb"},
+    "operations": {"CreateTable": {"input": {"shape": "CreateTableInput"}},
+                   "GetItem": {"input": {"shape": "GetItemInput"}},
+                   "DescribeTable": {"input": {"shape": "DescribeTableInput"}}},
+    "shapes": {"CreateTableInput": {"type": "structure", "members": {"SSESpecification": {"shape": "SSE"}}},
+               "SSE": {"type": "structure", "members": {"KMSMasterKeyId": {"shape": "String"}}},
+               "GetItemInput": {"type": "structure", "members": {"TableName": {"shape": "String"}}},
+               # A replica's key, in an entry of a list, is not the table's.
+               "DescribeTableInput": {"type": "structure", "members": {"Replicas": {"shape": "Replicas"}}},
+               "Replicas": {"type": "list", "member": {"shape": "SSE"}}, "String": {"type": "string"}}}
+
+
+def test_choosing_a_tables_key_needs_what_the_guide_lists_and_accessing_the_table_decrypt() -> None:
+    source = r.load_dynamodb_kms_permissions()
+    found = r.dynamodb_forwarded(dynamodb_documents(), source, DYNAMODB_MODEL, DYNAMODB_KMS_REQUESTS)["dynamodb"]
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "dynamodb", "calledVia": "dynamodb.amazonaws.com"}
+    pairs = {"aws:dynamodb:tableName": "name", "aws:dynamodb:subscriberId": "account"}
+    data = {"action": "kms:Decrypt", **use, "context": {"member": "EncryptionContext", "pairs": pairs}}
+    assert set(found) == {"CreateTable", "ExportTableToPointInTime", "GetItem", "PutItem", "SearchVectors",
+                          "StartBulkPutItems"}
+    assert all(uses == [data] for name, uses in found.items() if name != "CreateTable")
+    chosen = {each["action"]: each for each in found["CreateTable"]}
+    assert list(chosen) == source["select"]["actions"]
+    assert chosen["kms:DescribeKey"] == {"action": "kms:DescribeKey", **use}
+    assert chosen["kms:ReEncryptFrom"]["context"]["member"] == "SourceEncryptionContext"
+    assert chosen["kms:ReEncryptTo"]["context"]["member"] == "DestinationEncryptionContext"
+    assert chosen["kms:CreateGrant"] == {
+        "action": "kms:CreateGrant", **use, "context": {"member": "Constraints.EncryptionContextSubset", "pairs": pairs},
+        "request": {"GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+                    "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": source["grant"]["operations"]}}
+    assert r.dynamodb_forwarded(dynamodb_documents()[1:], source, DYNAMODB_MODEL, DYNAMODB_KMS_REQUESTS) == {}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"viaService": {"key": "kms:ViaService", "value": "s3.*.amazonaws.com"}}, "not DynamoDB's endpoint"),
+    ({"context": {"aws:dynamodb:tableName": {"holds": "name of the table"}}}, "not the table's name and its account"),
+    ({"access": {"action": "kms:GenerateMac"}}, "that accessing a table needs kms:GenerateMac"),
+    ({"select": {"actions": ["kms:Decrypt"]}}, "leave out its grant"),
+    ({"select": {"actions": ["kms:Unlisted"]}}, "does not give a key alone"),
+])
+def test_dynamodb_kms_permissions_the_reference_does_not_bear_out_are_refused(changed: dict, message: str) -> None:
+    source = {**r.load_dynamodb_kms_permissions(), **changed}
+    with pytest.raises(ValueError, match=message):
+        r.dynamodb_forwarded(dynamodb_documents(), source, DYNAMODB_MODEL, DYNAMODB_KMS_REQUESTS)
+
+
+def test_a_dynamodb_grant_or_operation_the_sources_disagree_on_is_refused() -> None:
+    source = r.load_dynamodb_kms_permissions()
+    grant = {**source["grant"], "constraintKeys": ["aws:dynamodb:tableName"]}
+    with pytest.raises(ValueError, match="grant is constrained to"):
+        r.dynamodb_forwarded(dynamodb_documents(), {**source, "grant": grant}, DYNAMODB_MODEL, DYNAMODB_KMS_REQUESTS)
+    with pytest.raises(ValueError, match="does not list"):
+        r.dynamodb_forwarded(dynamodb_documents(Operations=[
+            {"Name": "PutItem", "AuthorizedActions": [{"Name": "PutItem"}]}]), source, DYNAMODB_MODEL,
+            DYNAMODB_KMS_REQUESTS)
+    without = {"kms": {**DYNAMODB_KMS_REQUESTS["kms"], "Decrypt": {"KeyId": None}}}
+    with pytest.raises(ValueError, match="gives AWS KMS Decrypt no member EncryptionContext"):
+        r.dynamodb_forwarded(dynamodb_documents(), source, DYNAMODB_MODEL, without)
+
+
+EC2_AND_KMS = [{"Name": "ec2"}, *dynamodb_documents()[1:]]
+
+
+def volume_keys(source: dict, via: dict | None = None, requests: dict | None = None) -> dict:
+    return r.volume_keys(EC2_AND_KMS, source, r.load_via_services() if via is None else via,
+                         DYNAMODB_KMS_REQUESTS if requests is None else requests)
+
+
+def test_a_volumes_key_needs_what_the_guides_say_of_each_of_its_uses() -> None:
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "ec2", "calledVia": "ec2.amazonaws.com"}
+    data = {**use, "context": {"member": "EncryptionContext", "pairs": {"aws:ebs:id": "given"}}}
+    generate = {"action": "kms:GenerateDataKeyWithoutPlaintext", **data}
+    decrypt = {"action": "kms:Decrypt", **data}
+    assert volume_keys(r.load_ebs_kms_permissions()) == {"ec2": {
+        "Encrypt": [generate],
+        "EncryptUnencryptedSnapshot": [
+            {"action": "kms:CreateGrant", **use,
+             "request": {**dict.fromkeys(("GranteePrincipal", "GranteeServicePrincipal", "RetiringPrincipal",
+                                         "RetiringServicePrincipal", "Constraints")),
+                         "Operations": ["GenerateDataKeyWithoutPlaintext", "Decrypt"]}},
+            generate, decrypt],
+        "DecryptSnapshot": [decrypt],
+        # The launch's Decrypt is the instance's own request, so attaching needs none of the caller.
+        "Attach": [{"action": "kms:CreateGrant", **use,
+                    "context": {"member": "Constraints.EncryptionContextSubset", "pairs": {"aws:ebs:id": "given"}},
+                    "request": {"GranteePrincipal": "arn:<Partition>:sts::<Account>:assumed-role/"
+                                                    "aws:ec2-infrastructure/<InstanceId>",
+                                "Operations": ["Decrypt"]}}]}}
+    assert r.volume_keys(EC2_AND_KMS[1:], r.load_ebs_kms_permissions(), {}, DYNAMODB_KMS_REQUESTS) == {}
+
+
+@pytest.mark.parametrize("field, changed, message", [
+    ("required", {"actions": ["kms:CreateGrant", "kms:Decrypt"]}, "leave out"),
+    ("volume", {"action": "kms:GenerateDataKey"}, "not the kms:GenerateDataKey of every volume"),
+    ("encryptedSnapshot", {"create": ["kms:Decrypt"]}, "from an encrypted snapshot need"),
+    ("encryptedSnapshot", {"attach": ["kms:Decrypt"]}, "not one grant beside"),
+    ("unencryptedSnapshot", {"attach": ["kms:CreateGrant", "kms:Encrypt"]}, "not one grant beside"),
+    ("unencryptedSnapshot", {"create": ["kms:Encrypt"]}, "leave out"),
+    ("launch", {"grant": {"action": "kms:CreateGrant", "constraint": "encryptionContextSubset",
+                          "constraintKeys": ["aws:other"]}}, "constrained to"),
+    ("failure", {"launchNeeds": "Nothing."}, "no longer needs an encrypted snapshot's key for decryption"),
+])
+def test_ebs_kms_permissions_the_sources_disagree_on_are_refused(field: str, changed: dict, message: str) -> None:
+    source = r.load_ebs_kms_permissions()
+    with pytest.raises(ValueError, match=message):
+        volume_keys({**source, field: {**source[field], **changed}})
+
+
+def test_a_volume_key_without_its_endpoint_or_its_requests_members_is_refused() -> None:
+    source = r.load_ebs_kms_permissions()
+    for via in ({}, {r.EBS_VIA_SERVICE: "ebs.AWS_region.amazonaws.com"}):
+        with pytest.raises(ValueError, match="not Amazon EC2's endpoint for EBS"):
+            volume_keys(source, via)
+    for action, member in (("Decrypt", "EncryptionContext"), ("CreateGrant", "GranteePrincipal"),
+                           ("CreateGrant", "Constraints"), ("CreateGrant", "Operations")):
+        kms = DYNAMODB_KMS_REQUESTS["kms"]
+        without = {"kms": {**kms, action: {name: None for name in kms[action] if name != member}}}
+        with pytest.raises(ValueError, match=f"gives AWS KMS {action} no member .*{member}"):
+            volume_keys(source, requests=without)
+
+
+def test_a_volume_key_section_is_held_to_what_a_forwarded_request_is() -> None:
+    keys = volume_keys(r.load_ebs_kms_permissions())
+
+    def told() -> list[str]:
+        return [each for each in r._section_problems({"volumeKeys": keys}, {}) if each.startswith("volumeKeys")]
+
+    assert not told()
+    keys["ec2"]["Encrypt"][0]["action"] = "ec2:CreateVolume"
+    assert len(told()) == 1 and told()[0].startswith("volumeKeys ec2:Encrypt")
+def sqs_documents() -> list[dict]:
+    """The Service Reference's Amazon SQS operations and the AWS KMS actions they have Amazon SQS ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    return [{"Name": "sqs", "Operations": [{"Name": name} for name in (
+                "ReceiveMessage", "SendMessage", "SendMessageBatch", "DeleteMessage")]},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in ("Decrypt", "GenerateDataKey")]}]
+
+
+def test_an_sqs_send_asks_kms_for_a_data_key_and_to_decrypt_and_a_receive_to_decrypt_via_sqs() -> None:
+    found = r.sqs_forwarded(sqs_documents(), r.load_sqs_kms_permissions(), r.load_via_services())
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "sqs", "calledVia": "sqs.amazonaws.com",
+           "context": {"member": "EncryptionContext", "key": "aws:sqs:arn", "arn": "resource"}}
+    send = [{"action": "kms:GenerateDataKey", **use}, {"action": "kms:Decrypt", **use}]
+    assert found == {"sqs": {"ReceiveMessage": [{"action": "kms:Decrypt", **use}], "SendMessage": send,
+                             "SendMessageBatch": send}}
+    assert r.sqs_forwarded([document for document in sqs_documents() if document["Name"] != "sqs"],
+                           r.load_sqs_kms_permissions(), r.load_via_services()) == {}
+
+
+def test_sqs_kms_uses_the_pages_do_not_give_are_refused() -> None:
+    source = r.load_sqs_kms_permissions()
+    via = r.load_via_services()
+    # The page saying the consumer needs more than kms:Decrypt fails rather than being ignored.
+    wider = {**source, "consumer": {**source["consumer"], "needed": ["kms:Decrypt", "kms:GenerateDataKey"]}}
+    with pytest.raises(ValueError, match="ReceiveMessage needs"):
+        r.sqs_forwarded(sqs_documents(), wider, via)
+    # An operation no sentence of the page gives a need is refused, an unlisted one is left out.
+    narrower = {**source, "producer": {**source["producer"], "operations": ["SendMessage"]}}
+    with pytest.raises(ValueError, match="does not say what SendMessageBatch needs"):
+        r.sqs_forwarded(sqs_documents(), narrower, via)
+    with pytest.raises(ValueError, match="does not say what DeleteMessage needs"):
+        r.sqs_forwarded(sqs_documents(), source, via, {"DeleteMessage": ("kms:Decrypt",)})
+    assert r.sqs_forwarded(sqs_documents(), source, via, {"PurgeQueue": ("kms:Decrypt",)}) == {}
+
+
+def test_an_sqs_endpoint_the_kms_guide_names_otherwise_or_an_action_without_a_key_is_refused() -> None:
+    source = r.load_sqs_kms_permissions()
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.sqs_forwarded(sqs_documents(), source, {r.SQS_VIA_SERVICE_NAME: "queue.AWS_region.amazonaws.com"})
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.sqs_forwarded(sqs_documents(), source, {})
+    documents = sqs_documents()
+    documents[1]["Actions"][0]["Resources"] = [{"Name": "key"}, {"Name": "alias"}]
+    with pytest.raises(ValueError, match="does not give a key alone"):
+        r.sqs_forwarded(documents, source, r.load_via_services())
+
+
+def test_the_services_that_send_to_a_queue_are_given_the_actions_of_its_producer() -> None:
+    source = r.load_sqs_kms_permissions()
+    via = r.load_via_services()
+    assert set(source["eventSources"]["actions"]) == set(source["producer"]["needed"])
+    for changed in ({"sources": source["eventSources"]["sources"], "actions": ["kms:Decrypt"]},
+                    {"sources": {}, "actions": source["eventSources"]["actions"]}):
+        with pytest.raises(ValueError, match="services that send to a queue"):
+            r.sqs_forwarded(sqs_documents(), {**source, "eventSources": changed}, via)
+
+
+
+
+def sns_documents() -> list[dict]:
+    """The Service Reference's Amazon SNS operations and the AWS KMS actions they have Amazon SNS ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    return [{"Name": "sns", "Operations": [{"Name": name} for name in ("Publish", "PublishBatch", "Subscribe")]},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in ("Decrypt", "GenerateDataKey")]}]
+
+
+def test_an_sns_publish_asks_kms_for_a_data_key_and_to_decrypt_via_sns() -> None:
+    found = r.sns_forwarded(sns_documents(), r.load_sns_kms_permissions(), r.load_via_services())
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "sns", "calledVia": "sns.amazonaws.com",
+           "context": {"member": "EncryptionContext", "key": "aws:sns:topicArn", "arn": "resource"}}
+    publish = [{"action": "kms:GenerateDataKey", **use}, {"action": "kms:Decrypt", **use}]
+    assert found == {"sns": {"Publish": publish, "PublishBatch": publish}}
+    assert r.sns_forwarded([document for document in sns_documents() if document["Name"] != "sns"],
+                           r.load_sns_kms_permissions(), r.load_via_services()) == {}
+
+
+def test_sns_kms_uses_the_pages_do_not_give_are_refused() -> None:
+    source = r.load_sns_kms_permissions()
+    via = r.load_via_services()
+    # A publisher page needing another action than the table asks for fails rather than being ignored.
+    wider = {**source, "producer": {**source["producer"], "needed": ["kms:GenerateDataKey*", "kms:Decrypt",
+                                                                     "kms:Encrypt"]}}
+    with pytest.raises(ValueError, match="needs kms:Encrypt"):
+        r.sns_forwarded(sns_documents(), {**wider, "eventSources": {**source["eventSources"],
+                                                                    "actions": wider["producer"]["needed"]}}, via)
+    # An action the page does not say a publisher needs is refused, and so is leaving out one it does.
+    with pytest.raises(ValueError, match="does not say a publisher needs"):
+        r.sns_forwarded(sns_documents(), source, via,
+                        {"Publish": ("kms:GenerateDataKey", "kms:Decrypt", "kms:Encrypt")})
+    with pytest.raises(ValueError, match="says a publisher needs kms:Decrypt"):
+        r.sns_forwarded(sns_documents(), source, via, {"Publish": ("kms:GenerateDataKey",)})
+    # An operation the API pages give no AWS KMS errors is refused, an unlisted one is left out.
+    with pytest.raises(ValueError, match="do not give Subscribe"):
+        r.sns_forwarded(sns_documents(), source, via, {"Subscribe": ("kms:Decrypt",)})
+    assert r.sns_forwarded(sns_documents(), source, via, {"Unsubscribe": ("kms:Decrypt",)}) == {}
+
+
+def test_an_sns_endpoint_the_kms_guide_names_otherwise_or_an_action_without_a_key_is_refused() -> None:
+    source = r.load_sns_kms_permissions()
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.sns_forwarded(sns_documents(), source, {r.SNS_VIA_SERVICE_NAME: "topic.AWS_region.amazonaws.com"})
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.sns_forwarded(sns_documents(), source, {})
+    documents = sns_documents()
+    documents[1]["Actions"][0]["Resources"] = [{"Name": "key"}, {"Name": "alias"}]
+    with pytest.raises(ValueError, match="does not give a key alone"):
+        r.sns_forwarded(documents, source, r.load_via_services())
+
+
+def test_the_services_that_publish_to_a_topic_are_given_the_actions_of_its_publisher() -> None:
+    source = r.load_sns_kms_permissions()
+    via = r.load_via_services()
+    assert source["eventSources"]["actions"] == source["producer"]["needed"]
+    for changed in ({**source["eventSources"], "actions": ["kms:Decrypt"]},
+                    {**source["eventSources"], "sources": {}}):
+        with pytest.raises(ValueError, match="services that publish to a topic"):
+            r.sns_forwarded(sns_documents(), {**source, "eventSources": changed}, via)
+
+
+def lambda_documents() -> list[dict]:
+    """The Service Reference's Lambda operations and the AWS KMS actions they have Lambda ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    return [{"Name": "lambda", "Operations": [{"Name": name} for name in (
+                "CreateEventSourceMapping", "CreateFunction", "DeleteEventSourceMapping", "GetEventSourceMapping",
+                "GetFunction", "Invoke", "ListEventSourceMappings", "ListFunctions", "UpdateEventSourceMapping")]},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in (
+                "CreateGrant", "Decrypt", "DescribeKey", "Encrypt", "GenerateDataKey")]}]
+
+
+def lambda_model() -> dict:
+    """botocore's Lambda model in little: a function's configuration holding `EnvironmentResponse`, which a function's
+    requests set as `Environment` beside `KMSKeyArn`, and an event source mapping's holding `FilterCriteriaError`, whose
+    requests set `FilterCriteria` beside `KMSKeyArn`."""
+    def shape(**members: str) -> dict:
+        return {"type": "structure", "members": {name: {"shape": each} for name, each in members.items()}}
+    return {"metadata": {"endpointPrefix": "lambda"}, "operations": {
+        "CreateEventSourceMapping": {"input": {"shape": "SetMappingRequest"}, "output": {"shape": "Mapping"}},
+        "UpdateEventSourceMapping": {"input": {"shape": "SetMappingRequest"}, "output": {"shape": "Mapping"}},
+        "GetEventSourceMapping": {"input": {"shape": "MappingRequest"}, "output": {"shape": "Mapping"}},
+        "DeleteEventSourceMapping": {"input": {"shape": "MappingRequest"}, "output": {"shape": "Mapping"}},
+        "ListEventSourceMappings": {"input": {"shape": "ListRequest"}, "output": {"shape": "ListMappingsResponse"}},
+        "CreateFunction": {"input": {"shape": "CreateFunctionRequest"}, "output": {"shape": "FunctionConfiguration"}},
+        "GetFunction": {"input": {"shape": "GetFunctionRequest"}, "output": {"shape": "GetFunctionResponse"}},
+        "Invoke": {"input": {"shape": "InvocationRequest"}, "output": {"shape": "InvocationResponse"}},
+        "ListFunctions": {"input": {"shape": "ListRequest"}, "output": {"shape": "ListFunctionsResponse"}}},
+        "shapes": {
+            "SetMappingRequest": shape(KMSKeyArn="String", FilterCriteria="FilterCriteria"),
+            "MappingRequest": shape(UUID="String"), "ListMappingsResponse": shape(EventSourceMappings="Mapping"),
+            "Mapping": shape(KMSKeyArn="String", FilterCriteria="FilterCriteria",
+                             FilterCriteriaError="FilterCriteriaError"),
+            "FilterCriteria": shape(Filters="String"), "FilterCriteriaError": shape(ErrorCode="String"),
+            "CreateFunctionRequest": shape(Environment="Environment", KMSKeyArn="String"),
+            "FunctionConfiguration": shape(Environment="EnvironmentResponse", KMSKeyArn="String"),
+            "GetFunctionRequest": shape(FunctionName="String"),
+            "GetFunctionResponse": shape(Configuration="FunctionConfiguration"),
+            "InvocationRequest": shape(FunctionName="String"), "InvocationResponse": shape(Payload="String"),
+            "ListRequest": shape(Marker="String"), "ListFunctionsResponse": shape(Functions="FunctionList"),
+            "FunctionList": {"type": "list", "member": {"shape": "FunctionConfiguration"}},
+            "Environment": shape(Variables="String"), "EnvironmentResponse": shape(Variables="String"),
+            "String": {"type": "string"}}}
+
+
+def test_a_lambda_function_read_asks_kms_to_decrypt_and_setting_its_key_to_create_a_grant_and_encrypt() -> None:
+    found = r.lambda_forwarded(lambda_documents(), r.load_lambda_kms_permissions(), lambda_model())
+    plain = {"type": "key", "viaService": "kms:ViaService", "endpoint": "lambda", "calledVia": "lambda.amazonaws.com"}
+    use = {**plain, "context": {"member": "EncryptionContext", "pairs": {"aws:lambda:FunctionArn": "arn"}}}
+    # No AWS page gives the grant's grantee, its operations or its encryption context constraints: it names no grantee,
+    # carries the operation of decrypting the variables, and no context.
+    grant = {"action": "kms:CreateGrant", **plain, "request": {"GranteePrincipal": None, "Operations": ["Decrypt"]}}
+    decrypt = [{"action": "kms:Decrypt", **use}]
+    functions = {name: uses for name, uses in found["lambda"].items() if "EventSourceMapping" not in name}
+    # Invoke returns no environment variables, so it is given no use.
+    assert functions == {
+        "CreateFunction": [grant, {"action": "kms:Encrypt", **use}] + decrypt,
+        "GetFunction": decrypt,
+        "ListFunctions": decrypt}
+    assert r.lambda_forwarded([document for document in lambda_documents() if document["Name"] != "lambda"],
+                              r.load_lambda_kms_permissions(), lambda_model()) == {}
+
+
+def test_a_lambda_mapping_asks_kms_for_a_data_key_to_set_filter_criteria_and_to_decrypt_them_to_show_them() -> None:
+    found = r.lambda_forwarded(lambda_documents(), r.load_lambda_kms_permissions(), lambda_model())["lambda"]
+    plain = {"type": "key", "viaService": "kms:ViaService", "endpoint": "lambda", "calledVia": "lambda.amazonaws.com"}
+    context = {"context": {"member": "EncryptionContext", "pairs": {
+        "aws:lambda:FunctionArn": "arn", "aws:lambda:EventSourceArn": "givenOrNone"}}}
+    show = [{"action": "kms:Decrypt", **plain, **context}]
+    encrypt = [{"action": "kms:DescribeKey", **plain}, {"action": "kms:GenerateDataKey", **plain, **context}]
+    # ListEventSourceMappings redacts the criteria, so it asks for nothing.
+    assert {name: uses for name, uses in found.items() if "EventSourceMapping" in name} == {
+        "CreateEventSourceMapping": encrypt + show, "UpdateEventSourceMapping": encrypt + show,
+        "GetEventSourceMapping": show, "DeleteEventSourceMapping": show}
+
+
+def test_what_the_lambda_pages_and_the_model_say_of_filter_criteria_have_to_agree() -> None:
+    source = r.load_lambda_kms_permissions()
+    said = source["filterCriteria"]
+    with pytest.raises(ValueError, match="encryption context keys"):
+        r.lambda_forwarded(lambda_documents(), {**source, "filterCriteria": {
+            **said, "context": {**said["context"], "keys": ["aws:lambda:FunctionArn"]}}}, lambda_model())
+    with pytest.raises(ValueError, match="encrypt filter criteria"):
+        r.lambda_forwarded(lambda_documents(), {**source, "filterCriteria": {
+            **said, "encrypts": {**said["encrypts"], "operations": ["CreateEventSourceMapping"]}}}, lambda_model())
+    shows_none = lambda_model()
+    shows_none["shapes"]["Mapping"]["members"].pop("FilterCriteriaError")
+    with pytest.raises(ValueError, match="encrypt filter criteria"):
+        r.lambda_forwarded(lambda_documents(), source, shows_none)
+    without_data_key = lambda_documents()
+    without_data_key[1]["Actions"] = [action for action in without_data_key[1]["Actions"]
+                                      if action["Name"] != "GenerateDataKey"]
+    with pytest.raises(ValueError, match="kms:GenerateDataKey, which the Service Reference does not give a key alone"):
+        r.lambda_forwarded(without_data_key, source, lambda_model())
+
+
+def test_a_lambda_operation_the_reference_does_not_list_is_left_out() -> None:
+    documents = lambda_documents()
+    documents[0]["Operations"] = [{"Name": "CreateFunction"}]
+    assert list(r.lambda_forwarded(documents, r.load_lambda_kms_permissions(), lambda_model())["lambda"]) == [
+        "CreateFunction"]
+
+
+def test_what_the_lambda_pages_give_other_than_lambdas_endpoint_key_and_actions_is_refused() -> None:
+    source = r.load_lambda_kms_permissions()
+    with pytest.raises(ValueError, match="not Lambda's endpoint"):
+        r.lambda_forwarded(lambda_documents(), {**source, "viaService": {**source["viaService"],
+                                                                         "value": "lambda-api.AWS_region"}},
+                           lambda_model())
+    with pytest.raises(ValueError, match="aws:lambda:FunctionArn holding the function's ARN"):
+        r.lambda_forwarded(lambda_documents(), {**source, "context": {**source["context"], "key": "aws:lambda:Name"}},
+                           lambda_model())
+    # An action the Service Reference gives no key alone, or does not list, is no check to drop silently.
+    without_grant = lambda_documents()
+    without_grant[1]["Actions"] = [action for action in without_grant[1]["Actions"] if action["Name"] != "CreateGrant"]
+    with pytest.raises(ValueError, match="kms:CreateGrant, which the Service Reference does not give a key alone"):
+        r.lambda_forwarded(without_grant, source, lambda_model())
+
+
+def kinesis_documents() -> list[dict]:
+    """The Service Reference's Amazon Kinesis Data Streams operations and the AWS KMS actions they ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    names = ("PutRecord", "PutRecords", "GetRecords", "SubscribeToShard", "DescribeStream")
+    return [{"Name": "kinesis", "Operations": [{"Name": name} for name in names]},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in ("Decrypt", "GenerateDataKey")]}]
+
+
+def test_a_kinesis_put_asks_kms_for_a_data_key_and_a_read_to_decrypt_via_kinesis() -> None:
+    found = r.kinesis_forwarded(kinesis_documents(), r.load_kinesis_kms_permissions(), r.load_via_services())
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "kinesis", "calledVia": "kinesis.amazonaws.com",
+           "context": {"member": "EncryptionContext", "key": "aws:kinesis:arn", "arn": "resource"}}
+    put = [{"action": "kms:GenerateDataKey", **use}]
+    read = [{"action": "kms:Decrypt", **use}]
+    assert found == {"kinesis": {"GetRecords": read, "PutRecord": put, "PutRecords": put, "SubscribeToShard": read}}
+    assert r.kinesis_forwarded([document for document in kinesis_documents() if document["Name"] != "kinesis"],
+                               r.load_kinesis_kms_permissions(), r.load_via_services()) == {}
+
+
+def test_kinesis_kms_uses_the_pages_do_not_give_are_refused() -> None:
+    source = r.load_kinesis_kms_permissions()
+    via = r.load_via_services()
+    # A producer asking for an action the page does not say it needs, or a consumer for the producer's, is refused.
+    with pytest.raises(ValueError, match="does not say its caller needs"):
+        r.kinesis_forwarded(kinesis_documents(), source, via, {"PutRecord": ("kms:GenerateDataKey", "kms:Encrypt")})
+    with pytest.raises(ValueError, match="does not say its caller needs"):
+        r.kinesis_forwarded(kinesis_documents(), source, via, {"GetRecords": ("kms:GenerateDataKey",)})
+    # An operation the API pages give no AWS KMS errors is refused, an unlisted one is left out.
+    with pytest.raises(ValueError, match="do not give DescribeStream"):
+        r.kinesis_forwarded(kinesis_documents(), source, via, {"DescribeStream": ("kms:Decrypt",)})
+    assert r.kinesis_forwarded(kinesis_documents(), source, via, {"ListShards": ("kms:Decrypt",)}) == {}
+
+
+def test_a_kinesis_endpoint_the_kms_guide_names_otherwise_or_an_action_without_a_key_is_refused() -> None:
+    source = r.load_kinesis_kms_permissions()
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.kinesis_forwarded(kinesis_documents(), source,
+                            {r.KINESIS_VIA_SERVICE_NAME: "streams.AWS_region.amazonaws.com"})
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.kinesis_forwarded(kinesis_documents(), source, {})
+    documents = kinesis_documents()
+    documents[1]["Actions"][0]["Resources"] = [{"Name": "key"}, {"Name": "alias"}]
+    with pytest.raises(ValueError, match="does not give a key alone"):
+        r.kinesis_forwarded(documents, source, r.load_via_services())
+
+
+def test_a_kinesis_guide_whose_condition_key_or_policies_changed_is_refused() -> None:
+    source = r.load_kinesis_kms_permissions()
+    via = r.load_via_services()
+    moved = {**source, "encryptionContext": {**source["encryptionContext"], "conditionKey": "kms:ViaService"}}
+    with pytest.raises(ValueError, match="condition key does not match"):
+        r.kinesis_forwarded(kinesis_documents(), moved, via)
+    producer = {**source["producer"], "example": {**source["producer"]["example"], "alsoAllows": ["kinesis:PutRecord"]}}
+    with pytest.raises(ValueError, match="no longer give"):
+        r.kinesis_forwarded(kinesis_documents(), {**source, "producer": producer}, via)
+
+
+def events_documents() -> list[dict]:
+    """The Service Reference's Amazon EventBridge operations and the AWS KMS action they ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    names = ("DescribeRule", "DisableRule", "EnableRule", "ListRules", "ListTargetsByRule", "PutRule",
+             "ListRuleNamesByTarget", "PutTargets", "PutEvents", "DeleteRule")
+    return [{"Name": "events", "Operations": [{"Name": name} for name in names]},
+            {"Name": "kms", "Actions": [{"Name": "Decrypt", **kms_action}]}]
+
+
+def test_an_eventbridge_rule_operation_asks_kms_to_decrypt_via_events_as_the_page_says() -> None:
+    found = r.events_forwarded(events_documents(), r.load_eventbridge_kms_permissions(), r.load_via_services())
+    use = [{"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "events",
+            "context": {"member": "EncryptionContext", "key": "aws:events:event-bus:arn", "arn": "resource"}}]
+    assert found == {"events": {name: use for name in (
+        "DescribeRule", "DisableRule", "EnableRule", "ListRuleNamesByTarget", "ListRules", "ListTargetsByRule", "PutRule",
+        "PutTargets")}}
+    assert "PutEvents" not in found["events"] and "DeleteRule" not in found["events"]
+    assert r.events_forwarded([document for document in events_documents() if document["Name"] != "events"],
+                              r.load_eventbridge_kms_permissions(), r.load_via_services()) == {}
+
+
+def test_an_eventbridge_operation_the_reference_does_not_list_or_an_endpoint_named_otherwise_is_refused() -> None:
+    source = r.load_eventbridge_kms_permissions()
+    documents = events_documents()
+    documents[0]["Operations"] = [operation for operation in documents[0]["Operations"] if operation["Name"] != "PutRule"]
+    with pytest.raises(ValueError, match="lists PutRule, which the Service Reference does not list"):
+        r.events_forwarded(documents, source, r.load_via_services())
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.events_forwarded(events_documents(), source, {r.EVENTBRIDGE_VIA_SERVICE_NAME: "events.amazonaws.com"})
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.events_forwarded(events_documents(), source, {})
+
+
+def test_an_eventbridge_action_without_a_key_or_a_page_whose_condition_key_changed_is_refused() -> None:
+    source = r.load_eventbridge_kms_permissions()
+    via = r.load_via_services()
+    documents = events_documents()
+    documents[1]["Actions"][0]["Resources"] = [{"Name": "key"}, {"Name": "alias"}]
+    with pytest.raises(ValueError, match="does not give a key alone"):
+        r.events_forwarded(documents, source, via)
+    moved = {**source, "encryptionContext": {**source["encryptionContext"], "conditionKey": "kms:ViaService"}}
+    with pytest.raises(ValueError, match="condition key does not match"):
+        r.events_forwarded(events_documents(), moved, via)
 
 
 # --------------------------------------------------------------------------- #

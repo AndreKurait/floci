@@ -1360,6 +1360,30 @@ class CognitoManagedLoginIntegrationTest {
         assertNull(setCookie(refused, "cognito"));
     }
 
+    /** Where MFA is optional, a user with a factor turned on signs in with the password only, so the factor follows. */
+    @Test
+    void userWhoTurnsMfaOnAfterTheCodeWasSentCannotSignInWithIt() throws Exception {
+        PasswordlessPool pool = newPasswordlessPool(List.of("PASSWORD", "EMAIL_OTP"), true);
+        Response usernameStep = loginPage(null, "/cognito-idp/oauth2/authorize", authorizeRequest(pool.clientId()));
+        Response choice = post(null, usernameStep, Map.of("username", pool.email()));
+        Response codeStep = post(null, choice, Map.of("challenge", "EMAIL_OTP"));
+        String code = latestEmailCode(pool.email());
+        cognitoAction("SetUserPoolMfaConfig", """
+                {"UserPoolId":"%s","MfaConfiguration":"OPTIONAL",
+                 "EmailMfaConfiguration":{"Message":"Your code is {####}","Subject":"Verification"}}
+                """.formatted(pool.poolId())).then().statusCode(200);
+        cognitoAction("AdminSetUserMFAPreference", """
+                {"UserPoolId":"%s","Username":"%s","EmailMfaSettings":{"Enabled":true}}
+                """.formatted(pool.poolId(), pool.email())).then().statusCode(200);
+
+        Response refused = post(null, codeStep, Map.of("code", code));
+
+        String html = refused.then().statusCode(400).extract().asString();
+        assertTrue(html.contains("<p role=\"alert\">This user cannot sign in with an emailed code.</p>"), html);
+        assertNull(refused.getHeader("Location"));
+        assertNull(setCookie(refused, "cognito"));
+    }
+
     /**
      * The right code is used up before PostAuthentication runs, so when the trigger fails the page goes back to
      * the username with the trigger's error, instead of asking again for a code that can no longer sign in.

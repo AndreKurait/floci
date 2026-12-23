@@ -30,9 +30,9 @@
 | `UntagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `PutPermission` | - |
 | `RemovePermission` | - |
-| `CreateArchive` | A non-empty `Tags` list answers 400 `UnknownOperationException` "Operation is disabled in this region." and creates nothing; an empty list is accepted |
-| `DescribeArchive` | - |
-| `UpdateArchive` | - |
+| `CreateArchive` | A non-empty `Tags` list answers 400 `UnknownOperationException` "Operation is disabled in this region." and creates nothing; an empty list is accepted; `KmsKeyIdentifier` (up to 2048 characters of `a-zA-Z0-9_-/:`) is stored and returned by `DescribeArchive`, the key is not looked up or checked and the archived events are not encrypted with it |
+| `DescribeArchive` | Returns the `KmsKeyIdentifier` the archive was given, when it has one |
+| `UpdateArchive` | A `KmsKeyIdentifier` replaces the stored one and an empty one removes it; an omitted one is left as it is |
 | `DeleteArchive` | - |
 | `ListArchives` | List archives in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `CreateConnection` | Create a connection for API destinations (credential values are stored but never returned) |
@@ -55,18 +55,52 @@
 characters. Empty or overlong tokens return `ValidationException`; unrecognized
 cursors within those bounds return `InvalidToken`.
 
-`ListRules` for an `EventBusName`, given by name or ARN, that names no event bus in the caller's
-account and Region answers `ResourceNotFoundException` (`Event bus <name> does not exist.`), as
-`ListRuleNamesByTarget` does. Omitting `EventBusName` lists the default bus.
+`ListRules` for an `EventBusName`, given by name or ARN, that names no event bus answers
+`ResourceNotFoundException` (`Event bus <name> does not exist.`), as `ListRuleNamesByTarget` does.
+Omitting `EventBusName` lists the default bus.
+
+## Event Buses by ARN, in Another Account or Region
+
+A name is an event bus of the caller's account and Region. An ARN is the bus it names: the request acts in the ARN's
+account and Region, and the caller's own bus of the same name is not touched. The
+[EventBridge User Guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-perms.html) says the
+operations that take a bus's name "also accept the event bus ARN. Use these parameters to reference cross-account or
+cross-Region event buses through the APIs."
+
+| Operation | Another account's bus |
+|-----------|-----------------------|
+| `PutEvents`, `PutRule`, `PutTargets`, `DeleteRule`, `RemoveTargets`, `DisableRule`, `EnableRule`, `DescribeRule`, `ListTargetsByRule`, `DescribeEventBus` | Acts on that bus when its resource policy and the caller's identity policies both allow it |
+| `ListRules`, `ListRuleNamesByTarget` | `AccessDeniedException` |
+| `CreateEventBus`, `UpdateEventBus`, `DeleteEventBus`, `PutPermission`, `RemovePermission` | The API takes a name alone, so the ARN is a `ValidationException` |
+
+- The guide's page on
+  [managing event bus permissions](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-permissions-manage.html)
+  has a policy that lets another account manage the rules it created, with these rule operations and the condition key
+  `events:creatorAccount`. A rule operation is checked on the rule's ARN, `rule/<bus>/<rule>` in the bus's account, and
+  the bus's policy decides it.
+- The [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoneventbridge.html)
+  gives `ListRules` and `ListRuleNamesByTarget` no resource type, so no bus policy can allow them. Floci refuses them
+  for another account's bus, with IAM enforcement off too.
+- A rule another account puts belongs to the bus's account. `DescribeRule` answers the account that created it as
+  `CreatedBy`, and the event another account puts carries that account as `account`.
+- With IAM enforcement off, no policy is asked and the request acts on the bus its ARN names.
+- An ARN of another partition is a bus that does not exist.
+- `TagResource`, `UntagResource` and `ListTagsForResource` take a resource's ARN and not a bus: a rule or a bus of
+  another account or Region answers `ResourceNotFoundException`, where the guide's policy names them too.
+- An `AWS::Events::Rule` in a CloudFormation template whose `EventBusName` is the ARN of a bus of another account or
+  Region fails.
+
+`StartReplay` takes the caller's own archive and, as `Destination.Arn`, the event bus the archive was made on: "You can
+replay events only to the event bus specified to create the archive"
+([API reference](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_ReplayDestination.html)). Any other is
+a `ValidationException`.
 
 ## Find rules by target
 
 `ListRuleNamesByTarget` returns each matching rule name once when a target has the
 exact supplied `TargetArn`. Select an event bus by name or ARN; omitting
-`EventBusName` selects the default bus. The bus and rules belong to the caller's
-account, Region and partition. As with `ListRules`, Floci resolves a supplied bus
-ARN to its name in the caller's account and Region. A target ARN is a filter and can name a resource
-in another account or Region.
+`EventBusName` selects the default bus. The bus belongs to the caller's account and
+partition. A target ARN is a filter and can name a resource in another account or Region.
 
 `Limit` accepts 1 to 100 names and defaults to 100. Keep every other request
 argument unchanged when sending a returned `NextToken`. Floci sorts matching
@@ -123,6 +157,7 @@ See [AWS numeric matching](https://docs.aws.amazon.com/eventbridge/latest/usergu
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_EVENTBRIDGE_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_EVENTBRIDGE_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/Events` metrics of rules to CloudWatch once a minute, see [CloudWatch metrics](#cloudwatch-metrics) |
 
 ## Examples
 
@@ -232,7 +267,18 @@ aws events create-event-bus \
 
 ## Event Bus Targets
 
-A rule can target another event bus by ARN: the event is republished there, and that bus's own rules evaluate it and fan out normally. `Source`, `DetailType`, `Resources` and the originating `account`/`region` carry over, and each hop gets a new event id.
+A rule can target another event bus by ARN: the event is republished there, and that bus's own rules evaluate it and fan out normally. `Source`, `DetailType`, `Resources` and the originating `account`/`region` carry over, and each hop gets a new event id. With IAM enforcement on, the target needs a role
+whose policies allow `events:PutEvents` on the bus, and another account's bus has to allow it in its policy too (see
+[Target Roles](#target-roles)).
+
+An event that came from another account is not sent on to a third one: "If a receiver account sets up a rule that sends
+events received from a sender account on to a third account, these events are not sent to the third account"
+([EventBridge User Guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html)). Floci logs
+the drop as a `WARN`. A `PutTargets` request of another account than the bus's may name an event bus or a resource of
+the bus's account. Another target in a different account is a `ValidationException`, since
+[the guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-service-cross-account.html) says that "calling
+PutTarget from a different account than the event bus, even if supplying an execution role from the calling account, is
+not supported" for it. The guide gives no error for this, so its code and message are Floci's.
 
 ```bash
 aws events put-targets \
@@ -247,11 +293,14 @@ aws events put-targets \
 
 ## Step Functions Targets
 
-A matching rule can start an unqualified Step Functions state machine ARN. The target supports the
-full event as the default input, plus `Input`, `InputPath`, and `InputTransformer`. Floci resolves
-the state machine from the account and region in its ARN.
+A matching rule can start a Step Functions state machine, by its ARN or by the ARN of one of its versions or
+aliases. The target supports the full event as the default input, plus `Input`, `InputPath`, and
+`InputTransformer`. Floci resolves the state machine from the account and region in its ARN.
 
-State machine aliases and versions are not supported as EventBridge targets.
+With IAM enforcement on, the target needs a role allowed `states:StartExecution` on the state machine's own ARN
+(see [Target Roles](#target-roles)). A version number or alias name is the condition key
+`states:StateMachineQualifier`, as in a
+[direct call](https://docs.aws.amazon.com/step-functions/latest/dg/auth-version-alias.html).
 
 ## AppSync Targets
 
@@ -360,9 +409,12 @@ of the target can do what EventBridge does with it:
   secret for `SecretManagerArn`, `redshift-serverless:GetCredentials` on the workgroup for a Serverless
   target, or `redshift:GetClusterCredentials` on the database user and the database for `DbUser`.
 
-The role's identity policies, permissions boundary and the account's service control policies all apply.
-A refused delivery fails with `AccessDeniedException`, which the dispatcher records as `NO_PERMISSIONS`
-and sends to the dead-letter queue without retrying. A target with no role is refused as well. The role is
+The role's identity policies, permissions boundary and the account's service control policies all apply. A
+secret is checked when the Data API reads it as the role, so its tags, its own resource policy and the policy of its
+KMS key apply too.
+A delivery the role does not allow fails with `AccessDeniedException`, which the dispatcher records as
+`NO_PERMISSIONS`; one whose role is missing or cannot be assumed is recorded as `FAILED_TO_ASSUME_ROLE`.
+Both go to the dead-letter queue without retrying. The role is
 checked before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, but after the paths in
 `Database`, `DbUser` and `SecretManagerArn` are resolved, since the permissions depend on them. A
 `SecretManagerArn` that is not an ARN adds no permission to check: the Data API rejects it as an invalid
@@ -384,21 +436,57 @@ cross-account event-bus target with the same ID and ARN retains its previous
 role, as documented by AWS.
 
 The value must be between 1 and 1600 characters when supplied.
-With IAM enforcement on, a rule reaches a target through the target's resource-based
-policy only where the EventBridge user guide gives one for that kind of target: Lambda
-functions, SNS topics, SQS queues, CloudWatch Logs and API Gateway. Every other target
-(an event bus in the same or another account, a Kinesis stream, a Step Functions state
-machine, an ECS cluster, a Batch job queue, a Firehose stream, an API destination, and
-so on) is delivered to only when its `RoleArn` names a role of the rule's account that
-trusts `events.amazonaws.com`, with a trust condition on `aws:SourceArn` or
-`aws:SourceAccount` matched against the rule. A delivery without such a role fails with
-`AccessDeniedException`. [AppSync targets](#appsync-targets) and
-[Redshift Data API targets](#redshift-data-api-targets) also check the role's
-permissions; for the other targets only its existence and trust are checked. A role on a
-target reached through its resource-based policy is stored but not assumed. A rule an
-AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source
-puts on the default bus) needs no role on its targets, since the service, not the
-account, sets them. With enforcement off, none of this is checked.
+With IAM enforcement on, a rule reaches a target through the target's resource-based policy only where the
+EventBridge user guide gives one for that kind of target: Lambda functions, SNS topics, SQS queues, CloudWatch
+Logs and API Gateway. Every other target (an event bus in the same or another account, a Kinesis stream, a Step
+Functions state machine, an ECS cluster, a Batch job queue, a Firehose stream, an API destination, and so on) is
+delivered to only when its `RoleArn` names a role of the rule's account that trusts `events.amazonaws.com`, with a
+trust condition on `aws:SourceArn` or `aws:SourceAccount` matched against the rule. A delivery without such a role
+goes to the dead-letter queue with the `ERROR_CODE` `FAILED_TO_ASSUME_ROLE`. The role's permissions are
+checked too, except for an API destination and an EventBridge V2 bus, where only its existence and trust are. A rule
+an AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source puts on the default bus)
+needs no role for a bus of its own account, since the service, not the account, sets its targets. With enforcement
+off, none of this is checked. [AppSync targets](#appsync-targets) and
+[Redshift Data API targets](#redshift-data-api-targets) say what their roles need.
+
+For a Kinesis stream, a state machine and an event bus, the request EventBridge sends has to be one
+the role may make directly: `kinesis:PutRecord` on the stream, `states:StartExecution` on the state machine, or
+`events:PutEvents` on the bus, which the policy of another account's bus has to allow too, as the user guide says
+("EventBridge now requires all new cross account event bus targets to add IAM roles"). A delivery that is not
+allowed delivers nothing and fails with `AccessDeniedException`, which is not retried and goes to the target's
+dead-letter queue as `NO_PERMISSIONS`.
+The user guide's targets in other accounts are API Gateway APIs, Kinesis streams, Lambda functions, SNS topics
+and SQS queues, so a state machine of another account is refused. Floci does not read Kinesis stream policies
+yet, so a stream of another account is refused too. A role or a target of another partition than the rule's is
+refused.
+
+The request is decided for a session IAM issues for the role, as that session's own request would be: a key only a
+session carries, such as `aws:TokenIssueTime`, is in its context, so the Deny IAM adds when the role's sessions are
+revoked applies, and a resource policy sees the session's ARN, so a `NotPrincipal` Deny refuses a role with a
+permissions boundary. The session is retired when the decision is made.
+
+A Lambda function, SQS queue or SNS topic target may name no role: the user guide says "If no execution role is
+configured, EventBridge uses resource-based policies on the target resource". Without a role, the function's,
+queue's or topic's policy has to allow `events.amazonaws.com` to perform `lambda:InvokeFunction`,
+`sqs:SendMessage` or `sns:Publish`, with the rule as `aws:SourceArn` and its account as `aws:SourceAccount`. With
+a role, the role is checked as above for `lambda:InvokeFunction`, `sqs:SendMessage` or `sns:Publish`, and when the
+target is another account's, its policy has to allow the role too. A delivery that neither allows fails with
+`AccessDeniedException` in the same way.
+
+A Batch job queue, an ECS cluster and a Firehose stream are delivered to as a Kinesis stream is, through the
+target's `RoleArn`, and only in the rule's account, since none of them is among the user guide's targets in other
+accounts:
+
+- a Batch target's request is `SubmitJob`, which needs `batch:SubmitJob` on the job queue and the job
+  definition;
+- an ECS target's request is `RunTask`, which needs `ecs:RunTask` on the task definition in the target's
+  cluster, and `iam:PassRole` for the task role and the task execution role of the task definition;
+- a Firehose target's request is `PutRecord`, which needs `firehose:PutRecord` on the stream. The role AWS
+  suggests for a Firehose target also grants `firehose:PutRecordBatch`, but Floci delivers each event with
+  `PutRecord`, so a role allowed only that is enough.
+
+A job definition or task definition named by its family alone is resolved to its latest active revision once: that
+revision is the one checked, and the one submitted or run, even when another is registered in between.
 
 ## API Destination Targets
 
@@ -476,10 +564,66 @@ aws events put-targets \
 - A missing target resource, a permission error, or any other client error is not retried.
 - An exhausted or non-retryable event is sent to the `DeadLetterConfig` queue with the original event as the body and the `RULE_ARN`, `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS` message attributes. `EXHAUSTED_RETRY_CONDITION` is omitted for a non-retryable error, since no retry limit was reached. The `ERROR_CODE` value is Floci's best mapping of the underlying failure.
 - The dead-letter queue must be a standard SQS queue in the rule's region, as in AWS. It may be in another account. Any other queue, and any failure to send to it, is logged as a `WARN`.
+- With IAM enforcement on, the dead-letter queue's policy has to allow `events.amazonaws.com` to perform `sqs:SendMessage`, with the rule as `aws:SourceArn` and its account as `aws:SourceAccount`, in the rule's account too: the user guide says "If you specify a DLQ using the API, or use a queue that is in a different AWS account, you must manually create a resource-based policy that grants the required permissions". A queue of another partition than the rule's is refused. An event the queue's policy does not allow is not sent and is logged as a `WARN`. With enforcement off, the queue takes every event, as before.
 - A retry uses the target's current definition, so `PutTargets` changes apply to pending retries, and a target removed with `RemoveTargets` stops being retried.
 - An accepted asynchronous Lambda invocation counts as delivered. A later function error is handled by Lambda's own retry and destination settings, not by the rule.
 - Pending retries are kept in memory and are dropped by an emulator reset or restart.
 - An `AWS::Events::Rule` target in a CloudFormation template keeps its `RetryPolicy`, `DeadLetterConfig`, `RoleArn`, `EcsParameters` and `AppSyncParameters`, which reach the rule as `PutTargets` would set them. A value of another type than the resource schema declares for them fails the rule before it is created, with the message CloudFormation gives.
+
+## CloudWatch metrics
+
+Floci publishes the `AWS/Events` metrics of the rules that ran to CloudWatch once a minute, as EventBridge does, so an
+alarm or `GetMetricData` on them needs no `PutMetricData`. A publication runs just after a minute boundary and is
+stamped with the minute that ended.
+
+| Metric | Unit | Meaning |
+|---|---|---|
+| `TriggeredRules` | `Count` | Rules triggered by a matching event or by their schedule |
+| `MatchedEvents` | `Count` | Events that matched a rule |
+| `Invocations` | `Count` | Target invocations a rule started |
+| `FailedInvocations` | `Count` | Invocations that failed for good, once the retries were used up or the error could not be retried |
+| `InvocationAttempts` | `Count` | Attempts to invoke a target, the first one for an event and each retry of it |
+| `DeadLetterInvocations` | `Count` | Events a target did not take that went to the target's dead-letter queue |
+| `RetryInvocationAttempts` | `Count` | Attempts that retried an earlier one that failed; published only when not 0 |
+| `ThrottledRules` | `Count` | Attempts that failed with a throttling error and wait for a retry; published only when not 0 |
+| `InvocationsSentToDlq` | `Count` | Events moved to a target's dead-letter queue; published only when not 0 |
+| `InvocationsFailedToBeSentToDlq` | `Count` | Events that could not be moved to a target's dead-letter queue; published only when not 0 |
+
+A rule on the default event bus is published on `RuleName` alone, and a rule on a custom or partner event bus on
+`EventBusName` and `RuleName`, all ten metrics. Each event bus, the default one included, also publishes
+`TriggeredRules` and `MatchedEvents` on `EventBusName`, where `MatchedEvents` counts each event once however many of
+the bus's rules it matched. For all the rules of the account's Region, `TriggeredRules`, `Invocations`,
+`FailedInvocations`, `InvocationAttempts`, `DeadLetterInvocations`, `RetryInvocationAttempts` and `ThrottledRules` are
+published on no dimension. A rule counts as
+triggered for each event that matches it and each time its schedule fires, but a schedule firing is not a matched
+event. An invocation is counted once, when it starts: a retry is not another invocation but is another invocation
+attempt, so an event delivered at the third try is one `Invocations` and three `InvocationAttempts`. A delivery that
+fails for good counts once in `FailedInvocations` whether or not it has a dead-letter queue, and once in
+`DeadLetterInvocations` only when the event reached the target's dead-letter queue: a target without one, a queue that
+is not a standard SQS queue in the rule's Region and a queue that refuses the event count nothing there. A queue that
+refuses the event, because it is gone or not open to the rule, counts once in `InvocationsFailedToBeSentToDlq`
+instead of `InvocationsSentToDlq`. A rule that
+nothing triggered or invoked in the minute publishes nothing, so an alarm sees missing data for it, and a rule's
+metrics carry its tags as its CloudWatch resource tags.
+`FLOCI_SERVICES_EVENTBRIDGE_CLOUDWATCH_METRICS_ENABLED=false` switches the publisher off. Publication also requires the
+CloudWatch Metrics service to be enabled.
+
+Known differences from AWS:
+
+- A series that published in a minute publishes the first six metrics that apply to it, with 0 for the ones nothing
+  happened to, where AWS publishes nothing for a metric whose count is 0.
+- `ThrottledRules` has no EventBridge throttle behind it: Floci has no limit on the rules a Region triggers per
+  second. It counts the delivery attempts that failed with a throttling error, which are the ones Floci retries later,
+  whether the target answered it or an API destination's `InvocationRateLimitPerSecond` raised it. AWS counts the times
+  EventBridge itself throttled a rule's execution for the account's invocation rate.
+- `RetryInvocationAttempts` and `ThrottledRules` are published for the rule and the Region, and not for the event bus
+  that AWS lists as a dimension of both. `InvocationsSentToDlq` and `InvocationsFailedToBeSentToDlq` are published
+  for the rule alone, as AWS lists them. `IngestionToInvocationStartLatency` and the `EventSourceName` dimension of
+  partner events are not published.
+- `DeadLetterInvocations` counts an event once when it reaches the target's dead-letter queue. AWS's wording for it is
+  that a rule's target was not invoked for an event, and what else raises it has not been checked against AWS.
+- The metrics of EventBridge Pipes and EventBridge Scheduler, and of the separate EventBridge v2 service, are not
+  published.
 
 ## Event Bus Policies under IAM Enforcement
 
@@ -490,15 +634,59 @@ account a statement naming the caller's role or user, or `*`, can allow a call o
 naming only the account leaves it to the caller's identity policies, and an explicit `Deny` in either
 refuses it. Across accounts the bus policy and the caller's identity policies both have to allow it.
 
+## The Event Bus's KMS Key
+
+With `floci.services.iam.enforcement-enabled` on, a rule operation on an event bus encrypted with a customer managed KMS
+key also needs the permission the
+[EventBridge User Guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-event-bus-cmkey.html)
+gives for it: "to perform certain event bus actions on an event bus encrypted using a customer managed key, you must have
+`kms:Decrypt` permission for the specified customer managed key". The bus's key is the one `CreateEventBus` or
+`UpdateEventBus` named: a key ID, an alias name or an ARN of a key or alias. The operations the guide lists are checked,
+for the bus the request's `EventBusName` names (a name or an ARN, the default bus when it is left out):
+
+| Operation | KMS permission | On the key |
+|-----------|----------------|------------|
+| `DescribeRule`, `DisableRule`, `EnableRule`, `ListRules`, `ListTargetsByRule`, `PutRule`, `ListRuleNamesByTarget`, `PutTargets` | `kms:Decrypt` | the bus's key |
+
+- Each request is checked against the caller's policies and the key's, with `kms:ViaService` naming
+  `events.<Region>.amazonaws.com`. The request carries the encryption context `aws:events:event-bus:arn`, the bus's ARN,
+  which the guide gives as the key policy condition `kms:EncryptionContext:aws:events:event-bus:arn`. The check comes
+  before the request is validated, so a caller who lacks the permission is refused whatever else is wrong with the
+  request.
+- A refusal is answered as `AccessDeniedException` with HTTP status 400, naming the action and the key; with IAM
+  enforcement on, a key KMS holds nothing under is refused the same way. A bus without a customer managed key, and a
+  bus that does not exist, are not checked.
+- An `AWS::Events::Rule` of a CloudFormation stack is checked in the same way, as `PutRule` and, with targets,
+  `PutTargets`: against the stack's service role, or the caller of the stack operation without one. An update that
+  leaves the rule as it was needs no permission for it.
+- The list comes from the guide's page through `tools/aws/fetch_eventbridge_kms_permissions.py`, which writes
+  `tools/aws/sources/eventbridge-kms-permissions.json`; `tools/aws/regen_iam_authorized_actions.py` turns it into the
+  `events` entries of `iam-authorized-actions.json`.
+
+What the guide leaves open is not checked, and Floci leaves it as it was:
+
+- `PutEvents`: the guide names no KMS permission for its caller, and no refusal. EventBridge's own use of the key to
+  encrypt the events, and its errors, which the guide sends to the bus's dead-letter queue, are not modeled.
+- Operations the list does not name. The guide introduces it with "These actions include", so it is not stated to be
+  complete: `DeleteRule`, `RemoveTargets`, `DescribeEventBus`, `PutPermission` and the like are not checked.
+- The requests EventBridge makes as its own principal, and which of the key's actions each needs. The key policy the
+  guide gives for the `events.amazonaws.com` principal is for the key's owner to write; Floci does not apply it.
+- The `aws:CalledVia` principal of the requests: the guide gives none, so the table entries leave it out.
+- The state of the key: a disabled key or one pending deletion does not refuse a request.
+- The six KMS actions the guide gives for creating or updating an encrypted bus (`kms:GenerateDataKeyWithoutPlaintext`,
+  `kms:Decrypt`, `kms:Encrypt`, `kms:ReEncryptFrom`, `kms:ReEncryptTo` and `kms:DescribeKey`) are not checked.
+- The error a refusal is answered with: the EventBridge API model lists no KMS error, so `AccessDeniedException` is the
+  one an IAM refusal of EventBridge already uses.
+
 ## Current Behavior
 
 - `PutRule` validates schedule expressions before creating or updating a rule, including disabled rules and rules with an event pattern. Rate values must be positive integers, with singular `minute`, `hour` or `day` for 1 and plural units for larger values. Invalid expressions return `ValidationException` without changing an existing rule or its timer.
 - An event pattern's `wildcard` filter matches a string value, each `*` covering any run of characters, an empty one included, with `\*` and `\\` standing for a literal `*` and `\`, as EventBridge's comparison operators page describes it. Inside `anything-but`, `prefix`, `suffix`, `equals-ignore-case` and `wildcard` each take one string or a list of strings, and exclude a value that any of them matches. A field that is absent or not a string never matches an `anything-but` object. A `prefix` or `suffix` given as `{"equals-ignore-case": "..."}` matches its string in any case; any other object there matches nothing.
 - `PutEvents` reports success once the source bus accepts an event. Target delivery failures are retried and dead-lettered as described above, and otherwise surface only as a `WARN` in the Floci logs.
-- A `PutEvents` entry for an event bus that does not exist is answered as AWS answers it: with an event id, not counted in `FailedEntryCount`, and dropped, as no rule matches it. Floci logs the drop at `INFO`. Floci's own deliveries to a bus, for a rule, a pipe or a schedule, are unchanged: an entry for a bus that does not exist fails there.
+- A `PutEvents` entry for an event bus that does not exist is answered as AWS answers it: with an event id, not counted in `FailedEntryCount`, and dropped, as no rule matches it. Floci logs the drop at `INFO`. Floci's own deliveries to a bus are different: an entry for a bus that does not exist fails for a rule or a pipe, and is logged as a `WARN` for a schedule.
 - A `Detail` forwarded to an event bus must be a JSON object, as in AWS; anything else is dropped, including an `InputPath` selecting a scalar such as `$.detail.orderId` or an envelope carrying `"detail": null`.
 - A bus ARN naming another account is forwarded under that account, so the target bus and its rules resolve there.
-- Onward delivery from that bus follows each target type: SQS and Step Functions resolve cross-account, while Lambda, SNS, Batch and Firehose resolve in the caller's account.
+- Onward delivery from that bus follows each target type: SQS, Lambda and Step Functions resolve cross-account, while SNS, Batch and Firehose resolve in the caller's account.
 - An event is forwarded between buses only once, matching AWS: a bus that received an event from another bus does not forward it on to a third. The second hop is dropped with only a `WARN` rather than reported to the caller.
 
 ### IAM resource tags
@@ -508,3 +696,25 @@ With IAM enforcement enabled, event bus and rule operations that support
 immediate effect. Request tags and another bus or rule's tags do not satisfy an
 existing-resource tag condition. The lookup validates the ARN's account, Region
 and partition before reading tags.
+
+### Lambda target permissions
+
+With IAM enforcement enabled, Lambda targets without `RoleArn` are checked against
+the function resource policy before each delivery attempt. The policy must allow
+`events.amazonaws.com` to invoke the exact function, version or alias named by the
+target. Source conditions use the rule ARN and its owning account, including rules
+on custom event buses. Permission refusal uses the existing `NO_PERMISSIONS`
+dead-letter path without scheduling a retry.
+
+Targets with an execution `RoleArn` use the execution-role checks below.
+The no-role resource-policy check alone does not implement AWS cross-account
+targets, which require an execution role and a target resource policy.
+API Gateway Lambda integration authorization remains separate.
+
+### Lambda target execution roles
+
+With IAM enforcement enabled, a Lambda target's configured `RoleArn` must name an existing role in the event-bus account that trusts EventBridge. Role trust conditions receive the rule ARN and its owning account. Lambda delivery then evaluates the role's identity policies, permissions boundary, applicable SCP levels and the exact qualified function's resource policy. Cross-account calls require both sides to grant access. Permission denial follows the existing `NO_PERMISSIONS` dead-letter path, a role that cannot be assumed goes there as `FAILED_TO_ASSUME_ROLE`, and each retry checks current permissions again.
+
+Targets without `RoleArn` retain their service-principal resource-policy path. IAM enforcement off remains permissive. This support covers Lambda targets; configured-role authorization for other target types remains separate. Local tests exercise policy evaluation and SDK management with Lambda execution stubbed, not live AWS or Lambda runtime execution.
+
+Resource-policy `Deny` with `NotPrincipal` also applies to a role with an attached permissions boundary, even when that role and its account are excluded by `NotPrincipal`. Boundary attachment metadata is separate from the resolved boundary policy document. The shared authorizer resolves a temporary local role credential through IAM and revokes it after each evaluation. Its session identity and recorded issuance time are available to policy conditions.

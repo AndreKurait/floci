@@ -81,7 +81,7 @@ If configured, the script is fetched from S3 at environment-creation time and in
 
 DAG code, the startup script and the plugins call AWS as the environment's execution role, with no code change: `GetCallerIdentity` answers `assumed-role/<role>/AmazonMWAA-airflow`, as on AWS, and with [IAM enforcement](iam.md) on, the role's policies decide what they may do. The Airflow container serves the role's session on its own loopback address, which `AWS_CONTAINER_CREDENTIALS_FULL_URI` names and the AWS SDKs and CLI read; Amazon MWAA serves it at `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`. Floci replaces the session before it ends (`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS`, 6 hours by default), also in containers that ran on while Floci restarted. Keys that DAG code or the startup script sets itself come first, as on AWS.
 
-The role must exist in the environment's account when its containers start. With none, Floci logs a warning and the code runs with placeholder credentials of the environment's account, which no policy limits, as for a Lambda function whose role Floci does not know; an `UpdateEnvironment` that names another role, or a restart of Floci that starts the containers again, picks it up. The role's trust policy is not checked. Floci itself reads the DAGs and files from S3 without the role, so a role that cannot read the bucket does not stop them.
+The role must exist in the environment's account when its containers start. With none, Floci logs a warning and the code runs with placeholder credentials of the environment's account, which no policy limits, as for a Lambda function whose role Floci does not know, or without AWS credentials with IAM enforcement on; an `UpdateEnvironment` that names another role, or a restart of Floci that starts the containers again, picks it up. The role's trust policy is not checked. Floci itself reads the DAGs and files from S3 without the role, so a role that cannot read the bucket does not stop them.
 
 ### S3 object versions
 
@@ -106,7 +106,9 @@ A line is sent when its level is `LogLevel` or above, and one that names no leve
 
 `CreateEnvironment` takes the ID or the ARN of a KMS key and `GetEnvironment` returns it as given. The key must be an enabled, symmetric customer managed key of the environment's account and Region. As on AWS, an alias or a multi-Region key is refused, and the key cannot be changed later. The environment gets on it the four grants the user guide lists, `mwaa-grant-for-env-mgmt-role-<name>`, `mwaa-grant-for-lambda-exec-<name>`, `mwaa-grant-for-cfn-mgmt-<name>` and `mwaa-fargate-access-for-<name>`, for `airflow.<region>.amazonaws.com`; deleting the environment removes them. A log group created for the environment names the key in `kmsKeyId`. Without `KmsKey`, AWS uses a key of its own, and `GetEnvironment` returns none.
 
-The environment's containers and volumes on your machine are not encrypted with the key, and disabling it does not stop the environment.
+With [IAM enforcement](iam.md) on, `CreateEnvironment` naming a `KmsKey` first decides `kms:DescribeKey` and then, once for each of the four grants above, `kms:CreateGrant` as the caller, on the key and the key's policy. The grants are asked for the way the environment makes them: `kms:ViaService` is `airflow.<region>.amazonaws.com`, `kms:GrantIsForAWSResource` is `true`, and the grant's operations, grantee and retiring principal are the ones the guide lists. A caller that is refused gets `AccessDeniedException` naming the action, and nothing is created: no environment, no grant, and no word on whether the key is enabled. This is decided before the key rules above are applied, so a key KMS holds nothing under still gets `ValidationException`, as does a key those rules refuse once the caller may use it. The request may be signed in the header or in the query string. The actions come from the user guide pages `tools/aws/fetch_mwaa_kms_permissions.py` vendors, not from a list in the code. The guide gives one statement of eight actions for the key and does not say which operation needs which: `kms:DescribeKey` and `kms:CreateGrant` are the two the key and its grants call for, and the other six are not asked (see [Not Implemented](#not-implemented)). AWS reports an unusable key as the environment error `VALID_KMS_KEY_REQUIRED` and botocore lists no `AccessDeniedException` for `CreateEnvironment`, so the error name on refusal is not measured against AWS. Floci reads a key only when the environment is created, so `UpdateEnvironment`, which cannot take a `KmsKey`, has nothing to check. A stack's `AWS::MWAA::Environment` asks the same of whoever runs the stack operation (see [CloudFormation](#cloudformation)).
+
+The environment's containers and volumes on your machine are not encrypted with the key, and disabling it does not stop the environment. Floci does not look at the key again after the environment is created, so a key you disable or schedule for deletion afterwards changes nothing here; what AWS does to a running environment then is not measured.
 
 ### Customer-managed endpoints (`EndpointManagement`)
 
@@ -168,7 +170,7 @@ Publishing the proxy range, as above, makes each environment's `WebserverUrl` re
 |---|---|---|
 | `FLOCI_SERVICES_MWAA_ENABLED` | `true` | Enable the MWAA service |
 | `FLOCI_SERVICES_MWAA_MOCK` | `false` | Metadata-only mode (no Docker) |
-| `FLOCI_SERVICES_MWAA_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine` | Metadata-database Docker image |
+| `FLOCI_SERVICES_MWAA_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93` | Metadata-database Docker image |
 | `FLOCI_SERVICES_MWAA_SUPPORTED_VERSIONS` | `3.3.1,3.2.1,3.0.6,2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2` | Comma-separated `AirflowVersion` allow-list; `CreateEnvironment` rejects any other value |
 | `FLOCI_SERVICES_MWAA_DEFAULT_VERSION` | `3.3.1` | `AirflowVersion` used when the request omits one; when the list above leaves it out, the latest version in the list |
 | `FLOCI_SERVICES_MWAA_PROXY_BASE_PORT` | `8700` | First port in the web/CLI proxy range |
@@ -332,13 +334,15 @@ mwaa.deleteEnvironment(r -> r.name("my-environment"));
 
 A new `Name` replaces the environment. Changing `KmsKey`, `EndpointManagement` or the subnets needs a new `Name` too, as on AWS. An update that fails rolls back.
 
+With [IAM enforcement](iam.md) on, a stack that creates an environment with a `KmsKey`, including one that replaces it under a new `Name`, asks the key's `kms:DescribeKey` and four `kms:CreateGrant` as the stack operation's identity: the stack's own service role when it has one, otherwise the caller of the operation, with the session policy of a federated user or a role session. The check comes before the key is read and before anything is stored or granted. A refusal fails the resource with the `AccessDeniedException` message naming the action, and leaves no environment and no grant. A key KMS holds nothing under fails it with the `ValidationException` that `CreateEnvironment` answers.
+
 ## Not Implemented
 
 The following are current, known gaps:
 
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
-- With [IAM enforcement](iam.md) on, `CreateEnvironment` with a `KmsKey` does not check that the caller may use the key or create grants on it (`kms:DescribeKey`, `kms:CreateGrant`), which AWS requires.
+- With [IAM enforcement](iam.md) on, `CreateEnvironment` with a `KmsKey` checks `kms:DescribeKey` and `kms:CreateGrant` only. The Amazon MWAA user guide's statement for the key lists six more (`kms:ListGrants`, `kms:RevokeGrant`, `kms:Decrypt`, `kms:Encrypt`, `kms:GenerateDataKey*`, `kms:ReEncrypt*`), and no page says which operation needs which, so those are not asked of the caller.
 - `Teams` is accepted but neither stored nor returned.
 - The web login and the [IAM Identity Center](#iam-identity-center-identitycenterconfiguration) sign-in always sign in as an Airflow Admin.
 - `EphemeralStorage*`, `ActiveConnectionCount` and the database's disk metrics are not in `AWS/MWAA`.
