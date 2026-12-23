@@ -97,6 +97,14 @@ public interface CfnResourceProvisioner {
         return StringNode.valueOf(value);
     }
 
+    /**
+     * The name a resource of {@code properties} that give it none is created under, made of {@code generated}, the one
+     * the stack generates for it.
+     */
+    default String generatedName(String resourceType, JsonNode properties, String generated) {
+        return generated;
+    }
+
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
 
     /** Read-only identifier properties accepted when importing an existing resource. */

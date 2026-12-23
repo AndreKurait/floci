@@ -2398,6 +2398,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * As {@link #withForwardedCall}, for a call made for the caller by a service no AWS page says how
+     * {@code aws:CalledVia} names, as Cloud Control's: the keys naming it are unknown, so an Allow on one does not
+     * hold and a Deny does ({@link IamConditionContextResolver#putCalledViaUnknown}).
+     */
+    public static Map<String, List<String>> withUnnamedForwardedCall(Map<String, List<String>> context) {
+        Map<String, List<String>> forwarded = context == null ? new HashMap<>() : new HashMap<>(context);
+        IamConditionContextResolver.putForwardedCallValues(forwarded);
+        IamConditionContextResolver.putCalledViaUnknown(forwarded);
+        return forwarded;
+    }
+
+    /**
      * Authorizes {@code action} on {@code resource} for the caller signing a request whose route maps no action, which
      * {@link #filter} lets through for its handler to check, as {@link #filter} checks a request's own action: the
      * request has to carry a credential IAM knows, and the caller's policies and the resource's decide together, with
@@ -3343,6 +3355,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * As {@link #serviceRequestRefusal(String, String, String)}, for a request that carries the condition keys
+     * {@code requestKeys} itself, such as the tags of what it creates, and that a service makes for the caller which
+     * no AWS page says how {@code aws:CalledVia} names ({@link #withUnnamedForwardedCall}).
+     */
+    public Optional<String> serviceRequestRefusal(String action, String resource,
+                                                  Map<String, List<String>> requestKeys) {
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)), null,
+                requestConnection(), requestKeys);
+    }
+
+    /**
      * {@link #serviceRequestRefusal(String, String, String)} for the caller of the current request, to be asked on any thread
      * and after the request was answered: a query learns some of what it writes only while it runs. The connection the
      * request arrived on still gives the condition keys, its source address among them.
@@ -3372,6 +3395,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests, String service,
                                                    RequestConnection connection) {
+        return serviceRequestRefusal(requests, service, connection, Map.of());
+    }
+
+    /** {@code service} is null where nothing says what {@code aws:CalledVia} names. */
+    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests, String service,
+                                                   RequestConnection connection,
+                                                   Map<String, List<String>> requestKeys) {
         String akid = requestContext.getAccessKeyId();
         if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return Optional.empty();
@@ -3382,7 +3412,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (serviceKey.isPresent()) {
             return requests.stream()
                     .filter(request -> !serviceAllowed(serviceKey.get(), request.action(), request.resource(),
-                            Map.of()))
+                            requestKeys))
                     .findFirst().map(request -> accessDeniedMessage(request.action()));
         }
         Caller caller = callerOf(akid, accountId, clock.instant(), false);
@@ -3391,10 +3421,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         String region = requestRegion();
         for (RequestResources.StatementRequest request : requests) {
-            Map<String, List<String>> callContext = new HashMap<>();
+            Map<String, List<String>> callContext = new HashMap<>(requestKeys);
             caller.arns().ifPresent(arns -> arns.putPrincipalKeys(callContext));
             Map<String, List<String>> context = conditionContextResolver.withResourceContext(
-                    withForwardedCall(callContext, service), request.action(), request.resource());
+                    service == null ? withUnnamedForwardedCall(callContext) : withForwardedCall(callContext, service),
+                    request.action(), request.resource());
             Decided decided = decideAs(caller, accountId, region, request.action(), request.resource(), context,
                     null, null, connection);
             if (decided.decision() != Decision.DENY) {

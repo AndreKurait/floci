@@ -74,18 +74,32 @@ Cloud Control.
   request naming a role in `RoleArn`, "the Identity and Access Management (IAM) role for
   Cloud Control API to use when performing this resource operation", also needs
   `iam:PassRole` on that role for `cloudformation.amazonaws.com`; one naming no role
-  passes none. `CreateResource` then makes the resource, and `DeleteResource` deletes it,
-  as that role, or as its caller without one, where Floci checks who a stack acts as: the
+  passes none.
+  A role CloudFormation cannot assume fails the request with `AccessDeniedException`.
+  The call a resource's handler makes to the service behind it (`sqs:CreateQueue` for an
+  `AWS::SQS::Queue`) has to be allowed to that role, or to the caller when the request names
+  none, on the resource it acts on. A refused call is reported as AWS's handlers report it:
+  `CreateResource` ends `FAILED` with the `ErrorCode` `AccessDenied` and makes nothing,
+  `DeleteResource` ends `FAILED` with `GeneralServiceException` and deletes nothing, and
+  `GetResource` fails with `AccessDeniedException`.
+  A create's call carries the resource's tags as `aws:RequestTag` and `aws:TagKeys`, and
+  the other condition keys a property gives by name (`cloudwatch:AlarmActions`). A condition
+  on any other input of the call, such as `s3:locationconstraint`, finds no key. A call made
+  for the caller has `aws:ViaAWSService` true, and an `Allow` on `aws:CalledVia` does not
+  hold, since no AWS page says what it names there.
+  A handler is checked so only where AWS says which single call it makes: 18 resource types,
+  in `src/main/resources/aws/cloudcontrol-handler-requests.json`, whose `leftOut` gives the
+  reason for each handler left out. `make cloudcontrol-handler-requests-sync` regenerates it
+  from what AWS publishes. The other types' handlers, `ListResources` and the calls a
+  handler makes only for some requests (tagging) are not checked, since the schema's
+  permission list says what a handler may call and not what a request needs, except where a
+  stack's resource needs them too: `CreateResource` and `DeleteResource` act as that role, or
+  as the caller, for the
   [`AWS::IAM::*` types and the roles given to other types](cloudformation.md#permissions-for-a-stacks-resources), the
   [managed password](cloudformation.md#managed-passwords-under-iam-enforcement) of a
   database and [dynamic references](cloudformation.md#stack-output-references-fngetstackoutput).
-  A role CloudFormation can't assume is an `InvalidCredentialsException`. A create that
-  Floci takes up again after a restart no longer has a caller, so all of these are
-  refused there.
-  The other calls a resource's handler makes to the service behind it are not checked yet.
-  The permissions each resource type's schema lists for its handlers are vendored in
-  `src/main/resources/aws/cfn-handler-permissions.json` for that check;
-  `make cfn-handler-permissions-sync` regenerates them from AWS's published schemas.
+  A create that Floci takes up again after a restart no longer has a caller, so all of these
+  are refused there.
 
 ## Configuration
 

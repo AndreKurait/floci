@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudcontrol;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -19,13 +20,15 @@ public class CloudControlJsonHandler {
 
     private final CloudControlService service;
     private final ObjectMapper mapper;
+    private final CloudControlHandlerAuthorizer authorizer;
     private final CfnOperationCaller operationCaller;
 
     @Inject
     public CloudControlJsonHandler(CloudControlService service, ObjectMapper mapper,
-                                   CfnOperationCaller operationCaller) {
+                                   CloudControlHandlerAuthorizer authorizer, CfnOperationCaller operationCaller) {
         this.service = service;
         this.mapper = mapper;
+        this.authorizer = authorizer;
         this.operationCaller = operationCaller;
     }
 
@@ -33,11 +36,8 @@ public class CloudControlJsonHandler {
         return switch (action) {
             case "ListResources" -> listResources(request, region, accountId);
             case "GetResource" -> getResource(request, region, accountId);
-            case "CreateResource" -> progressResponse(
-                    service.createResource(region, accountId, required(request, "TypeName"),
-                            JsonNodes.asText(request.path("DesiredState"), null),
-                            asRequested(request, region, accountId)));
-            case "DeleteResource" -> progressResponse(deleteResource(request, region, accountId));
+            case "CreateResource" -> createResource(request, region, accountId);
+            case "DeleteResource" -> deleteResource(request, region, accountId);
             case "GetResourceRequestStatus" -> progressResponse(
                     service.requestStatus(accountId, requestToken(request)));
             default -> throw new AwsException("UnsupportedOperation",
@@ -45,28 +45,47 @@ public class CloudControlJsonHandler {
         };
     }
 
-    private CloudControlService.ProgressEvent deleteResource(JsonNode request, String region, String accountId) {
+    private Response createResource(JsonNode request, String region, String accountId) {
+        String typeName = required(request, "TypeName");
+        String roleArn = assumableRole(request, accountId);
+        return progressResponse(service.createResource(region, accountId, typeName,
+                JsonNodes.asText(request.path("DesiredState"), null),
+                authorizer.creates(typeName, roleArn, region, accountId), asRequested(roleArn, region, accountId)));
+    }
+
+    private Response deleteResource(JsonNode request, String region, String accountId) {
         String typeName = required(request, "TypeName");
         String identifier = required(request, "Identifier");
+        String roleArn = assumableRole(request, accountId);
         AtomicReference<CloudControlService.ProgressEvent> deleted = new AtomicReference<>();
-        asRequested(request, region, accountId)
-                .apply(() -> deleted.set(service.deleteResource(region, accountId, typeName, identifier))).run();
-        return deleted.get();
+        asRequested(roleArn, region, accountId).apply(() -> deleted.set(
+                service.deleteResource(region, accountId, typeName, identifier, model -> authorizer.refusal(typeName,
+                        Handler.DELETE, identifier, model, roleArn, region, accountId)))).run();
+        return progressResponse(deleted.get());
     }
 
     /** Who the resource is made or deleted as: the role the request names, else its caller. */
-    private UnaryOperator<Runnable> asRequested(JsonNode request, String region, String accountId) {
+    private UnaryOperator<Runnable> asRequested(String roleArn, String region, String accountId) {
         try {
-            return operationCaller.asRequested(JsonNodes.asText(request.path("RoleArn"), null), accountId, region);
+            return operationCaller.asRequested(roleArn, accountId, region);
         } catch (AwsException e) {
-            throw new AwsException("InvalidCredentialsException", e.getMessage(), 400);
+            throw CloudControlHandlerAuthorizer.notAssumable(roleArn);
         }
+    }
+
+    /** The role the request names, one its handler can run as, or null when it names none. */
+    private String assumableRole(JsonNode request, String accountId) {
+        String roleArn = JsonNodes.asText(request.path("RoleArn"), null);
+        authorizer.requireAssumable(roleArn, accountId);
+        return roleArn;
     }
 
     private Response getResource(JsonNode request, String region, String accountId) {
         String typeName = required(request, "TypeName");
         String identifier = required(request, "Identifier");
-        CloudControlService.ResourceDescription resource = service.getResource(region, accountId, typeName, identifier);
+        String roleArn = assumableRole(request, accountId);
+        CloudControlService.ResourceDescription resource = service.getResource(region, accountId, typeName, identifier,
+                model -> authorizer.refusal(typeName, Handler.READ, identifier, model, roleArn, region, accountId));
         ObjectNode response = mapper.createObjectNode();
         response.put("TypeName", typeName);
         ObjectNode desc = response.putObject("ResourceDescription");
@@ -83,6 +102,9 @@ public class CloudControlJsonHandler {
         pe.put("RequestToken", event.requestToken());
         pe.put("Operation", event.operation());
         pe.put("OperationStatus", event.operationStatus());
+        if (event.errorCode() != null) {
+            pe.put("ErrorCode", event.errorCode());
+        }
         if (event.statusMessage() != null) {
             pe.put("StatusMessage", event.statusMessage());
         }
@@ -125,6 +147,7 @@ public class CloudControlJsonHandler {
 
     private Response listResources(JsonNode request, String region, String accountId) {
         String typeName = required(request, "TypeName");
+        assumableRole(request, accountId);
         ObjectNode response = mapper.createObjectNode();
         response.put("TypeName", typeName);
         ArrayNode resources = response.putArray("ResourceDescriptions");

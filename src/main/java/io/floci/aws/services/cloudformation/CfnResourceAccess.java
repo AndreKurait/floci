@@ -3,7 +3,6 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks.Check;
@@ -16,7 +15,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -160,10 +158,7 @@ public class CfnResourceAccess {
         if (CloudFormationExecutionScope.checked().filter(ExecutionIdentity::cloudControl).isEmpty()) {
             return IamEnforcementFilter.withForwardedCall(context, CLOUDFORMATION);
         }
-        Map<String, List<String>> forwarded = new HashMap<>(context);
-        IamConditionContextResolver.putForwardedCallValues(forwarded);
-        IamConditionContextResolver.putCalledViaUnknown(forwarded);
-        return forwarded;
+        return IamEnforcementFilter.withUnnamedForwardedCall(context);
     }
 
     private Caller.Session caller(String partition) {

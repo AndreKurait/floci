@@ -278,7 +278,7 @@ class CloudFormationManagedPasswordIamIntegrationTest {
                 uniqueName("cfn-role-"), TRUST.replace("cloudformation", "lambda"), policyOf(STORE));
         JsonNode invalid = MAPPER.readTree(requestFromCloudControl(Database.RDS_CLUSTER, id, key, notAssumable).then()
                 .statusCode(400).extract().asString());
-        assertEquals("InvalidCredentialsException", invalid.path("__type").asString(), invalid::toString);
+        assertEquals("AccessDeniedException", invalid.path("__type").asString(), invalid::toString);
         assertTrue(storedSecrets(id).isEmpty());
 
         allow(STACKS, statement("Allow", "iam:PassRole", allowed));

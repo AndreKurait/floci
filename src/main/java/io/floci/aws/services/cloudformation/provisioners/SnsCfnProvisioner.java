@@ -247,6 +247,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, POLICY_SNAPSHOT_ATTR);
     }
 
+    @Override
+    public String generatedName(String resourceType, JsonNode properties, String generated) {
+        return "true".equalsIgnoreCase(JsonNodes.asText(properties.path("FifoTopic"))) ? generated + FIFO_SUFFIX
+                : generated;
+    }
+
     private void provisionTopic(StackResource r, JsonNode props, ProvisionContext ctx) {
         if (ctx.isUpdate()) {
             // Rolling this update back undoes it alone; only ContinueUpdateRollback retries the
