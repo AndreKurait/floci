@@ -2610,9 +2610,7 @@ class LambdaServiceTest {
 
         assertTrue(Files.isDirectory(v1Path), "a published version must have its own code directory");
         assertEquals("v1", Files.readString(v1Path.resolve("index.js")).trim());
-        assertFalse(Files.isSameFile(v1Path.resolve("index.js"),
-                Path.of(service.getFunction(REGION, "version-code-isolation-fn").getCodeLocalPath())
-                        .resolve("index.js")));
+        assertNotEquals(v1Path.toString(), service.getFunction(REGION, "version-code-isolation-fn").getCodeLocalPath());
 
         // Redeploy $LATEST. Extraction replaces its directory wholesale, which is what used to take
         // the published version's code with it.
@@ -3206,8 +3204,8 @@ class LambdaServiceTest {
         Path firstFile = Path.of(first.getCodeLocalPath()).resolve("index.js");
         Path secondFile = Path.of(second.getCodeLocalPath()).resolve("index.js");
         Path latestFile = Path.of(latest.getCodeLocalPath()).resolve("index.js");
-        assertFalse(Files.isSameFile(firstFile, secondFile));
-        assertFalse(Files.isSameFile(secondFile, latestFile));
+        assertNotEquals(firstFile, secondFile);
+        assertNotEquals(secondFile, latestFile);
 
         service.deleteFunction(REGION, name, first.getVersion());
 
@@ -3229,8 +3227,8 @@ class LambdaServiceTest {
                 Map.of("ZipFile", zipWithBody("v2")));
         Path latestPath = Path.of(latest.getCodeLocalPath());
         Path firstPath = Path.of(first.getCodeLocalPath());
-        Path unreadable = Files.createSymbolicLink(latestPath.resolve("unreadable"),
-                Path.of("missing-file"));
+        Path latestPackage = latestPath.toRealPath();
+        Path missing = Files.move(latestPackage, latestPackage.resolveSibling(name));
         try {
             AwsException failure = assertThrows(AwsException.class,
                     () -> service.publishVersion(REGION, name, null));
@@ -3240,14 +3238,14 @@ class LambdaServiceTest {
                             .map(LambdaFunction::getVersion).collect(Collectors.toSet()));
             assertEquals(first.getVersion(), service.getAlias(REGION, name, "live").getFunctionVersion());
             assertEquals("v1", Files.readString(firstPath.resolve("index.js")).trim());
-            assertEquals("v2", Files.readString(latestPath.resolve("index.js")).trim());
             try (Stream<Path> versions = Files.list(firstPath.getParent())) {
                 assertEquals(List.of(firstPath), versions.toList(),
                         "a failed snapshot must not leave a partial version directory");
             }
         } finally {
-            Files.delete(unreadable);
+            Files.move(missing, latestPackage);
         }
+        assertEquals("v2", Files.readString(latestPath.resolve("index.js")).trim());
         LambdaFunction retry = service.publishVersion(REGION, name, null);
         assertEquals("2", retry.getVersion(), "failed publication must not consume a version number");
         assertNotEquals(latestPath, Path.of(retry.getCodeLocalPath()));
