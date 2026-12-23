@@ -19,7 +19,7 @@ import java.util.List;
  * table ({@link IamAuthorizedActions#forwarded}); only the key is the environment's to name.
  */
 @ApplicationScoped
-class MwaaEnvironmentKeys {
+public class MwaaEnvironmentKeys {
 
     /** The Service Reference's name of Amazon MWAA, the namespace of its actions in the generated table. */
     private static final String NAMESPACE = "airflow";
@@ -30,32 +30,43 @@ class MwaaEnvironmentKeys {
     private final ForwardedRequestAuthorizer forwarded;
 
     @Inject
-    MwaaEnvironmentKeys(ForwardedRequestAuthorizer forwarded) {
+    public MwaaEnvironmentKeys(ForwardedRequestAuthorizer forwarded) {
         this.forwarded = forwarded;
     }
 
     /**
      * Checks the caller {@code authorization} names for each request {@code CreateEnvironment} has Amazon MWAA make to
-     * AWS KMS for the key {@code kmsKey} names, in the order the table gives them. Nothing for a request naming no key,
-     * and nothing with IAM enforcement off. No page names the error Amazon MWAA answers a caller its key refuses with,
-     * so it is the {@code AccessDeniedException} that AWS KMS's own refusal carries, which the model does not list for
+     * AWS KMS for the key {@code kmsKey} names, as {@link #authorize(String, String, Caller)} does.
+     */
+    void authorize(String kmsKey, String environmentArn, String authorization) {
+        authorize(kmsKey, environmentArn, Caller.signer(authorization));
+    }
+
+    /**
+     * Checks {@code caller} for each request {@code CreateEnvironment} has Amazon MWAA make to AWS KMS for the key
+     * {@code kmsKey} names, in the order the table gives them. Nothing for a request naming no key, and nothing with
+     * IAM enforcement off. No page names the error Amazon MWAA answers a caller its key refuses with, so it is the
+     * {@code AccessDeniedException} that AWS KMS's own refusal carries, which the model does not list for
      * CreateEnvironment: unmeasured against AWS.
      *
      * @param kmsKey the {@code KmsKey} member as the request gives it, an ID or an ARN, read in the account and Region
      *               of the environment
      * @param environmentArn the environment the key is for, whose Region Amazon MWAA sends the requests from
+     * @param caller who creates the environment: the signer of a request, or for a stack the role it runs as or the
+     *               caller of the stack operation
      * @throws AwsException {@code AccessDeniedException} with AWS KMS's message where the caller's policies or the
-     *         key's refuse one of the requests, or IAM cannot tell the caller
+     *         key's refuse one of the requests, or IAM cannot tell the caller; {@code ValidationException} where AWS
+     *         KMS holds nothing under the key, so that no environment is created on a key nobody could decide
      */
-    void authorize(String kmsKey, String environmentArn, String authorization) {
+    public void authorize(String kmsKey, String environmentArn, Caller caller) {
         if (kmsKey == null) {
             return;
         }
-        switch (forwarded.decide(Caller.signer(authorization), uses(), kmsKey, environmentArn)) {
+        switch (forwarded.decide(caller, uses(), kmsKey, environmentArn)) {
             case Decision.Allowed allowed -> { }
             case Decision.Refused refused -> throw new AwsException("AccessDeniedException", refused.message(), 403);
-            // The key check that follows answers a key AWS KMS holds nothing under as the model gives it.
-            case Decision.NoSuchKey missing -> { }
+            case Decision.NoSuchKey missing -> throw MwaaKmsKey.invalid(kmsKey,
+                    "cannot be used: Key '" + kmsKey + "' does not exist");
         }
     }
 

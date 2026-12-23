@@ -254,6 +254,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
+import io.floci.aws.services.mwaa.MwaaEnvironmentKeys;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -843,7 +844,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
             }
             if (mwaaService != null) {
-                discovered.add(new MwaaCfnProvisioner(mwaaService));
+                discovered.add(new MwaaCfnProvisioner(mwaaService, mock(MwaaEnvironmentKeys.class),
+                        mock(CfnOperationCaller.class)));
             }
             if (redshiftService != null) {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),

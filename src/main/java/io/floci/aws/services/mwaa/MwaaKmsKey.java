@@ -164,7 +164,7 @@ public class MwaaKmsKey {
         });
     }
 
-    private static AwsException invalid(String kmsKey, String reason) {
+    static AwsException invalid(String kmsKey, String reason) {
         return new AwsException("ValidationException", "KmsKey " + kmsKey + " " + reason, 400);
     }
 }

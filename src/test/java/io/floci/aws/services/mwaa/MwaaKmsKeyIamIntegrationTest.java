@@ -99,10 +99,11 @@ class MwaaKmsKeyIamIntegrationTest {
             send(admin, "GET", path, null).then().statusCode(404);
             assertEquals(List.of(), kms.listGrants(request -> request.keyId(key)).grants());
 
-            // A key KMS holds nothing under is the key check's to refuse, whoever asks; an environment with no key
-            // asks nothing of AWS KMS.
+            // A key KMS holds nothing under is refused as the key rules refuse it, whoever asks; an environment with
+            // no key asks nothing of AWS KMS.
             send(none, "PUT", path, environment(role, "11111111-2222-3333-4444-555555555555")).then()
-                    .statusCode(400).body("__type", equalTo("ValidationException"));
+                    .statusCode(400).body("__type", equalTo("ValidationException"))
+                    .body(containsString("does not exist"));
             String plain = "/environments/" + name + "-plain";
             send(none, "PUT", plain, environment(role, null)).then().statusCode(200);
             send(admin, "DELETE", plain, null).then().statusCode(200);

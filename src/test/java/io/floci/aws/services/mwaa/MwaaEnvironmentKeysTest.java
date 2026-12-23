@@ -22,7 +22,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -100,17 +99,36 @@ class MwaaEnvironmentKeysTest {
         when(forwarded.decide(eq(Caller.signer(null)), any(), eq(KEY), eq(ENVIRONMENT)))
                 .thenReturn(new Decision.Refused("The request names no caller."));
 
-        AwsException refused = assertThrows(AwsException.class, () -> keys.authorize(KEY, ENVIRONMENT, null));
+        AwsException refused = assertThrows(AwsException.class,
+                () -> keys.authorize(KEY, ENVIRONMENT, (String) null));
 
         assertEquals("AccessDeniedException", refused.getErrorCode());
         assertEquals(403, refused.getHttpStatus());
     }
 
+    // Catches: a key AWS KMS holds nothing under goes on to the key rules with nobody having decided it for the caller.
     @Test
-    void aKeyKmsHoldsNothingUnderIsLeftToTheKeyCheckThatFollows() {
+    void aKeyKmsHoldsNothingUnderIsRefusedAsTheKeyRulesRefuseIt() {
         decided(KEY, new Decision.NoSuchKey(KEY));
 
-        assertDoesNotThrow(() -> keys.authorize(KEY, ENVIRONMENT, AUTHORIZATION));
+        AwsException refused = assertThrows(AwsException.class,
+                () -> keys.authorize(KEY, ENVIRONMENT, AUTHORIZATION));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals("KmsKey " + KEY + " cannot be used: Key '" + KEY + "' does not exist", refused.getMessage());
+    }
+
+    @Test
+    void aCallerAStackRunsAsIsDecidedAsTheSignerOfARequestIs() {
+        Caller stackCaller = Caller.role("arn:aws:iam::111122223333:role/stack");
+        decided(KEY, new Decision.Refused("User: r is not authorized to perform: kms:DescribeKey"));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> keys.authorize(KEY, ENVIRONMENT, stackCaller));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        verify(forwarded).decide(eq(stackCaller), any(), eq(KEY), eq(ENVIRONMENT));
     }
 
     @Test

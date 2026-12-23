@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.mwaa.MwaaEnvironmentKeys;
 import io.floci.aws.services.mwaa.MwaaRequestShapes;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
@@ -71,10 +73,15 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
             EnvironmentStatus.CREATING_SNAPSHOT, EnvironmentStatus.ROLLING_BACK, EnvironmentStatus.MAINTENANCE);
 
     private final MwaaService mwaaService;
+    private final MwaaEnvironmentKeys environmentKeys;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public MwaaCfnProvisioner(MwaaService mwaaService) {
+    public MwaaCfnProvisioner(MwaaService mwaaService, MwaaEnvironmentKeys environmentKeys,
+                              CfnOperationCaller operationCaller) {
         this.mwaaService = mwaaService;
+        this.environmentKeys = environmentKeys;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -150,8 +157,12 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         if (find(name).isPresent()) {
             throw CfnExceptions.alreadyExists(TYPE, name);
         }
-        publish(r, mwaaService.createEnvironment(name,
-                MAPPER.convertValue(checkedTemplate(template), CreateEnvironmentRequest.class)));
+        CreateEnvironmentRequest request = MAPPER.convertValue(checkedTemplate(template),
+                CreateEnvironmentRequest.class);
+        // The key is asked of who runs the stack operation, as a CreateEnvironment request asks it of its signer: the
+        // stack's role where it has one, else the caller. Before the key is read, or anything stored or granted.
+        publish(r, mwaaService.createEnvironment(name, request, environmentArn -> environmentKeys.authorize(
+                request.getKmsKey(), environmentArn, operationCaller.caller(ctx.region()))));
         recordManagedTags(r, strings(template.path("Tags")).keySet());
         CfnRollback.guarded(r, ctx, true, () -> delete(TYPE, name, ctx.region()), () -> { },
                 () -> publish(r, awaitCreated(name)));
