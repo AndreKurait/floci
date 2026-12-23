@@ -67,6 +67,69 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
         }
     }
 
+    /**
+     * A container's hosts file and resolver file are its own to write, and the route script's to read. The addresses
+     * Floci guards don't come from them: an entry for a Floci name keeps no route out, and a name taken out of them
+     * removes none.
+     */
+    @Test
+    void whatAnInstanceWritesInItsOwnFilesDecidesNoRoute() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String network = null;
+        String guest = null;
+        String target = null;
+        try {
+            docker.createNetworkCmd().withName("floci-routes-" + suffix).exec();
+            network = "floci-routes-" + suffix;
+            guest = lifecycle.createAndStart(builder.newContainer(TestImages.BUSYBOX)
+                    .withName("floci-routes-guest-" + suffix)
+                    .withNetworkMode(network)
+                    .withExtraHost("floci.test", "192.0.2.200")
+                    .withHostDockerInternalOnLinux()
+                    .withEntrypoint(List.of("sleep"))
+                    .withCmd(List.of("600"))
+                    .build()).containerId();
+            target = sleeper("floci-routes-target-" + suffix, network);
+            String gateway = address(target, network);
+            List<VpcRoutes.Entry> due = List.of(new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target"));
+            List<String> dockerHost = addressesInHostsFile(guest, "host.docker.internal");
+            assertEquals(1, dockerHost.size());
+
+            inGuest(guest, "echo '10.99.0.1 floci.test host.docker.internal' > /etc/hosts");
+            assertEquals(List.of("10.99.0.1"), addressesInHostsFile(guest, "floci.test"));
+            assertEquals(List.of("192.0.2.200"), firewall.addressesOf("floci.test", guest, null));
+            assertEquals(dockerHost, firewall.addressesOf("host.docker.internal", guest, null));
+            assertRoutes(guest, due, "10.99.0.0/16 via " + gateway + " dev eth0");
+
+            inGuest(guest, "echo '127.0.0.1 localhost' > /etc/hosts; echo 'nameserver 127.0.0.2' > /etc/resolv.conf");
+            assertRoutes(guest, due, "10.99.0.0/16 via " + gateway + " dev eth0");
+            assertEquals(List.of(), firewall.addressesOf("nothing.invalid", guest, null));
+        } finally {
+            remove(guest);
+            remove(target);
+            if (network != null) {
+                docker.removeNetworkCmd(network).exec();
+            }
+        }
+    }
+
+    private void assertRoutes(String guest, List<VpcRoutes.Entry> due, String expected) {
+        ContainerExec.Result programmed = firewall.runInNamespace(guest,
+                VpcRoutes.script(due, firewall.addressesOf("floci.test", guest, null)), 60);
+        assertEquals(0, programmed.exitCode(), programmed.summary());
+        assertEquals(expected, flociRoutes(guest));
+    }
+
+    private List<String> addressesInHostsFile(String guest, String name) {
+        return inGuest(guest, "awk '/" + name + "/ {print $1}' /etc/hosts").lines().toList();
+    }
+
+    private String inGuest(String guest, String script) {
+        ContainerExec.Result result = ContainerExec.run(docker, guest, new String[]{"sh", "-c", script}, 30);
+        assertEquals(0, result.exitCode(), result.summary());
+        return result.stdout().trim();
+    }
+
     @Test
     void routesAreProgrammedIntoAFirewallHelpersNamespace() {
         Assumptions.assumeTrue(firewall.enabled());

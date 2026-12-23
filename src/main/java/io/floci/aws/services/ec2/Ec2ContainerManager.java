@@ -2115,7 +2115,6 @@ public class Ec2ContainerManager {
     /**
      * The host names (or addresses) at which {@code instance} reaches Floci: its metadata endpoint's host, Floci's
      * address on the Docker host, and its AWS service endpoint's host, as the instance's own environment names them.
-     * They are resolved in the instance's namespace, where they may mean something else than in Floci's.
      */
     List<String> flociHosts(Instance instance) {
         Set<String> hosts = new LinkedHashSet<>();
@@ -2128,6 +2127,35 @@ public class Ec2ContainerManager {
         }
         hosts.add(flociHostFor(instance));
         return hosts.stream().map(host -> host == null ? "" : host).toList();
+    }
+
+    /**
+     * The addresses of {@link #flociHosts}, as Docker gave {@code instance} those names
+     * ({@link SecurityGroupFirewallManager#addressesOf}), and a blank, on which {@link VpcRoutes#script} fails closed,
+     * for a name without one.
+     */
+    List<String> flociAddresses(Instance instance) {
+        if (firewallManager == null || instance.getDockerContainerId() == null) {
+            return List.of("");
+        }
+        String owner = namespaceHolder(instance);
+        Set<String> addresses = new LinkedHashSet<>();
+        for (String host : flociHosts(instance)) {
+            List<String> found = firewallManager.addressesOf(host, owner, null);
+            if (found.isEmpty()) {
+                LOG.warnv("EC2 instance {0} reaches Floci at {1}, which has no IPv4 address", instance.getInstanceId(),
+                        host);
+                addresses.add("");
+            }
+            addresses.addAll(found);
+        }
+        return List.copyOf(addresses);
+    }
+
+    /** The container that holds {@code instance}'s network namespace: its network helper, or its own without one. */
+    private String namespaceHolder(Instance instance) {
+        ProtectedNamespace namespace = protectedNamespace(instance);
+        return namespace != null ? namespace.helperId() : instance.getDockerContainerId();
     }
 
     /** As {@link Ec2Service#networkNamespaceOf}: the network helper's, or the guest's own where it has none. */
@@ -2169,9 +2197,7 @@ public class Ec2ContainerManager {
         if (firewallManager == null || instance.getDockerContainerId() == null) {
             return Optional.empty();
         }
-        ProtectedNamespace namespace = protectedNamespace(instance);
-        String owner = namespace != null ? namespace.helperId() : instance.getDockerContainerId();
-        return Optional.of(firewallManager.runInNamespace(owner, script, timeoutSeconds));
+        return Optional.of(firewallManager.runInNamespace(namespaceHolder(instance), script, timeoutSeconds));
     }
 
     /**

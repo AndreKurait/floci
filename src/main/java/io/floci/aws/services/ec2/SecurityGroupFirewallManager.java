@@ -39,6 +39,7 @@ import io.floci.aws.services.ec2.net.NamespaceDevices;
 import io.floci.aws.services.ec2.net.NamespaceLinks;
 import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
@@ -57,6 +58,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -86,6 +88,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -3142,15 +3145,87 @@ public class SecurityGroupFirewallManager
      *     reported as timed out, and its container removed
      */
     public ContainerExec.Result runInNamespace(String containerId, String script, int timeoutSeconds) {
-        String image = networkHelperImage();
-        HostConfig hostConfig = HostConfig.newHostConfig()
+        return run(HostConfig.newHostConfig()
                 .withNetworkMode("container:" + containerId)
-                .withCapAdd(Capability.NET_ADMIN);
-        String runnerId = dockerClient.createContainerCmd(image)
+                .withCapAdd(Capability.NET_ADMIN), List.of("sh", "-c", script), timeoutSeconds);
+    }
+
+    /**
+     * The IPv4 addresses {@code host} has for the container {@code containerId}, none when it has none. They are
+     * looked up in a container of Floci's own, on {@code network} (null for the network Floci's containers share), with
+     * the entries for {@code host} that Docker holds for the other container's hosts file. That file and the resolver
+     * file are never read: root in the container can write them, and Floci programs its namespace by these addresses.
+     *
+     * @throws IllegalStateException when the lookup fails, which says nothing about the name
+     */
+    public List<String> addressesOf(String host, String containerId, String network) {
+        if (VpcRoutes.isValidIpv4Address(host)) {
+            return List.of(host);
+        }
+        if (!VpcRoutes.isHostName(host)) {
+            return List.of();
+        }
+        HostConfig given = dockerClient.inspectContainerCmd(containerId).exec().getHostConfig();
+        List<String> entries = given == null || given.getExtraHosts() == null ? List.of()
+                : Arrays.stream(given.getExtraHosts())
+                        .filter(entry -> entry.regionMatches(true, 0, host + ":", 0, host.length() + 1)).toList();
+        Optional<String> own = entries.isEmpty() ? embeddedDnsServer.emulatorAddress(host, null) : Optional.empty();
+        if (own.isPresent()) {
+            return List.of(own.get());
+        }
+        String joined = containerBuilder.resolveDockerNetwork(Optional.ofNullable(network)).orElse("bridge");
+        HostLookup lookup = new HostLookup(host, joined, entries);
+        HostAddresses known = hostAddresses.get(lookup);
+        if (known != null && known.expiresAt() - lookupClock.getAsLong() > 0) {
+            return known.addresses();
+        }
+        List<String> addresses = lookUp(lookup);
+        if (!addresses.isEmpty()) {
+            hostAddresses.put(lookup, new HostAddresses(addresses,
+                    lookupClock.getAsLong() + HOST_ADDRESSES_LIFETIME_NANOS));
+        }
+        return addresses;
+    }
+
+    private List<String> lookUp(HostLookup lookup) {
+        HostConfig hostConfig = HostConfig.newHostConfig()
+                .withNetworkMode(lookup.network())
+                .withExtraHosts(lookup.entries().toArray(String[]::new))
+                .withCapDrop(Capability.ALL);
+        embeddedDnsServer.getServerIp().ifPresent(hostConfig::withDns);
+        ContainerExec.Result found = run(hostConfig, List.of("getent", "ahostsv4", lookup.host()), HOST_LOOKUP_SECONDS);
+        if (!found.timedOut() && found.exitCode() == GETENT_NOT_FOUND) {
+            return List.of();
+        }
+        List<String> addresses = found.stdout().lines().map(line -> line.strip().split("\\s+", 2)[0])
+                .filter(VpcRoutes::isValidIpv4Address).distinct().toList();
+        if (found.timedOut() || found.exitCode() != 0 || addresses.isEmpty()) {
+            throw new IllegalStateException("Could not look up " + lookup.host() + ": "
+                    + (found.timedOut() ? "timed out" : found.summary()));
+        }
+        return addresses;
+    }
+
+    private record HostLookup(String host, String network, List<String> entries) {}
+
+    private record HostAddresses(List<String> addresses, long expiresAt) {}
+
+    /** How {@code getent} exits for a name it finds nowhere. */
+    private static final int GETENT_NOT_FOUND = 2;
+    private static final int HOST_LOOKUP_SECONDS = 20;
+    /** Every instance of a VPC asks for the same names when a route changes. */
+    private static final long HOST_ADDRESSES_LIFETIME_NANOS = TimeUnit.MINUTES.toNanos(5);
+    private final Map<HostLookup, HostAddresses> hostAddresses = new ConcurrentHashMap<>();
+    /** The clock of {@link #hostAddresses}; a test replaces it. */
+    LongSupplier lookupClock = System::nanoTime;
+
+    /** Runs {@code command} in a container of the helper image that is removed afterwards. */
+    private ContainerExec.Result run(HostConfig hostConfig, List<String> command, int timeoutSeconds) {
+        String runnerId = dockerClient.createContainerCmd(networkHelperImage())
                 .withHostConfig(hostConfig)
                 .withLabels(runnerLabels())
-                .withEntrypoint("sh", "-c")
-                .withCmd(script)
+                .withEntrypoint(command.getFirst())
+                .withCmd(command.subList(1, command.size()))
                 .exec().getId();
         try {
             dockerClient.startContainerCmd(runnerId).exec();
@@ -3174,7 +3249,7 @@ public class SecurityGroupFirewallManager
     }
 
     /**
-     * Removes a {@link #runInNamespace} container, which is routine, unlike the stale ones lifecycle cleanup reports.
+     * Removes a {@link #run} container, which is routine, unlike the stale ones lifecycle cleanup reports.
      */
     private void removeRunner(String runnerId) {
         try {

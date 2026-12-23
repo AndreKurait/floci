@@ -32,15 +32,16 @@ import static org.mockito.Mockito.when;
 
 class EksVpcRouteProgrammingTest {
 
-    private static final List<String> FLOCI_HOSTS = List.of("floci.test");
+    private static final List<String> FLOCI_ADDRESSES = List.of("192.0.2.200");
 
     @Test
     void theScriptDeletesTheRoutesAnEarlierFlociRecordedThenBringsTheNamespaceToItsRoutes() {
         assertEquals("ip route del 10.99.0.0/16 proto boot 2>/dev/null || true\n"
                         + "ip route del 10.88.0.0/24 proto boot 2>/dev/null || true\n"
-                        + VpcRoutes.script(List.of(new VpcRoutes.Entry("10.20.0.0/16", "172.18.0.5", null)), FLOCI_HOSTS),
+                        + VpcRoutes.script(List.of(new VpcRoutes.Entry("10.20.0.0/16", "172.18.0.5", null)),
+                                FLOCI_ADDRESSES),
                 EksVpcRouteProgramming.script(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.20.0.0/16", "172.18.0.5")),
-                        List.of("10.99.0.0/16", "10.88.0.0/24"), FLOCI_HOSTS));
+                        List.of("10.99.0.0/16", "10.88.0.0/24"), FLOCI_ADDRESSES));
     }
 
     @Test
@@ -55,10 +56,10 @@ class EksVpcRouteProgrammingTest {
         assertTrue(EksVpcRouteProgramming.isValidIpv4Address("172.18.0.5"));
 
         // In the script, invalid entries and recorded routes are skipped
-        assertEquals(VpcRoutes.script(List.of(), FLOCI_HOSTS), EksVpcRouteProgramming.script(List.of(
+        assertEquals(VpcRoutes.script(List.of(), FLOCI_ADDRESSES), EksVpcRouteProgramming.script(List.of(
                 new EksVpcRouteProgramming.VpcRouteEntry("10.123.0.0/16; id >/tmp/proof; #", "172.18.0.5"),
                 new EksVpcRouteProgramming.VpcRouteEntry("10.20.0.0/16", "172.18.0.5; cat /etc/passwd")),
-                List.of("10.77.0.0/16; id >/tmp/proof"), FLOCI_HOSTS));
+                List.of("10.77.0.0/16; id >/tmp/proof"), FLOCI_ADDRESSES));
     }
 
     @Test
@@ -105,7 +106,7 @@ class EksVpcRouteProgrammingTest {
                 EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(rt), ec2);
         assertEquals(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.98.0.0/16", "172.18.0.3", true)), routes);
         assertEquals(VpcRoutes.script(List.of(new VpcRoutes.Entry("10.98.0.0/16", "172.18.0.3", null, true)),
-                List.of("floci")), EksVpcRouteProgramming.script(routes, List.of(), List.of("floci")));
+                List.of("192.0.2.200")), EksVpcRouteProgramming.script(routes, List.of(), List.of("192.0.2.200")));
 
         when(ec2.vpcPeeringRouterAddress("pcx-1", "123456789012", "us-east-1", "vpc-1")).thenReturn(Optional.empty());
 

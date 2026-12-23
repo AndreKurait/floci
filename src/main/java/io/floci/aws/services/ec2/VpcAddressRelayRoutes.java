@@ -142,9 +142,9 @@ public final class VpcAddressRelayRoutes {
 
     /**
      * {@link VpcRoutes#script} for {@code routes}, guarding {@code flociHost}, the host the relay reaches its target
-     * at. The script runs in a helper sharing the relay's namespace but not its hosts file, so for
-     * {@code host.docker.internal} it guards {@code hostGateway}, the address the relay's hosts file maps the name to
-     * on native Linux (null where there is none), and the name itself where it resolves, as Docker Desktop resolves it.
+     * at. The script looks it up with the relay's own hosts file and resolver file, which only Floci writes. For
+     * {@code host.docker.internal} it guards {@code hostGateway}, the address Docker maps the name to on native Linux
+     * (null where there is none), and the name itself where it resolves.
      */
     static String script(List<VpcRoutes.Entry> routes, String flociHost, String hostGateway) {
         if (!DOCKER_HOST_NAME.equalsIgnoreCase(flociHost)) {
