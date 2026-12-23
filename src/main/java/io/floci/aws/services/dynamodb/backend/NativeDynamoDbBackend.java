@@ -2,6 +2,8 @@ package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.resource.ExplorerResource;
+import io.floci.aws.services.dynamodb.DynamoDbCapacityMetrics;
+import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
 import io.floci.aws.services.dynamodb.DynamoDbMapOrder;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
@@ -41,13 +43,25 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     private final DynamoDbStreamService streamService;
     private final DynamoDbTtlService ttlService;
     private final ObjectMapper objectMapper;
+    private final DynamoDbCapacityMetrics capacityMetrics;
+
+    public NativeDynamoDbBackend(NativeDynamoDbJsonHandler jsonHandler,
+                                 NativeDynamoDbStreamsJsonHandler streamsHandler,
+                                 NativeDynamoDbTableService tableService,
+                                 DynamoDbService dynamoDbService, DynamoDbStreamService streamService,
+                                 DynamoDbTtlService ttlService, ObjectMapper objectMapper) {
+        this(jsonHandler, streamsHandler, tableService, dynamoDbService, streamService,
+                ttlService, objectMapper, null);
+    }
 
     @Inject
     public NativeDynamoDbBackend(NativeDynamoDbJsonHandler jsonHandler,
                                  NativeDynamoDbStreamsJsonHandler streamsHandler,
                                  NativeDynamoDbTableService tableService,
                                  DynamoDbService dynamoDbService, DynamoDbStreamService streamService,
-                                 DynamoDbTtlService ttlService, ObjectMapper objectMapper) {
+                                 DynamoDbTtlService ttlService, ObjectMapper objectMapper,
+                                 DynamoDbCapacityMetrics capacityMetrics) {
+        this.capacityMetrics = capacityMetrics;
         this.jsonHandler = jsonHandler;
         this.streamsHandler = streamsHandler;
         this.tableService = tableService;
@@ -66,6 +80,9 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
         ClientProxy.unwrap(dynamoDbService);
         ClientProxy.unwrap(streamService);
         ttlService.start();
+        if (capacityMetrics != null) {
+            capacityMetrics.start();
+        }
     }
 
     /** A native reset is always allowed. */
@@ -92,6 +109,9 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
 
     @Override
     public void stop() {
+        if (capacityMetrics != null) {
+            capacityMetrics.stop();
+        }
         ttlService.stop();
         dynamoDbService.stopKinesisForwarding();
     }
@@ -100,7 +120,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public Reply execute(Call call) throws Exception {
         String region = call.scope().region();
         return RequestScopes.callAsChecked(call.scope().accountId(), () -> reply(switch (call.api()) {
-            case DYNAMODB -> jsonHandler.handle(call.action(), call.body(), region);
+            case DYNAMODB -> jsonHandler.handle(call.action(), call.body(), region, call.caller());
             case DYNAMODB_STREAMS -> streamsHandler.handle(call.action(), call.body(), region);
         }));
     }
@@ -285,6 +305,20 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName) {
+        TableDefinition table = describeTable(scope, tableName);
+        boolean enabled = table.isPointInTimeRecoveryEnabled();
+        return new PointInTimeRecovery(enabled, enabled ? table.getPointInTimeRecoveryRecoveryPeriodInDays() : null);
+    }
+
+    @Override
+    public void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled, Integer recoveryPeriodInDays) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.updateContinuousBackups(tableName, enabled,
+                        enabled ? recoveryPeriodInDays : null, scope.region()));
+    }
+
+    @Override
     public void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled) {
         RequestScopes.runAs(scope.accountId(),
                 () -> dynamoDbService.updateTimeToLive(tableName, attributeName, enabled, scope.region()));
@@ -306,6 +340,24 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public void deleteResourcePolicy(Scope scope, String tableName) {
         RequestScopes.runAs(scope.accountId(),
                 () -> dynamoDbService.deleteResourcePolicy(tableName, null, scope.region()));
+    }
+
+    @Override
+    public Optional<String> streamResourcePolicy(Scope scope, String streamArn) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.streamResourcePolicyOf(streamArn, scope.region()));
+    }
+
+    @Override
+    public void putStreamResourcePolicy(Scope scope, String streamArn, String policy) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.putStreamResourcePolicy(streamArn, policy, scope.region()));
+    }
+
+    @Override
+    public void deleteStreamResourcePolicy(Scope scope, String streamArn) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.deleteStreamResourcePolicy(streamArn, scope.region()));
     }
 
     @Override
@@ -335,6 +387,13 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
                                                List<String> removeRegions) {
         return RequestScopes.callAs(scope.accountId(),
                 () -> dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, scope.region()));
+    }
+
+    @Override
+    public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
+                                               List<String> removeRegions, DynamoDbConsistencyChange consistency) {
+        return RequestScopes.callAs(scope.accountId(), () -> dynamoDbService.applyReplicaUpdates(
+                tableName, addRegions, removeRegions, List.of(), consistency, scope.region()));
     }
 
     @Override

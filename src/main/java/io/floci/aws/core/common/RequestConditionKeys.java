@@ -4,8 +4,10 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -91,9 +93,17 @@ final class RequestConditionKeys {
         return keys;
     }
 
+    /** A wire member's SDK input path, or its own path where its name and layout are unchanged. */
+    static String inputMember(String action, String member) {
+        JsonNode path = TABLE.path("inputMembers").path(action).path(member);
+        return path.isString() ? JsonNodes.asText(path) : member;
+    }
+
     /**
      * The keys {@code action} takes that hold the caller's account, read from no member: the Service Authorization
-     * Reference gives {@code kms:CallerAccount} as "based on the AWS account ID of the caller". Empty when none.
+     * Reference gives {@code kms:CallerAccount} as "based on the AWS account ID of the caller", and the EventBridge
+     * user guide {@code events:creatorAccount} as "the account ID for the account that created the rule", the
+     * caller's on the {@code PutRule} creating one. Empty when none.
      */
     static List<String> callerAccountKeys(String action) {
         List<String> keys = new ArrayList<>();
@@ -131,19 +141,6 @@ final class RequestConditionKeys {
             key.getValue().properties().forEach(api -> byApi.put(api.getKey(), JsonNodes.asText(api.getValue())));
             values.put(key.getKey(), byApi);
         });
-        return values;
-    }
-
-    /**
-     * The value each key {@code action} takes holds on a call an AWS service makes for a principal, and on no call of
-     * the principal's own: the KMS developer guide says {@code kms:GrantIsForAWSResource} "only applies for Forward
-     * access sessions", and its example allows the services integrated with AWS KMS with {@code true}. Empty when
-     * none.
-     */
-    static Map<String, String> forwardedValues(String action) {
-        Map<String, String> values = new LinkedHashMap<>();
-        TABLE.path("forwardedValues").path(action).properties()
-                .forEach(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return values;
     }
 
@@ -238,6 +235,18 @@ final class RequestConditionKeys {
         List<String> keys = new ArrayList<>();
         TABLE.path("sameResourceKeys").path(action).forEach(key -> keys.add(JsonNodes.asText(key)));
         return keys;
+    }
+
+    /**
+     * The keys {@code action} takes that hold whether its request has a member, each with that member of the body's top
+     * level: {@code secretsmanager:ModifyRotationRules}, "whether the rotation rules of the secret are to be modified",
+     * with a RotateSecret's {@code RotationRules}. Empty for an action taking none.
+     */
+    static Map<String, String> presentMembers(String action) {
+        Map<String, String> members = new LinkedHashMap<>();
+        TABLE.path("presentMembers").path(action).properties()
+                .forEach(entry -> members.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return members;
     }
 
     /**
@@ -355,6 +364,26 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys of {@code action} read from a field of each entry of its {@link #entryList} ({@code events:source},
+     * from {@code Entries.*.Source}), which a check of one entry holds that entry's value of alone; empty for an action
+     * of no such list.
+     */
+    static Set<String> entryKeys(String action) {
+        String list = entryList(action);
+        if (list == null) {
+            return Set.of();
+        }
+        String field = list + ".*.";
+        Set<String> keys = new LinkedHashSet<>();
+        for (String key : requestKeys(action)) {
+            if (members(action, key).stream().anyMatch(member -> member.startsWith(field))) {
+                keys.add(key);
+            }
+        }
+        return Collections.unmodifiableSet(keys);
+    }
+
+    /**
      * The APIs a request of {@code entry} gives the member at {@code member} in, each its protocol and API version
      * ({@code rest-json/2018-11-29}), where another API serves the operation too and its request carries no such
      * member, or its page names the operation for no key of it: v2's {@code authorizerType}, on a CreateAuthorizer v1
@@ -402,7 +431,7 @@ final class RequestConditionKeys {
      * request gives it by what that service finds it by: the Cloud Map namespace ECS's {@code ecs:namespace} holds the
      * ARN of, which a Service Connect configuration names by its name, and the KMS key S3's
      * {@code s3:x-amz-server-side-encryption-aws-kms-key-id} holds the ARN of, which a write names by its ID, an alias
-     * or an ARN. Null when the table gives none.
+     * or an ARN, as a CreateSecret or UpdateSecret does {@code secretsmanager:KmsKeyArn}'s. Null when the table gives none.
      */
     static FoundResource foundResource(String action, String key) {
         return ArnResources.FOUND.getOrDefault(action, Map.of()).get(key);

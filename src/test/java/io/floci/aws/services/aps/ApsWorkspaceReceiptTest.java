@@ -98,7 +98,7 @@ class ApsWorkspaceReceiptTest {
         ApsService service = service();
 
         IllegalStateException failed = assertThrows(IllegalStateException.class, () -> service.createWorkspace(REGION,
-                "unstored", Map.of(), null, "unstored", () -> undone::incrementAndGet));
+                "unstored", Map.of(), null, "unstored", workspaceArn -> undone::incrementAndGet));
 
         assertEquals("store refused", failed.getMessage());
         assertEquals(1, undone.get());

@@ -6,7 +6,9 @@ import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
+import io.floci.aws.services.transfer.model.PosixProfile;
 import io.floci.aws.services.transfer.model.Server;
+import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -76,9 +78,10 @@ public class TransferHandler {
         String loggingRole = textOrNull(req, "LoggingRole");
         String securityPolicyName = textOrNull(req, "SecurityPolicyName");
         Map<String, String> tags = parseTags(req.path("Tags"));
+        ServerSettings settings = ServerSettings.of(req);
 
         Server server = service.createServer(region, domain, protocols, endpointType, endpointDetails,
-                identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags);
+                identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags, settings);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", server.getServerId());
@@ -133,9 +136,10 @@ public class TransferHandler {
         Map<String, String> identityProviderDetails = jsonStringMap(req.path("IdentityProviderDetails"));
         String loggingRole = textOrNull(req, "LoggingRole");
         String securityPolicyName = textOrNull(req, "SecurityPolicyName");
+        ServerSettings settings = ServerSettings.of(req);
 
         Server server = service.updateServer(serverId, protocols, endpointType, endpointDetails,
-                identityProviderDetails, loggingRole, securityPolicyName);
+                identityProviderDetails, loggingRole, securityPolicyName, settings);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", server.getServerId());
@@ -152,6 +156,8 @@ public class TransferHandler {
         String homeDirectoryType = textOrNull(req, "HomeDirectoryType");
         List<HomeDirectoryMapping> mappings = parseHomeDirectoryMappings(req.path("HomeDirectoryMappings"));
         Map<String, String> tags = parseTags(req.path("Tags"));
+        String policy = textOrNull(req, "Policy");
+        PosixProfile posixProfile = parsePosixProfile(req.path("PosixProfile"));
 
         if (userName == null || userName.isEmpty()) {
             throw new AwsException("InvalidRequestException", "UserName is required.", 400);
@@ -163,7 +169,7 @@ public class TransferHandler {
         String sshPublicKeyBody = textOrNull(req, "SshPublicKeyBody");
         List<String> sshPublicKeyBodies = sshPublicKeyBody != null ? List.of(sshPublicKeyBody) : List.of();
         User user = service.createUser(serverId, region, userName, role, homeDirectory,
-                homeDirectoryType, mappings, tags, sshPublicKeyBodies);
+                homeDirectoryType, mappings, tags, policy, posixProfile, sshPublicKeyBodies);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", serverId);
@@ -219,9 +225,11 @@ public class TransferHandler {
         String homeDirectory = textOrNull(req, "HomeDirectory");
         String homeDirectoryType = textOrNull(req, "HomeDirectoryType");
         List<HomeDirectoryMapping> mappings = parseHomeDirectoryMappings(req.path("HomeDirectoryMappings"));
+        String policy = textOrNull(req, "Policy");
+        PosixProfile posixProfile = parsePosixProfile(req.path("PosixProfile"));
 
         User user = service.updateUser(serverId, userName, role, homeDirectory, homeDirectoryType,
-                mappings.isEmpty() ? null : mappings);
+                mappings.isEmpty() ? null : mappings, policy, posixProfile);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", serverId);
@@ -316,6 +324,7 @@ public class TransferHandler {
         if (s.getIdentityProviderDetails() != null) {
             node.set("IdentityProviderDetails", objectMapper.valueToTree(s.getIdentityProviderDetails()));
         }
+        putSettings(node, s.getSettings());
         if (s.getTags() != null && !s.getTags().isEmpty()) {
             ArrayNode tags = node.putArray("Tags");
             s.getTags().forEach((k, v) -> {
@@ -326,6 +335,29 @@ public class TransferHandler {
             });
         }
         return node;
+    }
+
+    private void putSettings(ObjectNode node, ServerSettings settings) {
+        putText(node, "Certificate", settings.certificate());
+        putText(node, "IpAddressType", settings.ipAddressType());
+        putText(node, "PreAuthenticationLoginBanner", settings.preAuthenticationLoginBanner());
+        putText(node, "PostAuthenticationLoginBanner", settings.postAuthenticationLoginBanner());
+        putTree(node, "ProtocolDetails", settings.protocolDetails());
+        putTree(node, "S3StorageOptions", settings.s3StorageOptions());
+        putTree(node, "StructuredLogDestinations", settings.structuredLogDestinations());
+        putTree(node, "WorkflowDetails", settings.workflowDetails());
+    }
+
+    private static void putText(ObjectNode node, String member, String value) {
+        if (value != null) {
+            node.put(member, value);
+        }
+    }
+
+    private void putTree(ObjectNode node, String member, Object value) {
+        if (value != null) {
+            node.set(member, objectMapper.valueToTree(value));
+        }
     }
 
     private ObjectNode buildServerListEntry(Server s) {
@@ -350,6 +382,20 @@ public class TransferHandler {
         node.put("HomeDirectory", u.getHomeDirectory());
         node.put("HomeDirectoryType", u.getHomeDirectoryType());
         if (u.getRole() != null) node.put("Role", u.getRole());
+        if (u.getPolicy() != null) {
+            node.put("Policy", u.getPolicy());
+        }
+        if (u.getPosixProfile() != null) {
+            ObjectNode posix = node.putObject("PosixProfile");
+            posix.put("Uid", u.getPosixProfile().uid());
+            posix.put("Gid", u.getPosixProfile().gid());
+            if (u.getPosixProfile().secondaryGids() != null && !u.getPosixProfile().secondaryGids().isEmpty()) {
+                ArrayNode gids = posix.putArray("SecondaryGids");
+                for (Long gid : u.getPosixProfile().secondaryGids()) {
+                    gids.add(gid);
+                }
+            }
+        }
         if (u.getHomeDirectoryMappings() != null && !u.getHomeDirectoryMappings().isEmpty()) {
             ArrayNode arr = node.putArray("HomeDirectoryMappings");
             for (HomeDirectoryMapping m : u.getHomeDirectoryMappings()) {
@@ -440,6 +486,25 @@ public class TransferHandler {
             });
         }
         return tags;
+    }
+
+    private PosixProfile parsePosixProfile(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        List<Long> secondaryGids = null;
+        JsonNode gids = node.path("SecondaryGids");
+        if (gids.isArray()) {
+            secondaryGids = new ArrayList<>();
+            for (JsonNode gid : gids) {
+                secondaryGids.add(gid.isNumber() ? gid.longValue() : null);
+            }
+        }
+        return new PosixProfile(posixId(node.path("Uid")), posixId(node.path("Gid")), secondaryGids);
+    }
+
+    private static Long posixId(JsonNode node) {
+        return node.isNumber() ? node.longValue() : null;
     }
 
     private List<HomeDirectoryMapping> parseHomeDirectoryMappings(JsonNode node) {

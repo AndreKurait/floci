@@ -44,7 +44,7 @@ def page(rows: str = ROWS) -> str:
 
 
 def section(key: str, operations: list[str], prose: str, policy: str = "Key policies and IAM policies",
-            sample: str | None = None, kind: str = "String") -> str:
+            sample: str | None = None) -> str:
     """A key's section of the guide, as the guide marks it up: a table, each operation in its own paragraph, then
     paragraphs and examples."""
     sample = f'{{"Condition": {{"Null": {{"{key}": true}}}}}}' if sample is None else sample
@@ -52,7 +52,7 @@ def section(key: str, operations: list[str], prose: str, policy: str = "Key poli
                     else f"<p>{name}</p>" for name in operations)
     return (f'<h2 id="conditions-kms-{key.split(":")[1].lower()}">{key}</h2><div><table><thead><tr><th>AWS KMS '
             f"condition keys</th><th>Condition type</th><th>Value type</th><th>API operations</th><th>Policy "
-            f'type</th></tr></thead><tr><td><p><code class="code">{key}</code></p></td><td><p>{kind}</p></td>'
+            f'type</th></tr></thead><tr><td><p><code class="code">{key}</code></p></td><td><p>String</p></td>'
             f"<td>Single-valued</td><td>{cells}</td><td><p>{policy}</p></td></tr></table></div>"
             f'{prose}<pre class="programlisting">{sample}</pre>')
 
@@ -79,6 +79,28 @@ VIA = ("<p>All AWS managed keys use a kms:ViaService condition key in their key 
        "</td></tr></table></div>")
 CONCEPTS = ("<p>You can also identify AWS managed keys by their aliases, which have the format <code>aws/<em>"
             "service-name</em></code>, such as <code>aws/redshift</code>.</p>")
+# The statement on the account the EFS guide's whole policy of its AWS managed key holds, and the page, as it marks the
+# policy up, its other statement the one the KMS guide gives but for its service.
+ACCOUNT_STATEMENT = {"Sid": "Allow direct access to key metadata to the account", "Effect": "Allow",
+                     "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+                     "Action": ["kms:Describe*", "kms:Get*", "kms:List*", "kms:RevokeGrant"], "Resource": "*"}
+EFS_USE = ('<span>{</span>\n      "Sid": "Allow access to EFS for all principals in the account that are authorized to '
+           'use EFS",\n      "Effect": "Allow",\n      "Principal": <span>{</span>"AWS": "*"},\n      "Action": '
+           '["kms:Encrypt", "kms:Decrypt"],\n      "Resource": "*",\n      "Condition": <span>{</span>"StringEquals": '
+           '<span>{</span>"kms:ViaService": "elasticfilesystem.us-east-2.amazonaws.com", "kms:CallerAccount": '
+           '"111122223333"}}\n    }')
+EFS_ACCOUNT = ('<span>{</span>\n      "Sid": "Allow direct access to key metadata to the account",\n      "Effect": '
+               '"Allow",\n      "Principal": <span>{</span>\n        "AWS": "arn:aws:iam::111122223333:root"\n      },\n'
+               '      "Action": ["kms:Describe*", "kms:Get*", "kms:List*", "kms:RevokeGrant"],\n      "Resource": "*"\n'
+               '    }')
+EFS = ('<h2 id="EFSKMSPolicy">Amazon EFS key policies for AWS KMS</h2><p>Key policies are the primary way.</p>'
+       '<h3 id="efs-aws-managed-key-policy">AWS managed key for Amazon EFS KMS policy</h3>\n'
+       '<p>The KMS policy JSON for the AWS managed key for Amazon EFS,\n  <code class="code">aws/elasticfilesystem</code>'
+       ' is as follows:</p>\n<pre class="programlisting"><div class="code-btn-container"><div class="btn-copy-code" '
+       'title="Copy"><awsui-icon name="copy"></awsui-icon></div></div><!--DEBUG: cli ()--><code class=""><span>{</span>'
+       '\n  "Version": "2012-10-17",\n  "Id": "auto-elasticfilesystem-1",\n  "Statement": [\n    ' + EFS_USE
+       + ',\n    ' + EFS_ACCOUNT + '\n  ]\n}</code></pre>\n<h2 id="key-states-effects">Key states and their effects</h2>'
+       '<p>The state of your KMS key directly affects access.</p>')
 
 
 SECTIONS = (
@@ -100,6 +122,10 @@ SECTIONS = (
     + section("kms:GrantConstraintSourceArn", ["CreateGrant"],
               "<p>You can use this condition key to control access to the <code>CreateGrant</code> operation based on "
               "the <code>SourceArn</code> value in the <code>Constraints</code> parameter of the request.</p>")
+    + section("kms:GrantIsForAWSResource", ["CreateGrant", "ListGrants", "RevokeGrant"],
+              "<p>Allows or denies permission for the <a>CreateGrant</a>, <a>ListGrants</a>, or\n <a>RevokeGrant</a> "
+              "operations only when an <a><span>AWS service integrated with AWS KMS</span></a>\n calls the operation on "
+              "the user's behalf. This condition key only applies for <a>Forward access sessions</a>.</p>")
     + section("kms:GrantOperations", ["CreateGrant"],
               "<p>You can use this condition key to control access to the <code>CreateGrant</code> operation based on "
               "the grant operations in the request.</p><p>If the <code>Operations</code> parameter is missing or has "
@@ -153,21 +179,6 @@ SECTIONS = (
     + section("kms:MultiRegionKeyType", ["CreateKey", "KMS key resource operations"],
               "<p>The <code>kms:MultiRegionKeyType</code> condition key controls access based on the "
               "<code>MultiRegionKeyType</code> property of the KMS key.</p>")
-    # Keys that apply only to a call a service makes for a principal: a Boolean one, with the value its example allows
-    # the services with, and one the guide gives no value.
-    + section("kms:GrantIsForAWSResource", ["CreateGrant", "ListGrants", "RevokeGrant"],
-              "<p>Allows or denies permission for the <a>CreateGrant</a>, <a>ListGrants</a>, or <a>RevokeGrant</a> "
-              "operations only when an <a>AWS service integrated with AWS KMS</a> calls the operation on the user's "
-              "behalf. This condition key only applies for <a>Forward access sessions</a>.</p><p>The following "
-              "example key policy statement uses the <code>kms:GrantIsForAWSResource</code> condition key. It allows "
-              "AWS services that are integrated with AWS KMS, such as Amazon EBS, to create grants on this KMS key on "
-              "behalf of the specified principal. It doesn't allow the specified principal to create grants "
-              "directly.</p>",
-              sample='<code>{"Effect": "Allow", "Action": "kms:CreateGrant", "Condition": <span>{</span>"Bool": '
-                     '{<b>"kms:GrantIsForAWSResource": true</b>}}}</code>', kind="Boolean")
-    + section("kms:ViaService", ["KMS key resource operations"],
-              "<p>The <code>kms:ViaService</code> condition key limits use of an KMS key to requests from specified "
-              "AWS services. This condition key only applies for <a>Forward access sessions</a>.</p>")
     # The guide's section of a key the reference's rows already read is left to them.
     + section("kms:CallerAccount", ["Decrypt"],
               "<p>Filters access based on the value of the <code>Account</code> parameter in the request.</p>"
@@ -242,9 +253,9 @@ def abac(rows: str = ABAC_ROWS) -> str:
 
 
 def pages(rows: str = ROWS, sections: str = SECTIONS, usage: str = USAGE, create_primary: str = CREATE_PRIMARY,
-          abac_page: str | None = None, via: str = VIA, concepts: str = CONCEPTS):
+          abac_page: str | None = None, via: str = VIA, concepts: str = CONCEPTS, efs: str = EFS):
     return {f.PAGE: page(rows), f.GUIDE: guide(sections, via), f.USAGE: usage, f.CREATE_PRIMARY: create_primary,
-            f.ABAC: abac() if abac_page is None else abac_page, f.CONCEPTS: concepts}.__getitem__
+            f.ABAC: abac() if abac_page is None else abac_page, f.CONCEPTS: concepts, f.EFS_KMS: efs}.__getitem__
 
 
 def test_each_key_the_rows_give_the_caller_s_account_or_the_key_of_each_pair_is_read():
@@ -443,47 +454,6 @@ def test_a_page_whose_layout_or_wording_changed_is_refused():
             f.build(pages(sections=changed))
 
 
-def test_a_key_that_applies_only_for_forward_access_sessions_is_read_with_the_value_its_example_allows():
-    built = f.build(pages())
-    forwarded = {entry["key"]: entry for entry in built["forwarded"]}
-    assert forwarded["kms:GrantIsForAWSResource"] == {
-        "key": "kms:GrantIsForAWSResource", "conditionType": "Boolean",
-        "operations": ["CreateGrant", "ListGrants", "RevokeGrant"],
-        "operationsSentence": "Allows or denies permission for the CreateGrant, ListGrants, or RevokeGrant operations "
-                              "only when an AWS service integrated with AWS KMS calls the operation on the user's "
-                              "behalf.",
-        "sentence": "This condition key only applies for Forward access sessions.",
-        "value": "true",
-        "valueSentence": "It allows AWS services that are integrated with AWS KMS, such as Amazon EBS, to create "
-                         "grants on this KMS key on behalf of the specified principal."}
-    # One of another condition type is read with no value, and with no operation where its table names none.
-    assert forwarded["kms:ViaService"] == {
-        "key": "kms:ViaService", "conditionType": "String", "operations": [],
-        "operationsSentence": "The kms:ViaService condition key limits use of an KMS key to requests from specified "
-                              "AWS services.",
-        "sentence": "This condition key only applies for Forward access sessions."}
-    # Neither is read from a request member.
-    assert not set(forwarded) & {entry["key"] for entry in built["keys"]}
-
-
-def test_a_key_said_to_apply_for_forward_access_sessions_in_other_words_is_refused():
-    with pytest.raises(ValueError, match="kms:GrantIsForAWSResource's section in words it does not read"):
-        f.build(pages(sections=SECTIONS.replace("only applies for <a>Forward", "applies for <a>Forward", 1)))
-    with pytest.raises(ValueError, match="no allowing statement with a Bool condition on it"):
-        f.build(pages(sections=SECTIONS.replace('"Bool": ', '"Null": ')))
-    with pytest.raises(ValueError, match="no allowing statement with a Bool condition on it"):
-        f.build(pages(sections=SECTIONS.replace('"kms:GrantIsForAWSResource": true', '"kms:GrantIsForAWSResource": '
-                                                                                    '"true"')))
-    with pytest.raises(ValueError, match="1 examples and 0 sentences saying one allows the services"):
-        f.build(pages(sections=SECTIONS.replace("It allows AWS services", "It lets AWS services")))
-    with pytest.raises(ValueError, match="example as no JSON"):
-        f.build(pages(sections=SECTIONS.replace('"Effect": "Allow", "Action": "kms:CreateGrant"',
-                                                '"Effect": "Allow" "Action": "kms:CreateGrant"')))
-    with pytest.raises(ValueError, match="no key that only applies for forward access sessions"):
-        f.build(pages(sections=SECTIONS.replace(" This condition key only applies for <a>Forward access "
-                                                "sessions</a>.", "")))
-
-
 def test_a_key_of_what_is_associated_with_the_kms_key_is_read_from_its_row_and_its_section():
     built = f.build(pages())
     assert [{name: value for name, value in entry.items() if name not in ("row", "sentence", "policyType")}
@@ -573,7 +543,10 @@ def test_the_statement_of_an_aws_managed_key_its_via_service_names_and_its_alias
                         {"service": "AWS Systems Manager", "viaService": "ssm.AWS_region.amazonaws.com"}],
         "aliasSentence": "You can also identify AWS managed keys by their aliases, which have the format aws/ "
                          "service-name, such as aws/redshift.",
-        "aliasFormat": "aws/service-name"}
+        "aliasFormat": "aws/service-name",
+        "accountSentence": "The KMS policy JSON for the AWS managed key for Amazon EFS, aws/elasticfilesystem is as "
+                           "follows:",
+        "accountStatement": ACCOUNT_STATEMENT}
 
 
 def test_a_guide_saying_an_aws_managed_key_s_policy_otherwise_is_refused():
@@ -599,25 +572,64 @@ def test_a_guide_saying_an_aws_managed_key_s_policy_otherwise_is_refused():
         f.build(pages(concepts=CONCEPTS.replace("which have the format", "in the format")))
 
 
+def test_an_efs_guide_giving_its_aws_managed_key_s_policy_otherwise_is_refused():
+    with pytest.raises(ValueError, match="has no section giving the key policy of its AWS managed key"):
+        f.build(pages(efs=EFS.replace('id="efs-aws-managed-key-policy"', 'id="efs-policy"')))
+    with pytest.raises(ValueError, match="no longer says its sample is the key policy of its AWS managed key"):
+        f.build(pages(efs=EFS.replace("The KMS policy JSON for", "A KMS policy for")))
+    with pytest.raises(ValueError, match="2 samples"):
+        f.build(pages(efs=EFS.replace("</code></pre>", "</code></pre><pre>{}</pre>")))
+    with pytest.raises(ValueError, match="as no JSON"):
+        f.build(pages(efs=EFS.replace("\n  ]\n}", "\n  ]\n")))
+    with pytest.raises(ValueError, match="as no two statements"):
+        f.build(pages(efs=EFS.replace(EFS_USE + ",", "")))
+    # The statement on the account names it alone, by its root ARN, under no condition.
+    with pytest.raises(ValueError, match="no one unconditioned statement on the account"):
+        f.build(pages(efs=EFS.replace("arn:aws:iam::111122223333:root", "arn:aws:iam::111122223333:role/admin")))
+    with pytest.raises(ValueError, match="no one unconditioned statement on the account"):
+        f.build(pages(efs=EFS.replace('"Resource": "*"\n    }', '"Resource": "*", "Condition": {}\n    }')))
+    # Its other statement is the one the KMS guide gives, but for the service and the account its condition names.
+    with pytest.raises(ValueError, match="a statement other than the one"):
+        f.build(pages(efs=EFS.replace('["kms:Encrypt", "kms:Decrypt"]', '["kms:Encrypt"]')))
+    with pytest.raises(ValueError, match="a statement other than the one"):
+        f.build(pages(efs=EFS.replace('"kms:CallerAccount": "111122223333"}', '"aws:SourceAccount": "111122223333"}')))
+
+
+def test_a_key_of_the_calls_a_service_makes_for_the_user_is_read_with_its_operations():
+    assert f.build(pages())["forwardedCalls"] == [{
+        "key": "kms:GrantIsForAWSResource",
+        "operations": ["CreateGrant", "ListGrants", "RevokeGrant"],
+        "sentence": "Allows or denies permission for the CreateGrant, ListGrants, or RevokeGrant operations only when an "
+                    "AWS service integrated with AWS KMS calls the operation on the user's behalf.",
+        "sessionsSentence": "This condition key only applies for Forward access sessions."}]
+
+
+def test_a_key_of_the_calls_a_service_makes_for_the_user_whose_wording_changed_is_refused():
+    for change in ((" only when an ", " when an "), ("only applies for", "applies for"),
+                   ("<a>ListGrants</a>, or", "<a>ListKeys</a>, or")):
+        with pytest.raises(ValueError, match="calls for the user"):
+            f.build(pages(sections=SECTIONS.replace(*change)))
+
+
 def test_the_file_is_stale_when_a_page_says_something_else():
     vendored = f.build(pages())
-    assert not f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS)
-    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY.replace("PRIMARY", "REPLICA"), abac(), CONCEPTS)
+    assert not f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS, EFS)
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY.replace("PRIMARY", "REPLICA"), abac(), CONCEPTS, EFS)
     assert f.stale(vendored, page(ROWS.replace("KeySpec property", "KeySpec value")), guide(), USAGE, CREATE_PRIMARY,
-                   abac(), CONCEPTS)
+                   abac(), CONCEPTS, EFS)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("PendingWindowInDays", "PendingWindow")), USAGE,
-                   CREATE_PRIMARY, abac(), CONCEPTS)
-    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"), CREATE_PRIMARY, abac(), CONCEPTS)
+                   CREATE_PRIMARY, abac(), CONCEPTS, EFS)
+    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"), CREATE_PRIMARY, abac(), CONCEPTS, EFS)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("use an <a>alias name</a>", "use an <a>alias id</a>")),
-                   USAGE, CREATE_PRIMARY, abac(), CONCEPTS)
+                   USAGE, CREATE_PRIMARY, abac(), CONCEPTS, EFS)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("<p>IAM policies only</p>",
                                                             "<p>Key policies and IAM policies</p>")), USAGE,
-                   CREATE_PRIMARY, abac(), CONCEPTS)
+                   CREATE_PRIMARY, abac(), CONCEPTS, EFS)
     assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY,
-                   abac(ABAC_ROWS.replace("IAM policy only", "Key policy and IAM policies")), CONCEPTS)
+                   abac(ABAC_ROWS.replace("IAM policy only", "Key policy and IAM policies")), CONCEPTS, EFS)
     assert f.stale(vendored, page(), guide(via=VIA.replace(" (EBS only)", "")), USAGE, CREATE_PRIMARY, abac(),
-                   CONCEPTS)
-    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS.replace("aws/redshift", "aws/s3"))
-    assert f.stale(vendored, page(), guide(SECTIONS.replace('"kms:GrantIsForAWSResource": true',
-                                                            '"kms:GrantIsForAWSResource": false')), USAGE,
-                   CREATE_PRIMARY, abac(), CONCEPTS)
+                   CONCEPTS, EFS)
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS.replace("aws/redshift", "aws/s3"),
+                   EFS)
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS,
+                   EFS.replace('"kms:RevokeGrant"', '"kms:RetireGrant"'))

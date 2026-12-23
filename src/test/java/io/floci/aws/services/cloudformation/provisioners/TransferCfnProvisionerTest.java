@@ -6,7 +6,9 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
+import io.floci.aws.services.transfer.model.PosixProfile;
 import io.floci.aws.services.transfer.model.Server;
+import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import org.junit.jupiter.api.Test;
@@ -22,15 +24,16 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -47,7 +50,7 @@ class TransferCfnProvisionerTest {
         Server server = server();
         when(transfer.createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("PUBLIC"),
                 eq(null), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()))).thenReturn(server);
+                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
         StackResource resource = resource();
 
         provisioner.provision(resource, mapper.readTree("{}"), context(null));
@@ -66,7 +69,7 @@ class TransferCfnProvisionerTest {
         when(transfer.getServer(server.getServerId())).thenReturn(server);
         when(transfer.replaceServerConfiguration(eq(server.getServerId()), eq(List.of("SFTP")),
                 eq("PUBLIC"), eq(null), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"))).thenReturn(server);
+                eq("TransferSecurityPolicy-2020-06"), eq(ServerSettings.NONE))).thenReturn(server);
         when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of("stale", "value"));
         StackResource resource = resource();
         resource.getAttributes().put("__FlociTransferServerTemplateTagKeys", "[\"stale\"]");
@@ -84,7 +87,8 @@ class TransferCfnProvisionerTest {
         server.setIdentityProviderType("SERVICE_MANAGED");
         server.setState("OFFLINE");
         when(transfer.getServer(server.getServerId())).thenReturn(server);
-        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(), any()))
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any()))
                 .thenReturn(server);
         when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of());
         StackResource resource = resource();
@@ -95,7 +99,8 @@ class TransferCfnProvisionerTest {
         assertEquals(server.getArn(), resource.getPhysicalId());
         assertEquals(server.getServerId(), resource.getAttributes().get("ServerId"));
         assertEquals("OFFLINE", resource.getAttributes().get("State"));
-        verify(transfer, never()).createServer(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(transfer, never()).createServer(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -116,7 +121,8 @@ class TransferCfnProvisionerTest {
         server.setDomain("S3");
         server.setIdentityProviderType("SERVICE_MANAGED");
         when(transfer.getServer(server.getServerId())).thenReturn(server);
-        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(), any()))
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any()))
                 .thenReturn(server);
         when(transfer.listTagsForResource(server.getArn()))
                 .thenReturn(Map.of("managed", "old", "external", "keep"));
@@ -135,7 +141,7 @@ class TransferCfnProvisionerTest {
         Server server = server();
         when(transfer.createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("VPC"),
                 any(), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()))).thenReturn(server);
+                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
         JsonNode props = mapper.readTree("""
                 {"EndpointType":"VPC","EndpointDetails":{"SubnetIds":["subnet-1"],"AddressAllocationIds":[],"DualStack":true}}
                 """);
@@ -144,7 +150,8 @@ class TransferCfnProvisionerTest {
 
         verify(transfer).createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("VPC"),
                 eq(Map.of("SubnetIds", List.of("subnet-1"), "AddressAllocationIds", List.of(), "DualStack", true)),
-                eq("SERVICE_MANAGED"), eq(null), eq(null), eq("TransferSecurityPolicy-2020-06"), eq(Map.of()));
+                eq("SERVICE_MANAGED"), eq(null), eq(null), eq("TransferSecurityPolicy-2020-06"), eq(Map.of()),
+                eq(ServerSettings.NONE));
     }
 
     @Test
@@ -158,7 +165,8 @@ class TransferCfnProvisionerTest {
                 mapper.readTree("{\"Domain\":\"EFS\"}"), context(server.getServerId())));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        verify(transfer, never()).replaceServerConfiguration(any(), any(), any(), any(), any(), any(), any());
+        verify(transfer, never()).replaceServerConfiguration(any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -173,7 +181,8 @@ class TransferCfnProvisionerTest {
 
         assertEquals("ValidationError", failure.getErrorCode());
         assertEquals("Updating IdentityProviderType is not supported by Floci.", failure.getMessage());
-        verify(transfer, never()).replaceServerConfiguration(any(), any(), any(), any(), any(), any(), any());
+        verify(transfer, never()).replaceServerConfiguration(any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -186,7 +195,8 @@ class TransferCfnProvisionerTest {
         server.setLoggingRole("original-role");
         server.setSecurityPolicyName("TransferSecurityPolicy-2020-06");
         when(transfer.getServer(server.getServerId())).thenReturn(server);
-        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(), any()))
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any()))
                 .thenReturn(server);
         when(transfer.listTagsForResource(server.getArn()))
                 .thenReturn(Map.of("old", "value"), Map.of("new", "value"));
@@ -203,9 +213,9 @@ class TransferCfnProvisionerTest {
 
         assertEquals("InvalidRequestException", failure.getErrorCode());
         verify(transfer).replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
-                null, "new-role", "TransferSecurityPolicy-2020-06");
+                null, "new-role", "TransferSecurityPolicy-2020-06", ServerSettings.NONE);
         verify(transfer).replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
-                null, "original-role", "TransferSecurityPolicy-2020-06");
+                null, "original-role", "TransferSecurityPolicy-2020-06", ServerSettings.NONE);
         verify(transfer).tagResource(server.getArn(), Map.of("old", "value"));
         assertEquals("true", resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
         assertEquals(server.getArn(), resource.getPhysicalId());
@@ -222,7 +232,8 @@ class TransferCfnProvisionerTest {
         server.setLoggingRole("original-role");
         server.setSecurityPolicyName("TransferSecurityPolicy-2020-06");
         when(transfer.getServer(server.getServerId())).thenReturn(server);
-        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(), any()))
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any()))
                 .thenReturn(server);
         when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of());
         StackResource resource = resource();
@@ -232,7 +243,7 @@ class TransferCfnProvisionerTest {
         provisioner.rollbackUpdate(resource);
 
         verify(transfer).replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
-                null, "original-role", "TransferSecurityPolicy-2020-06");
+                null, "original-role", "TransferSecurityPolicy-2020-06", ServerSettings.NONE);
         assertNull(resource.getAttributes().get("__FlociTransferServerUpdateSnapshot"));
         assertEquals(server.getArn(), resource.getPhysicalId());
         assertEquals(server.getServerId(), resource.getAttributes().get("ServerId"));
@@ -242,7 +253,7 @@ class TransferCfnProvisionerTest {
     @Test
     void unsupportedPropertyAndEmptyProtocolsFailExplicitly() throws Exception {
         AwsException unsupported = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
-                mapper.readTree("{\"WorkflowDetails\":{}}"), context(null)));
+                mapper.readTree("{\"CreateWithHostKey\":\"key\"}"), context(null)));
         assertEquals("ValidationError", unsupported.getErrorCode());
 
         AwsException empty = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
@@ -255,13 +266,99 @@ class TransferCfnProvisionerTest {
         Server server = server();
         when(transfer.createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("PUBLIC"),
                 eq(null), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()))).thenReturn(server);
+                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
 
         provisioner.provision(resource(), mapper.readTree("{\"Protocols\":null}"), context(null));
 
         verify(transfer).createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("PUBLIC"),
                 eq(null), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()));
+                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE));
+    }
+
+    @Test
+    void createStoresCertificateBannersAndTheOtherSettings() throws Exception {
+        Server server = server();
+        when(transfer.createServer(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(server);
+        JsonNode props = mapper.readTree("""
+                {"Certificate":"arn:aws:acm:us-east-1:000000000000:certificate/c-1","IpAddressType":"DUALSTACK",
+                 "PreAuthenticationLoginBanner":"before","PostAuthenticationLoginBanner":"after",
+                 "ProtocolDetails":{"PassiveIp":"10.0.0.7","TlsSessionResumptionMode":"ENFORCED",
+                                    "SetStatOption":"ENABLE_NO_OP","Unknown":"dropped"},
+                 "S3StorageOptions":{"DirectoryListingOptimization":"ENABLED"},
+                 "StructuredLogDestinations":["arn:aws:logs:us-east-1:000000000000:log-group:transfer"],
+                 "WorkflowDetails":{"OnUpload":[{"WorkflowId":"w-1","ExecutionRole":"arn:aws:iam::0:role/r"}]}}
+                """);
+
+        provisioner.provision(resource(), props, context(null));
+
+        ArgumentCaptor<ServerSettings> stored = ArgumentCaptor.forClass(ServerSettings.class);
+        verify(transfer).createServer(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                stored.capture());
+        ServerSettings settings = stored.getValue();
+        assertEquals("arn:aws:acm:us-east-1:000000000000:certificate/c-1", settings.certificate());
+        assertEquals("DUALSTACK", settings.ipAddressType());
+        assertEquals("before", settings.preAuthenticationLoginBanner());
+        assertEquals("after", settings.postAuthenticationLoginBanner());
+        assertEquals(Map.of("PassiveIp", "10.0.0.7", "TlsSessionResumptionMode", "ENFORCED",
+                "SetStatOption", "ENABLE_NO_OP"), settings.protocolDetails());
+        assertEquals(Map.of("DirectoryListingOptimization", "ENABLED"), settings.s3StorageOptions());
+        assertEquals(List.of("arn:aws:logs:us-east-1:000000000000:log-group:transfer"),
+                settings.structuredLogDestinations());
+        assertEquals(Map.of("OnUpload", List.of(Map.of("WorkflowId", "w-1", "ExecutionRole",
+                "arn:aws:iam::0:role/r"))), settings.workflowDetails());
+    }
+
+    @Test
+    void invalidSettingFailsBeforeAnythingIsCreated() throws Exception {
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
+                mapper.readTree("{\"IpAddressType\":\"IPV6\"}"), context(null)));
+
+        assertEquals("InvalidRequestException", failure.getErrorCode());
+        verify(transfer, never()).createServer(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void updateReplacesTheGivenSettingsAndLeavesTheOnesTheTemplateOmits() throws Exception {
+        Server server = server();
+        server.setDomain("S3");
+        server.setIdentityProviderType("SERVICE_MANAGED");
+        server.setSettings(new ServerSettings("cert-1", "IPV4", "old banner", "after banner", null, null, null, null));
+        when(transfer.getServer(server.getServerId())).thenReturn(server);
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any())).thenReturn(server);
+        when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of());
+
+        provisioner.provision(resource(), mapper.readTree("{\"PreAuthenticationLoginBanner\":\"new banner\"}"),
+                context(server.getArn()));
+
+        verify(transfer).replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null, null,
+                null, "TransferSecurityPolicy-2020-06",
+                new ServerSettings("cert-1", "IPV4", "new banner", "after banner", null, null, null, null));
+    }
+
+    @Test
+    void rollbackHookRestoresThePriorSettings() throws Exception {
+        Server server = server();
+        server.setDomain("S3");
+        server.setIdentityProviderType("SERVICE_MANAGED");
+        ServerSettings before = new ServerSettings("cert-1", null, "old banner", null, null, null, null, null);
+        server.setSettings(before);
+        when(transfer.getServer(server.getServerId())).thenReturn(server);
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any())).thenReturn(server);
+        when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of());
+        StackResource resource = resource();
+
+        provisioner.provision(resource, mapper.readTree("{\"Certificate\":\"cert-2\"}"), context(server.getArn()));
+        provisioner.rollbackUpdate(resource);
+
+        ArgumentCaptor<ServerSettings> applied = ArgumentCaptor.forClass(ServerSettings.class);
+        verify(transfer, times(2)).replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(),
+                any(), any(), applied.capture());
+        assertEquals("cert-2", applied.getAllValues().get(0).certificate());
+        assertEquals(before, applied.getAllValues().get(1));
     }
 
     @Test
@@ -298,7 +395,7 @@ class TransferCfnProvisionerTest {
     void userCreateRecordsArnRefAndExactAttributes() throws Exception {
         User user = user("alice");
         when(transfer.createUser("s-12345678901234567", "us-east-1", "alice", "role-arn", "/b/home", null,
-                List.of(), Map.of(), List.of("ssh-rsa AAAA"))).thenReturn(user);
+                List.of(), Map.of(), null, null, List.of("ssh-rsa AAAA"))).thenReturn(user);
         StackResource resource = userResource();
 
         provisioner.provision(resource, mapper.readTree("""
@@ -310,7 +407,7 @@ class TransferCfnProvisionerTest {
                 "__FlociTransferServerTemplateTagKeys", "[]",
                 "__FlociTransferUserTemplateSshKeys", "[\"ssh-rsa AAAA\"]"), resource.getAttributes());
         verify(transfer).createUser("s-12345678901234567", "us-east-1", "alice", "role-arn", "/b/home", null,
-                List.of(), Map.of(), List.of("ssh-rsa AAAA"));
+                List.of(), Map.of(), null, null, List.of("ssh-rsa AAAA"));
     }
 
     @Test
@@ -318,8 +415,8 @@ class TransferCfnProvisionerTest {
         User user = user("alice");
         when(transfer.getUser(SERVER_ID, "alice")).thenReturn(user);
         when(transfer.listTagsForResource(user.getArn())).thenReturn(Map.of());
-        when(transfer.updateUser(eq(SERVER_ID), eq("alice"), eq("role-2"), eq("/"), eq("PATH"), any()))
-                .thenReturn(user);
+        when(transfer.updateUser(eq(SERVER_ID), eq("alice"), eq("role-2"), eq("/"), eq("PATH"), any(),
+                any(), any())).thenReturn(user);
         StackResource resource = userResource();
 
         provisioner.provision(resource, mapper.readTree(
@@ -327,7 +424,8 @@ class TransferCfnProvisionerTest {
                 context(user.getArn()));
 
         assertEquals(user.getArn(), resource.getPhysicalId());
-        verify(transfer, never()).createUser(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(transfer, never()).createUser(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -337,13 +435,13 @@ class TransferCfnProvisionerTest {
         user.setHomeDirectoryMappings(List.of(new HomeDirectoryMapping("/a", "/b/a")));
         when(transfer.getUser(SERVER_ID, "alice")).thenReturn(user);
         when(transfer.listTagsForResource(user.getArn())).thenReturn(Map.of());
-        when(transfer.updateUser(any(), any(), any(), any(), any(), any())).thenReturn(user);
+        when(transfer.updateUser(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(user);
 
         provisioner.provision(userResource(), mapper.readTree(
                 "{\"ServerId\":\"s-12345678901234567\",\"UserName\":\"alice\",\"Role\":\"role-2\"}"),
                 context(user.getArn()));
 
-        verify(transfer).updateUser(SERVER_ID, "alice", "role-2", "/", "PATH", List.of());
+        verify(transfer).updateUser(SERVER_ID, "alice", "role-2", "/", "PATH", List.of(), null, null);
     }
 
     @Test
@@ -353,7 +451,7 @@ class TransferCfnProvisionerTest {
                 new SshPublicKey("key-manual", "ssh-rsa MANUAL", null)));
         when(transfer.getUser(SERVER_ID, "alice")).thenReturn(user);
         when(transfer.listTagsForResource(user.getArn())).thenReturn(Map.of());
-        when(transfer.updateUser(any(), any(), any(), any(), any(), any())).thenReturn(user);
+        when(transfer.updateUser(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(user);
         StackResource resource = userResource();
         resource.getAttributes().put("__FlociTransferUserTemplateSshKeys", "[\"ssh-rsa OLD\"]");
 
@@ -373,7 +471,7 @@ class TransferCfnProvisionerTest {
         user.setSshPublicKeys(List.of(new SshPublicKey("key-1", "ssh-rsa ANY", null)));
         when(transfer.getUser(SERVER_ID, "alice")).thenReturn(user);
         when(transfer.listTagsForResource(user.getArn())).thenReturn(Map.of());
-        when(transfer.updateUser(any(), any(), any(), any(), any(), any())).thenReturn(user);
+        when(transfer.updateUser(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(user);
 
         provisioner.provision(userResource(), mapper.readTree(
                 "{\"ServerId\":\"s-12345678901234567\",\"UserName\":\"alice\",\"Role\":\"r\"}"),
@@ -396,7 +494,7 @@ class TransferCfnProvisionerTest {
         User updated = user("alice");
         updated.setSshPublicKeys(List.of(new SshPublicKey("key-new", "ssh-rsa NEW", null),
                 new SshPublicKey("key-outside", "ssh-rsa OUTSIDE", null)));
-        when(transfer.updateUser(any(), any(), any(), any(), any(), any())).thenReturn(updated);
+        when(transfer.updateUser(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(updated);
         StackResource resource = userResource();
         resource.getAttributes().put("__FlociTransferUserTemplateSshKeys", "[\"ssh-rsa OLD\"]");
         resource.getAttributes().put("__FlociTransferServerTemplateTagKeys", "[\"env\"]");
@@ -409,7 +507,7 @@ class TransferCfnProvisionerTest {
 
         ArgumentCaptor<List<HomeDirectoryMapping>> restored = ArgumentCaptor.forClass(List.class);
         verify(transfer).updateUser(eq(SERVER_ID), eq("alice"), eq("role-1"), eq("/b/old"), eq("LOGICAL"),
-                restored.capture());
+                restored.capture(), isNull(), isNull());
         assertEquals("/a", restored.getValue().get(0).getEntry());
         verify(transfer, atLeastOnce()).deleteSshPublicKey(SERVER_ID, "alice", "key-new");
         verify(transfer, never()).deleteSshPublicKey(SERVER_ID, "alice", "key-outside");
@@ -433,7 +531,7 @@ class TransferCfnProvisionerTest {
         user.setHomeDirectoryType("PATH");
         when(transfer.getUser(SERVER_ID, "alice")).thenReturn(user);
         when(transfer.listTagsForResource(user.getArn())).thenReturn(Map.of());
-        when(transfer.updateUser(any(), any(), any(), any(), any(), any())).thenReturn(user);
+        when(transfer.updateUser(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(user);
         doThrow(new AwsException("InvalidRequestException", "tag rejected", 400))
                 .when(transfer).tagResource(user.getArn(), Map.of("new", "v"));
         StackResource resource = userResource();
@@ -442,7 +540,8 @@ class TransferCfnProvisionerTest {
                 "{\"ServerId\":\"s-12345678901234567\",\"UserName\":\"alice\",\"Role\":\"role-2\","
                         + "\"Tags\":[{\"Key\":\"new\",\"Value\":\"v\"}]}"), context(user.getArn())));
 
-        verify(transfer).updateUser(eq(SERVER_ID), eq("alice"), eq("role-1"), eq("/"), eq("PATH"), any());
+        verify(transfer).updateUser(eq(SERVER_ID), eq("alice"), eq("role-1"), eq("/"), eq("PATH"), any(), any(),
+                any());
         assertEquals("true", resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
     }
 
@@ -450,7 +549,7 @@ class TransferCfnProvisionerTest {
     void userUserNameChangeCreatesReplacement() throws Exception {
         User replacement = user("bob");
         when(transfer.createUser("s-12345678901234567", "us-east-1", "bob", "role-arn", null, null, List.of(),
-                Map.of(), List.of())).thenReturn(replacement);
+                Map.of(), null, null, List.of())).thenReturn(replacement);
         StackResource resource = userResource();
 
         provisioner.provision(resource, mapper.readTree(
@@ -458,15 +557,85 @@ class TransferCfnProvisionerTest {
                 context(user("alice").getArn()));
 
         assertEquals(replacement.getArn(), resource.getPhysicalId());
-        verify(transfer, never()).updateUser(any(), any(), any(), any(), any(), any());
+        verify(transfer, never()).updateUser(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
     void userRejectsUnsupportedPropertyAndMissingRole() throws Exception {
         assertThrows(AwsException.class, () -> provisioner.provision(userResource(), mapper.readTree(
-                "{\"ServerId\":\"s-1\",\"UserName\":\"a\",\"Role\":\"r\",\"Policy\":\"{}\"}"), context(null)));
+                "{\"ServerId\":\"s-1\",\"UserName\":\"a\",\"Role\":\"r\",\"Unsupported\":\"{}\"}"), context(null)));
         assertThrows(AwsException.class, () -> provisioner.provision(userResource(), mapper.readTree(
                 "{\"ServerId\":\"s-1\",\"UserName\":\"a\"}"), context(null)));
+    }
+
+    @Test
+    void userCreateHandsItsSessionPolicyAndPosixProfileToTheService() throws Exception {
+        User user = user("alice");
+        PosixProfile profile = new PosixProfile(1000L, 1001L, List.of(2000L, 2001L));
+        when(transfer.createUser(SERVER_ID, "us-east-1", "alice", "role-arn", null, null, List.of(), Map.of(),
+                "{}", profile, List.of())).thenReturn(user);
+        StackResource resource = userResource();
+
+        provisioner.provision(resource, mapper.readTree("""
+                {"ServerId":"s-12345678901234567","UserName":"alice","Role":"role-arn",
+                 "Policy":"{}",
+                 "PosixProfile":{"Uid":1000,"Gid":"1001","SecondaryGids":[2000,"2001"]}}"""), context(null));
+
+        assertEquals(user.getArn(), resource.getPhysicalId());
+        verify(transfer).createUser(SERVER_ID, "us-east-1", "alice", "role-arn", null, null, List.of(), Map.of(),
+                "{}", profile, List.of());
+    }
+
+    @Test
+    void userUpdateHandsTheChangedSettingsAndLeavesADroppedOneUnchanged() throws Exception {
+        User user = user("alice");
+        when(transfer.getUser(SERVER_ID, "alice")).thenReturn(user);
+        when(transfer.listTagsForResource(user.getArn())).thenReturn(Map.of());
+        when(transfer.updateUser(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(user);
+        PosixProfile profile = new PosixProfile(7L, 8L, null);
+
+        provisioner.provision(userResource(), mapper.readTree("""
+                {"ServerId":"s-12345678901234567","UserName":"alice","Role":"r","Policy":"new",
+                 "PosixProfile":{"Uid":7,"Gid":8}}"""), context(user.getArn()));
+        provisioner.provision(userResource(), mapper.readTree(
+                "{\"ServerId\":\"s-12345678901234567\",\"UserName\":\"alice\",\"Role\":\"r\"}"),
+                context(user.getArn()));
+
+        verify(transfer).updateUser(SERVER_ID, "alice", "r", "/", "PATH", List.of(), "new", profile);
+        verify(transfer).updateUser(SERVER_ID, "alice", "r", "/", "PATH", List.of(), null, null);
+    }
+
+    @Test
+    void userRollbackHookPutsTheSessionPolicyAndPosixProfileBack() throws Exception {
+        User user = user("alice");
+        user.setRole("role-1");
+        user.setHomeDirectory("/");
+        user.setHomeDirectoryType("PATH");
+        user.setPolicy("old");
+        PosixProfile before = new PosixProfile(1L, 2L, List.of(3L));
+        user.setPosixProfile(before);
+        when(transfer.getUser(SERVER_ID, "alice")).thenReturn(user);
+        when(transfer.listTagsForResource(user.getArn())).thenReturn(Map.of());
+        when(transfer.updateUser(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(user);
+        StackResource resource = userResource();
+
+        provisioner.provision(resource, mapper.readTree("""
+                {"ServerId":"s-12345678901234567","UserName":"alice","Role":"role-2","Policy":"new",
+                 "PosixProfile":{"Uid":7,"Gid":8}}"""), context(user.getArn()));
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(transfer).restoreUserSettings(SERVER_ID, "alice", "old", before);
+    }
+
+    @Test
+    void userRefusesAPosixProfileThatIsNotAnObject() throws Exception {
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(userResource(),
+                mapper.readTree("{\"ServerId\":\"s-1\",\"UserName\":\"a\",\"Role\":\"r\","
+                        + "\"PosixProfile\":\"1000\"}"), context(null)));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verify(transfer, never()).createUser(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test

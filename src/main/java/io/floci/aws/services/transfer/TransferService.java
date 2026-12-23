@@ -15,7 +15,9 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
+import io.floci.aws.services.transfer.model.PosixProfile;
 import io.floci.aws.services.transfer.model.Server;
+import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -39,6 +41,9 @@ public class TransferService {
     private static final Logger LOG = Logger.getLogger(TransferService.class);
 
     private static final String CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+    private static final int MAX_USER_POLICY_LENGTH = 2048;
+    private static final int MAX_SECONDARY_GIDS = 16;
+    private static final long MAX_POSIX_ID = 4294967295L;
 
     private final AccountAwareStorageBackend<Server> serverStore;
     private final AccountAwareStorageBackend<User> userStore;
@@ -72,9 +77,24 @@ public class TransferService {
                                String loggingRole,
                                String securityPolicyName,
                                Map<String, String> tags) {
+        return createServer(region, domain, protocols, endpointType, endpointDetails, identityProviderType,
+                identityProviderDetails, loggingRole, securityPolicyName, tags, ServerSettings.NONE);
+    }
+
+    public Server createServer(String region,
+                               String domain,
+                               List<String> protocols,
+                               String endpointType,
+                               Map<String, Object> endpointDetails,
+                               String identityProviderType,
+                               Map<String, String> identityProviderDetails,
+                               String loggingRole,
+                               String securityPolicyName,
+                               Map<String, String> tags,
+                               ServerSettings settings) {
         String serverId = generateServerId();
         region = currentRegion();
-        String arn = regionResolver.buildArn("transfer", region, "server/" + serverId);
+        String arn = regionResolver.buildArn("transfer", region, TransferResourceType.SERVER.prefix() + serverId);
 
         Server server = new Server();
         server.setServerId(serverId);
@@ -88,6 +108,7 @@ public class TransferService {
         server.setIdentityProviderDetails(identityProviderDetails);
         server.setLoggingRole(loggingRole);
         server.setSecurityPolicyName(securityPolicyName != null ? securityPolicyName : "TransferSecurityPolicy-2020-06");
+        server.setSettings(settings);
         server.setHostKeyFingerprint("SHA256:AAAAflociemulatedkey" + serverId.substring(2, 10));
         server.setTags(tags != null ? tags : new HashMap<>());
         server.setCreationTime(Instant.now());
@@ -96,7 +117,7 @@ public class TransferService {
             syncVpcEndpoint(server, false);
             putServer(server);
             if (tags != null && !tags.isEmpty()) {
-                putTags("server/" + serverId, tags);
+                putTags(TransferResourceType.SERVER.prefix() + serverId, tags);
             }
         } catch (RuntimeException failure) {
             try {
@@ -168,7 +189,23 @@ public class TransferService {
                                Map<String, String> identityProviderDetails,
                                String loggingRole,
                                String securityPolicyName) {
+        return updateServer(serverId, protocols, endpointType, endpointDetails, identityProviderDetails, loggingRole,
+                securityPolicyName, ServerSettings.NONE);
+    }
+
+    /** Settings the request leaves out stay as they are, and each it gives replaces the one held. */
+    public synchronized Server updateServer(String serverId,
+                               List<String> protocols,
+                               String endpointType,
+                               Map<String, Object> endpointDetails,
+                               Map<String, String> identityProviderDetails,
+                               String loggingRole,
+                               String securityPolicyName,
+                               ServerSettings settings) {
         Server server = getServer(serverId);
+        if (settings != null) {
+            server.setSettings(server.getSettings().mergedWith(settings));
+        }
         if (protocols != null && !protocols.isEmpty()) {
             server.setProtocols(protocols);
         }
@@ -200,7 +237,23 @@ public class TransferService {
                                              Map<String, String> identityProviderDetails,
                                              String loggingRole,
                                              String securityPolicyName) {
+        return replaceServerConfiguration(serverId, protocols, endpointType, endpointDetails,
+                identityProviderDetails, loggingRole, securityPolicyName, null);
+    }
+
+    /** As above, and with {@code settings}, as they are, in place of the ones held: none leaves them alone. */
+    public synchronized Server replaceServerConfiguration(String serverId,
+                                             List<String> protocols,
+                                             String endpointType,
+                                             Map<String, Object> endpointDetails,
+                                             Map<String, String> identityProviderDetails,
+                                             String loggingRole,
+                                             String securityPolicyName,
+                                             ServerSettings settings) {
         Server server = getServer(serverId);
+        if (settings != null) {
+            server.setSettings(settings);
+        }
         server.setProtocols(protocols);
         server.setEndpointType(endpointType);
         server.setEndpointDetails(endpointDetails);
@@ -364,9 +417,9 @@ public class TransferService {
     public User createUser(String serverId, String region, String userName, String role,
                            String homeDirectory, String homeDirectoryType,
                            List<HomeDirectoryMapping> homeDirectoryMappings,
-                           Map<String, String> tags) {
+                           Map<String, String> tags, String policy, PosixProfile posixProfile) {
         return createUser(serverId, region, userName, role, homeDirectory, homeDirectoryType,
-                homeDirectoryMappings, tags, List.of());
+                homeDirectoryMappings, tags, policy, posixProfile, List.of());
     }
 
     /**
@@ -376,9 +429,10 @@ public class TransferService {
     public User createUser(String serverId, String region, String userName, String role,
                            String homeDirectory, String homeDirectoryType,
                            List<HomeDirectoryMapping> homeDirectoryMappings,
-                           Map<String, String> tags, List<String> sshPublicKeyBodies) {
+                           Map<String, String> tags, String policy, PosixProfile posixProfile,
+                           List<String> sshPublicKeyBodies) {
         User user = storeUser(serverId, userName, role, homeDirectory, homeDirectoryType,
-                homeDirectoryMappings, tags);
+                homeDirectoryMappings, tags, policy, posixProfile);
         try {
             for (String body : sshPublicKeyBodies) {
                 importSshPublicKey(serverId, userName, body);
@@ -399,8 +453,9 @@ public class TransferService {
     private User storeUser(String serverId, String userName, String role,
                            String homeDirectory, String homeDirectoryType,
                            List<HomeDirectoryMapping> homeDirectoryMappings,
-                           Map<String, String> tags) {
+                           Map<String, String> tags, String policy, PosixProfile posixProfile) {
         getServer(serverId);
+        requireUserSettings(policy, posixProfile);
         String key = userKey(serverId, userName);
         if (findUser(serverId, userName).isPresent()) {
             throw new AwsException("ResourceExistsException",
@@ -408,7 +463,7 @@ public class TransferService {
         }
 
         String region = currentRegion();
-        String arn = regionResolver.buildArn("transfer", region, "user/" + serverId + "/" + userName);
+        String arn = regionResolver.buildArn("transfer", region, TransferResourceType.USER.prefix() + serverId + "/" + userName);
         User user = new User();
         user.setUserName(userName);
         user.setArn(arn);
@@ -418,11 +473,13 @@ public class TransferService {
         user.setHomeDirectoryMappings(homeDirectoryMappings != null ? homeDirectoryMappings : List.of());
         user.setSshPublicKeys(new ArrayList<>());
         user.setTags(tags != null ? tags : new HashMap<>());
+        user.setPolicy(policy != null && !policy.isEmpty() ? policy : null);
+        user.setPosixProfile(posixProfile);
 
         putUser(user);
 
         if (tags != null && !tags.isEmpty()) {
-            putTags("user/" + key, tags);
+            putTags(TransferResourceType.USER.prefix() + key, tags);
         }
 
         return user;
@@ -451,14 +508,68 @@ public class TransferService {
 
     public User updateUser(String serverId, String userName, String role,
                            String homeDirectory, String homeDirectoryType,
-                           List<HomeDirectoryMapping> homeDirectoryMappings) {
+                           List<HomeDirectoryMapping> homeDirectoryMappings,
+                           String policy, PosixProfile posixProfile) {
         User user = getUser(serverId, userName);
+        requireUserSettings(policy, posixProfile);
         if (role != null) user.setRole(role);
         if (homeDirectory != null) user.setHomeDirectory(homeDirectory);
         if (homeDirectoryType != null) user.setHomeDirectoryType(homeDirectoryType);
         if (homeDirectoryMappings != null) user.setHomeDirectoryMappings(homeDirectoryMappings);
+        if (policy != null) user.setPolicy(policy.isEmpty() ? null : policy);
+        if (posixProfile != null) user.setPosixProfile(posixProfile);
         putUser(user);
         return user;
+    }
+
+    /**
+     * Puts the session policy and POSIX profile back exactly as they were, including none at all, so a
+     * CloudFormation rollback does not leave a setting an update added.
+     */
+    public void restoreUserSettings(String serverId, String userName, String policy, PosixProfile posixProfile) {
+        User user = getUser(serverId, userName);
+        user.setPolicy(policy);
+        user.setPosixProfile(posixProfile);
+        putUser(user);
+    }
+
+    private static void requireUserSettings(String policy, PosixProfile posixProfile) {
+        if (policy != null) {
+            if (policy.length() > MAX_USER_POLICY_LENGTH) {
+                throw new AwsException("InvalidRequestException",
+                        "Policy must be at most " + MAX_USER_POLICY_LENGTH + " characters.", 400);
+            }
+            if (!policy.chars().allMatch(c -> c == '\t' || c == '\n' || c == '\r' || (c >= 0x20 && c <= 0xFF))) {
+                throw new AwsException("InvalidRequestException",
+                        "Policy contains a character the session policy pattern does not allow.", 400);
+            }
+        }
+        if (posixProfile == null) {
+            return;
+        }
+        requirePosixId("PosixProfile.Uid", posixProfile.uid(), true);
+        requirePosixId("PosixProfile.Gid", posixProfile.gid(), true);
+        List<Long> secondaryGids = posixProfile.secondaryGids() != null ? posixProfile.secondaryGids() : List.of();
+        if (secondaryGids.size() > MAX_SECONDARY_GIDS) {
+            throw new AwsException("InvalidRequestException",
+                    "PosixProfile.SecondaryGids must have at most " + MAX_SECONDARY_GIDS + " entries.", 400);
+        }
+        for (Long gid : secondaryGids) {
+            requirePosixId("PosixProfile.SecondaryGids", gid, false);
+        }
+    }
+
+    private static void requirePosixId(String name, Long value, boolean required) {
+        if (value == null) {
+            if (required) {
+                throw new AwsException("InvalidRequestException", name + " is required.", 400);
+            }
+            throw new AwsException("InvalidRequestException", name + " must hold numbers.", 400);
+        }
+        if (value < 0 || value > MAX_POSIX_ID) {
+            throw new AwsException("InvalidRequestException",
+                    name + " must be between 0 and " + MAX_POSIX_ID + ".", 400);
+        }
     }
 
     // ── SSH Keys ──────────────────────────────────────────────────────────────
@@ -537,31 +648,53 @@ public class TransferService {
      * whole set.
      */
     public Map<String, String> heldTags(String arn) {
+        return readHeldTags(arn).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
+    /**
+     * Whether this service holds the server or user the ARN names, tagged or not, found as {@link #heldTags} finds it;
+     * empty for an ARN of another account, of any other kind (a connector) or in another form, which it does not read.
+     */
+    public Optional<Boolean> holds(String arn) {
+        if (readHeldTags(arn).isPresent()) {
+            return Optional.of(true);
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.isArnFor(arn, "transfer") ? AwsArnUtils.parse(arn) : null;
+        if (parsed == null || !parsed.accountId().equals(currentAccount())) {
+            return Optional.empty();
+        }
+        String[] parts = parsed.resource().split("/");
+        boolean read = parsed.resource().startsWith(TransferResourceType.SERVER.prefix()) && parts.length == 2
+                || parsed.resource().startsWith(TransferResourceType.USER.prefix()) && parts.length == 3;
+        return read ? Optional.of(false) : Optional.empty();
+    }
+
+    private Optional<Map<String, String>> readHeldTags(String arn) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
         } catch (IllegalArgumentException expected) {
             // Not an ARN: it names no server or user.
-            return Map.of();
+            return Optional.empty();
         }
         String account = parsed.accountId();
         if (!"transfer".equals(parsed.service()) || !account.equals(currentAccount())) {
-            return Map.of();
+            return Optional.empty();
         }
         String resource = parsed.resource();
-        Optional<Map<String, String>> tags = Optional.empty();
-        if (resource.startsWith("server/")) {
-            String key = resource.substring("server/".length());
-            tags = serverStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
+        if (resource.startsWith(TransferResourceType.SERVER.prefix())) {
+            String key = resource.substring(TransferResourceType.SERVER.prefix().length());
+            return serverStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
                             server -> arn.equals(server.getArn()))
-                    .map(Server::getTags);
-        } else if (resource.startsWith("user/")) {
-            String key = resource.substring("user/".length());
-            tags = userStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
-                            user -> arn.equals(user.getArn()))
-                    .map(User::getTags);
+                    .map(server -> server.getTags() == null ? Map.of() : server.getTags());
         }
-        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+        if (resource.startsWith(TransferResourceType.USER.prefix())) {
+            String key = resource.substring(TransferResourceType.USER.prefix().length());
+            return userStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
+                            user -> arn.equals(user.getArn()))
+                    .map(user -> user.getTags() == null ? Map.of() : user.getTags());
+        }
+        return Optional.empty();
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -586,10 +719,10 @@ public class TransferService {
             throw new AwsException("ResourceNotFoundException", "Resource " + arn + " does not exist.", 404);
         }
         String resource = parsed.resource();
-        if (resource.startsWith("server/")) {
-            getServer(resource.substring("server/".length()));
-        } else if (resource.startsWith("user/")) {
-            String[] parts = resource.substring("user/".length()).split("/", 2);
+        if (resource.startsWith(TransferResourceType.SERVER.prefix())) {
+            getServer(resource.substring(TransferResourceType.SERVER.prefix().length()));
+        } else if (resource.startsWith(TransferResourceType.USER.prefix())) {
+            String[] parts = resource.substring(TransferResourceType.USER.prefix().length()).split("/", 2);
             if (parts.length != 2) {
                 throw new AwsException("ResourceNotFoundException", "Resource " + arn + " does not exist.", 404);
             }
@@ -602,14 +735,14 @@ public class TransferService {
 
     private void syncTagsToResource(String arn, Map<String, String> tags) {
         String key = arnToTagKey(arn);
-        if (key.startsWith("server/")) {
-            String serverId = key.substring("server/".length());
+        if (key.startsWith(TransferResourceType.SERVER.prefix())) {
+            String serverId = key.substring(TransferResourceType.SERVER.prefix().length());
             serverStore.getForAccount(currentAccount(), scopedKey(currentRegion(), serverId)).ifPresent(s -> {
                 s.setTags(tags);
                 putServer(s);
             });
-        } else if (key.startsWith("user/")) {
-            String userKey = key.substring("user/".length());
+        } else if (key.startsWith(TransferResourceType.USER.prefix())) {
+            String userKey = key.substring(TransferResourceType.USER.prefix().length());
             userStore.getForAccount(currentAccount(), scopedKey(currentRegion(), userKey)).ifPresent(u -> {
                 u.setTags(tags);
                 putUser(u);
@@ -683,7 +816,7 @@ public class TransferService {
 
     private static boolean userMatchesServer(User user, String serverId) {
         try {
-            return AwsArnUtils.parse(user.getArn()).resource().equals("user/" + serverId + "/" + user.getUserName());
+            return AwsArnUtils.parse(user.getArn()).resource().equals(TransferResourceType.USER.prefix() + serverId + "/" + user.getUserName());
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -704,10 +837,10 @@ public class TransferService {
 
     private Optional<Map<String, String>> resourceTags(String arn) {
         String resource = AwsArnUtils.parse(arn).resource();
-        if (resource.startsWith("server/")) {
-            return Optional.ofNullable(getServer(resource.substring("server/".length())).getTags());
+        if (resource.startsWith(TransferResourceType.SERVER.prefix())) {
+            return Optional.ofNullable(getServer(resource.substring(TransferResourceType.SERVER.prefix().length())).getTags());
         }
-        String[] parts = resource.substring("user/".length()).split("/", 2);
+        String[] parts = resource.substring(TransferResourceType.USER.prefix().length()).split("/", 2);
         return Optional.ofNullable(getUser(parts[0], parts[1]).getTags());
     }
 
@@ -718,8 +851,8 @@ public class TransferService {
     private void deleteServerRecord(Server server) {
         String serverId = server.getServerId();
         serverStore.deleteForAccount(currentAccount(), scopedKey(regionOf(server), serverId));
-        tagStore.deleteForAccount(currentAccount(), scopedKey(regionOf(server), "server/" + serverId));
-        tagStore.deleteForAccount(currentAccount(), "server/" + serverId);
+        tagStore.deleteForAccount(currentAccount(), scopedKey(regionOf(server), TransferResourceType.SERVER.prefix() + serverId));
+        tagStore.deleteForAccount(currentAccount(), TransferResourceType.SERVER.prefix() + serverId);
     }
 
     private void putUser(User user) {
@@ -731,9 +864,9 @@ public class TransferService {
         String[] resource = userResourceParts(user);
         String key = userKey(resource[0], resource[1]);
         userStore.deleteForAccount(currentAccount(), scopedKey(regionOf(user), key));
-        tagStore.deleteForAccount(currentAccount(), scopedKey(regionOf(user), "user/" + key));
+        tagStore.deleteForAccount(currentAccount(), scopedKey(regionOf(user), TransferResourceType.USER.prefix() + key));
         userStore.deleteForAccount(currentAccount(), key);
-        tagStore.deleteForAccount(currentAccount(), "user/" + key);
+        tagStore.deleteForAccount(currentAccount(), TransferResourceType.USER.prefix() + key);
     }
 
     private void putTags(String key, Map<String, String> tags) {
@@ -794,8 +927,8 @@ public class TransferService {
     private static String[] userResourceParts(User user) {
         try {
             String resource = AwsArnUtils.parse(user.getArn()).resource();
-            String[] parts = resource.startsWith("user/")
-                    ? resource.substring("user/".length()).split("/", 2)
+            String[] parts = resource.startsWith(TransferResourceType.USER.prefix())
+                    ? resource.substring(TransferResourceType.USER.prefix().length()).split("/", 2)
                     : new String[0];
             if (parts.length == 2) {
                 return parts;

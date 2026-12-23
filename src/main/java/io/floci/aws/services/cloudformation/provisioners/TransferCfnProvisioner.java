@@ -5,9 +5,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.transfer.TransferResourceType;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
+import io.floci.aws.services.transfer.model.PosixProfile;
 import io.floci.aws.services.transfer.model.Server;
+import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -34,11 +37,14 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::Transfer::Server";
     private static final String USER_TYPE = "AWS::Transfer::User";
     private static final Set<String> USER_SUPPORTED_PROPERTIES = Set.of("ServerId", "UserName", "Role",
-            "HomeDirectory", "HomeDirectoryType", "HomeDirectoryMappings", "SshPublicKeys", "Tags");
+            "HomeDirectory", "HomeDirectoryType", "HomeDirectoryMappings", "SshPublicKeys", "Tags", "Policy",
+            "PosixProfile");
     private static final String SECURITY_POLICY_DEFAULT = "TransferSecurityPolicy-2020-06";
     private static final Set<String> SUPPORTED_PROPERTIES = Set.of("Domain", "Protocols", "EndpointType",
             "EndpointDetails", "IdentityProviderType", "IdentityProviderDetails", "LoggingRole",
-            "SecurityPolicyName", "Tags");
+            "SecurityPolicyName", "Tags", "Certificate", "IpAddressType", "PostAuthenticationLoginBanner",
+            "PreAuthenticationLoginBanner", "ProtocolDetails", "S3StorageOptions", "StructuredLogDestinations",
+            "WorkflowDetails");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String UPDATE_SNAPSHOT = "__FlociTransferServerUpdateSnapshot";
     private static final String TEMPLATE_TAG_KEYS = "__FlociTransferServerTemplateTagKeys";
@@ -86,6 +92,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         String securityPolicyName = ctx.resolveOrDefault(props, "SecurityPolicyName", SECURITY_POLICY_DEFAULT);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        JsonNode resolvedProps = props != null ? ctx.engine().resolveNode(props) : MAPPER.createObjectNode();
+        ServerSettings settings = ServerSettings.of(resolvedProps);
 
         Server server;
         if (ctx.isUpdate()) {
@@ -98,11 +106,13 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                     existing.getProtocols(), existing.getEndpointType(), existing.getEndpointDetails(),
                     existing.getIdentityProviderDetails(), existing.getLoggingRole(),
                     existing.getSecurityPolicyName(), previousTags, new ArrayList<>(tags.keySet()),
-                    previousTemplateTagKeys, transferService.vpcEndpointSecurityGroups(existing.getServerId()));
+                    previousTemplateTagKeys, transferService.vpcEndpointSecurityGroups(existing.getServerId()),
+                    existing.getSettings());
             resource.getAttributes().put(UPDATE_SNAPSHOT, MAPPER.valueToTree(previous).toString());
             try {
                 server = transferService.replaceServerConfiguration(existing.getServerId(), protocols, endpointType,
-                        endpointDetails, identityProviderDetails, loggingRole, securityPolicyName);
+                        endpointDetails, identityProviderDetails, loggingRole, securityPolicyName,
+                        existing.getSettings().mergedWith(settings));
                 reconcileTags(server.getArn(), managedTagKeys(previousTemplateTagKeys), tags);
             } catch (RuntimeException failure) {
                 try {
@@ -118,7 +128,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             }
         } else {
             server = transferService.createServer(ctx.region(), domain, protocols, endpointType, endpointDetails,
-                    identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags);
+                    identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags, settings);
         }
         recordServer(resource, server);
         resource.getAttributes().put(TEMPLATE_TAG_KEYS, MAPPER.valueToTree(tags.keySet()).toString());
@@ -171,7 +181,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         Server server = transferService.replaceServerConfiguration(previous.serverId(), previous.protocols(),
                 previous.endpointType(), previous.endpointDetails(), previous.identityProviderDetails(),
-                previous.loggingRole(), previous.securityPolicyName());
+                previous.loggingRole(), previous.securityPolicyName(), previous.settings());
         if (previous.endpointSecurityGroupIds() != null && !previous.endpointSecurityGroupIds().isEmpty()) {
             transferService.restoreVpcEndpointSecurityGroups(previous.serverId(), previous.endpointSecurityGroupIds());
         }
@@ -198,10 +208,10 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             return physicalId;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(physicalId);
-        if (!"transfer".equals(arn.service()) || !arn.resource().startsWith("server/")) {
+        if (!"transfer".equals(arn.service()) || !arn.resource().startsWith(TransferResourceType.SERVER.prefix())) {
             throw new AwsException("ValidationError", "Invalid Transfer server ARN: " + physicalId, 400);
         }
-        return arn.resource().substring("server/".length());
+        return arn.resource().substring(TransferResourceType.SERVER.prefix().length());
     }
 
     private void reconcileTags(String arn, List<String> managedKeys, Map<String, String> desired) {
@@ -220,7 +230,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                                          Map<String, String> identityProviderDetails, String loggingRole,
                                          String securityPolicyName, Map<String, String> tags,
                                          List<String> newTagKeys, String previousTemplateTagKeys,
-                                         List<String> endpointSecurityGroupIds) {
+                                         List<String> endpointSecurityGroupIds, ServerSettings settings) {
     }
 
     private static List<String> managedTagKeys(String stored) {
@@ -245,16 +255,18 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         List<HomeDirectoryMapping> mappings = homeDirectoryMappings(props, ctx);
         List<String> sshKeys = ctx.resolveStringList(props, "SshPublicKeys");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        String policy = ctx.resolveOptional(props, "Policy");
+        PosixProfile posixProfile = posixProfile(props, ctx);
 
         UserRef prior = ctx.isUpdate() ? parseUserArn(ctx.priorPhysicalId()) : null;
         boolean inPlace = prior != null && prior.serverId().equals(serverId) && prior.userName().equals(userName);
         User user;
         if (inPlace) {
             user = updateUserInPlace(resource, serverId, userName, role, homeDirectory, homeDirectoryType, mappings,
-                    sshKeys, tags);
+                    sshKeys, tags, policy, posixProfile);
         } else {
             user = createUserWithKeys(serverId, ctx.region(), userName, role, homeDirectory, homeDirectoryType,
-                    mappings, sshKeys, tags);
+                    mappings, sshKeys, tags, policy, posixProfile);
         }
         resource.setPhysicalId(user.getArn());
         resource.getAttributes().put("Arn", user.getArn());
@@ -281,17 +293,17 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private User createUserWithKeys(String serverId, String region, String userName, String role,
                                     String homeDirectory, String homeDirectoryType,
                                     List<HomeDirectoryMapping> mappings, List<String> sshKeys,
-                                    Map<String, String> tags) {
+                                    Map<String, String> tags, String policy, PosixProfile posixProfile) {
         return transferService.createUser(serverId, region, userName, role,
                 homeDirectory != null && !homeDirectory.isBlank() ? homeDirectory : null,
                 homeDirectoryType != null && !homeDirectoryType.isBlank() ? homeDirectoryType : null,
-                mappings, tags, sshKeys);
+                mappings, tags, policy, posixProfile, sshKeys);
     }
 
     private User updateUserInPlace(StackResource resource, String serverId, String userName, String role,
                                    String homeDirectory, String homeDirectoryType,
                                    List<HomeDirectoryMapping> mappings, List<String> sshKeys,
-                                   Map<String, String> tags) {
+                                   Map<String, String> tags, String policy, PosixProfile posixProfile) {
         User existing = transferService.getUser(serverId, userName);
         String previousTemplateTagKeys = resource.getAttributes().get(TEMPLATE_TAG_KEYS);
         String previousTemplateSshKeys = resource.getAttributes().get(TEMPLATE_SSH_KEYS);
@@ -303,7 +315,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             User user = transferService.updateUser(serverId, userName, role,
                     homeDirectory != null && !homeDirectory.isBlank() ? homeDirectory : "/",
                     homeDirectoryType != null && !homeDirectoryType.isBlank() ? homeDirectoryType : "PATH",
-                    mappings);
+                    mappings, policy, posixProfile);
             reconcileSshKeys(user, sshKeys, managedValues(previousTemplateSshKeys));
             reconcileUserTags(user.getArn(), tags, previousTemplateTagKeys);
             return user;
@@ -338,7 +350,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         return new UserSnapshot(serverId, user.getUserName(), user.getRole(), user.getHomeDirectory(),
                 user.getHomeDirectoryType(), mappings, keys, new HashMap<>(tags), newTagKeys,
-                new ArrayList<>(updateSshKeys), previousTemplateTagKeys, previousTemplateSshKeys);
+                new ArrayList<>(updateSshKeys), previousTemplateTagKeys, previousTemplateSshKeys,
+                user.getPolicy(), user.getPosixProfile());
     }
 
     private void restoreUser(StackResource resource) {
@@ -353,7 +366,9 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             mappings.add(new HomeDirectoryMapping(mapping.entry(), mapping.target()));
         }
         User user = transferService.updateUser(previous.serverId(), previous.userName(), previous.role(),
-                previous.homeDirectory(), previous.homeDirectoryType(), mappings);
+                previous.homeDirectory(), previous.homeDirectoryType(), mappings, null, null);
+        transferService.restoreUserSettings(previous.serverId(), previous.userName(), previous.policy(),
+                previous.posixProfile());
         Set<String> previousIds = new HashSet<>();
         Set<String> presentIds = new HashSet<>();
         for (SnapshotKey key : previous.sshKeys()) {
@@ -400,7 +415,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                                 String homeDirectoryType, List<SnapshotMapping> mappings,
                                 List<SnapshotKey> sshKeys, Map<String, String> tags, List<String> newTagKeys,
                                 List<String> updateSshKeys, String previousTemplateTagKeys,
-                                String previousTemplateSshKeys) {
+                                String previousTemplateSshKeys, String policy, PosixProfile posixProfile) {
     }
 
     private static Set<String> managedValues(String stored) {
@@ -440,6 +455,42 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         return value;
     }
 
+    private static PosixProfile posixProfile(JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.has("PosixProfile") || props.get("PosixProfile").isNull()) {
+            return null;
+        }
+        JsonNode resolved = ctx.engine().resolveNode(props.get("PosixProfile"));
+        if (resolved == null || resolved.isNull()) {
+            return null;
+        }
+        if (!resolved.isObject()) {
+            throw new AwsException("ValidationError", USER_TYPE + " PosixProfile must be an object", 400);
+        }
+        List<Long> secondaryGids = null;
+        JsonNode gids = resolved.path("SecondaryGids");
+        if (gids.isArray()) {
+            secondaryGids = new ArrayList<>();
+            for (JsonNode gid : gids) {
+                secondaryGids.add(posixId(gid));
+            }
+        }
+        return new PosixProfile(posixId(resolved.path("Uid")), posixId(resolved.path("Gid")), secondaryGids);
+    }
+
+    private static Long posixId(JsonNode node) {
+        if (node.isNumber()) {
+            return node.longValue();
+        }
+        if (node.isString()) {
+            try {
+                return Long.parseLong(node.asString("").trim());
+            } catch (NumberFormatException expected) {
+                return null; // the service refuses a value that is not a number, naming the member
+            }
+        }
+        return null;
+    }
+
     private static List<HomeDirectoryMapping> homeDirectoryMappings(JsonNode props, ProvisionContext ctx) {
         if (props == null || !props.has("HomeDirectoryMappings") || props.get("HomeDirectoryMappings").isNull()) {
             return new ArrayList<>();
@@ -462,8 +513,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static UserRef parseUserArn(String physicalId) {
         if (AwsArnUtils.isArn(physicalId)) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(physicalId);
-            if ("transfer".equals(arn.service()) && arn.resource().startsWith("user/")) {
-                String[] parts = arn.resource().substring("user/".length()).split("/", 2);
+            if ("transfer".equals(arn.service()) && arn.resource().startsWith(TransferResourceType.USER.prefix())) {
+                String[] parts = arn.resource().substring(TransferResourceType.USER.prefix().length()).split("/", 2);
                 if (parts.length == 2) {
                     return new UserRef(parts[0], parts[1]);
                 }

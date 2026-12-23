@@ -2,10 +2,28 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)",
-    "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
+    "botocore": "botocore 1.45.5 (installed package)",
+    "note": "make request-condition-keys-check re-derives members, their SDK input paths, shapes and protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
+    "account:DisableRegion": [
+      "account:TargetRegion"
+    ],
+    "account:EnableRegion": [
+      "account:TargetRegion"
+    ],
+    "account:GetRegionOptStatus": [
+      "account:TargetRegion"
+    ],
+    "acm-pca:BatchCreateCertificateAuthorityReplica": [
+      "acm-pca:ReplicaRegion"
+    ],
+    "acm-pca:CreateCertificateAuthorityReplica": [
+      "acm-pca:ReplicaRegion"
+    ],
+    "acm-pca:IssueCertificate": [
+      "acm-pca:TemplateArn"
+    ],
     "acm:RequestCertificate": [
       "acm:Export",
       "acm:KeyAlgorithm"
@@ -1026,16 +1044,37 @@
     "ec2:ResetSnapshotAttribute": [
       "ec2:Attribute"
     ],
+    "ecs:CreateCapacityProvider": [
+      "ecs:instance-metadata-tags-propagation",
+      "ecs:propagate-tags"
+    ],
+    "ecs:CreateCluster": [
+      "ecs:capacity-provider"
+    ],
+    "ecs:CreateDaemon": [
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
+      "ecs:propagate-tags"
+    ],
     "ecs:CreateExpressGatewayService": [
       "ecs:subnet"
     ],
+    "ecs:CreateGateway": [
+      "ecs:propagate-tags"
+    ],
     "ecs:CreateService": [
+      "ecs:capacity-provider",
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
       "ecs:namespace",
-      "ecs:subnet"
+      "ecs:subnet",
+      "ecs:task-definition"
     ],
     "ecs:CreateTaskSet": [
+      "ecs:capacity-provider",
       "ecs:cluster",
-      "ecs:service"
+      "ecs:service",
+      "ecs:task-definition"
     ],
     "ecs:DeleteAttributes": [
       "ecs:cluster"
@@ -1079,6 +1118,9 @@
     "ecs:PutAttributes": [
       "ecs:cluster"
     ],
+    "ecs:PutClusterCapacityProviders": [
+      "ecs:capacity-provider"
+    ],
     "ecs:RegisterDaemonTaskDefinition": [
       "ecs:privileged"
     ],
@@ -1086,13 +1128,21 @@
       "ecs:privileged"
     ],
     "ecs:RunTask": [
-      "ecs:cluster"
+      "ecs:capacity-provider",
+      "ecs:cluster",
+      "ecs:enable-execute-command"
     ],
     "ecs:StartTask": [
-      "ecs:cluster"
+      "ecs:cluster",
+      "ecs:container-instances",
+      "ecs:enable-execute-command"
     ],
     "ecs:StopTask": [
       "ecs:cluster"
+    ],
+    "ecs:UpdateCapacityProvider": [
+      "ecs:instance-metadata-tags-propagation",
+      "ecs:propagate-tags"
     ],
     "ecs:UpdateContainerAgent": [
       "ecs:cluster"
@@ -1100,12 +1150,24 @@
     "ecs:UpdateContainerInstancesState": [
       "ecs:cluster"
     ],
+    "ecs:UpdateDaemon": [
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
+      "ecs:propagate-tags"
+    ],
     "ecs:UpdateExpressGatewayService": [
       "ecs:subnet"
     ],
+    "ecs:UpdateGateway": [
+      "ecs:propagate-tags"
+    ],
     "ecs:UpdateService": [
+      "ecs:capacity-provider",
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
       "ecs:namespace",
-      "ecs:subnet"
+      "ecs:subnet",
+      "ecs:task-definition"
     ],
     "ecs:UpdateServicePrimaryTaskSet": [
       "ecs:cluster"
@@ -1242,6 +1304,7 @@
       "events:PolicyName"
     ],
     "events:PutRule": [
+      "events:creatorAccount",
       "events:detail-type",
       "events:detail.eventTypeCode",
       "events:detail.service",
@@ -1310,9 +1373,10 @@
     ],
     "kms:CreateGrant": [
       "kms:CallerAccount",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
       "kms:GrantConstraintSourceArn",
       "kms:GrantConstraintType",
-      "kms:GrantIsForAWSResource",
       "kms:GrantOperations",
       "kms:GranteePrincipal",
       "kms:GranteeServicePrincipal",
@@ -1456,8 +1520,7 @@
       "kms:CallerAccount"
     ],
     "kms:ListGrants": [
-      "kms:CallerAccount",
-      "kms:GrantIsForAWSResource"
+      "kms:CallerAccount"
     ],
     "kms:ListKeyPolicies": [
       "kms:CallerAccount"
@@ -1500,8 +1563,7 @@
       "kms:CallerAccount"
     ],
     "kms:RevokeGrant": [
-      "kms:CallerAccount",
-      "kms:GrantIsForAWSResource"
+      "kms:CallerAccount"
     ],
     "kms:RotateKeyOnDemand": [
       "kms:CallerAccount"
@@ -2220,9 +2282,12 @@
       "secretsmanager:SecretId"
     ],
     "secretsmanager:CreateSecret": [
+      "secretsmanager:AddReplicaRegions",
       "secretsmanager:CrossAccountPrimaryARN",
       "secretsmanager:Description",
       "secretsmanager:ForceOverwriteReplicaSecret",
+      "secretsmanager:KmsKeyArn",
+      "secretsmanager:KmsKeyId",
       "secretsmanager:Name",
       "secretsmanager:Type"
     ],
@@ -2269,6 +2334,7 @@
       "secretsmanager:SecretId"
     ],
     "secretsmanager:ReplicateSecretToRegions": [
+      "secretsmanager:AddReplicaRegions",
       "secretsmanager:ForceOverwriteReplicaSecret",
       "secretsmanager:SecretId"
     ],
@@ -2277,6 +2343,7 @@
     ],
     "secretsmanager:RotateSecret": [
       "secretsmanager:ExternalSecretRotationRoleArn",
+      "secretsmanager:ModifyRotationRules",
       "secretsmanager:RotateImmediately",
       "secretsmanager:RotationLambdaARN",
       "secretsmanager:SecretId"
@@ -2292,6 +2359,7 @@
     ],
     "secretsmanager:UpdateSecret": [
       "secretsmanager:Description",
+      "secretsmanager:KmsKeyArn",
       "secretsmanager:KmsKeyId",
       "secretsmanager:SecretId",
       "secretsmanager:Type"
@@ -2817,6 +2885,12 @@
     "sts:SetSourceIdentity": [
       "sts:SourceIdentity"
     ],
+    "swf:RegisterActivityType": [
+      "swf:version"
+    ],
+    "swf:RegisterWorkflowType": [
+      "swf:version"
+    ],
     "timestream-influxdb:RestoreFromDbBackup": [
       "timestream-influxdb:RestoreMode"
     ],
@@ -2852,6 +2926,15 @@
     ]
   },
   "keyTypes": {
+    "account:TargetRegion": [
+      "String"
+    ],
+    "acm-pca:ReplicaRegion": [
+      "String"
+    ],
+    "acm-pca:TemplateArn": [
+      "ARN"
+    ],
     "acm:Export": [
       "String"
     ],
@@ -3836,13 +3919,31 @@
     "ec2:Attribute/VpnTunnelOutsideIpAddress": [
       "String"
     ],
+    "ecs:capacity-provider": [
+      "ArrayOfARN"
+    ],
     "ecs:cluster": [
       "ARN"
+    ],
+    "ecs:container-instances": [
+      "ARN"
+    ],
+    "ecs:enable-ecs-managed-tags": [
+      "Bool"
+    ],
+    "ecs:enable-execute-command": [
+      "String"
+    ],
+    "ecs:instance-metadata-tags-propagation": [
+      "Bool"
     ],
     "ecs:namespace": [
       "ARN"
     ],
     "ecs:privileged": [
+      "String"
+    ],
+    "ecs:propagate-tags": [
       "String"
     ],
     "ecs:service": [
@@ -3852,6 +3953,9 @@
       "ArrayOfString"
     ],
     "ecs:task": [
+      "ARN"
+    ],
+    "ecs:task-definition": [
       "ARN"
     ],
     "eks:accessEntryType": [
@@ -3956,6 +4060,9 @@
     "events:TargetArn": [
       "ArrayOfARN"
     ],
+    "events:creatorAccount": [
+      "String"
+    ],
     "events:detail-type": [
       "ArrayOfString"
     ],
@@ -4027,9 +4134,6 @@
     ],
     "kms:GrantConstraintType": [
       "String"
-    ],
-    "kms:GrantIsForAWSResource": [
-      "Bool"
     ],
     "kms:GrantOperations": [
       "ArrayOfString"
@@ -4394,6 +4498,9 @@
     "sagemaker:WorkteamArn": [
       "ARN"
     ],
+    "secretsmanager:AddReplicaRegions": [
+      "ArrayOfString"
+    ],
     "secretsmanager:BlockPublicPolicy": [
       "Bool"
     ],
@@ -4415,8 +4522,14 @@
     "secretsmanager:ForceOverwriteReplicaSecret": [
       "Bool"
     ],
+    "secretsmanager:KmsKeyArn": [
+      "ARN"
+    ],
     "secretsmanager:KmsKeyId": [
       "String"
+    ],
+    "secretsmanager:ModifyRotationRules": [
+      "Bool"
     ],
     "secretsmanager:Name": [
       "String"
@@ -4549,6 +4662,9 @@
     ],
     "sts:TransitiveTagKeys": [
       "ArrayOfString"
+    ],
+    "swf:version": [
+      "String"
     ],
     "timestream-influxdb:RestoreMode": [
       "String"
@@ -5031,6 +5147,36 @@
     ]
   },
   "members": {
+    "account:DisableRegion": {
+      "account:TargetRegion": [
+        "RegionName"
+      ]
+    },
+    "account:EnableRegion": {
+      "account:TargetRegion": [
+        "RegionName"
+      ]
+    },
+    "account:GetRegionOptStatus": {
+      "account:TargetRegion": [
+        "RegionName"
+      ]
+    },
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "acm-pca:ReplicaRegion": [
+        "Replicas.*.ReplicaRegion"
+      ]
+    },
+    "acm-pca:CreateCertificateAuthorityReplica": {
+      "acm-pca:ReplicaRegion": [
+        "ReplicaRegion"
+      ]
+    },
+    "acm-pca:IssueCertificate": {
+      "acm-pca:TemplateArn": [
+        "TemplateArn"
+      ]
+    },
     "acm:RequestCertificate": {
       "acm:Export": [
         "Options.Export"
@@ -7209,25 +7355,72 @@
         "Attribute"
       ]
     },
+    "ecs:CreateCapacityProvider": {
+      "ecs:instance-metadata-tags-propagation": [
+        "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation"
+      ],
+      "ecs:propagate-tags": [
+        "managedInstancesProvider.propagateTags"
+      ]
+    },
+    "ecs:CreateCluster": {
+      "ecs:capacity-provider": [
+        "defaultCapacityProviderStrategy.*.capacityProvider"
+      ]
+    },
+    "ecs:CreateDaemon": {
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
     "ecs:CreateExpressGatewayService": {
       "ecs:subnet": [
         "networkConfiguration.subnets.*"
       ]
     },
+    "ecs:CreateGateway": {
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
     "ecs:CreateService": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy.*.capacityProvider"
+      ],
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
       "ecs:namespace": [
         "serviceConnectConfiguration.namespace"
       ],
       "ecs:subnet": [
         "networkConfiguration.awsvpcConfiguration.subnets.*"
+      ],
+      "ecs:task-definition": [
+        "taskDefinition"
       ]
     },
     "ecs:CreateTaskSet": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy.*.capacityProvider"
+      ],
       "ecs:cluster": [
         "cluster"
       ],
       "ecs:service": [
         "service"
+      ],
+      "ecs:task-definition": [
+        "taskDefinition"
       ]
     },
     "ecs:DeleteAttributes": {
@@ -7304,6 +7497,11 @@
         "cluster"
       ]
     },
+    "ecs:PutClusterCapacityProviders": {
+      "ecs:capacity-provider": [
+        "defaultCapacityProviderStrategy.*.capacityProvider"
+      ]
+    },
     "ecs:RegisterDaemonTaskDefinition": {
       "ecs:privileged": [
         "containerDefinitions.*.privileged"
@@ -7315,18 +7513,38 @@
       ]
     },
     "ecs:RunTask": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy.*.capacityProvider"
+      ],
       "ecs:cluster": [
         "cluster"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
       ]
     },
     "ecs:StartTask": {
       "ecs:cluster": [
         "cluster"
+      ],
+      "ecs:container-instances": [
+        "containerInstances.*"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
       ]
     },
     "ecs:StopTask": {
       "ecs:cluster": [
         "cluster"
+      ]
+    },
+    "ecs:UpdateCapacityProvider": {
+      "ecs:instance-metadata-tags-propagation": [
+        "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation"
+      ],
+      "ecs:propagate-tags": [
+        "managedInstancesProvider.propagateTags"
       ]
     },
     "ecs:UpdateContainerAgent": {
@@ -7339,17 +7557,45 @@
         "cluster"
       ]
     },
+    "ecs:UpdateDaemon": {
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
     "ecs:UpdateExpressGatewayService": {
       "ecs:subnet": [
         "networkConfiguration.subnets.*"
       ]
     },
+    "ecs:UpdateGateway": {
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
     "ecs:UpdateService": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy.*.capacityProvider"
+      ],
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
       "ecs:namespace": [
         "serviceConnectConfiguration.namespace"
       ],
       "ecs:subnet": [
         "networkConfiguration.awsvpcConfiguration.subnets.*"
+      ],
+      "ecs:task-definition": [
+        "taskDefinition"
       ]
     },
     "ecs:UpdateServicePrimaryTaskSet": {
@@ -7693,6 +7939,14 @@
       ]
     },
     "kms:CreateGrant": {
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "Constraints.EncryptionContextEquals.*()",
+        "Constraints.EncryptionContextSubset.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "Constraints.EncryptionContextEquals.*()",
+        "Constraints.EncryptionContextSubset.*()"
+      ],
       "kms:GrantConstraintSourceArn": [
         "Constraints.SourceArn"
       ],
@@ -9117,6 +9371,9 @@
       ]
     },
     "secretsmanager:CreateSecret": {
+      "secretsmanager:AddReplicaRegions": [
+        "AddReplicaRegions.*.Region"
+      ],
       "secretsmanager:CrossAccountPrimaryARN": [
         "CrossAccountPrimaryARN"
       ],
@@ -9125,6 +9382,12 @@
       ],
       "secretsmanager:ForceOverwriteReplicaSecret": [
         "ForceOverwriteReplicaSecret"
+      ],
+      "secretsmanager:KmsKeyArn": [
+        "KmsKeyId"
+      ],
+      "secretsmanager:KmsKeyId": [
+        "KmsKeyId"
       ],
       "secretsmanager:Name": [
         "Name"
@@ -9216,6 +9479,9 @@
       ]
     },
     "secretsmanager:ReplicateSecretToRegions": {
+      "secretsmanager:AddReplicaRegions": [
+        "AddReplicaRegions.*.Region"
+      ],
       "secretsmanager:ForceOverwriteReplicaSecret": [
         "ForceOverwriteReplicaSecret"
       ],
@@ -9260,6 +9526,9 @@
     "secretsmanager:UpdateSecret": {
       "secretsmanager:Description": [
         "Description"
+      ],
+      "secretsmanager:KmsKeyArn": [
+        "KmsKeyId"
       ],
       "secretsmanager:KmsKeyId": [
         "KmsKeyId"
@@ -9559,6 +9828,16 @@
         "TokenType"
       ]
     },
+    "swf:RegisterActivityType": {
+      "swf:version": [
+        "version"
+      ]
+    },
+    "swf:RegisterWorkflowType": {
+      "swf:version": [
+        "version"
+      ]
+    },
     "timestream-influxdb:RestoreFromDbBackup": {
       "timestream-influxdb:RestoreMode": [
         "restoreMode"
@@ -9624,6 +9903,24 @@
     }
   },
   "memberShapes": {
+    "account:DisableRegion": {
+      "RegionName": "RegionName"
+    },
+    "account:EnableRegion": {
+      "RegionName": "RegionName"
+    },
+    "account:GetRegionOptStatus": {
+      "RegionName": "RegionName"
+    },
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "Replicas.*.ReplicaRegion": "AwsRegion"
+    },
+    "acm-pca:CreateCertificateAuthorityReplica": {
+      "ReplicaRegion": "AwsRegion"
+    },
+    "acm-pca:IssueCertificate": {
+      "TemplateArn": "Arn"
+    },
     "acm:RequestCertificate": {
       "KeyAlgorithm": "KeyAlgorithm",
       "Options.Export": "CertificateExport"
@@ -10633,16 +10930,37 @@
     "ec2:ResetSnapshotAttribute": {
       "Attribute": "SnapshotAttributeName"
     },
+    "ecs:CreateCapacityProvider": {
+      "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "BoxedBoolean",
+      "managedInstancesProvider.propagateTags": "PropagateMITags"
+    },
+    "ecs:CreateCluster": {
+      "defaultCapacityProviderStrategy.*.capacityProvider": "String"
+    },
+    "ecs:CreateDaemon": {
+      "enableECSManagedTags": "Boolean",
+      "enableExecuteCommand": "Boolean",
+      "propagateTags": "DaemonPropagateTags"
+    },
     "ecs:CreateExpressGatewayService": {
       "networkConfiguration.subnets.*": "String"
     },
+    "ecs:CreateGateway": {
+      "propagateTags": "PropagateGatewayTags"
+    },
     "ecs:CreateService": {
+      "capacityProviderStrategy.*.capacityProvider": "String",
+      "enableECSManagedTags": "Boolean",
+      "enableExecuteCommand": "Boolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "String",
-      "serviceConnectConfiguration.namespace": "String"
+      "serviceConnectConfiguration.namespace": "String",
+      "taskDefinition": "String"
     },
     "ecs:CreateTaskSet": {
+      "capacityProviderStrategy.*.capacityProvider": "String",
       "cluster": "String",
-      "service": "String"
+      "service": "String",
+      "taskDefinition": "String"
     },
     "ecs:DeleteAttributes": {
       "cluster": "String"
@@ -10686,6 +11004,9 @@
     "ecs:PutAttributes": {
       "cluster": "String"
     },
+    "ecs:PutClusterCapacityProviders": {
+      "defaultCapacityProviderStrategy.*.capacityProvider": "String"
+    },
     "ecs:RegisterDaemonTaskDefinition": {
       "containerDefinitions.*.privileged": "BoxedBoolean"
     },
@@ -10693,13 +11014,21 @@
       "containerDefinitions.*.privileged": "BoxedBoolean"
     },
     "ecs:RunTask": {
-      "cluster": "String"
+      "capacityProviderStrategy.*.capacityProvider": "String",
+      "cluster": "String",
+      "enableExecuteCommand": "Boolean"
     },
     "ecs:StartTask": {
-      "cluster": "String"
+      "cluster": "String",
+      "containerInstances.*": "String",
+      "enableExecuteCommand": "Boolean"
     },
     "ecs:StopTask": {
       "cluster": "String"
+    },
+    "ecs:UpdateCapacityProvider": {
+      "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "BoxedBoolean",
+      "managedInstancesProvider.propagateTags": "PropagateMITags"
     },
     "ecs:UpdateContainerAgent": {
       "cluster": "String"
@@ -10707,12 +11036,24 @@
     "ecs:UpdateContainerInstancesState": {
       "cluster": "String"
     },
+    "ecs:UpdateDaemon": {
+      "enableECSManagedTags": "Boolean",
+      "enableExecuteCommand": "Boolean",
+      "propagateTags": "DaemonPropagateTags"
+    },
     "ecs:UpdateExpressGatewayService": {
       "networkConfiguration.subnets.*": "String"
     },
+    "ecs:UpdateGateway": {
+      "propagateTags": "PropagateGatewayTags"
+    },
     "ecs:UpdateService": {
+      "capacityProviderStrategy.*.capacityProvider": "String",
+      "enableECSManagedTags": "BoxedBoolean",
+      "enableExecuteCommand": "BoxedBoolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "String",
-      "serviceConnectConfiguration.namespace": "String"
+      "serviceConnectConfiguration.namespace": "String",
+      "taskDefinition": "String"
     },
     "ecs:UpdateServicePrimaryTaskSet": {
       "cluster": "String"
@@ -10895,6 +11236,8 @@
       "/jobId": "JobId"
     },
     "kms:CreateGrant": {
+      "Constraints.EncryptionContextEquals.*()": "EncryptionContextValue",
+      "Constraints.EncryptionContextSubset.*()": "EncryptionContextValue",
       "Constraints.SourceArn": "GrantConstraintSourceArnType",
       "GranteePrincipal": "PrincipalIdType",
       "GranteeServicePrincipal": "ServicePrincipalType",
@@ -11571,9 +11914,11 @@
       "SecretId": "SecretIdType"
     },
     "secretsmanager:CreateSecret": {
+      "AddReplicaRegions.*.Region": "RegionType",
       "CrossAccountPrimaryARN": "SecretARNType",
       "Description": "DescriptionType",
       "ForceOverwriteReplicaSecret": "BooleanType",
+      "KmsKeyId": "KmsKeyIdType",
       "Name": "NameType",
       "Type": "MedeaTypeType"
     },
@@ -11620,6 +11965,7 @@
       "SecretId": "SecretIdType"
     },
     "secretsmanager:ReplicateSecretToRegions": {
+      "AddReplicaRegions.*.Region": "RegionType",
       "ForceOverwriteReplicaSecret": "BooleanType",
       "SecretId": "SecretIdType"
     },
@@ -11797,6 +12143,12 @@
       "SubjectMode": "webIdentityTokenSubjectModeType",
       "TokenType": "webIdentityTokenTypeType"
     },
+    "swf:RegisterActivityType": {
+      "version": "Version"
+    },
+    "swf:RegisterWorkflowType": {
+      "version": "Version"
+    },
     "timestream-influxdb:RestoreFromDbBackup": {
       "restoreMode": "RestoreMode"
     },
@@ -11832,6 +12184,24 @@
     }
   },
   "memberTypes": {
+    "account:DisableRegion": {
+      "RegionName": "string"
+    },
+    "account:EnableRegion": {
+      "RegionName": "string"
+    },
+    "account:GetRegionOptStatus": {
+      "RegionName": "string"
+    },
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "Replicas.*.ReplicaRegion": "string"
+    },
+    "acm-pca:CreateCertificateAuthorityReplica": {
+      "ReplicaRegion": "string"
+    },
+    "acm-pca:IssueCertificate": {
+      "TemplateArn": "string"
+    },
     "acm:RequestCertificate": {
       "KeyAlgorithm": "string",
       "Options.Export": "string"
@@ -12841,16 +13211,37 @@
     "ec2:ResetSnapshotAttribute": {
       "Attribute": "string"
     },
+    "ecs:CreateCapacityProvider": {
+      "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "boolean",
+      "managedInstancesProvider.propagateTags": "string"
+    },
+    "ecs:CreateCluster": {
+      "defaultCapacityProviderStrategy.*.capacityProvider": "string"
+    },
+    "ecs:CreateDaemon": {
+      "enableECSManagedTags": "boolean",
+      "enableExecuteCommand": "boolean",
+      "propagateTags": "string"
+    },
     "ecs:CreateExpressGatewayService": {
       "networkConfiguration.subnets.*": "string"
     },
+    "ecs:CreateGateway": {
+      "propagateTags": "string"
+    },
     "ecs:CreateService": {
+      "capacityProviderStrategy.*.capacityProvider": "string",
+      "enableECSManagedTags": "boolean",
+      "enableExecuteCommand": "boolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "string",
-      "serviceConnectConfiguration.namespace": "string"
+      "serviceConnectConfiguration.namespace": "string",
+      "taskDefinition": "string"
     },
     "ecs:CreateTaskSet": {
+      "capacityProviderStrategy.*.capacityProvider": "string",
       "cluster": "string",
-      "service": "string"
+      "service": "string",
+      "taskDefinition": "string"
     },
     "ecs:DeleteAttributes": {
       "cluster": "string"
@@ -12894,6 +13285,9 @@
     "ecs:PutAttributes": {
       "cluster": "string"
     },
+    "ecs:PutClusterCapacityProviders": {
+      "defaultCapacityProviderStrategy.*.capacityProvider": "string"
+    },
     "ecs:RegisterDaemonTaskDefinition": {
       "containerDefinitions.*.privileged": "boolean"
     },
@@ -12901,13 +13295,21 @@
       "containerDefinitions.*.privileged": "boolean"
     },
     "ecs:RunTask": {
-      "cluster": "string"
+      "capacityProviderStrategy.*.capacityProvider": "string",
+      "cluster": "string",
+      "enableExecuteCommand": "boolean"
     },
     "ecs:StartTask": {
-      "cluster": "string"
+      "cluster": "string",
+      "containerInstances.*": "string",
+      "enableExecuteCommand": "boolean"
     },
     "ecs:StopTask": {
       "cluster": "string"
+    },
+    "ecs:UpdateCapacityProvider": {
+      "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "boolean",
+      "managedInstancesProvider.propagateTags": "string"
     },
     "ecs:UpdateContainerAgent": {
       "cluster": "string"
@@ -12915,12 +13317,24 @@
     "ecs:UpdateContainerInstancesState": {
       "cluster": "string"
     },
+    "ecs:UpdateDaemon": {
+      "enableECSManagedTags": "boolean",
+      "enableExecuteCommand": "boolean",
+      "propagateTags": "string"
+    },
     "ecs:UpdateExpressGatewayService": {
       "networkConfiguration.subnets.*": "string"
     },
+    "ecs:UpdateGateway": {
+      "propagateTags": "string"
+    },
     "ecs:UpdateService": {
+      "capacityProviderStrategy.*.capacityProvider": "string",
+      "enableECSManagedTags": "boolean",
+      "enableExecuteCommand": "boolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "string",
-      "serviceConnectConfiguration.namespace": "string"
+      "serviceConnectConfiguration.namespace": "string",
+      "taskDefinition": "string"
     },
     "ecs:UpdateServicePrimaryTaskSet": {
       "cluster": "string"
@@ -13103,6 +13517,8 @@
       "/jobId": "string"
     },
     "kms:CreateGrant": {
+      "Constraints.EncryptionContextEquals.*()": "string",
+      "Constraints.EncryptionContextSubset.*()": "string",
       "Constraints.SourceArn": "string",
       "GranteePrincipal": "string",
       "GranteeServicePrincipal": "string",
@@ -13779,9 +14195,11 @@
       "SecretId": "string"
     },
     "secretsmanager:CreateSecret": {
+      "AddReplicaRegions.*.Region": "string",
       "CrossAccountPrimaryARN": "string",
       "Description": "string",
       "ForceOverwriteReplicaSecret": "boolean",
+      "KmsKeyId": "string",
       "Name": "string",
       "Type": "string"
     },
@@ -13828,6 +14246,7 @@
       "SecretId": "string"
     },
     "secretsmanager:ReplicateSecretToRegions": {
+      "AddReplicaRegions.*.Region": "string",
       "ForceOverwriteReplicaSecret": "boolean",
       "SecretId": "string"
     },
@@ -14005,6 +14424,12 @@
       "SubjectMode": "string",
       "TokenType": "string"
     },
+    "swf:RegisterActivityType": {
+      "version": "string"
+    },
+    "swf:RegisterWorkflowType": {
+      "version": "string"
+    },
     "timestream-influxdb:RestoreFromDbBackup": {
       "restoreMode": "string"
     },
@@ -14061,6 +14486,338 @@
       ]
     }
   },
+  "inputMembers": {
+    "bedrock-agentcore:DeleteMemoryRecord": {
+      "?namespace": "namespace"
+    },
+    "bedrock-agentcore:GetMemoryRecord": {
+      "?namespace": "namespace"
+    },
+    "bedrock:InvokeModel": {
+      "^X-Amzn-Bedrock-GuardrailIdentifier": "guardrailIdentifier",
+      "^X-Amzn-Bedrock-GuardrailVersion": "guardrailVersion",
+      "^X-Amzn-Bedrock-Service-Tier": "serviceTier"
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "^X-Amzn-Bedrock-GuardrailIdentifier": "guardrailIdentifier",
+      "^X-Amzn-Bedrock-GuardrailVersion": "guardrailVersion",
+      "^X-Amzn-Bedrock-Service-Tier": "serviceTier"
+    },
+    "cloudformation:CreateChangeSet": {
+      "ResourceTypes.member.*": "ResourceTypes.*"
+    },
+    "cloudformation:CreateStack": {
+      "ResourceTypes.member.*": "ResourceTypes.*"
+    },
+    "cloudformation:UpdateStack": {
+      "ResourceTypes.member.*": "ResourceTypes.*"
+    },
+    "connect:DisassociatePhoneNumberContactFlow": {
+      "?instanceId": "InstanceId"
+    },
+    "connect:DisassociateTrafficDistributionGroupUser": {
+      "?InstanceId": "InstanceId"
+    },
+    "connect:ListContactReferences": {
+      "?referenceTypes": "ReferenceTypes.*"
+    },
+    "ec2-instance-connect:OpenTunnel": {
+      "?maxTunnelDuration": "maxTunnelDuration",
+      "?privateIpAddress": "privateIpAddress",
+      "?remotePort": "remotePort"
+    },
+    "eks:DisassociateAccessPolicy": {
+      "/policyArn": "policyArn"
+    },
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": {
+      "SecurityGroups.member.*": "SecurityGroups.*"
+    },
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": {
+      "Subnets.member.*": "Subnets.*"
+    },
+    "elasticloadbalancing:CreateLoadBalancer": {
+      "SecurityGroups.member.*": "SecurityGroups.*",
+      "Subnets.member.*": "Subnets.*"
+    },
+    "elasticloadbalancing:SetSecurityGroups": {
+      "SecurityGroups.member.*": "SecurityGroups.*"
+    },
+    "elasticloadbalancing:SetSubnets": {
+      "Subnets.member.*": "Subnets.*"
+    },
+    "iot:GetConnection": {
+      "?includeSocketInformation": "includeSocketInformation"
+    },
+    "iot:SendDirectMessage": {
+      "?topic": "topic"
+    },
+    "iotjobsdata:DescribeJobExecution": {
+      "/jobId": "jobId"
+    },
+    "iotjobsdata:UpdateJobExecution": {
+      "/jobId": "jobId"
+    },
+    "route53:ChangeResourceRecordSets": {
+      "ChangeBatch.Changes.Change.Action": "ChangeBatch.Changes.*.Action",
+      "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "ChangeBatch.Changes.*.ResourceRecordSet.Name",
+      "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "ChangeBatch.Changes.*.ResourceRecordSet.Type"
+    },
+    "route53:ListHostedZonesByVPC": {
+      "?vpcid": "VPCId",
+      "?vpcregion": "VPCRegion"
+    },
+    "s3:CompleteMultipartUpload": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3:CopyObject": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-acl": "ACL",
+      "^x-amz-copy-source": "CopySource",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-metadata-directive": "MetadataDirective",
+      "^x-amz-object-annotation-directive": "AnnotationDirective",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
+    "s3:CreateBucket": {
+      "LocationConstraint": "CreateBucketConfiguration.LocationConstraint",
+      "^x-amz-acl": "ACL",
+      "^x-amz-bucket-namespace": "BucketNamespace",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-object-ownership": "ObjectOwnership"
+    },
+    "s3:CreateMultipartUpload": {
+      "^x-amz-acl": "ACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
+    "s3:DeleteObject": {
+      "^If-Match": "IfMatch"
+    },
+    "s3:DeleteObjectAnnotation": {
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:DeleteObjectVersion": {
+      "?versionId": "VersionId"
+    },
+    "s3:DeleteObjectVersionAnnotation": {
+      "?versionId": "VersionId",
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:DeleteObjectVersionTagging": {
+      "?versionId": "VersionId"
+    },
+    "s3:GetObjectVersion": {
+      "?versionId": "VersionId"
+    },
+    "s3:GetObjectVersionAcl": {
+      "?versionId": "VersionId"
+    },
+    "s3:GetObjectVersionAnnotation": {
+      "?versionId": "VersionId"
+    },
+    "s3:GetObjectVersionAttributes": {
+      "?versionId": "VersionId"
+    },
+    "s3:GetObjectVersionTagging": {
+      "?versionId": "VersionId"
+    },
+    "s3:ListObjectAnnotations": {
+      "?annotation-prefix": "AnnotationPrefix",
+      "?max-annotation-results": "MaxAnnotationResults"
+    },
+    "s3:ListObjectVersionAnnotations": {
+      "?annotation-prefix": "AnnotationPrefix",
+      "?max-annotation-results": "MaxAnnotationResults",
+      "?versionId": "VersionId"
+    },
+    "s3:ListObjectVersions": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:ListObjects": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:ListObjectsV2": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:PutBucketAcl": {
+      "^x-amz-acl": "ACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "InventoryConfiguration.OptionalFields.*"
+    },
+    "s3:PutObject": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-acl": "ACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
+    "s3:PutObjectAcl": {
+      "^x-amz-acl": "ACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObjectAnnotation": {
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:PutObjectVersionAcl": {
+      "?versionId": "VersionId",
+      "^x-amz-acl": "ACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObjectVersionAnnotation": {
+      "?versionId": "VersionId",
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:PutObjectVersionTagging": {
+      "?versionId": "VersionId"
+    },
+    "s3:UploadPart": {
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3:UploadPartCopy": {
+      "^x-amz-copy-source": "CopySource",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3tables:CreateTable": {
+      "/namespace": "namespace"
+    },
+    "s3tables:DeleteNamespace": {
+      "/namespace": "namespace"
+    },
+    "s3tables:DeleteTable": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:DeleteTablePolicy": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetNamespace": {
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTable": {
+      "?name": "name",
+      "?namespace": "namespace"
+    },
+    "s3tables:GetTableEncryption": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTableMaintenanceConfiguration": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTableMaintenanceJobStatus": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTableMetadataLocation": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTablePolicy": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTableStorageClass": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:ListTableMigrations": {
+      "?name": "name",
+      "?namespace": "namespace"
+    },
+    "s3tables:ListTables": {
+      "?namespace": "namespace"
+    },
+    "s3tables:PutTableMaintenanceConfiguration": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:PutTablePolicy": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:RenameTable": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:UpdateTableMetadataLocation": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "sagemaker:InvokeEndpoint": {
+      "^X-Amzn-SageMaker-Target-Model": "TargetModel"
+    },
+    "ses:SendBulkTemplatedEmail": {
+      "Destinations.member.*.Destination.BccAddresses.member.*": "Destinations.*.Destination.BccAddresses.*",
+      "Destinations.member.*.Destination.CcAddresses.member.*": "Destinations.*.Destination.CcAddresses.*",
+      "Destinations.member.*.Destination.ToAddresses.member.*": "Destinations.*.Destination.ToAddresses.*"
+    },
+    "ses:SendEmail": {
+      "Destination.BccAddresses.member.*": "Destination.BccAddresses.*",
+      "Destination.CcAddresses.member.*": "Destination.CcAddresses.*",
+      "Destination.ToAddresses.member.*": "Destination.ToAddresses.*"
+    },
+    "ses:SendRawEmail": {
+      "Destinations.member.*": "Destinations.*"
+    },
+    "ses:SendTemplatedEmail": {
+      "Destination.BccAddresses.member.*": "Destination.BccAddresses.*",
+      "Destination.CcAddresses.member.*": "Destination.CcAddresses.*",
+      "Destination.ToAddresses.member.*": "Destination.ToAddresses.*"
+    },
+    "sts:AssumeRole": {
+      "TransitiveTagKeys.member.*": "TransitiveTagKeys.*"
+    }
+  },
   "memberApis": {
     "apigateway:CreateAuthorizer": {
       "authorizerType": [
@@ -14113,6 +14870,12 @@
     }
   },
   "protocols": {
+    "account:DisableRegion": "rest-json",
+    "account:EnableRegion": "rest-json",
+    "account:GetRegionOptStatus": "rest-json",
+    "acm-pca:BatchCreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
+    "acm-pca:CreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
+    "acm-pca:IssueCertificate": "smithy-rpc-v2-cbor",
     "acm:RequestCertificate": "json",
     "acm:UpdateCertificateOptions": "json",
     "apigateway:CreateApi": "rest-json",
@@ -14331,7 +15094,11 @@
     "ec2:ResetFpgaImageAttribute": "ec2",
     "ec2:ResetImageAttribute": "ec2",
     "ec2:ResetSnapshotAttribute": "ec2",
+    "ecs:CreateCapacityProvider": "json",
+    "ecs:CreateCluster": "json",
+    "ecs:CreateDaemon": "json",
     "ecs:CreateExpressGatewayService": "json",
+    "ecs:CreateGateway": "json",
     "ecs:CreateService": "json",
     "ecs:CreateTaskSet": "json",
     "ecs:DeleteAttributes": "json",
@@ -14347,14 +15114,18 @@
     "ecs:ListServicesByNamespace": "json",
     "ecs:ListTasks": "json",
     "ecs:PutAttributes": "json",
+    "ecs:PutClusterCapacityProviders": "json",
     "ecs:RegisterDaemonTaskDefinition": "json",
     "ecs:RegisterTaskDefinition": "json",
     "ecs:RunTask": "json",
     "ecs:StartTask": "json",
     "ecs:StopTask": "json",
+    "ecs:UpdateCapacityProvider": "json",
     "ecs:UpdateContainerAgent": "json",
     "ecs:UpdateContainerInstancesState": "json",
+    "ecs:UpdateDaemon": "json",
     "ecs:UpdateExpressGatewayService": "json",
+    "ecs:UpdateGateway": "json",
     "ecs:UpdateService": "json",
     "ecs:UpdateServicePrimaryTaskSet": "json",
     "ecs:UpdateTaskProtection": "json",
@@ -14636,6 +15407,8 @@
     "sts:AssumeRole": "query",
     "sts:GetScopedCredentials": "query",
     "sts:GetWebIdentityToken": "query",
+    "swf:RegisterActivityType": "json",
+    "swf:RegisterWorkflowType": "json",
     "timestream-influxdb:RestoreFromDbBackup": "json",
     "transcribe:StartCallAnalyticsJob": "smithy-rpc-v2-cbor",
     "transcribe:StartMedicalScribeJob": "smithy-rpc-v2-cbor",
@@ -14647,6 +15420,7 @@
     "wafv2:PutLoggingConfiguration": "json"
   },
   "callerAccountKeys": [
+    "events:creatorAccount",
     "kms:CallerAccount"
   ],
   "memberDefaults": {
@@ -15333,17 +16107,6 @@
       }
     }
   },
-  "forwardedValues": {
-    "kms:CreateGrant": {
-      "kms:GrantIsForAWSResource": "true"
-    },
-    "kms:ListGrants": {
-      "kms:GrantIsForAWSResource": "true"
-    },
-    "kms:RevokeGrant": {
-      "kms:GrantIsForAWSResource": "true"
-    }
-  },
   "memberNames": {
     "kms:GrantConstraintType": [
       "EncryptionContextEquals",
@@ -15370,6 +16133,11 @@
     "kms:ReEncryptTo": [
       "kms:ReEncryptOnSameKey"
     ]
+  },
+  "presentMembers": {
+    "secretsmanager:RotateSecret": {
+      "secretsmanager:ModifyRotationRules": "RotationRules"
+    }
   },
   "elapsedKeys": {
     "kms:TrailingDaysWithoutKeyUsage": {
@@ -15466,6 +16234,7 @@
     }
   },
   "entryLists": {
+    "acm-pca:BatchCreateCertificateAuthorityReplica": "Replicas",
     "aws-marketplace:StartChangeSet": "ChangeSet",
     "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
     "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
@@ -15542,6 +16311,10 @@
       "ecs:namespace": {
         "namespace": "servicediscovery",
         "type": "namespace"
+      },
+      "ecs:task-definition": {
+        "namespace": "ecs",
+        "type": "task-definition"
       }
     },
     "ecs:CreateTaskSet": {
@@ -15560,6 +16333,10 @@
         "arnOf": {
           "cluster": "cluster"
         }
+      },
+      "ecs:task-definition": {
+        "namespace": "ecs",
+        "type": "task-definition"
       }
     },
     "ecs:DeleteAttributes": {
@@ -15741,6 +16518,10 @@
       "ecs:namespace": {
         "namespace": "servicediscovery",
         "type": "namespace"
+      },
+      "ecs:task-definition": {
+        "namespace": "ecs",
+        "type": "task-definition"
       }
     },
     "ecs:UpdateServicePrimaryTaskSet": {
@@ -15817,6 +16598,12 @@
         "fill": {
           "SecretId": "SecretId"
         }
+      }
+    },
+    "secretsmanager:CreateSecret": {
+      "secretsmanager:KmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
       }
     },
     "secretsmanager:DeleteResourcePolicy": {
@@ -15956,6 +16743,10 @@
       }
     },
     "secretsmanager:UpdateSecret": {
+      "secretsmanager:KmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
       "secretsmanager:SecretId": {
         "type": "Secret",
         "fill": {

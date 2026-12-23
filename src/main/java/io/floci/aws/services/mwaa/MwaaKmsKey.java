@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -26,7 +27,7 @@ import java.util.stream.Stream;
 public class MwaaKmsKey {
 
     private static final Logger LOG = Logger.getLogger(MwaaKmsKey.class);
-    private static final String KEY = "key/";
+    private static final String KEY = KmsResourceType.KEY.prefix();
 
     /** What every grant allows: the guide's {@code ReEncrypt*} and {@code GenerateDataKey*}, by the names KMS takes. */
     private static final List<String> USE = List.of("Encrypt", "Decrypt", "ReEncryptFrom", "ReEncryptTo",
@@ -69,7 +70,7 @@ public class MwaaKmsKey {
         }
         String id = keyOf(kmsKey);
         String resource = AwsArnUtils.isArn(id) ? AwsArnUtils.parse(id).resource() : id;
-        if (resource.startsWith("alias/")) {
+        if (resource.startsWith(KmsResourceType.ALIAS.prefix())) {
             throw invalid(kmsKey, "is an alias, which Amazon MWAA does not support: name the key by its ID or ARN");
         }
         KmsKey key;

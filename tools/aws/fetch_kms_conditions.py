@@ -154,23 +154,37 @@ and the guide's page on its concepts names the service of each AWS managed key i
 
     https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html
 
-It copies the statement, the sentences saying whose it is and what every AWS managed key's policy holds, the alias
-format, and each row of the table as it stands (`managedKeys`).
+The guide gives only the statement letting the account's principals use the key through its service. The EFS user
+guide gives the whole key policy of its AWS managed key, the statement on the account beside that one:
 
-A key's section of the guide says when the key applies only to a call an AWS service makes for a principal, and, for a
-Boolean one, the value its example statement allows integrated services with:
+    The KMS policy JSON for the AWS managed key for Amazon EFS, aws/elasticfilesystem is as follows: { [...]
+    "Statement": [ { "Sid": "Allow access to EFS for all principals in the account that are authorized to use EFS",
+    [...] }, { "Sid": "Allow direct access to key metadata to the account", "Effect": "Allow", "Principal": { "AWS":
+    "arn:aws:iam::111122223333:root" }, "Action": [ "kms:Describe*", "kms:Get*", "kms:List*", "kms:RevokeGrant" ],
+    "Resource": "*" } ] }
+
+    https://docs.aws.amazon.com/efs/latest/ug/EFSKMS.html
+
+The policy's other statement has to be the one the KMS guide gives, but for the service it names, so both pages give
+the one policy an AWS managed key has.
+
+It copies the statement, the sentences saying whose it is and what every AWS managed key's policy holds, the alias
+format, each row of the table as it stands, and the statement on the account with the sentence giving it
+(`managedKeys`).
+
+The guide's section of kms:GrantIsForAWSResource says it holds nothing of the request, but whether an AWS service makes
+it for the user:
 
     Allows or denies permission for the CreateGrant, ListGrants, or RevokeGrant operations only when an AWS service
     integrated with AWS KMS calls the operation on the user's behalf. This condition key only applies for Forward
-    access sessions. [...] It allows AWS services that are integrated with AWS KMS, such as Amazon EBS, to create
-    grants on this KMS key on behalf of the specified principal. [...]
-    "Condition": { "Bool": { "kms:GrantIsForAWSResource": true } }
+    access sessions.
 
-Each such key (`forwarded`) has the condition type its table gives, the operations its first sentence names, and, for a
-Boolean one, the value of its example's `Bool` condition and the sentence saying that statement allows the services.
+    https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html
+
+It copies such a key, with the operations and the sentences saying so (`forwardedCalls`).
 
 Each entry keeps the sentences it is read from. Nothing in the output is written by hand;
-regen_request_condition_keys.py reads it.
+regen_request_condition_keys.py reads it, and regen_iam_authorized_actions.py its `forwardedCalls`.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_kms_conditions.py           # rewrite the vendored file from the page
@@ -185,6 +199,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 import vendored_sources
 from fetch_eks_conditions import fetch_url, key_rows, text
 
@@ -194,12 +209,13 @@ USAGE = "https://docs.aws.amazon.com/kms/latest/developerguide/monitoring-keys-d
 CREATE_PRIMARY = "https://docs.aws.amazon.com/kms/latest/developerguide/create-primary-keys.html"
 ABAC = "https://docs.aws.amazon.com/kms/latest/developerguide/abac.html"
 CONCEPTS = "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html"
+EFS_KMS = "https://docs.aws.amazon.com/efs/latest/ug/EFSKMS.html"
 # The pages, in the order `stale` takes them.
-PAGES = (PAGE, GUIDE, USAGE, CREATE_PRIMARY, ABAC, CONCEPTS)
+PAGES = (PAGE, GUIDE, USAGE, CREATE_PRIMARY, ABAC, CONCEPTS, EFS_KMS)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("keys", "rows", "properties", "associations", "abac", "managedKeys", "forwarded")
+FIELDS = ("keys", "rows", "properties", "associations", "abac", "managedKeys", "forwardedCalls")
 
 KEY_RE = re.compile(r"^kms:\S+$")
 # The section of the page holding its table of condition keys, after the tables of its actions and resource types.
@@ -259,6 +275,10 @@ SAME_RE = re.compile(r"\bbased on whether the request specifies an? [a-z]+ [\w ]
 TRAILING_RE = re.compile(r"\brepresents the number of trailing (?P<unit>[a-z]+)s without\b")
 ROUNDED_RE = re.compile(r"\bThe trailing [a-z]+ value is always rounded (?P<rounding>down|up)\.")
 CONTROL_RE = re.compile(r"\bto control access to the [A-Z]\w+(?: and [A-Z]\w+)* operations\b")
+# Where a section's key is of the calls an AWS service makes for the user alone.
+FORWARDED_RE = re.compile(r"^Allows or denies permission for the [A-Z]\w+(?:, [A-Z]\w+)*,? (?:or|and) [A-Z]\w+ operations "
+                          r"only when an AWS service integrated with AWS KMS calls the operation on the user's behalf\.$")
+FORWARDED_SESSIONS_RE = re.compile(r"^This condition key only applies for Forward access sessions\.$")
 # The usage page's list of the operations whose use is tracked, and its words of one recording it for two keys.
 ABAC_SECTION_RE = re.compile(r'<h2 id="about-abac-kms">(?P<body>.*?)(?=<h2 |\Z)', re.S)
 ABAC_COLUMNS = ["ABAC condition key", "Description", "Policy type", "AWS KMS operations"]
@@ -269,17 +289,17 @@ MANAGED_STATEMENT_RE = re.compile(r"\bThis policy statement is in the key policy
 MANAGED_VIA_RE = re.compile(r"\bAll AWS managed keys use a kms:ViaService condition key in their key policy "
                             r"document\. This condition allows the KMS key to be used only for requests that come "
                             r"from the service that created the KMS key\.")
-# A key's section saying the key applies only to a call a service makes for a principal, and a sentence naming such
-# calls in other words, which is refused.
-FORWARDED_ONLY_RE = re.compile(r"^This condition key only applies for Forward access sessions\.$")
-FORWARDED_MENTION_RE = re.compile(r"\bForward access sessions?\b", re.I)
-# The sentence saying an example statement allows the services integrated with AWS KMS to call for a principal.
-ALLOWS_SERVICES_RE = re.compile(r"^It allows AWS services that are integrated with AWS KMS\b.*\bon behalf of the "
-                                r"specified principal\.$")
 ALIAS_FORMAT_RE = re.compile(r"\bYou can also identify AWS managed keys by their aliases, which have the format "
                              r"(?P<format>aws/ ?service-name), such as aws/\w+\.")
 VIA_TABLE_RE = re.compile(r'<h3 id="viaService_table">.*?(?P<table><table.*?</table>)', re.S)
 VIA_COLUMNS = ["Service name", "AWS KMS ViaService name"]
+# The EFS guide's section giving the whole key policy of its AWS managed key, and the sentence giving it.
+MANAGED_POLICY_SECTION_RE = re.compile(r'<h3 id="efs-aws-managed-key-policy">[^<]*</h3>(?P<body>.*?)(?=<h[1-3] |\Z)',
+                                       re.S)
+MANAGED_POLICY_RE = re.compile(r"\bThe KMS policy JSON for the AWS managed key for (?P<service>[A-Z][\w ]+?), "
+                               r"(?P<alias>aws/[a-z0-9-]+),? is as follows:")
+# The principal of a statement on an account: the account itself, by its root ARN.
+ACCOUNT_ROOT_RE = re.compile(r"^arn:aws:iam::\d{12}:root$")
 TRACKED_SECTION_RE = re.compile(r'<h3 id="tracked-crypto-operations">[^<]*</h3>(?P<body>.*?)(?=<h3 |\Z)', re.S)
 TRACKED_RE = re.compile(r"\bOnly the following successful cryptographic operations are tracked\b")
 LISTED_RE = re.compile(r'<li class="listitem">\s*<p><code class="code">(?P<operation>[^<]*)</code></p>\s*</li>')
@@ -489,6 +509,25 @@ def guide_entry(key: str, operations: list[str], said: list[str]) -> dict | None
     return entry
 
 
+def forwarded_calls(sections: list[tuple[str, list[str], list[str]]]) -> list[dict]:
+    """Each key whose section says it holds only where an AWS service calls an operation for the user, a forward access
+    session's call, with the operations that sentence names, which must be those of the key's table."""
+    found = []
+    for key, operations, said in sections:
+        sentence = next((each for each in said if FORWARDED_RE.search(each)), None)
+        if sentence is None:
+            continue
+        sessions = next((each for each in said if FORWARDED_SESSIONS_RE.search(each)), None)
+        named = sorted(name for name in operations if re.search(rf"\b{name}\b", sentence))
+        if sessions is None or named != sorted(operations):
+            raise ValueError(f"{GUIDE} says {key} is of an AWS service's calls for the user, but not that they are "
+                             f"forward access sessions' on each operation of its table: its wording changed")
+        found.append({"key": key, "operations": named, "sentence": sentence, "sessionsSentence": sessions})
+    if not found:
+        raise ValueError(f"{GUIDE} gives no key of an AWS service's calls for the user: its wording changed")
+    return sorted(found, key=lambda entry: entry["key"])
+
+
 def abac_keys(page: str) -> list[dict]:
     """Each row of the ABAC page's table of condition keys: the key, its description, the policy type it is read in
     (`policyType`) and the operations it applies to, each item of the cell, as they stand, footnote marks aside. A table
@@ -518,64 +557,12 @@ def abac_keys(page: str) -> list[dict]:
     return sorted(rows, key=lambda entry: entry["key"])
 
 
-def forwarded_keys(page: str) -> list[dict]:
-    """Each key whose section of the guide says it "only applies for Forward access sessions": a call an AWS service
-    makes for a principal, never the principal's own. It has the condition type its table gives, the operations its
-    first sentence names, the sentence saying so, and, for a Boolean one, the value the `Bool` condition of its
-    section's one example gives it, with the sentence saying the example allows the services integrated with AWS KMS.
-    A section naming such calls in other words, a Boolean key whose example is not one such statement, or a page with
-    no such key, is refused."""
-    found = []
-    for section in GUIDE_SECTION_RE.finditer(page):
-        key = text(section.group("key"))
-        table = TABLE_RE.search(section.group("body"))
-        if not KEY_RE.match(key) or table is None:
-            continue
-        body = section.group("body")[table.end():]
-        said = sentences(body)
-        only = [sentence for sentence in said if FORWARDED_ONLY_RE.match(sentence)]
-        if not only:
-            if any(FORWARDED_MENTION_RE.search(sentence) for sentence in said):
-                raise ValueError(f"{GUIDE} names forward access sessions in {key}'s section in words it does not read: "
-                                 f"its wording changed")
-            continue
-        rows = re.findall(r"<tr>(.*?)</tr>", table.group(0), re.S)
-        cells = re.findall(r"<td[^>]*>(.*?)</td>", rows[-1], re.S) if rows else []
-        if len(cells) != 5 or text(cells[0]) != key:
-            raise ValueError(f"{GUIDE} gives {key} a table of {len(cells)} columns, not the key, its condition and "
-                             f"value types, its operations and its policy types: its layout changed")
-        operations = [text(cell) for cell in re.findall(r"<p>(.*?)</p>", cells[3], re.S)]
-        operations = [name for name in operations if OPERATION_RE.match(name)]
-        entry = {"key": key, "conditionType": text(cells[1]),
-                 "operations": named_operations(said[0], operations) if operations else [],
-                 "operationsSentence": said[0], "sentence": only[0]}
-        if entry["conditionType"] == "Boolean":
-            allows = [sentence for sentence in said if ALLOWS_SERVICES_RE.match(sentence)]
-            samples = SAMPLE_RE.findall(body)
-            if len(allows) != 1 or len(samples) != 1:
-                raise ValueError(f"{GUIDE} gives the Boolean {key}, which applies only for forward access sessions, "
-                                 f"{len(samples)} examples and {len(allows)} sentences saying one allows the services: "
-                                 f"its wording changed")
-            try:
-                statement = json.loads(html.unescape(re.sub(r"<[^>]+>", "", samples[0])))
-            except json.JSONDecodeError as e:
-                raise ValueError(f"{GUIDE} gives {key}'s example as no JSON ({e}): its layout changed")
-            value = statement.get("Condition", {}).get("Bool", {}).get(key) if isinstance(statement, dict) else None
-            if statement.get("Effect") != "Allow" or not isinstance(value, bool):
-                raise ValueError(f"{GUIDE} gives {key}'s example as no allowing statement with a Bool condition on "
-                                 f"it: its layout changed")
-            entry["value"], entry["valueSentence"] = str(value).lower(), allows[0]
-        found.append(entry)
-    if not found:
-        raise ValueError(f"{GUIDE} gives no key that only applies for forward access sessions: its wording changed")
-    return sorted(found, key=lambda entry: entry["key"])
-
-
-def managed_keys(guide_page: str, concepts: str) -> dict:
+def managed_keys(guide_page: str, concepts: str, efs_page: str) -> dict:
     """What the guide says of an AWS managed key's key policy: the statement its `kms:CallerAccount` section says is in
     the key policy of one, with that sentence; the `kms:ViaService` section's sentence on what every one's policy holds;
-    each row of the table of ViaService names, as it stands; and the format of an AWS managed key's alias the concepts
-    page gives. A page saying any of it otherwise, or a statement that is not one JSON statement, is refused."""
+    each row of the table of ViaService names, as it stands; the format of an AWS managed key's alias the concepts
+    page gives; and the statement on the account the EFS guide's whole policy of one holds (`account_statement`).
+    A page saying any of it otherwise, or a statement that is not one JSON statement, is refused."""
     caller = next((section for section in GUIDE_SECTION_RE.finditer(guide_page)
                    if text(section.group("key")) == "kms:CallerAccount"), None)
     said = MANAGED_STATEMENT_RE.search(prose(caller.group("body"))) if caller is not None else None
@@ -614,10 +601,49 @@ def managed_keys(guide_page: str, concepts: str) -> dict:
     alias = ALIAS_FORMAT_RE.search(prose(concepts))
     if alias is None:
         raise ValueError(f"{CONCEPTS} no longer gives the format of an AWS managed key's alias: its wording changed")
+    account = account_statement(efs_page, statement)
     return {"service": said.group("service"), "statementSentence": said.group(0), "statement": statement,
             "viaServiceSentence": via.group(0), "viaServices": rows, "aliasSentence": alias.group(0),
             # The page sets the service's name in italics, which the text reads as a word of its own.
-            "aliasFormat": alias.group("format").replace(" ", "")}
+            "aliasFormat": alias.group("format").replace(" ", ""), **account}
+
+
+def account_statement(efs_page: str, statement: dict) -> dict:
+    """The statement on the account in the whole key policy of an AWS managed key the EFS guide gives, the one whose
+    principal is the account, with the sentence giving the policy. The policy holds two statements, and the other has to
+    be `statement`, the one the KMS guide gives, but for the service and the account its condition names, so the two
+    pages give one policy. A page saying it otherwise, or a policy that is not one JSON document, is refused."""
+    section = MANAGED_POLICY_SECTION_RE.search(efs_page)
+    if section is None:
+        raise ValueError(f"{EFS_KMS} has no section giving the key policy of its AWS managed key: its layout changed")
+    said = MANAGED_POLICY_RE.search(prose(section.group("body")))
+    if said is None:
+        raise ValueError(f"{EFS_KMS} no longer says its sample is the key policy of its AWS managed key: its wording "
+                         f"changed")
+    samples = SAMPLE_RE.findall(section.group("body"))
+    if len(samples) != 1:
+        raise ValueError(f"{EFS_KMS} gives its AWS managed key's policy {len(samples)} samples, not the one policy: "
+                         f"its layout changed")
+    try:
+        policy = json.loads(html.unescape(re.sub(r"<[^>]+>", "", samples[0])))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{EFS_KMS} gives its AWS managed key's policy as no JSON ({e}): its layout changed")
+    statements = policy.get("Statement") if isinstance(policy, dict) else None
+    if not isinstance(statements, list) or len(statements) != 2 or not all(isinstance(s, dict) for s in statements):
+        raise ValueError(f"{EFS_KMS} gives its AWS managed key's policy as no two statements: its layout changed")
+    accounts = [s for s in statements if s.get("Effect") == "Allow" and isinstance(s.get("Principal"), dict)
+                and set(s["Principal"]) == {"AWS"} and ACCOUNT_ROOT_RE.match(str(s["Principal"]["AWS"]))
+                and "Condition" not in s]
+    if len(accounts) != 1:
+        raise ValueError(f"{EFS_KMS} gives its AWS managed key's policy no one unconditioned statement on the account: "
+                         f"its layout changed")
+    use = next(s for s in statements if s is not accounts[0])
+    named = {key: value for key, value in statement.items() if key not in ("Sid", "Condition")}
+    if ({key: value for key, value in use.items() if key not in ("Sid", "Condition")} != named
+            or set(use.get("Condition", {}).get("StringEquals", {})) != set(statement["Condition"]["StringEquals"])):
+        raise ValueError(f"{EFS_KMS} gives its AWS managed key's policy a statement other than the one {GUIDE} gives: "
+                         f"their wording changed")
+    return {"accountSentence": said.group(0), "accountStatement": accounts[0]}
 
 
 def build(fetch) -> dict:
@@ -682,18 +708,17 @@ def build(fetch) -> dict:
                     "each row of the ABAC page's table of condition keys, with the policy type it is read in and the "
                     "operations it applies to; and the statement the guide says is in the key policy of an AWS "
                     "managed key, what it says every one's policy holds, each row of its table of ViaService names "
-                    "and the format of an AWS managed key's alias the concepts page gives; and each key whose section "
-                    "of the guide says it applies only for forward access sessions, with its condition type, the "
-                    "operations its first sentence names and, for a Boolean one, the value its example allows the "
-                    "services integrated with AWS KMS with.",
+                    "and the format of an AWS managed key's alias the concepts page gives; and the statement on the "
+                    "account of the policy of the AWS managed key the EFS user guide gives whole; and each key the "
+                    "guide says is of the calls an AWS service makes for the user, with the operations it applies to.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
         "rows": [{"key": key, "row": row} for key, row in sorted(rows)],
         "properties": properties,
         "associations": associations,
         "abac": abac,
-        "managedKeys": managed_keys(guide_page, fetch(CONCEPTS)),
-        "forwarded": forwarded_keys(guide_page),
+        "managedKeys": managed_keys(guide_page, fetch(CONCEPTS), fetch(EFS_KMS)),
+        "forwardedCalls": forwarded_calls(sections),
     }
 
 
@@ -812,20 +837,22 @@ def _values_of(node, name: str) -> list:
     return []
 
 
-def stale(vendored: dict, page: str, guide: str, usage: str, create_primary: str, abac: str, concepts: str) -> bool:
+def stale(vendored: dict, page: str, guide: str, usage: str, create_primary: str, abac: str, concepts: str,
+          efs: str) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
     return vendored_sources.stale(vendored, build({PAGE: page, GUIDE: guide, USAGE: usage,
                                                    CREATE_PRIMARY: create_primary, ABAC: abac,
-                                                   CONCEPTS: concepts}.__getitem__), FIELDS)
+                                                   CONCEPTS: concepts, EFS_KMS: efs}.__getitem__), FIELDS)
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the Service Authorization Reference and five pages of the KMS developer guide",
+                                "the Service Authorization Reference, five pages of the KMS developer guide and one "
+                                "of the EFS user guide",
                                 "request-condition-keys-sync",
                                 lambda built: f"{len(built['keys'])} keys, {len(built['rows'])} rows")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))
 

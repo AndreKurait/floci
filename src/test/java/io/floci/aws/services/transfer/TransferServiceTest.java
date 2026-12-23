@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.transfer.model.Server;
+import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -83,7 +84,7 @@ class TransferServiceTest {
         Server server = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
         ObjectNode serverRequest = mapper.createObjectNode().put("MaxResults", 1);
@@ -108,9 +109,9 @@ class TransferServiceTest {
         service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "bob", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
@@ -154,7 +155,7 @@ class TransferServiceTest {
         Server server = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
@@ -179,9 +180,9 @@ class TransferServiceTest {
         Server secondServer = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "bob", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
@@ -211,7 +212,7 @@ class TransferServiceTest {
                 null, null, null, null, null);
         for (String name : List.of("alice", "bob", "carol")) {
             service.createUser(server.getServerId(), "us-east-1", name, "role", null,
-                    null, null, null);
+                    null, null, null, null, null);
         }
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
@@ -244,14 +245,14 @@ class TransferServiceTest {
         Server first = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         User firstUser = service.createUser(first.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
 
         requestContext.setAccountId("222222222222");
         requestContext.setRegion("eu-west-1");
         Server second = service.createServer("eu-west-1", null, null, null, null,
                 null, null, null, null, null);
         User secondUser = service.createUser(second.getServerId(), "eu-west-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
 
         assertEquals(List.of(second.getServerId()), service.listServers(null, 100).items().stream()
                 .map(Server::getServerId).toList());
@@ -269,7 +270,7 @@ class TransferServiceTest {
         Server first = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(first.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         service.importSshPublicKey(first.getServerId(), "alice", "ssh-rsa AAAA");
 
         requestContext.setAccountId("222222222222");
@@ -277,7 +278,7 @@ class TransferServiceTest {
         Server second = service.createServer("eu-west-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(second.getServerId(), "eu-west-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
 
         service.deleteServer(second.getServerId());
         requestContext.setAccountId("111111111111");
@@ -400,6 +401,66 @@ class TransferServiceTest {
         assertTrue(cleared.getIdentityProviderDetails().isEmpty());
     }
 
+    @Test
+    void serverSettingsAreStoredMergedByAnUpdateAndReplacedByAConfigurationReplacement() {
+        ServerSettings created = new ServerSettings("cert-1", "IPV4", "before", null,
+                Map.of("TlsSessionResumptionMode", "ENABLED"), null, List.of("arn:aws:logs:us-east-1:1:log-group:g"),
+                null);
+        Server server = service.createServer("us-east-1", null, null, null, null, null, null, null, null, null,
+                created);
+        assertEquals(created, service.getServer(server.getServerId()).getSettings());
+
+        ServerSettings change = new ServerSettings(null, "DUALSTACK", null, "after", null,
+                Map.of("DirectoryListingOptimization", "ENABLED"), null, null);
+        Server merged = service.updateServer(server.getServerId(), null, null, null, null, null, null, change);
+
+        assertEquals(new ServerSettings("cert-1", "DUALSTACK", "before", "after",
+                Map.of("TlsSessionResumptionMode", "ENABLED"), Map.of("DirectoryListingOptimization", "ENABLED"),
+                List.of("arn:aws:logs:us-east-1:1:log-group:g"), null), merged.getSettings());
+
+        Server untouched = service.replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
+                null, null, "TransferSecurityPolicy-2020-06", null);
+        assertEquals(merged.getSettings(), untouched.getSettings());
+
+        Server replaced = service.replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
+                null, null, "TransferSecurityPolicy-2020-06", created);
+        assertEquals(created, replaced.getSettings());
+        assertEquals(created, service.getServer(server.getServerId()).getSettings());
+    }
+
+    @Test
+    void serverSettingsKeepOnlyTheMembersTheApiDefinesAndRefuseValuesOutsideItsRange() {
+        ServerSettings kept = new ServerSettings(null, null, null, null,
+                Map.of("PassiveIp", "10.0.0.7", "Surplus", "dropped"), Map.of("Surplus", "dropped"), null,
+                Map.of("OnUpload", List.of(Map.of("WorkflowId", "w-1", "ExecutionRole", "r", "Surplus", "x"))));
+
+        assertEquals(Map.of("PassiveIp", "10.0.0.7"), kept.protocolDetails());
+        assertTrue(kept.s3StorageOptions().isEmpty());
+        assertEquals(Map.of("OnUpload", List.of(Map.of("WorkflowId", "w-1", "ExecutionRole", "r"))),
+                kept.workflowDetails());
+        assertAll(
+                () -> assertInvalidSetting(() -> new ServerSettings(null, "IPV6", null, null, null, null, null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings("c".repeat(1601), null, null, null, null, null,
+                        null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, "b".repeat(4097), null, null, null,
+                        null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null,
+                        Map.of("TlsSessionResumptionMode", "SOMETIMES"), null, null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null,
+                        Map.of("PassiveIp", "1".repeat(16)), null, null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null, null,
+                        Map.of("DirectoryListingOptimization", "MAYBE"), null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null, null, null,
+                        List.of("a", "b"), null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null, null, null, null,
+                        Map.of("OnUpload", List.of(Map.of("WorkflowId", "w-1"))))));
+    }
+
+    private static void assertInvalidSetting(Runnable construct) {
+        AwsException failure = assertThrows(AwsException.class, construct::run);
+        assertEquals("InvalidRequestException", failure.getErrorCode());
+    }
+
     /**
      * IAM reads the tags a server or a user holds by the ARN alone, in the ARN's account and Region, under every key
      * the handlers find it under (one from before keys named the Region or the account included) and without writing:
@@ -410,7 +471,7 @@ class TransferServiceTest {
         Server server = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, new HashMap<>(Map.of("team", "blue")));
         User user = service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, new HashMap<>(Map.of("team", "red")));
+                null, null, new HashMap<>(Map.of("team", "red")), null, null);
         Server legacy = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, new HashMap<>(Map.of("team", "old")));
         serverStore.deleteForAccount("111111111111", "us-east-1/" + legacy.getServerId());
@@ -440,13 +501,34 @@ class TransferServiceTest {
         assertEquals(Map.of(), service.heldTags("not-an-arn"));
     }
 
+    /** A server or a user is held tagged or not; of another account's ARN, or a connector's, Transfer cannot tell. */
+    @Test
+    void holdsAServerOrAUserAndSaysWhereItCannotTell() {
+        Server server = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, new HashMap<>());
+        User user = service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
+                null, null, null, null, null);
+        TransferStoredResourceArns arns = new TransferStoredResourceArns(service);
+
+        assertEquals(Map.of(), arns.storedTags(user.getArn()));
+        assertEquals(Optional.of(true), arns.holds(server.getArn()));
+        assertEquals(Optional.of(true), arns.holds(user.getArn()));
+        assertEquals(Optional.of(false), arns.holds(server.getArn() + "x"));
+        assertEquals(Optional.of(false), arns.holds(user.getArn() + "x"));
+        assertEquals(Optional.empty(), arns.holds(user.getArn().replace("111111111111", "222222222222")));
+        assertEquals(Optional.empty(), arns.holds(server.getArn().replace(":server/", ":connector/")));
+        assertEquals(Optional.empty(), arns.holds(user.getArn().replace(server.getServerId() + "/", "")));
+        assertEquals(Optional.empty(), arns.holds("arn:aws:s3:::alice"));
+        assertEquals(Optional.empty(), arns.holds("alice"));
+    }
+
     @Test
     void createUserStoresTheGivenKeysAndImportAddsAnother() {
         Server server = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
 
         service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null, List.of("ssh-rsa AAAA"));
+                null, null, null, null, null, List.of("ssh-rsa AAAA"));
         service.importSshPublicKey(server.getServerId(), "alice", "ssh-rsa BBBB");
 
         List<SshPublicKey> keys = service.getUser(server.getServerId(), "alice").getSshPublicKeys();
@@ -463,7 +545,7 @@ class TransferServiceTest {
         doThrow(importFailure).when(failing).importSshPublicKey(server.getServerId(), "alice", "ssh-rsa BAD");
 
         AwsException failure = assertThrows(AwsException.class, () -> failing.createUser(server.getServerId(),
-                "us-east-1", "alice", "role", null, null, null, null, List.of("ssh-rsa BAD")));
+                "us-east-1", "alice", "role", null, null, null, null, null, null, List.of("ssh-rsa BAD")));
 
         assertSame(importFailure, failure);
         assertThrows(AwsException.class, () -> service.getUser(server.getServerId(), "alice"));
@@ -480,7 +562,7 @@ class TransferServiceTest {
         doThrow(cleanupFailure).when(failing).deleteUser(server.getServerId(), "alice");
 
         AwsException failure = assertThrows(AwsException.class, () -> failing.createUser(server.getServerId(),
-                "us-east-1", "alice", "role", null, null, null, null, List.of("ssh-rsa BAD")));
+                "us-east-1", "alice", "role", null, null, null, null, null, null, List.of("ssh-rsa BAD")));
 
         assertSame(importFailure, failure);
         assertSame(cleanupFailure, failure.getSuppressed()[0]);

@@ -256,6 +256,27 @@ class ApiGatewayResourcePolicyIntegrationTest {
     }
 
     @Test
+    void aRefusalLogsNeitherTheSessionsTokenNorItsSecret() {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+        SignedSession session = session(role("policy-role-b", NO_EXECUTE_API_GRANT));
+
+        List<String> logged = LogCapture.formatted(IamEnforcementFilter.class, () -> {
+            try {
+                signedGet(apiId, "x", session).statusCode(403);
+                presignedGet(apiId, "x", session, null).statusCode(403);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals(2, logged.stream().filter(line -> line.startsWith("IAM enforcement DENY")
+                && line.contains(apiId)).count(), logged.toString());
+        assertEquals(List.of(), logged.stream().filter(line -> line.contains(session.sessionToken())
+                || line.contains(session.secretAccessKey())).toList());
+    }
+
+    @Test
     void anAnonymousCallerFromAnotherAddressReachesTheOpenMethod() {
         String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
         String apiId = measuredApi(roleA, ANOTHER_ADDRESS_RANGE);
