@@ -12836,6 +12836,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (vpc.getRegion().equals(region)) {
                     List<Route> gone = new ArrayList<>();
                     synchronized (lockFor(key(region, vpc.getVpcId()))) {
+                        rejectDisassociatingABlockWithSubnets(region, vpc, associationId);
                         vpc.getCidrBlockAssociationSet().stream()
                                 .filter(a -> a.getAssociationId().equals(associationId))
                                 .forEach(a -> {
@@ -12870,6 +12871,58 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Set<String> packetsOnly = new HashSet<>(changed);
         packetsOnly.removeAll(released.keySet());
         notifyPacketTopologyChanged(packetsOnly);
+    }
+
+    /**
+     * The EC2 API reference for DisassociateVpcCidrBlock: "You must detach or delete all gateways and resources that
+     * are associated with the CIDR block before you can disassociate it." A subnet is such a resource, so the
+     * association is refused with DependencyViolation when taking it away would leave a subnet of the VPC, by its
+     * IPv4 or its IPv6 block, inside none of the VPC's blocks. The primary block stays the VPC's whatever happens to
+     * the association that lists it, so a subnet in it is not left out. The reference names no text for the error.
+     * The caller holds the attachment topology lock and the VPC's lock, which CreateSubnet holds to store a subnet.
+     */
+    private void rejectDisassociatingABlockWithSubnets(String region, Vpc vpc, String associationId) {
+        List<String> leaving = new ArrayList<>();
+        List<String> staying = new ArrayList<>();
+        if (isSet(vpc.getCidrBlock())) {
+            staying.add(vpc.getCidrBlock());
+        }
+        for (VpcCidrBlockAssociation association : vpc.getCidrBlockAssociationSet()) {
+            if (association.getAssociationId().equals(associationId)) {
+                leaving.add(association.getCidrBlock());
+            } else {
+                staying.add(association.getCidrBlock());
+            }
+        }
+        for (VpcIpv6CidrBlockAssociation association : vpc.getIpv6CidrBlockAssociationSet()) {
+            if (association.getAssociationId().equals(associationId)) {
+                leaving.add(association.getIpv6CidrBlock());
+            } else {
+                staying.add(association.getIpv6CidrBlock());
+            }
+        }
+        if (leaving.isEmpty()) {
+            return;
+        }
+        for (Subnet subnet : subnets.scan(k -> true)) {
+            if (!region.equals(subnet.getRegion()) || !vpc.getVpcId().equals(subnet.getVpcId())) {
+                continue;
+            }
+            List<String> subnetBlocks = new ArrayList<>();
+            subnetBlocks.add(subnet.getCidrBlock());
+            subnet.getIpv6CidrBlockAssociationSet()
+                    .forEach(association -> subnetBlocks.add(association.getIpv6CidrBlock()));
+            for (String subnetBlock : subnetBlocks) {
+                Optional<String> leavingBlock = leaving.stream()
+                        .filter(block -> CidrCanonicalizer.containsBlock(block, subnetBlock)).findFirst();
+                if (leavingBlock.isPresent() && staying.stream()
+                        .noneMatch(block -> CidrCanonicalizer.containsBlock(block, subnetBlock))) {
+                    throw new AwsException("DependencyViolation", "The CIDR block " + leavingBlock.get() + " of "
+                            + vpc.getVpcId() + " has dependencies and cannot be disassociated: subnet "
+                            + subnet.getSubnetId() + " is in it.", 400);
+                }
+            }
+        }
     }
 
     /**
