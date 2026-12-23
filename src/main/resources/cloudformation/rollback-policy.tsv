@@ -227,7 +227,7 @@ AWS::Kinesis::ResourcePolicy	own
 AWS::Kinesis::Stream	none:the update cannot clear every property
 AWS::Kinesis::StreamConsumer	none:no property is updated in place
 AWS::KinesisFirehose::DeliveryStream	none:the update cannot clear every property
-AWS::Lambda::Alias	unchecked:replaying the previous properties is not checked yet
+AWS::Lambda::Alias	own
 AWS::Lambda::CodeSigningConfig	own
 AWS::Lambda::EventInvokeConfig	own
 AWS::Lambda::EventSourceMapping	none:the update cannot clear every property
