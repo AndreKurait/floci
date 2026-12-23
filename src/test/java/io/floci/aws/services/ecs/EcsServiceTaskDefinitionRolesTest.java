@@ -11,11 +11,24 @@ import java.util.List;
 import static io.floci.aws.services.ecs.EcsServiceFixtures.ACCOUNT;
 import static io.floci.aws.services.ecs.EcsServiceFixtures.REGION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class EcsServiceTaskDefinitionRolesTest {
 
     private static final String TASK_ROLE = "arn:aws:iam::000000000000:role/web-task";
     private static final String EXECUTION_ROLE = "arn:aws:iam::000000000000:role/web-execution";
+
+    /** As a template does it with a Ref to the role. Only the ARN tells whose credentials the task is to get. */
+    @Test
+    void aRoleGivenByItsNameIsKeptAsItsArn() {
+        EcsService service = EcsServiceFixtures.mockModeService();
+
+        TaskDefinition named = register(service, "web-task", "/service/web-execution");
+
+        assertEquals(TASK_ROLE, named.getTaskRoleArn());
+        assertEquals("arn:aws:iam::000000000000:role/service/web-execution", named.getExecutionRoleArn());
+        assertNull(register(service, null, null).getTaskRoleArn());
+    }
 
     @Test
     void aTaskDefinitionsRolesAreTheOnesItsReferencePasses() {
@@ -50,10 +63,14 @@ class EcsServiceTaskDefinitionRolesTest {
     }
 
     private static TaskDefinition register(EcsService service) {
+        return register(service, TASK_ROLE, EXECUTION_ROLE);
+    }
+
+    private static TaskDefinition register(EcsService service, String taskRole, String executionRole) {
         ContainerDefinition app = new ContainerDefinition();
         app.setName("app");
         app.setImage("app:latest");
-        return service.registerTaskDefinition("web", List.of(app), NetworkMode.bridge, null, null, TASK_ROLE,
-                EXECUTION_ROLE, null, REGION);
+        return service.registerTaskDefinition("web", List.of(app), NetworkMode.bridge, null, null, taskRole,
+                executionRole, null, REGION);
     }
 }
