@@ -83,6 +83,7 @@ import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
@@ -6295,11 +6296,73 @@ class Ec2ServiceTest {
         String associationId = service.associateVpcCidrBlock("us-east-1", vpcId, "10.1.0.0/16").getAssociationId();
         assertEquals("10.0.255.0/24",
                 service.createSubnet("us-east-1", vpcId, "10.0.255.9/24", "us-east-1a").getCidrBlock());
-        assertEquals("10.1.1.0/24",
-                service.createSubnet("us-east-1", vpcId, "10.1.1.9/24", "us-east-1a").getCidrBlock());
+        Subnet secondarySubnet = service.createSubnet("us-east-1", vpcId, "10.1.1.9/24", "us-east-1a");
+        assertEquals("10.1.1.0/24", secondarySubnet.getCidrBlock());
+        service.deleteSubnet("us-east-1", secondarySubnet.getSubnetId());
         service.disassociateVpcCidrBlock("us-east-1", associationId);
         assertEquals("InvalidSubnet.Range", assertThrows(AwsException.class,
                 () -> service.createSubnet("us-east-1", vpcId, "10.1.2.0/24", "us-east-1a")).getErrorCode());
+    }
+
+    @Test
+    void disassociateVpcCidrBlockRefusesABlockThatStillHasSubnets() {
+        // EC2 API reference: "You must detach or delete all gateways and resources that are associated with the CIDR
+        // block before you can disassociate it."
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.0.0.0/16", false).getVpcId();
+        String associationId = service.associateVpcCidrBlock("us-east-1", vpcId, "10.1.0.0/16").getAssociationId();
+        Subnet subnet = service.createSubnet("us-east-1", vpcId, "10.1.1.0/24", "us-east-1a");
+        String tableId = service.createRouteTable("us-east-1", vpcId).getRouteTableId();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.disassociateVpcCidrBlock("us-east-1", associationId));
+
+        assertEquals("DependencyViolation", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertTrue(refused.getMessage().contains(subnet.getSubnetId()), refused.getMessage());
+        assertEquals(2, service.describeVpcs("us-east-1", List.of(vpcId), Map.of()).getFirst()
+                .getCidrBlockAssociationSet().size());
+        assertTrue(service.describeRouteTables("us-east-1", List.of(tableId), Map.of()).getFirst().getRoutes()
+                .stream().anyMatch(route -> "10.1.0.0/16".equals(route.getDestinationCidrBlock())));
+
+        service.deleteSubnet("us-east-1", subnet.getSubnetId());
+        service.disassociateVpcCidrBlock("us-east-1", associationId);
+        assertEquals(1, service.describeVpcs("us-east-1", List.of(vpcId), Map.of()).getFirst()
+                .getCidrBlockAssociationSet().size());
+    }
+
+    @Test
+    void disassociateVpcCidrBlockIgnoresSubnetsOfTheVpcsOtherBlocksAndOfOtherVpcs() {
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.0.0.0/16", false).getVpcId();
+        String otherVpcId = service.createVpc("us-east-1", "10.0.0.0/16", false).getVpcId();
+        String associationId = service.associateVpcCidrBlock("us-east-1", vpcId, "10.1.0.0/16").getAssociationId();
+        service.associateVpcCidrBlock("us-east-1", otherVpcId, "10.1.0.0/16");
+        service.createSubnet("us-east-1", vpcId, "10.0.1.0/24", "us-east-1a");
+        service.createSubnet("us-east-1", otherVpcId, "10.1.1.0/24", "us-east-1a");
+
+        service.disassociateVpcCidrBlock("us-east-1", associationId);
+
+        assertEquals(1, service.describeVpcs("us-east-1", List.of(vpcId), Map.of()).getFirst()
+                .getCidrBlockAssociationSet().size());
+    }
+
+    @Test
+    void disassociateVpcCidrBlockRefusesAnIpv6BlockThatStillHasASubnet() {
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.0.0.0/16", false).getVpcId();
+        VpcIpv6CidrBlockAssociation ipv6 = service.associateAmazonProvidedIpv6CidrBlock("us-east-1", vpcId);
+        String ipv6Block = ipv6.getIpv6CidrBlock();
+        String subnetIpv6Block = ipv6Block.substring(0, ipv6Block.indexOf('/')) + "/64";
+        service.createSubnet("us-east-1", vpcId, "10.0.1.0/24", "us-east-1a", null, subnetIpv6Block, false, null,
+                false);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.disassociateVpcCidrBlock("us-east-1", ipv6.getAssociationId()));
+
+        assertEquals("DependencyViolation", refused.getErrorCode());
+        assertEquals(1, service.describeVpcs("us-east-1", List.of(vpcId), Map.of()).getFirst()
+                .getIpv6CidrBlockAssociationSet().size());
     }
 
     @Test
@@ -6510,7 +6573,14 @@ class Ec2ServiceTest {
                 assertFalse(editing.isDone(), "CIDR edits must not mutate the list while subnet validation scans it");
                 resume.countDown();
                 assertEquals("10.1.1.0/24", creating.get(5, TimeUnit.SECONDS).getCidrBlock());
-                editing.get(5, TimeUnit.SECONDS);
+                if (remove) {
+                    // The subnet stored while the disassociation waited is one the block still has.
+                    ExecutionException refused = assertThrows(ExecutionException.class,
+                            () -> editing.get(5, TimeUnit.SECONDS));
+                    assertEquals("DependencyViolation", ((AwsException) refused.getCause()).getErrorCode());
+                } else {
+                    editing.get(5, TimeUnit.SECONDS);
+                }
             } finally {
                 resume.countDown();
                 workers.shutdownNow();
