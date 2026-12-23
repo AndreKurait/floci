@@ -20,6 +20,7 @@ import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.Rule;
+import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.NamedVpcs;
@@ -517,6 +518,48 @@ class ElbV2DedicatedListenerSocketTest {
         Listener listener = listener("relayed", "HTTP");
         placed(listener, "internet-facing");
         publishRuntime(plane, listener, REGION, null, List.of(forward(listener, group)));
+    }
+
+    // Catches: a rule for an address range that serves every client, or none in the range.
+    @Test
+    void aSourceIpRuleServesOnlyClientsInItsRange() throws Exception {
+        guard();
+        Listener selected = listener("ranged", "HTTP");
+        placed(selected, "internet-facing");
+        publishRuntime(plane, selected, REGION, null, List.of(
+                fromSource(selected, "in range", "10.0.0.0/8", "172.17.0.9/32"), fixedResponse(selected, "other")));
+        awaitListening(sharedPort);
+        String host = "ranged-1.elb.localhost.floci.io";
+
+        assertTrue(httpGet(sharedPort, host).endsWith("other"));
+        relayFor("172.17.0.9");
+        assertTrue(httpGet(sharedPort, host).endsWith("in range"));
+        relayFor("172.17.0.10");
+        assertTrue(httpGet(sharedPort, host).endsWith("other"));
+    }
+
+    // Catches: a rule for an address range that takes the node's relay for the client.
+    @Test
+    void aSourceIpRuleServesNoClientThatTheNodesRelayHides() throws Exception {
+        when(plane.elbV2Service.dedicatedListenerHost()).thenReturn("127.0.0.1");
+        Listener selected = listener("hidden", "HTTP");
+        publishRuntime(plane, selected, REGION, null, List.of(
+                fromSource(selected, "in range", "127.0.0.0/8"), fixedResponse(selected, "other")));
+
+        assertTrue(httpGet(plane.dedicatedPort(selected.getListenerArn(), port -> false), "hidden").endsWith("other"));
+    }
+
+    /** A rule before the default one, for clients in {@code blocks}. */
+    private static Rule fromSource(Listener listener, String body, String... blocks) {
+        RuleCondition condition = new RuleCondition();
+        condition.setField("source-ip");
+        condition.setSourceIpValues(List.of(blocks));
+        Rule rule = fixedResponse(listener, body);
+        rule.setRuleArn(listener.getListenerArn().replace(":listener/", ":listener-rule/") + "/source");
+        rule.setPriority("1");
+        rule.setDefault(false);
+        rule.setConditions(List.of(condition));
+        return rule;
     }
 
     /** Where the TLS proxy sends a connection for the listener's load balancer; null until its server listens. */

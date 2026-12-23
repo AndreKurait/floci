@@ -306,6 +306,11 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 - For a target group with `ProtocolVersion: GRPC`, ELBv2 stores and returns `Matcher.GrpcCode`, which defaults to `12`. This is management API support. The current health checker and request forwarder still speak HTTP/1.1.
 - Each `CreateListener` automatically creates an immutable default rule (`priority=default`, `isDefault=true`). This rule cannot be deleted; use `ModifyListener` to change its action.
 - `PathPatternConfig.RegexValues` supports regex conditions in `CreateRule`, `ModifyRule`, `DescribeRules`, and CloudFormation `ListenerRule`. Each expression is 1 to 128 characters; a condition accepts either glob `Values` or `RegexValues`. Rules containing path regexes allow at most three match evaluations per condition and five across the rule. Expressions match the whole request path, excluding its query string, and multiple expressions are ORed. Matching uses RE2/J with bounded, linear-time execution. Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines, and Unicode character classes are rejected. Escaped or quoted literal text remains valid. Existing `Values` glob matching is unchanged.
+- A `source-ip` condition matches when one of its blocks holds the client's address, the one Floci adds to `X-Forwarded-For`.
+  A client on the Docker host that connects to a published port has the Docker network's gateway as its address, and so has
+  every client on Docker Desktop. With [addresses in a VPC](#addresses-in-a-vpc), the relay of a load balancer's node hides the
+  client from Floci, so there the condition matches no request: a rule that allows a range doesn't, and one that blocks a
+  range doesn't either.
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.
 - Rule priorities are unique per listener: `CreateRule` and `SetRulePriorities` only reject a priority held by another rule on the same listener. `SetRulePriorities` is atomic: all priority assignments are validated before any change is committed.
 - `DeleteTargetGroup` is rejected with `ResourceInUse` while the target group is referenced by any listener or rule.

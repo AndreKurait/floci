@@ -12,6 +12,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RepeatedWarnings;
 import io.floci.aws.core.common.RequestHost;
@@ -919,7 +920,7 @@ public class ElbV2DataPlane implements Resettable {
                 req.response().setStatusCode(502).end("No listener");
                 return;
             }
-            routeRequest(req, listener, req.remoteAddress());
+            routeNodeRequest(req, listener);
         }));
         int port = awaitListening(server.listen().map(HttpServer::actualPort), server::close);
         return new DedicatedSocket(port, binding.secure(), false, server::close, keyManager, binding.certificates(), owner);
@@ -2328,17 +2329,21 @@ public class ElbV2DataPlane implements Resettable {
 
     private void handleListener(HttpServerRequest req, SocketAddress client, RoutedListener listener) {
         RequestScopes.runAs(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
-                () -> dispatchListener(req, client, listener));
+                () -> dispatchListener(req, client, client, listener));
     }
 
-    private void routeRequest(HttpServerRequest req, RoutedListener listener, SocketAddress client) {
-        handleListener(req, client, listener);
+    /** A request through a load balancer node's relay, from whose connection Floci cannot tell the client. */
+    private void routeNodeRequest(HttpServerRequest req, RoutedListener listener) {
+        RequestScopes.runAs(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
+                () -> dispatchListener(req, req.remoteAddress(), null, listener));
     }
 
-    private void dispatchListener(HttpServerRequest req, SocketAddress client, RoutedListener listener) {
+    /** {@code source} is the client {@code source-ip} conditions are checked against, null when it is not known. */
+    private void dispatchListener(HttpServerRequest req, SocketAddress client, SocketAddress source,
+                                  RoutedListener listener) {
         ElbV2AccessLogEntry accessLog = accessLogEntry(req, listener, client);
         for (CompiledRule compiled : listener.chain()) {
-            if (compiled.matches(req)) {
+            if (compiled.matches(req, source)) {
                 accessLog.matched(compiled.rule.isDefault(), compiled.rule.getPriority());
                 executeAction(req, client, compiled.action, listener.region(), listener.arn(), accessLog);
                 return;
@@ -3472,19 +3477,19 @@ public class ElbV2DataPlane implements Resettable {
             return pathRegexMatches(patterns, path);
         }
 
-        boolean matches(HttpServerRequest req) {
+        boolean matches(HttpServerRequest req, SocketAddress source) {
             if (rule.isDefault()) {
                 return true;
             }
             for (RuleCondition condition : rule.getConditions()) {
-                if (!matchesCondition(condition, req)) {
+                if (!matchesCondition(condition, req, source)) {
                     return false;
                 }
             }
             return true;
         }
 
-        private boolean matchesCondition(RuleCondition condition, HttpServerRequest req) {
+        private boolean matchesCondition(RuleCondition condition, HttpServerRequest req, SocketAddress source) {
             String field = condition.getField();
             if (field == null) {
                 return true;
@@ -3533,7 +3538,8 @@ public class ElbV2DataPlane implements Resettable {
                         return paramValue != null && globMatches(valuePattern, paramValue);
                     });
                 }
-                case "source-ip" -> true;
+                case "source-ip" -> source != null && condition.getSourceIpValues().stream()
+                        .anyMatch(block -> CidrCanonicalizer.contains(block, source.hostAddress()));
                 default -> true;
             };
         }
