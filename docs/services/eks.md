@@ -113,12 +113,11 @@ Access policies are management metadata, like the entries they belong to: Floci 
 
 The principal ARN in an access-entry path should be URL-encoded, as the SDKs and the CLI send it. Sent unencoded, a principal whose ARN ends in `/access-policies` (a role named `access-policies`) is read as the access-policies route of the shorter principal before it. A DELETE is a disassociate only when a cluster access policy ARN follows `access-policies`, so an entry with `access-policies` inside its IAM path can always be deleted.
 
-`UpdateAccessEntry` uses the native POST route and returns the complete access entry. It replaces only supplied
-`username` and `kubernetesGroups`, retaining the entry ARN, principal, type, tags, creation time, stable principal ID,
-creation token and policy associations. Both fields are validated before publishing one detached replacement;
-invalid usernames, malformed field types and node-entry overrides cannot partially apply another field.
-Floci accepts an empty group list as clearing the groups and omitted or null members as unchanged. These empty/null
-rules are local behavior consistent with the compared emulator source, without a separate live AWS oracle.
+`UpdateAccessEntry` uses the native POST route and returns the complete access entry. It takes `username` and
+`kubernetesGroups` as the entry's whole identity: one the request leaves out goes back to its default, the username EKS
+generates for the principal and no groups. It retains the entry ARN, principal, type, tags, creation time, stable
+principal ID, creation token and policy associations. Both fields are validated before publishing one detached
+replacement; invalid usernames, malformed field types and node-entry overrides cannot partially apply another field.
 `clientRequestToken` is accepted but does not maintain a historical update-response replay cache.
 
 The update shares the cluster-deletion lock and the access-entry service lock. Entries remain scoped to the caller's
@@ -134,6 +133,10 @@ stored values to satisfy conditions, and an explicit empty group list supplies a
 rule is a local policy: the AWS service reference does not fully specify the fallback behavior. The update does not
 populate `eks:accessEntryType`, whose meaning for an API without a type input is not established here. This change does
 not add Kubernetes authorization, node bootstrap behavior or broader EKS IAM condition support.
+
+In CloudFormation, `AWS::EKS::AccessEntry` creates the entry, associates its `AccessPolicies` and updates both in
+place; whoever runs the stack needs the permission of each of these requests
+([permissions for a stack's resources](cloudformation.md#permissions-for-a-stacks-resources)).
 
 Access entries use EKS storage and retain the IAM principal's stable ID internally. Cluster deletion removes its entries, and a cluster recreated with the same name does not inherit previous entries or pagination tokens.
 

@@ -72,6 +72,22 @@ public class CfnResourceAccess {
     }
 
     /**
+     * Requires what the request {@code operation} with the JSON {@code body}, its members named as the SDK's input
+     * names them, needs when it is made directly in {@code region}, as {@link #requireIam} does for a request to IAM.
+     *
+     * @throws AwsException {@code AccessDenied} when it may not be made
+     */
+    public void require(String operation, JsonNode body, String region) {
+        if (!enforces()) {
+            return;
+        }
+        String partition = AwsRegions.partitionFor(region);
+        SentRequest request = SentRequest.json(body);
+        refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
+                decision(partition, region, request)));
+    }
+
+    /**
      * The {@code iam:PassRole} check of each role the JSON request {@code body} for {@code operation} passes when it is
      * made in {@code region}, read as the same direct request's are.
      */

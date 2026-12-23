@@ -3861,7 +3861,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * The access entry whose ARN is {@code arn} in {@code account}, read in place in the cluster the ARN names and
      * matched on the whole ARN it records, as {@link #tagsInAccount} reads its tags; none when there is no such entry.
      */
-    Optional<AccessEntry> accessEntryInAccount(String account, String arn) {
+    public Optional<AccessEntry> accessEntryInAccount(String account, String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
         if (accessEntries == null || parts.length < 2 || !EksResourceType.ACCESS_ENTRY.stem().equals(parts[0]) || parts[1].isEmpty()) {

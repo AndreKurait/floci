@@ -613,6 +613,11 @@
     "SubnetId",
     "FileSystemId"
   ],
+  "AWS::EKS::AccessEntry": [
+    "PrincipalArn",
+    "ClusterName",
+    "Type"
+  ],
   "AWS::EKS::Cluster": [
     "OutpostConfig",
     "EncryptionConfig",

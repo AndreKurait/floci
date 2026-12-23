@@ -607,7 +607,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * As above, and also for a property the template says as before but whose value moved with a resource it reads:
      * the latest version of a launch template, or the ID of a resource this update replaces.
      */
-    private static boolean changed(PropertyChanges changes, String name, ProvisionContext ctx) {
+    static boolean changed(PropertyChanges changes, String name, ProvisionContext ctx) {
         PropertyChanges.PropertyChange change = changes.byName().get(name);
         if (change == null || change.kind() != PropertyChanges.Kind.UNCHANGED) {
             return changed(changes, name);

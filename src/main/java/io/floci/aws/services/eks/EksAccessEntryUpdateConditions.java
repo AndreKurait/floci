@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Conditions for the native UpdateAccessEntry route only. */
+/** Conditions of an UpdateAccessEntry request, made directly or sent as JSON for a caller. */
 @ApplicationScoped
 public class EksAccessEntryUpdateConditions {
     private static final Set<String> REQUEST_ONLY_KEYS = Set.of("eks:username", "eks:kubernetesGroups");
@@ -34,6 +34,29 @@ public class EksAccessEntryUpdateConditions {
         return "eks:UpdateAccessEntry".equals(action) ? REQUEST_ONLY_KEYS : Set.of();
     }
 
+    /** The keys the request's JSON {@code body} gives: the username and the groups it sets. */
+    public static Map<String, List<String>> ofBody(JsonNode body) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        if (body == null || !body.isObject()) {
+            return conditions;
+        }
+        JsonNode username = body.get("username");
+        if (username != null && username.isString()) {
+            conditions.put("eks:username", List.of(username.stringValue()));
+        }
+        JsonNode groups = body.get("kubernetesGroups");
+        if (groups != null && groups.isArray()) {
+            List<String> values = new ArrayList<>();
+            for (JsonNode group : groups) {
+                if (group.isString()) {
+                    values.add(group.stringValue());
+                }
+            }
+            conditions.put("eks:kubernetesGroups", List.copyOf(values));
+        }
+        return conditions;
+    }
+
     public Map<String, List<String>> resolve(ContainerRequestContext context) {
         String[] path = IamActionRegistry.routedPath(context).substring(1).split("/", 4);
         if (path.length != 4 || !"clusters".equals(path[0]) || !"access-entries".equals(path[2])) {
@@ -45,23 +68,7 @@ public class EksAccessEntryUpdateConditions {
         conditions.put("eks:clusterName", List.of(cluster));
         conditions.put("eks:principalArn", List.of(principal));
         // EKS's held-resource ARN lookup reads only the path, so buffer this action's body explicitly.
-        JsonNode body = arnBuilder.readJsonBody(context);
-        if (body != null && body.isObject()) {
-            JsonNode username = body.get("username");
-            if (username != null && username.isString()) {
-                conditions.put("eks:username", List.of(username.stringValue()));
-            }
-            JsonNode groups = body.get("kubernetesGroups");
-            if (groups != null && groups.isArray()) {
-                List<String> values = new ArrayList<>();
-                for (JsonNode group : groups) {
-                    if (group.isString()) {
-                        values.add(group.stringValue());
-                    }
-                }
-                conditions.put("eks:kubernetesGroups", List.copyOf(values));
-            }
-        }
+        conditions.putAll(ofBody(arnBuilder.readJsonBody(context)));
         eks.findAccessEntryUpdateTarget(cluster, principal).map(AccessEntry::tags).ifPresent(tags ->
                 tags.forEach((key, value) -> {
                     if (key != null && value != null) {

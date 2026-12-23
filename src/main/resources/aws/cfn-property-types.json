@@ -15,6 +15,7 @@
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
+    "AWS::EKS::AccessEntry": "AWS::EKS::AccessEntry",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
     "AWS::EKS::Nodegroup": "AWS::EKS::Nodegroup",
     "AWS::EMR::Cluster": "AWS::EMR::Cluster",
@@ -2181,6 +2182,94 @@
         "ReadOnly": "Boolean",
         "SourceContainer": "String"
       }
+    },
+    "AWS::EKS::AccessEntry": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "AWS::EKS::AccessEntry.ClusterName",
+        "PrincipalArn": "AWS::EKS::AccessEntry.PrincipalArn",
+        "Username": "String",
+        "Tags": "AWS::EKS::AccessEntry.Tags",
+        "AccessEntryArn": "String",
+        "KubernetesGroups": "AWS::EKS::AccessEntry.KubernetesGroups",
+        "AccessPolicies": "AWS::EKS::AccessEntry.AccessPolicies",
+        "Type": "String"
+      },
+      "required": [
+        "PrincipalArn",
+        "ClusterName"
+      ]
+    },
+    "AWS::EKS::AccessEntry.AccessPolicies": {
+      "type": "list",
+      "member": "AWS::EKS::AccessEntry/AccessPolicy",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::EKS::AccessEntry.ClusterName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::AccessEntry.KubernetesGroups": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EKS::AccessEntry.PrincipalArn": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::AccessEntry.Tags": {
+      "type": "list",
+      "member": "AWS::EKS::AccessEntry/Tag",
+      "uniqueItems": true
+    },
+    "AWS::EKS::AccessEntry/AccessPolicy": {
+      "type": "structure",
+      "members": {
+        "PolicyArn": "String",
+        "AccessScope": "AWS::EKS::AccessEntry/AccessScope"
+      },
+      "required": [
+        "PolicyArn",
+        "AccessScope"
+      ]
+    },
+    "AWS::EKS::AccessEntry/AccessScope": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Namespaces": "AWS::EKS::AccessEntry/AccessScope.Namespaces"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::EKS::AccessEntry/AccessScope.Namespaces": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EKS::AccessEntry/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EKS::AccessEntry/Tag.Key",
+        "Value": "AWS::EKS::AccessEntry/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EKS::AccessEntry/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::EKS::AccessEntry/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::EKS::Cluster": {
       "type": "structure",

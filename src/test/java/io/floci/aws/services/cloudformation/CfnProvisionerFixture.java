@@ -43,6 +43,7 @@ import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProv
 import io.floci.aws.services.cloudformation.provisioners.BedrockCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CdkMetadataCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
+import io.floci.aws.services.cloudformation.provisioners.CfnEksAccessEntries;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
@@ -85,6 +86,7 @@ import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EfsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EksAccessEntryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EksCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheServerlessCfnProvisioner;
@@ -591,6 +593,7 @@ final class CfnProvisionerFixture {
             }
             if (eksService != null) {
                 discovered.add(new EksCfnProvisioner(eksService, mock(CfnOperationCaller.class)));
+                discovered.add(new EksAccessEntryCfnProvisioner(eksService, mock(CfnEksAccessEntries.class)));
             }
             if (elbV2Service != null) {
                 discovered.add(new ElbV2CfnProvisioner(elbV2Service));

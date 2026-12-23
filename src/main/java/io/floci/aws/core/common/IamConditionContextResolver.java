@@ -2500,6 +2500,14 @@ public class IamConditionContextResolver {
                     clock.instant()));
             case "s3:PutObjectLegalHold" -> withObjectLockConditions(conditions, S3ObjectActions.objectLockConditions(
                     null, null, nestedText(body, "LegalHold", "Status"), clock.instant()));
+            case "eks:UpdateAccessEntry" -> {
+                // The table reads no member for this action, whose keys the filter reads from the request as well.
+                Map<String, List<String>> keys = EksAccessEntryUpdateConditions.ofBody(body);
+                if (conditions != null) {
+                    keys.putAll(conditions);
+                }
+                yield keys;
+            }
             default -> conditions;
         };
     }

@@ -128,6 +128,7 @@ AWS::ECS::TaskDefinition	own
 AWS::EFS::AccessPoint	own
 AWS::EFS::FileSystem	own
 AWS::EFS::MountTarget	own
+AWS::EKS::AccessEntry	own
 AWS::EKS::Cluster	own
 AWS::EKS::Nodegroup	own
 AWS::EMR::Cluster	own
