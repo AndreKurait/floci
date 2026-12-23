@@ -6,6 +6,8 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.redshift.RedshiftClusterSettings;
+import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -19,7 +21,9 @@ import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -36,6 +40,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(RedshiftClusterCfnProvisioner.class);
     private static final String CLUSTER_IDENTIFIER_ATTR = CfnRollback.USES_ATTR_PREFIX + "RedshiftClusterIdentifier";
     private static final String SNAPSHOT_IDENTIFIER_ATTR = CfnRollback.USES_ATTR_PREFIX + "RedshiftSnapshotIdentifier";
+    private static final String SNAPSHOT_SOURCE_ATTR = CfnRollback.USES_ATTR_PREFIX + "RedshiftSnapshotSource";
     private static final String RESTORE_MASTER_USERNAME_ATTR = CfnRollback.USES_ATTR_PREFIX + "RedshiftRestoreMasterUsername";
     private static final String MASTER_USER_PASSWORD_HASH_ATTR = CfnRollback.USES_ATTR_PREFIX + "RedshiftMasterUserPasswordHash";
     private static final String DB_NAME_ATTR = CfnRollback.USES_ATTR_PREFIX + "RedshiftDBName";
@@ -44,16 +49,21 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     private static final String PARAMETER_GROUP = "AWS::Redshift::ClusterParameterGroup";
     private static final String SUBNET_GROUP = "AWS::Redshift::ClusterSubnetGroup";
     private static final String SECURITY_GROUP = "AWS::Redshift::ClusterSecurityGroup";
+    /** AutomatedSnapshotRetentionPeriod of a template that leaves it out: "Default value is 1". */
+    private static final int DEFAULT_AUTOMATED_RETENTION_DAYS = 1;
     private static final int IDENTIFIER_MAX_LENGTH = 63;
     private static final int METADATA_NAME_MAX_LENGTH = 255;
 
     private final RedshiftService redshiftService;
     private final CfnOperationCaller operationCaller;
+    private final RedshiftResourcePolicies resourcePolicies;
 
     @Inject
-    public RedshiftClusterCfnProvisioner(RedshiftService redshiftService, CfnOperationCaller operationCaller) {
+    public RedshiftClusterCfnProvisioner(RedshiftService redshiftService, CfnOperationCaller operationCaller,
+                                         RedshiftResourcePolicies resourcePolicies) {
         this.redshiftService = redshiftService;
         this.operationCaller = operationCaller;
+        this.resourcePolicies = resourcePolicies;
     }
 
     @Override
@@ -125,6 +135,11 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationException",
                     "MasterUserPassword is required unless ManageMasterPassword is set", 400);
         }
+        String snapshotClusterIdentifier = blankToNull(ctx.resolveOptional(props, "SnapshotClusterIdentifier"));
+        String ownerAccount = blankToNull(ctx.resolveOptional(props, "OwnerAccount"));
+        String snapshotSource = snapshotIdentifier == null || snapshotClusterIdentifier == null && ownerAccount == null
+                ? null : Objects.toString(ownerAccount, "") + "/" + Objects.toString(snapshotClusterIdentifier, "");
+        RedshiftClusterSettings settings = clusterSettings(props, ctx);
         String subnetGroup = ctx.resolveOptional(props, "ClusterSubnetGroupName");
         List<String> securityGroups = ctx.resolveStringList(props, "VpcSecurityGroupIds");
 
@@ -135,7 +150,8 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         String explicitId = ctx.resolveOptional(props, "ClusterIdentifier");
         Cluster prior = ctx.isUpdate() ? findExistingCluster(ctx.priorPhysicalId()) : null;
         boolean snapshotChanged = ctx.isUpdate()
-                && !Objects.equals(snapshotIdentifier, attributesBefore.get(SNAPSHOT_IDENTIFIER_ATTR));
+                && (!Objects.equals(snapshotIdentifier, attributesBefore.get(SNAPSHOT_IDENTIFIER_ATTR))
+                || !Objects.equals(snapshotSource, attributesBefore.get(SNAPSHOT_SOURCE_ATTR)));
         boolean masterUsernameChanged = snapshotIdentifier == null
                 ? prior != null && masterUsername != null && !masterUsername.equals(prior.getMasterUsername())
                 : ctx.isUpdate() && !Objects.equals(masterUsername, attributesBefore.get(RESTORE_MASTER_USERNAME_ATTR));
@@ -177,8 +193,9 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                     passwordToApply, ctx.resolveOptional(props, "ClusterParameterGroupName"),
                     securityGroups, null, null, null, operationCaller.caller(ctx.region()));
         } else if (snapshotIdentifier != null) {
-            cluster = redshiftService.restoreFromClusterSnapshot(id, snapshotIdentifier, nodeType, subnetGroup,
-                    manageMasterPassword, ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"), ctx.region(),
+            cluster = redshiftService.restoreFromClusterSnapshot(id, snapshotIdentifier, snapshotClusterIdentifier,
+                    ownerAccount, nodeType, subnetGroup, manageMasterPassword,
+                    ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"), ctx.region(),
                     operationCaller.caller(ctx.region()));
             String parameterGroup = ctx.resolveOptional(props, "ClusterParameterGroupName");
             if (parameterGroup != null || !securityGroups.isEmpty()) {
@@ -186,7 +203,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                     cluster = redshiftService.modifyCluster(id, nodeType, numberOfNodes(props, ctx),
                             null, parameterGroup, securityGroups);
                 } catch (RuntimeException failure) {
-                    cleanupRestoredCluster(id, failure);
+                    cleanupFreshCluster(id, failure);
                     throw failure;
                 }
             }
@@ -200,18 +217,13 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                     subnetGroup, securityGroups);
         }
 
-        // A template without the property means a private cluster, on an update too.
-        boolean publiclyAccessible = Boolean.parseBoolean(ctx.resolveOptional(props, "PubliclyAccessible"));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         try {
-            if (publiclyAccessible != cluster.isPubliclyAccessible()) {
-                cluster = redshiftService.modifyCluster(id, null, null, null, null, null, null, null,
-                        publiclyAccessible);
-            }
+            cluster = reconcileCluster(id, props, ctx, cluster, settings);
             reconcileTags(redshiftService.clusterArn(id), cluster.getTags(), tags);
         } catch (RuntimeException failure) {
-            if (snapshotIdentifier != null && !ctx.reusesPriorEntity(id)) {
-                cleanupRestoredCluster(id, failure);
+            if (!ctx.reusesPriorEntity(id)) {
+                cleanupFreshCluster(id, failure);
             }
             throw failure;
         }
@@ -222,9 +234,13 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(CLUSTER_IDENTIFIER_ATTR, explicitId);
         }
         r.getAttributes().remove(SNAPSHOT_IDENTIFIER_ATTR);
+        r.getAttributes().remove(SNAPSHOT_SOURCE_ATTR);
         r.getAttributes().remove(RESTORE_MASTER_USERNAME_ATTR);
         if (snapshotIdentifier != null) {
             r.getAttributes().put(SNAPSHOT_IDENTIFIER_ATTR, snapshotIdentifier);
+            if (snapshotSource != null) {
+                r.getAttributes().put(SNAPSHOT_SOURCE_ATTR, snapshotSource);
+            }
             if (masterUsername != null) {
                 r.getAttributes().put(RESTORE_MASTER_USERNAME_ATTR, masterUsername);
             }
@@ -248,12 +264,182 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("ClusterNamespaceArn", namespaceArn(ctx, id));
     }
 
-    private void cleanupRestoredCluster(String id, RuntimeException failure) {
+    private void cleanupFreshCluster(String id, RuntimeException failure) {
         try {
             redshiftService.deleteCluster(id);
         } catch (RuntimeException cleanupFailure) {
             failure.addSuppressed(cleanupFailure);
-            LOG.warnv(cleanupFailure, "Failed to clean up restored cluster {0}", id);
+            LOG.warnv(cleanupFailure, "Failed to clean up cluster {0}", id);
+        }
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    /** What the template says of the settings Floci stores and reports; refused here, before a cluster is created. */
+    private RedshiftClusterSettings clusterSettings(JsonNode props, ProvisionContext ctx) {
+        Boolean relocation = ctx.resolveOptionalBoolean(props, "AvailabilityZoneRelocation");
+        if (relocation == null) {
+            relocation = relocationFromStatus(ctx.resolveOptional(props, "AvailabilityZoneRelocationStatus"));
+        }
+        return new RedshiftClusterSettings(ctx.resolveOptionalBoolean(props, "Encrypted"),
+                ctx.resolveOptional(props, "KmsKeyId"), ctx.resolveOptional(props, "PreferredMaintenanceWindow"),
+                ctx.resolveOptionalBoolean(props, "AllowVersionUpgrade"),
+                ctx.resolveOptionalBoolean(props, "EnhancedVpcRouting"), ctx.resolveOptional(props, "AvailabilityZone"),
+                relocation);
+    }
+
+    /** The status a cluster reports is the relocation setting, so a template may give either. */
+    private static Boolean relocationFromStatus(String status) {
+        if (status == null || status.isBlank()) {
+            return null;
+        }
+        return switch (status.trim().toLowerCase(Locale.ROOT)) {
+            case "enabled" -> Boolean.TRUE;
+            case "disabled" -> Boolean.FALSE;
+            default -> throw new AwsException("ValidationException",
+                    "AvailabilityZoneRelocationStatus must be enabled or disabled", 400);
+        };
+    }
+
+    /**
+     * Brings the cluster to what the template says, for each setting it gives. A setting the template leaves
+     * out is left as it is, except where the property's page names a default and the cluster has moved off it.
+     */
+    private Cluster reconcileCluster(String id, JsonNode props, ProvisionContext ctx, Cluster cluster,
+                                     RedshiftClusterSettings settings) {
+        boolean reused = ctx.reusesPriorEntity(id);
+        Cluster current = reconcileModifiable(id, props, ctx, cluster, reused);
+        RedshiftClusterSettings effective = reused ? withDefaults(settings, current) : settings;
+        if (!effective.isEmpty()) {
+            current = redshiftService.applyClusterSettings(id, effective);
+        }
+        current = reconcileIamRoles(id, props, ctx, current);
+        current = reconcileLogging(id, props, ctx, current);
+        current = reconcileSnapshotCopy(id, props, ctx, current);
+        reconcileResourcePolicy(id, props, ctx);
+        return current;
+    }
+
+    /** One modification for what the cluster's retention, Multi-AZ and public access need changed. */
+    private Cluster reconcileModifiable(String id, JsonNode props, ProvisionContext ctx, Cluster cluster,
+                                        boolean reused) {
+        Integer retention = ctx.resolveOptionalInt(props, "AutomatedSnapshotRetentionPeriod");
+        if (retention == null && reused) {
+            retention = DEFAULT_AUTOMATED_RETENTION_DAYS;
+        }
+        if (retention != null && retention == cluster.getAutomatedSnapshotRetentionPeriod()) {
+            retention = null;
+        }
+        // A template without the property means a single-AZ, private cluster, on an update too.
+        boolean multiAz = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "MultiAZ"));
+        boolean publiclyAccessible = Boolean.parseBoolean(ctx.resolveOptional(props, "PubliclyAccessible"));
+        Boolean multiAzChange = multiAz != cluster.isMultiAZ() ? multiAz : null;
+        Boolean publicChange = publiclyAccessible != cluster.isPubliclyAccessible() ? publiclyAccessible : null;
+        if (retention == null && multiAzChange == null && publicChange == null) {
+            return cluster;
+        }
+        return redshiftService.modifyCluster(id, null, null, null, null, null, multiAzChange, retention,
+                publicChange);
+    }
+
+    /** A setting left out of the template returns to the page's default when the cluster has moved off it. */
+    private static RedshiftClusterSettings withDefaults(RedshiftClusterSettings given, Cluster cluster) {
+        Boolean allowVersionUpgrade = given.allowVersionUpgrade() == null
+                && Boolean.FALSE.equals(cluster.getAllowVersionUpgrade()) ? Boolean.TRUE : given.allowVersionUpgrade();
+        Boolean enhancedVpcRouting = given.enhancedVpcRouting() == null
+                && Boolean.TRUE.equals(cluster.getEnhancedVpcRouting()) ? Boolean.FALSE : given.enhancedVpcRouting();
+        return new RedshiftClusterSettings(given.encrypted(), given.kmsKeyId(), given.preferredMaintenanceWindow(),
+                allowVersionUpgrade, enhancedVpcRouting, given.availabilityZone(),
+                given.availabilityZoneRelocation());
+    }
+
+    /** Adds and removes the roles that differ, when the template lists the cluster's roles. */
+    private Cluster reconcileIamRoles(String id, JsonNode props, ProvisionContext ctx, Cluster cluster) {
+        List<String> roles = ctx.resolveStringList(props, "IamRoles");
+        if (roles.isEmpty() && !props.path("IamRoles").isArray()) {
+            return cluster;
+        }
+        Set<String> current = new LinkedHashSet<>(cluster.getIamRoleArns());
+        List<String> add = new ArrayList<>(roles);
+        add.removeAll(current);
+        List<String> remove = new ArrayList<>(current);
+        remove.removeAll(roles);
+        return add.isEmpty() && remove.isEmpty() ? cluster : redshiftService.modifyClusterIamRoles(id, add, remove);
+    }
+
+    /** Turns audit logging on as the template describes it, leaving the generation alone when it already is. */
+    private Cluster reconcileLogging(String id, JsonNode props, ProvisionContext ctx, Cluster cluster) {
+        JsonNode logging = props.path("LoggingProperties");
+        if (!logging.isObject()) {
+            return cluster;
+        }
+        String bucket = ctx.resolveOptional(logging, "BucketName");
+        String prefix = ctx.resolveOptional(logging, "S3KeyPrefix");
+        String destination = ctx.resolveOptional(logging, "LogDestinationType");
+        List<String> exports = ctx.resolveStringList(logging, "LogExports");
+        return loggingMatches(cluster, bucket, prefix, destination, exports) ? cluster
+                : redshiftService.enableLogging(id, bucket, prefix, destination, exports);
+    }
+
+    private static boolean loggingMatches(Cluster cluster, String bucket, String prefix, String destination,
+                                          List<String> exports) {
+        String wanted = destination == null || destination.isBlank() ? "s3" : destination.trim().toLowerCase();
+        boolean s3 = "s3".equals(wanted);
+        List<String> storedExports = cluster.getLoggingExports() == null ? List.of() : cluster.getLoggingExports();
+        return cluster.isLoggingEnabled() && wanted.equals(cluster.getLoggingDestinationType())
+                && (!s3 || Objects.equals(bucket, cluster.getLoggingBucketName())
+                && Objects.equals(prefix, cluster.getLoggingS3KeyPrefix()))
+                && exports.equals(storedExports);
+    }
+
+    /**
+     * Copies snapshots to DestinationRegion, with the retention the template gives: SnapshotCopyManual says the
+     * SnapshotCopyRetentionPeriod is for manual snapshots, and ManualSnapshotRetentionPeriod is theirs otherwise.
+     */
+    private Cluster reconcileSnapshotCopy(String id, JsonNode props, ProvisionContext ctx, Cluster cluster) {
+        String region = blankToNull(ctx.resolveOptional(props, "DestinationRegion"));
+        Integer retention = ctx.resolveOptionalInt(props, "SnapshotCopyRetentionPeriod");
+        boolean manual = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "SnapshotCopyManual"));
+        Integer manualRetention = ctx.resolveOptionalInt(props, "ManualSnapshotRetentionPeriod");
+        String grant = blankToNull(ctx.resolveOptional(props, "SnapshotCopyGrantName"));
+        if (region == null) {
+            if (retention != null || manualRetention != null || grant != null) {
+                LOG.warnv("Cluster {0}: snapshot copy settings ignored, no DestinationRegion", id);
+            }
+            return cluster;
+        }
+        Integer automatedDays = manual ? null : retention;
+        Integer manualDays = manual && retention != null ? retention : manualRetention;
+        Cluster current = cluster;
+        boolean retargeted = current.getSnapshotCopyDestinationRegion() != null
+                && (!region.equals(current.getSnapshotCopyDestinationRegion())
+                || !Objects.equals(grant, current.getSnapshotCopyGrantName()));
+        if (retargeted) {
+            current = redshiftService.disableSnapshotCopy(id);
+        }
+        if (current.getSnapshotCopyDestinationRegion() == null) {
+            return redshiftService.enableSnapshotCopy(id, region, automatedDays, manualDays, grant);
+        }
+        if (automatedDays != null && !automatedDays.equals(current.getSnapshotCopyRetentionPeriod())) {
+            current = redshiftService.modifySnapshotCopyRetentionPeriod(id, automatedDays, false);
+        }
+        if (manualDays != null && !manualDays.equals(current.getSnapshotCopyManualRetentionPeriod())) {
+            current = redshiftService.modifySnapshotCopyRetentionPeriod(id, manualDays, true);
+        }
+        return current;
+    }
+
+    /** Attaches the resource policy the template gives to the cluster, as PutResourcePolicy does. */
+    private void reconcileResourcePolicy(String id, JsonNode props, ProvisionContext ctx) {
+        JsonNode policy = props.path("NamespaceResourcePolicy");
+        if (policy.isMissingNode() || policy.isNull()) {
+            return;
+        }
+        String document = ctx.engine().resolveJsonAttribute(policy);
+        if (document != null && !document.isBlank()) {
+            resourcePolicies.put(redshiftService.clusterArn(id), document);
         }
     }
 

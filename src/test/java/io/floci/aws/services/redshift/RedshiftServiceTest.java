@@ -365,6 +365,52 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void applyClusterSettingsStoresWhatIsGivenAndLeavesTheRestOfTheCluster() {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setPreferredMaintenanceWindow("mon:01:00-mon:01:30");
+        cluster.setAllowVersionUpgrade(false);
+
+        Cluster stored = service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null,
+                "alias/data", "sun:03:00-sun:03:30", null, Boolean.TRUE, "us-east-1b", Boolean.TRUE));
+
+        // Catches: a setting that was not named overwritten with null, or one that was named left unstored.
+        assertEquals("alias/data", stored.getKmsKeyId());
+        assertEquals(Boolean.TRUE, stored.getEncrypted());
+        assertEquals("sun:03:00-sun:03:30", stored.getPreferredMaintenanceWindow());
+        assertEquals(Boolean.FALSE, stored.getAllowVersionUpgrade());
+        assertEquals(Boolean.TRUE, stored.getEnhancedVpcRouting());
+        assertEquals("us-east-1b", stored.getAvailabilityZone());
+        assertEquals(Boolean.TRUE, stored.getAvailabilityZoneRelocation());
+        assertEquals("admin", stored.getMasterUsername());
+        verify(clusterBackend).put("warehouse", cluster);
+    }
+
+    @Test
+    void applyClusterSettingsRefusesAPausedClusterAndAnUnknownOne() {
+        lifecycleCluster("paused");
+        RedshiftClusterSettings settings = new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE, null,
+                null);
+
+        assertEquals("InvalidClusterState", assertThrows(AwsException.class,
+                () -> service.applyClusterSettings("warehouse", settings)).getErrorCode());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.applyClusterSettings("missing", settings)).getErrorCode());
+    }
+
+    @Test
+    void clusterSettingsRefuseAWindowThatIsMalformedOrTooShort() {
+        // Catches: a window that AWS would refuse stored and later reported back as the cluster's.
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null,
+                null, "sun:03:00", null, null, null, null)).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null,
+                null, "sun:03:00-sun:03:20", null, null, null, null)).getErrorCode());
+        assertEquals("sat:23:45-sun:00:15", new RedshiftClusterSettings(null, null, "Sat:23:45-Sun:00:15", null,
+                null, null, null).preferredMaintenanceWindow());
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(
+                Boolean.FALSE, "alias/data", null, null, null, null, null)).getErrorCode());
+    }
+
+    @Test
     void aClusterIsFoundOnlyByItsOwnArnAndKeepsTheResourcePolicySetOnIt() {
         Cluster cluster = lifecycleCluster("available");
         String arn = "arn:aws:redshift:us-east-1:111111111111:cluster:warehouse";

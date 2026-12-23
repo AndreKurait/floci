@@ -16,6 +16,7 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
+import software.amazon.awssdk.services.redshift.model.Cluster;
 import software.amazon.awssdk.services.redshift.model.Endpoint;
 
 import java.net.URI;
@@ -213,6 +214,52 @@ class RedshiftClusterCfnIntegrationTest {
         stacksToCleanup.remove(stackName);
 
         assertClusterNotFound(clusterId);
+    }
+
+    /** The settings a template gives a cluster are what DescribeClusters and GetResourcePolicy report, and an update moves them. */
+    @Test
+    void createStackAppliesClusterSettingsAndAnUpdateMovesThem() throws Exception {
+        String stackName = "rs-settings-it-" + System.currentTimeMillis();
+        String clusterId = stackName + "-wh";
+        stacksToCleanup.add(stackName);
+        String template = """
+            {"Resources":{"Warehouse":{"Type":"AWS::Redshift::Cluster","Properties":{
+               "ClusterIdentifier":"%s","NodeType":"ra3.large","MasterUsername":"admin",
+               "MasterUserPassword":"Secret12345","ClusterType":"single-node",
+               "AutomatedSnapshotRetentionPeriod":%s,"PreferredMaintenanceWindow":"%s",
+               "AllowVersionUpgrade":false,"EnhancedVpcRouting":true,"Encrypted":true,
+               "NamespaceResourcePolicy":{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"redshift:CreateInboundIntegration"}]}}}}}""";
+
+        cloudFormation(stackName, "CreateStack", template.formatted(clusterId, 5, "sun:03:00-sun:03:30"));
+        describeStacks(stackName, "CREATE_COMPLETE");
+
+        try (RedshiftClient client = RedshiftClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build()) {
+            Cluster created = client.describeClusters(request -> request.clusterIdentifier(clusterId)).clusters().getFirst();
+            assertEquals(5, created.automatedSnapshotRetentionPeriod());
+            assertEquals("sun:03:00-sun:03:30", created.preferredMaintenanceWindow());
+            assertEquals(Boolean.FALSE, created.allowVersionUpgrade());
+            assertEquals(Boolean.TRUE, created.enhancedVpcRouting());
+            assertEquals(Boolean.TRUE, created.encrypted());
+            assertTrue(client.getResourcePolicy(request -> request.resourceArn(REDSHIFT_ARN + "cluster:" + clusterId))
+                    .resourcePolicy().policy().contains("redshift:CreateInboundIntegration"));
+
+            cloudFormation(stackName, "UpdateStack", template.formatted(clusterId, 9, "mon:04:00-mon:04:30")
+                    .replace("\"AllowVersionUpgrade\":false,\"EnhancedVpcRouting\":true,", ""));
+            describeStacks(stackName, "UPDATE_COMPLETE");
+
+            Cluster updated = client.describeClusters(request -> request.clusterIdentifier(clusterId)).clusters().getFirst();
+            assertEquals(9, updated.automatedSnapshotRetentionPeriod());
+            assertEquals("mon:04:00-mon:04:30", updated.preferredMaintenanceWindow());
+            // A property the update leaves out returns to what its page says it defaults to.
+            assertEquals(Boolean.TRUE, updated.allowVersionUpgrade());
+            assertEquals(Boolean.FALSE, updated.enhancedVpcRouting());
+        }
+
+        cloudFormation(stackName, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stackName);
+        stacksToCleanup.remove(stackName);
     }
 
     @Test

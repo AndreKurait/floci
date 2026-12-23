@@ -223,6 +223,7 @@ import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.route53.Route53Service;
@@ -743,7 +744,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
             }
             if (redshiftService != null) {
-                discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class)));
+                discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
+                        mock(RedshiftResourcePolicies.class)));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
             }
             if (redshiftServerlessService != null) {

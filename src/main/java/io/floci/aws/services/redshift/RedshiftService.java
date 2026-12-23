@@ -1509,6 +1509,38 @@ public class RedshiftService implements ManagedSecretRotator {
         return cluster;
     }
 
+    /** Stores the settings that are given and leaves the rest of the cluster as it is. */
+    public Cluster applyClusterSettings(String clusterIdentifier, RedshiftClusterSettings settings) {
+        return mutateCluster(clusterIdentifier, () -> {
+            Cluster cluster = requireCluster(clusterIdentifier);
+            rejectPausedCluster(cluster);
+            if (settings.encrypted() != null) {
+                cluster.setEncrypted(settings.encrypted());
+            }
+            if (settings.kmsKeyId() != null) {
+                cluster.setKmsKeyId(settings.kmsKeyId());
+            }
+            if (settings.preferredMaintenanceWindow() != null) {
+                cluster.setPreferredMaintenanceWindow(settings.preferredMaintenanceWindow());
+            }
+            if (settings.allowVersionUpgrade() != null) {
+                cluster.setAllowVersionUpgrade(settings.allowVersionUpgrade());
+            }
+            if (settings.enhancedVpcRouting() != null) {
+                cluster.setEnhancedVpcRouting(settings.enhancedVpcRouting());
+            }
+            if (settings.availabilityZone() != null) {
+                cluster.setAvailabilityZone(settings.availabilityZone());
+            }
+            if (settings.availabilityZoneRelocation() != null) {
+                cluster.setAvailabilityZoneRelocation(settings.availabilityZoneRelocation());
+            }
+            clusters.put(clusterIdentifier, cluster);
+            clusters.flush();
+            return cluster;
+        });
+    }
+
     public Cluster modifyClusterIamRoles(String clusterIdentifier, List<String> addIamRoles,
                                                       List<String> removeIamRoles) {
         return modifyClusterIamRoles(clusterIdentifier, addIamRoles, removeIamRoles, null);
@@ -2810,15 +2842,31 @@ public class RedshiftService implements ManagedSecretRotator {
     public Cluster restoreFromClusterSnapshot(String clusterIdentifier, String snapshotIdentifier, String nodeType,
                                              String clusterSubnetGroupName, boolean manageMasterPassword,
                                              String kmsKeyId, String region, Caller caller) {
+        return restoreFromClusterSnapshot(clusterIdentifier, snapshotIdentifier, null, null, nodeType,
+                clusterSubnetGroupName, manageMasterPassword, kmsKeyId, region, caller);
+    }
+
+    /**
+     * As above, for the snapshot {@code ownerAccount} owns and has authorized the caller to restore, taken from
+     * {@code snapshotClusterIdentifier} when one is given.
+     */
+    public Cluster restoreFromClusterSnapshot(String clusterIdentifier, String snapshotIdentifier,
+                                             String snapshotClusterIdentifier, String ownerAccount, String nodeType,
+                                             String clusterSubnetGroupName, boolean manageMasterPassword,
+                                             String kmsKeyId, String region, Caller caller) {
+        if (ownerAccount != null && !ownerAccount.isBlank() && !ownerAccount.matches("[0-9]{12}")) {
+            throw new AwsException("InvalidParameterValue", "OwnerAccount must be a 12 digit account id", 400);
+        }
+        String snapshotOwner = isOtherAccount(ownerAccount) ? ownerAccount : clusters.accountId();
         if (manageMasterPassword) {
             requireSecretsManager();
             requireCallerMayManage(clusterIdentifier, kmsKeyId, region, caller);
         }
-        return withResourceLock(RedshiftResourceType.CLUSTER.stem(), clusterIdentifier, () -> withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier,
+        return withResourceLock(RedshiftResourceType.CLUSTER.stem(), clusterIdentifier, () -> withResourceLock(snapshotOwner, RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier,
                 () -> {
                     ensureNoManagedRotation(clusters.accountId(), clusterIdentifier);
-                    Cluster cluster = restoreSnapshot(clusterIdentifier, snapshotIdentifier, null, nodeType,
-                            clusters.accountId());
+                    Cluster cluster = restoreSnapshot(clusterIdentifier, snapshotIdentifier, snapshotClusterIdentifier,
+                            nodeType, snapshotOwner);
                     try {
                         // Under the lock the subnet group's delete takes, so the group is either refused here or
                         // seen by the delete's in-use check once the cluster is stored with it.

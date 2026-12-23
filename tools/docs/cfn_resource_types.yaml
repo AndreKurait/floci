@@ -245,7 +245,7 @@ notes:
   AWS::ElastiCache::UserGroup: Tags are ignored
   AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form'
   AWS::Redshift::ClusterSecurityGroup: accepted; no EC2-Classic security group model
-  AWS::Redshift::Cluster: single-node container; Port and non-dev DBName ignored; ManageMasterPassword unsupported
+  AWS::Redshift::Cluster: 'single-node container; Port and non-dev DBName ignored; encryption, maintenance window, version upgrade, enhanced VPC routing and Availability Zone settings are stored and reported only'
   AWS::RedshiftServerless::Namespace: 'Managed admin credentials use Secrets Manager; GetAtt uses the dotted Namespace.* form'
   AWS::RedshiftServerless::Workgroup: 'starts a real container; one workgroup per namespace; capacity, VPC and price-performance settings are stored only; snapshot restore properties are ignored; GetAtt uses the dotted Workgroup.* form'
   AWS::CDK::Metadata: accepted; no-op

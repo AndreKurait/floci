@@ -489,6 +489,105 @@ class RedshiftQueryHandlerTest {
     }
 
     @Test
+    void createClusterStoresAndReportsTheSettingsTheRequestGives() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("KmsKeyId", "alias/data");
+        params.putSingle("PreferredMaintenanceWindow", "Sun:03:00-Sun:03:30");
+        params.putSingle("AllowVersionUpgrade", "false");
+        params.putSingle("EnhancedVpcRouting", "true");
+        params.putSingle("AvailabilityZone", "us-east-1b");
+        params.putSingle("AvailabilityZoneRelocation", "true");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+        Cluster stored = availableCluster("c1");
+        stored.setEncrypted(true);
+        stored.setKmsKeyId("alias/data");
+        stored.setPreferredMaintenanceWindow("sun:03:00-sun:03:30");
+        stored.setAllowVersionUpgrade(false);
+        stored.setEnhancedVpcRouting(true);
+        stored.setAvailabilityZone("us-east-1b");
+        stored.setAvailabilityZoneRelocation(true);
+        when(service.applyClusterSettings(eq("c1"), any())).thenReturn(stored);
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("c1"), settings.capture());
+        // Catches: a setting the request names that never reaches the service, so DescribeClusters cannot report it.
+        assertEquals("alias/data", settings.getValue().kmsKeyId());
+        assertEquals(Boolean.TRUE, settings.getValue().encrypted());
+        assertEquals("sun:03:00-sun:03:30", settings.getValue().preferredMaintenanceWindow());
+        assertEquals(Boolean.FALSE, settings.getValue().allowVersionUpgrade());
+        assertEquals(Boolean.TRUE, settings.getValue().enhancedVpcRouting());
+        assertEquals("us-east-1b", settings.getValue().availabilityZone());
+        assertEquals(Boolean.TRUE, settings.getValue().availabilityZoneRelocation());
+        assertTrue(xml.contains("<AvailabilityZone>us-east-1b</AvailabilityZone>"), xml);
+        assertTrue(xml.contains("<PreferredMaintenanceWindow>sun:03:00-sun:03:30</PreferredMaintenanceWindow>"), xml);
+        assertTrue(xml.contains("<AllowVersionUpgrade>false</AllowVersionUpgrade>"), xml);
+        assertTrue(xml.contains("<EnhancedVpcRouting>true</EnhancedVpcRouting>"), xml);
+        assertTrue(xml.contains("<Encrypted>true</Encrypted>"), xml);
+        assertTrue(xml.contains("<KmsKeyId>alias/data</KmsKeyId>"), xml);
+        assertTrue(xml.contains("<AvailabilityZoneRelocationStatus>enabled</AvailabilityZoneRelocationStatus>"), xml);
+        verify(service, never()).modifyCluster(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createClusterLeavesOutTheSettingsItWasNotGiven() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        // Catches: a setting nobody gave reported as if the cluster had one.
+        assertFalse(xml.contains("<KmsKeyId>"), xml);
+        assertFalse(xml.contains("<PreferredMaintenanceWindow>"), xml);
+        assertFalse(xml.contains("<AllowVersionUpgrade>"), xml);
+        verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
+    void createClusterRefusesAKmsKeyOnAnUnencryptedClusterBeforeCreatingAnything() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("Encrypted", "false");
+        params.putSingle("KmsKeyId", "alias/data");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void modifyClusterAppliesTheSettingsTheRequestNames() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("EnhancedVpcRouting", "true");
+        when(service.modifyCluster("c1", null, null, null, null, List.of(), null, null, null, null))
+                .thenReturn(availableCluster("c1"));
+        Cluster stored = availableCluster("c1");
+        stored.setEnhancedVpcRouting(true);
+        when(service.applyClusterSettings(eq("c1"), any())).thenReturn(stored);
+
+        String xml = (String) handler.handle("ModifyCluster", params).getEntity();
+
+        // Catches: ModifyCluster answering with the cluster as it was before the setting changed.
+        assertTrue(xml.contains("<EnhancedVpcRouting>true</EnhancedVpcRouting>"), xml);
+    }
+
+    @Test
     void createClusterWithManagedMasterPasswordUsesSecretsManagerSecret() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "managed-cluster");
