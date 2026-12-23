@@ -228,13 +228,6 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         return of(integration, input, machine, redshiftData, ecs, callback, control, RequestLookups.NONE);
     }
 
-    /** As the full overload, for a task whose calls run in the state machine's own account. */
-    static Optional<TaskPermissions> of(StatesIntegration integration, JsonNode input, StateMachine machine,
-                                        StoredResourceArns redshiftData, StoredResourceArns ecs, boolean callback,
-                                        ControlServices control, RequestLookups lookups) {
-        return of(integration, input, machine, redshiftData, ecs, callback, control, lookups, null);
-    }
-
     /**
      * The permissions of a mapped integration, or nothing for one that is not checked, for a task whose calls run in
      * the account of {@code machine}, which a {@code Credentials} role may have moved from the state machine's own.
@@ -249,11 +242,10 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      *                       stays unsupported
      * @param control        finds what a control task's request names
      * @param lookups        finds what a request names beyond its resources
-     * @param machineAccount the state machine's own account, or null when {@code machine} is in it
      */
     static Optional<TaskPermissions> of(StatesIntegration integration, JsonNode input, StateMachine machine,
                                         StoredResourceArns redshiftData, StoredResourceArns ecs, boolean callback,
-                                        ControlServices control, RequestLookups lookups, String machineAccount) {
+                                        ControlServices control, RequestLookups lookups) {
         if (integration.isSdkService("scheduler") && SCHEDULER.contains(integration.api())) {
             return Optional.of(scheduler(integration.api(), input, machine, control.scheduler(), lookups));
         }
@@ -309,7 +301,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             return Optional.of(snsPublish("Sns.", input));
         }
         if (integration.is("events", "putEvents")) {
-            return Optional.of(eventsPutEvents(input, machine, machineAccount, lookups));
+            return Optional.of(eventsPutEvents(input, machine, lookups));
         }
         if (integration.isOptimizedService("dynamodb") && DYNAMODB_OPTIMIZED.contains(integration.api())) {
             return Optional.of(dynamoDbOptimized(integration.api(), input, machine, lookups));
@@ -364,17 +356,15 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     /**
      * One permission for each entry, on the bus it reaches, read as {@code PutEvents}' handler reads the member: an
      * entry naming none goes to the default bus. An entry that is not an object or whose member is a malformed ARN
-     * reaches no bus, so EventBridge answers it. The bus is the one of the account the entry is sent in
-     * ({@link NestedTaskCredentials#putEventsAccount}), so the check and the delivery reach the same bus. EventBridge
+     * reaches no bus, so EventBridge answers it. A bus named by its ARN is the one of that ARN's account and Region
+     * ({@link EventBridgeService#eventBusArn}), whose own policy then decides for another account. EventBridge
      * authorizes each entry on its own, as a direct request's are, so each permission carries the condition keys its
      * entry alone gives ({@link IamConditionContextResolver#requestConditionsOfEntries}: {@code events:source},
      * {@code events:detail-type}), and a policy allowing one source does not let an entry of another through beside
      * it. Entries reaching the same bus with the same keys need one permission.
      */
-    private static TaskPermissions eventsPutEvents(JsonNode input, StateMachine machine, String machineAccount,
-                                                   RequestLookups lookups) {
+    private static TaskPermissions eventsPutEvents(JsonNode input, StateMachine machine, RequestLookups lookups) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        String ownAccount = machineAccount != null ? machineAccount : owner.accountId();
         Set<Permission> permissions = new LinkedHashSet<>();
         JsonNode entries = input.path("Entries");
         if (entries.isArray()) {
@@ -393,9 +383,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                     continue;
                 }
                 Map<String, List<String>> keys = entryKeys.get(i);
-                String account = NestedTaskCredentials.putEventsAccount(entry, ownAccount);
                 EventBridgeService.eventBusArn(JsonNodes.asText(entry.path("EventBusName"), null), owner.partition(),
-                        owner.region(), account != null ? account : owner.accountId())
+                        owner.region(), owner.accountId())
                         .ifPresent(bus -> permissions.add(new Permission(PUT_EVENTS_ACTION, bus, keys)));
             }
         }

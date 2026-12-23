@@ -370,26 +370,28 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return bus;
     }
 
-    public void deleteEventBus(String name, String region) {
-        // Validate input and handle both name and ARN format
-        if (name == null || name.isBlank()) {
+    public void deleteEventBus(String nameOrArn, String region) {
+        if (nameOrArn == null || nameOrArn.isBlank()) {
             throw new AwsException("ValidationException", "EventBus name is required.", 400);
         }
-        String effectiveName = resolvedBusName(name);
-        validateEventBusNameForMutation(effectiveName);
-        if ("default".equals(effectiveName)) {
+        // The API models a name alone. The ARN of a bus of this account and Region is taken too; any other is refused
+        // by the pattern of a name.
+        EventBusReference named = busNamedBy(nameOrArn, region);
+        String name = named.elsewhere() ? nameOrArn : named.name();
+        validateEventBusNameForMutation(name);
+        if ("default".equals(name)) {
             throw EventBridgeErrors.cannotDeleteDefaultBus();
         }
-        String key = busKey(region, effectiveName);
+        String key = busKey(region, name);
         EventBus bus;
-        synchronized (busLock(region, effectiveName)) {
+        synchronized (busLock(region, name)) {
             bus = busStore.get(key).orElse(null);
             if (bus == null) {
                 return;
             }
-            String rulePrefix = ruleKeyPrefix(region, effectiveName);
+            String rulePrefix = ruleKeyPrefix(region, name);
             boolean hasRules = ruleStore.scan(k -> k.startsWith(rulePrefix)).stream()
-                    .anyMatch(rule -> effectiveName.equals(rule.getEventBusName()));
+                    .anyMatch(rule -> name.equals(rule.getEventBusName()));
             if (hasRules) {
                 throw EventBridgeErrors.busHasRules();
             }
@@ -400,8 +402,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public EventBus describeEventBus(String name, String region) {
-        // Handle both name and ARN format
-        String effectiveName = (name == null || name.isBlank()) ? "default" : resolvedBusName(name);
+        String effectiveName = busNameHere(name, region);
         if ("default".equals(effectiveName)) {
             return getOrCreateDefaultBus(region);
         }
@@ -553,6 +554,18 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public Rule putRule(String name, String busName, String eventPattern,
                         String scheduleExpression, RuleState state, String description,
                         String roleArn, Map<String, String> tags, String region) {
+        return putRule(name, busName, eventPattern, scheduleExpression, state, description, roleArn, tags, region,
+                null);
+    }
+
+    /**
+     * {@link #putRule(String, String, String, String, RuleState, String, String, Map, String)} for a request of
+     * {@code creatorAccount}, which a new rule records as its creator: another account than the one the rule is put
+     * in, for a rule on that account's event bus, or null for that account itself.
+     */
+    Rule putRule(String name, String busName, String eventPattern,
+                 String scheduleExpression, RuleState state, String description,
+                 String roleArn, Map<String, String> tags, String region, String creatorAccount) {
         validateRuleName("name", name);
         if ((eventPattern == null || eventPattern.isBlank())
                 && (scheduleExpression == null || scheduleExpression.isBlank())) {
@@ -569,7 +582,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 throw new AwsException("ValidationException", "Parameter ScheduleExpression is not valid.", 400);
             }
         }
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         ensureBusExists(effectiveBus, region);
 
         String key = ruleKey(region, effectiveBus, name);
@@ -602,7 +615,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 rule.setCreatedAt(clock.instant());
             }
             if (stored.isEmpty()) {
-                rule.setCreatedBy(regionResolver.getAccountId());
+                rule.setCreatedBy(creatorAccount == null ? regionResolver.getAccountId() : creatorAccount);
             }
             ruleStore.put(key, rule);
         }
@@ -662,7 +675,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private static final Pattern NON_PARTNER_NAME = Pattern.compile("[\\.\\-_A-Za-z0-9]+");
 
-    private static void validateRuleName(String member, String name) {
+    static void validateRuleName(String member, String name) {
         List<String> violations = nameViolations(member, name, 64, NON_PARTNER_NAME);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
@@ -699,7 +712,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public void deleteRule(String name, String busName, boolean force, String region) {
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         validateRuleReference("name", name, effectiveBus, region);
         ensureBusExists(effectiveBus, region);
         String key = ruleKey(region, effectiveBus, name);
@@ -731,19 +744,19 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      * caller can tell a rule persisted before name validation from one that is already gone.
      */
     public boolean ruleExists(String name, String busName, String region) {
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         return name != null && ruleOfBus(ruleKey(region, effectiveBus, name), effectiveBus).isPresent();
     }
 
     public Rule describeRule(String name, String busName, String region) {
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         validateRuleReference("name", name, effectiveBus, region);
         return ruleOfBus(ruleKey(region, effectiveBus, name), effectiveBus)
                 .orElseThrow(() -> EventBridgeErrors.ruleNotFound(name, effectiveBus));
     }
 
     public List<Rule> listRules(String busName, String namePrefix, String region) {
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         String prefix = ruleKeyPrefix(region, effectiveBus);
         String account = regionResolver.getAccountId();
         Set<String> keys = ruleStore instanceof AccountAwareStorageBackend<Rule> aware
@@ -775,7 +788,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public PaginatedResult<Rule> listRules(String busName, String namePrefix, Integer limit,
                                            String nextToken, String region) {
         validatePageRequest(limit, nextToken);
-        requireBusForRead(resolvedBusName(busName), region);
+        requireBusForRead(busNameHere(busName, region), region);
         return paginate(listRules(busName, namePrefix, region), Rule::getName, limit, nextToken,
                 EventBridgeResourceType.RULE.stem());
     }
@@ -805,7 +818,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public void enableRule(String name, String busName, String region) {
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         validateRuleReference("name", name, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, name);
         Rule rule;
@@ -820,7 +833,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public void disableRule(String name, String busName, String region) {
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         validateRuleReference("name", name, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, name);
         Rule rule;
@@ -855,7 +868,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     private int upsertTargets(String ruleName, String busName, List<Target> newTargets, String region) {
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         validateRuleReference("rule", ruleName, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, ruleName);
         synchronized (ruleLock(region, effectiveBus, ruleName)) {
@@ -987,7 +1000,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public RemoveTargetsResult removeTargets(String ruleName, String busName,
                                              List<String> ids, boolean force, String region) {
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         validateRuleReference("rule", ruleName, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, ruleName);
         int removed = 0;
@@ -1018,7 +1031,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (busName != null && (busName.isBlank() || busName.length() > 1600)) {
             throw new AwsException("ValidationException", "EventBusName must contain 1 to 1600 characters.", 400);
         }
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         if (!effectiveBus.matches("[/\\.\\-_A-Za-z0-9]+")) {
             throw new AwsException("ValidationException", "Invalid EventBridge event bus name.", 400);
         }
@@ -1064,7 +1077,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public List<Target> listTargetsByRule(String ruleName, String busName, String region) {
-        String effectiveBus = resolvedBusName(busName);
+        String effectiveBus = busNameHere(busName, region);
         validateRuleReference("rule", ruleName, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, ruleName);
         ruleOfBus(key, effectiveBus)
@@ -1080,7 +1093,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                                                      String nextToken, String region) {
         validatePageRequest(limit, nextToken);
         List<Target> targets = listTargetsByRule(ruleName, busName, region);
-        String scope = "targets:" + Digests.sha256Hex(buildRuleArn(region, resolvedBusName(busName), ruleName));
+        String scope = "targets:" + Digests.sha256Hex(buildRuleArn(region, busNameHere(busName, region), ruleName));
         return paginate(targets, target -> Objects.requireNonNullElse(target.getId(), ""), limit, nextToken, scope);
     }
 
@@ -1283,7 +1296,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     /** Reads, changes and stores the bus's policy with its lock held, so that no call loses another's statement. */
     private void changePolicy(String busName, String statementId, String region, Function<EventBus, String> change) {
-        String effectiveBus = resolvedNonPartnerBusName(busName);
+        String effectiveBus = nonPartnerBusName(busName);
         String key = busKey(region, effectiveBus);
         synchronized (busLock(region, effectiveBus)) {
             if ("default".equals(effectiveBus)) {
@@ -1350,7 +1363,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     public void removePermission(String busName, String statementId, boolean removeAll, String region) {
-        String effectiveBus = resolvedNonPartnerBusName(busName);
+        String effectiveBus = nonPartnerBusName(busName);
         String key = busKey(region, effectiveBus);
         synchronized (busLock(region, effectiveBus)) {
             if ("default".equals(effectiveBus)) {
@@ -1454,7 +1467,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      * @param accountId account owning the target bus, or {@code null} to resolve against the
      *                  caller's request context. Only {@code null} carries the un-prefixed
      *                  legacy-key fallback in {@link AccountAwareStorageBackend#get}, so pass
-     *                  {@code null} whenever the target is in the caller's own account.
+     *                  {@code null} whenever the target is in the caller's own account. An entry
+     *                  naming a bus of another account or Region than these by its ARN fails.
      */
     public PutEventsResult putEvents(List<Map<String, Object>> entries, String region, String accountId) {
         return putEvents(entries, region, accountId, false);
@@ -1469,6 +1483,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      * fail the request or include the event in the FailedEntryCount value of the request response." Floci's
      * own deliveries to a bus, for a rule, a pipe or a schedule, go through {@link #putEvents} and still fail
      * such an entry: the guide's sentence is about the action, and no document says how AWS answers them.
+     *
+     * <p>An entry whose {@code EventBusName} is an ARN is published to that bus, in the account and Region of the ARN,
+     * which the caller has to have been allowed there; its event keeps the account and Region it was sent from.
      */
     public PutEventsResult putEventsFromRequest(List<Map<String, Object>> entries, String region) {
         long size = 0;
@@ -1497,8 +1514,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return putEvents(entries, region, null, true);
     }
 
-    private PutEventsResult putEvents(List<Map<String, Object>> entries, String region, String accountId,
-                                      boolean dropForMissingBus) {
+    private PutEventsResult putEvents(List<Map<String, Object>> entries, String callRegion,
+                                      String callAccountId, boolean fromRequest) {
         int failed = 0;
         List<Map<String, String>> resultEntries = new ArrayList<>();
 
@@ -1539,20 +1556,31 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 continue;
             }
             if (isBlank(entry.get("Region"))) {
-                entry.put("Region", isBlank(region) ? regionResolver.getDefaultRegion() : region);
+                entry.put("Region", isBlank(callRegion) ? regionResolver.getDefaultRegion() : callRegion);
             }
+            String callAccount = isBlank(callAccountId) ? regionResolver.getAccountId() : callAccountId;
             if (isBlank(entry.get("Account"))) {
-                entry.put("Account", isBlank(accountId) ? regionResolver.getAccountId() : accountId);
+                entry.put("Account", callAccount);
             }
 
             String eventBusNameRaw = (String) entry.get("EventBusName");
             String effectiveBus = resolvedBusName(eventBusNameRaw);
+            Optional<EventBusReference> named = findBusReference(eventBusNameRaw, callRegion, callAccount);
+            boolean elsewhere = named.isPresent() && named.get().elsewhere();
+            if (elsewhere && !fromRequest) {
+                AwsException refusal = EventBridgeErrors.busElsewhere(eventBusNameRaw);
+                resultEntries.add(Map.of("ErrorCode", refusal.getErrorCode(), "ErrorMessage", refusal.getMessage()));
+                failed++;
+                continue;
+            }
+            String region = elsewhere ? named.get().region() : callRegion;
+            String accountId = elsewhere ? named.get().accountId() : callAccountId;
             String busStoreKey = busKey(region, effectiveBus);
 
-            if ("default".equals(effectiveBus)) {
+            if (named.isPresent() && "default".equals(effectiveBus)) {
                 getOrCreateDefaultBus(region, accountId);
-            } else if (getInAccount(busStore, accountId, busStoreKey).isEmpty()) {
-                if (dropForMissingBus) {
+            } else if (named.isEmpty() || getInAccount(busStore, accountId, busStoreKey).isEmpty()) {
+                if (fromRequest) {
                     LOG.infov("PutEvents dropped an event for event bus {0}, which does not exist in {1}",
                             effectiveBus, region);
                     resultEntries.add(Map.of("EventId", UUID.randomUUID().toString()));
@@ -2130,14 +2158,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     /**
-     * The ARN of the event bus a {@code PutEvents} entry's {@code EventBusName} reaches: the bus of that
-     * name, or of the name its ARN gives, in the {@code account} and {@code region} the call runs in, as
-     * {@link #putEventsFromRequest} looks it up whatever account and Region the ARN names. Empty for an
-     * ARN that request refuses as malformed.
+     * The ARN of the event bus a {@code PutEvents} entry's {@code EventBusName} reaches, as
+     * {@link #putEventsFromRequest} looks it up: the bus of that name in the {@code account} and {@code region} the
+     * call runs in, or the one its ARN names, in its own. Empty for an ARN that request refuses as malformed.
      */
     public static Optional<String> eventBusArn(String eventBusName, String partition, String region, String account) {
         try {
-            return Optional.of(new AwsArnUtils.Arn(partition, "events", region, account,
+            AwsArnUtils.Arn arn = parseBusArn(eventBusName);
+            return Optional.of(new AwsArnUtils.Arn(arn == null ? partition : arn.partition(), "events",
+                    arn == null || arn.region().isBlank() ? region : arn.region(),
+                    arn == null || arn.accountId().isBlank() ? account : arn.accountId(),
                     EventBridgeResourceType.EVENT_BUS.prefix() + resolvedBusName(eventBusName)).toString());
         } catch (AwsException e) {
             LOG.debugv("EventBusName {0} is malformed, so it names no bus: {1}", eventBusName, e.getMessage());
@@ -2158,66 +2188,113 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     /**
-     * The event bus {@code busName} (a name or an ARN, the default bus when blank) names in the caller's account and
-     * {@code region}, when it is encrypted with a customer managed KMS key. Read in place, so a bus saved before
-     * accounts were kept apart stays where it is: empty for a bus that does not exist, and for the default bus nothing
-     * has created yet, as for one with no key.
+     * The event bus {@code busName} names ({@link #busNamedBy}), when it is encrypted with a customer managed KMS key.
+     * Read in place, so a bus saved before accounts were kept apart stays where it is: empty for a bus that does not
+     * exist, and for the default bus nothing has created yet, as for one with no key.
      */
     public Optional<EventBus> findEncryptedBus(String busName, String region) {
-        return readInAccount(busStore, regionResolver.getAccountId(), busKey(region, resolvedBusName(busName)))
+        EventBusReference named = busNamedBy(busName, region);
+        return readInAccount(busStore, named.accountId(), busKey(named.region(), named.name()))
                 .filter(bus -> bus.getKmsKeyIdentifier() != null && !bus.getKmsKeyIdentifier().isBlank());
     }
 
     /**
-     * The bus a permission call addresses. {@code PutPermission} and {@code RemovePermission} model
-     * the name as {@code NonPartnerEventBusName}, so a partner bus, whose name holds a slash, is
-     * refused there as AWS refuses it rather than given a policy nothing would enforce.
+     * The bus a permission call addresses. {@code PutPermission} and {@code RemovePermission} model the name as
+     * {@code NonPartnerEventBusName}, so an ARN, and a partner bus, whose name holds a slash, are refused there as AWS
+     * refuses them.
      */
-    private static String resolvedNonPartnerBusName(String busName) {
-        String effectiveBus = resolvedBusName(busName);
-        if (effectiveBus.indexOf('/') >= 0) {
-            throw SmithyValidationErrors.validationException(
-                    nameViolations("eventBusName", busName, 256, NON_PARTNER_NAME));
-        }
-        return effectiveBus;
-    }
-
-    /** The bus identity used by rule storage, including accepted ARN aliases. */
-    public static String resolvedBusName(String busName) {
+    private static String nonPartnerBusName(String busName) {
         if (busName == null || busName.isBlank()) {
             return "default";
         }
-        // Handle ARN format: arn:<partition>:events:region:account-id:event-bus/bus-name
-        if (EVENT_BUS_ARN_PREFIX.matcher(busName).lookingAt()) {
-            try {
-                return extractBusNameFromArn(busName);
-            } catch (IllegalArgumentException e) {
-                throw new AwsException("ValidationException", "Invalid EventBridge event bus ARN: " + busName, 400);
-            }
+        List<String> violations = nameViolations("eventBusName", busName, 256, NON_PARTNER_NAME);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
         }
         return busName;
     }
 
     /**
+     * The event bus {@code busName} (a name or an ARN, the default bus when blank) names in a request made from the
+     * caller's account in {@code region}.
+     *
+     * @throws AwsException {@code ValidationException} for a malformed ARN and {@code ResourceNotFoundException} for
+     *         one of another partition, whose event buses no request here reaches
+     */
+    EventBusReference busNamedBy(String busName, String region) {
+        return findBusReference(busName, region, regionResolver.getAccountId())
+                .orElseThrow(() -> EventBridgeErrors.busNotFound(busName));
+    }
+
+    private Optional<EventBusReference> findBusReference(String busName, String region, String account) {
+        AwsArnUtils.Arn arn = parseBusArn(busName);
+        if (arn == null) {
+            return Optional.of(new EventBusReference(account, region,
+                    busName == null || busName.isBlank() ? "default" : busName, account, region));
+        }
+        String busRegion = arn.region().isBlank() ? region : arn.region();
+        String partition = regionResolver.partitionForRegion(region);
+        if (!arn.partition().equals(partition) || !partition.equals(regionResolver.partitionForRegion(busRegion))) {
+            return Optional.empty();
+        }
+        return Optional.of(new EventBusReference(arn.accountId().isBlank() ? account : arn.accountId(), busRegion,
+                nameInBusArn(arn), account, region));
+    }
+
+    /**
+     * The name of the bus {@code busName} names, which is one of the account and Region the call runs in: its callers
+     * look it up there. An ARN of another account or Region is refused, so a path that has not decided whether that
+     * bus may be used, and entered its account ({@link EventBusReference#call}), acts on no bus.
+     */
+    private String busNameHere(String busName, String region) {
+        EventBusReference bus = busNamedBy(busName, region);
+        if (bus.elsewhere()) {
+            throw EventBridgeErrors.busElsewhere(busName);
+        }
+        return bus.name();
+    }
+
+    /** The name {@code busName} gives its bus, a name or an ARN, whichever account and Region the ARN names. */
+    public static String resolvedBusName(String busName) {
+        AwsArnUtils.Arn arn = parseBusArn(busName);
+        if (arn != null) {
+            return nameInBusArn(arn);
+        }
+        return busName == null || busName.isBlank() ? "default" : busName;
+    }
+
+    /**
      * The partition-tolerant form of {@code startsWith("arn:aws:events:")}: it matches a prefix,
-     * not a whole ARN, so a truncated {@code arn:aws:events:} still enters the branch below and is
-     * reported as a malformed ARN rather than silently taken as a literal bus name.
+     * not a whole ARN, so a truncated {@code arn:aws:events:} is still read as an ARN and
+     * reported as a malformed one rather than silently taken as a literal bus name.
      */
     private static final Pattern EVENT_BUS_ARN_PREFIX =
             Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":events:");
 
-    private static String extractBusNameFromArn(String arn) {
-        // ARN format: arn:aws:events:region:account-id:event-bus/bus-name
-        if (arn == null) return null;
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!"events".equals(parsed.service())) {
-            throw new IllegalArgumentException("Expected EventBridge ARN but found service: " + parsed.service());
+    /** Whether {@code busName} is read as an ARN, a malformed one too, and not as a name. */
+    static boolean isBusArn(String busName) {
+        return busName != null && EVENT_BUS_ARN_PREFIX.matcher(busName).lookingAt();
+    }
+
+    /** {@code busName} as {@code arn:<partition>:events:<region>:<account>:event-bus/<name>}, or null for a name. */
+    private static AwsArnUtils.Arn parseBusArn(String busName) {
+        if (!isBusArn(busName)) {
+            return null;
         }
-        String prefix = EventBridgeResourceType.EVENT_BUS.prefix();
-        if (parsed.resource() != null && parsed.resource().startsWith(prefix)) {
-            return parsed.resource().substring(prefix.length());
+        try {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(busName);
+            if (arn.resource().startsWith(EventBridgeResourceType.EVENT_BUS.prefix())
+                    && (arn.accountId().isBlank() || arn.accountId().matches("[0-9]{12}"))) {
+                return arn;
+            }
+        } catch (IllegalArgumentException e) {
+            LOG.debugv("{0} is no ARN: {1}", busName, e.getMessage());
         }
-        throw new IllegalArgumentException("Expected EventBridge event bus ARN but found resource: " + parsed.resource());
+        throw new AwsException("ValidationException", "Invalid EventBridge event bus ARN: " + busName, 400);
+    }
+
+    private static String nameInBusArn(AwsArnUtils.Arn arn) {
+        return arn.resource().substring(EventBridgeResourceType.EVENT_BUS.prefix().length());
     }
 
     private Object ruleLock(String region, String busName, String ruleName) {

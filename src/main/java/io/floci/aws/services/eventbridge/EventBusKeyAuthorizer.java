@@ -2,6 +2,8 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.eventbridge.model.EventBus;
+import io.floci.aws.services.iam.AccessDeniedMessages;
+import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
@@ -42,8 +44,9 @@ public class EventBusKeyAuthorizer {
 
     /**
      * Checks {@code caller} for {@code operation} on the event bus {@code busName} names (a name or an ARN, the default
-     * bus when blank) in the caller's account and {@code region}. A bus that does not exist, or has no customer managed
-     * key, is not decided.
+     * bus when blank) in a request made in {@code region}. The key is the bus's, so one the bus gives by a name is read
+     * in the bus's account, and for another account's bus both its key's policy and the caller's own decide. A bus that
+     * does not exist, or has no customer managed key, is not decided.
      *
      * @throws AwsException {@code AccessDeniedException} when the caller's policies or the key's refuse it, or when IAM
      *         enforcement is on and KMS holds no such key
@@ -54,6 +57,17 @@ public class EventBusKeyAuthorizer {
                 .ifPresent(refusal -> {
                     throw refusal;
                 });
+    }
+
+    /**
+     * The refusal of {@code operation} on {@code busArn}, another account's event bus, for an operation no policy of
+     * that bus can allow: the Service Authorization Reference gives ListRules and ListRuleNamesByTarget no resource
+     * type, so AWS decides them in the caller's own account alone.
+     */
+    AwsException notAcrossAccounts(Caller caller, String operation, String busArn) {
+        String action = "events:" + operation;
+        return new AwsException(ACCESS_DENIED, AccessDeniedMessages.notAuthorized(forwarded.callerArn(caller), action,
+                busArn, PolicyType.RESOURCE_BASED_POLICY.noAllow(action)), 400);
     }
 
     private Optional<AwsException> refusal(Caller caller, String operation, EventBus bus) {

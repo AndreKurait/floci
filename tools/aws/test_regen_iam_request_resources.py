@@ -2487,22 +2487,22 @@ def test_the_vendored_file_is_well_formed():
     # puts it in that ARN's account.
     assert without_apis(operations["events:DescribeRule"]["resources"]) == [
         {"type": "rule-on-custom-event-bus", "fill": {"EventBusName": "EventBusName", "RuleName": "Name"},
-         "arnOf": {"EventBusName": "event-bus"}, "unlessDefault": {"EventBusName": "event-bus"}},
+         "arnOf": {"EventBusName": "event-bus"}, "unlessDefault": {"EventBusName": "event-bus"}, "inItsAccount": True},
         {"type": "rule-on-default-event-bus", "fill": {"RuleName": "Name"}, "whenDefault": {"EventBusName": "event-bus"},
-         "arnOf": {"EventBusName": "event-bus"}}]
+         "arnOf": {"EventBusName": "event-bus"}, "inItsAccount": True}]
     # A DescribeEventBus naming no bus is checked on the default one, as botocore documents ("If you omit this, the
     # default event bus is displayed").
     assert without_apis(operations["events:DescribeEventBus"]["resources"]) == [
         {"types": ["event-busv2"], "arn": "EventBusArn", "endpoint": "eventsv2"},
         {"type": "event-bus", "fill": {"EventBusName": "Name"}, "arnOf": {"Name": "event-bus"},
-         "defaults": {"Name": "event-bus"}, "endpoint": "events"}]
+         "defaults": {"Name": "event-bus"}, "endpoint": "events", "inItsAccount": True}]
     # Each PutEvents entry is on the bus it names, by name or ARN, and the default one when it names none, as botocore
     # documents an entry's ("If you omit this, the default event bus is used"); an EventBridge V2 request is on the
     # one bus its EventBusArn names.
     assert without_apis(operations["events:PutEvents"]["resources"]) == [
         {"types": ["event-busv2"], "arn": "EventBusArn", "endpoint": "eventsv2"},
         {"type": "event-bus", "fill": {"EventBusName": "Entries[].EventBusName"},
-         "arnOf": {"Entries[].EventBusName": "event-bus"}, "defaults": {"Entries[].EventBusName": "event-bus"},
+         "arnOf": {"Entries[].EventBusName": "event-bus"}, "defaults": {"Entries[].EventBusName": "event-bus"}, "inItsAccount": True,
          "endpoint": "events"}]
     # EventBridge V2 is read beside EventBridge, and where both name an operation's resources, which one applies is
     # the endpoint serving the request, never a member a caller could add.
@@ -9252,6 +9252,23 @@ def test_the_function_an_arn_of_several_types_may_name_is_read_in_its_account_ap
         {"type": "function", "fill": {"FunctionName": "FunctionName"}, "inItsAccount": True}]
 
 
+def test_an_event_bus_a_member_names_by_its_arn_is_read_in_its_account():
+    rule = {"type": "rule", "fill": {"EventBusName": "EventBusName", "RuleName": "Name"},
+            "arnOf": {"EventBusName": "event-bus"}, "apis": ["json"]}
+    named = {"action": "events:PutTargets", "types": ["rule"], "resources": [
+        {"types": ["rule"], "arn": "Targets[].Arn", "apis": ["json"]}, rule]}
+    assert r.with_in_its_account(named, GRANTED)["resources"] == [
+        {"types": ["rule"], "arn": "Targets[].Arn", "apis": ["json"]},
+        {"type": "rule", "fill": {"EventBusName": "EventBusName", "RuleName": "Name"},
+         "arnOf": {"EventBusName": "event-bus"}, "inItsAccount": True, "apis": ["json"]}]
+    # A bus its request names by its name alone, and a member of another service's of the same kind, stay as they were.
+    deleted = {"action": "events:DeleteEventBus", "types": ["event-bus"],
+               "resources": [{"type": "event-bus", "fill": {"EventBusName": "Name"}}]}
+    assert r.with_in_its_account(deleted, GRANTED) == deleted
+    other = {"action": "schemas:PutTargets", "types": ["rule"], "resources": [rule]}
+    assert r.with_in_its_account(other, GRANTED) == other
+
+
 def test_a_resource_of_an_action_the_guide_lists_not_or_of_another_member_is_as_it_was():
     versions = {"action": "lambda:UpdateFunctionConfiguration", "types": ["function"],
                 "resources": [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]}
@@ -9269,7 +9286,8 @@ def test_a_resource_of_an_action_the_guide_lists_not_or_of_another_member_is_as_
 # Each operation the generated table reads in the account its resource's ARN names (`inItsAccount`), with the test
 # showing its handler serves that account: an ARN of another account acts on that account's resource, never on the
 # caller's of that name. The other operations of the Lambda guide's list are tested as one, each by its name in
-# LambdaCrossAccountOperations (`operations_tested_together`).
+# LambdaCrossAccountOperations, and those of an EventBridge bus as one, each by its name in
+# EventBridgeCrossAccountBusIamIntegrationTest (`operations_tested_together`).
 FOREIGN_ARN_PINS = {
     "lambda:GetFunction":
         "LambdaCrossAccountInvokeIntegrationTest#anUnqualifiedReadOfAnotherAccountsFunctionReadsThatFunction",
@@ -9282,12 +9300,17 @@ FOREIGN_ARN_PINS = {
 
 
 def operations_tested_together():
-    """The operations LambdaCrossAccountOperationsIntegrationTest grants another account, each on its own."""
+    """The operations LambdaCrossAccountOperationsIntegrationTest and EventBridgeCrossAccountBusIamIntegrationTest grant
+    another account, each on its own."""
     tests = r.REPO_ROOT / "src/test/java/io/floci/aws/services/lambda"
     assert "LambdaCrossAccountOperations#operations" in (
         tests / "LambdaCrossAccountOperationsIntegrationTest.java").read_text(encoding="utf-8")
     table = (tests / "LambdaCrossAccountOperations.java").read_text(encoding="utf-8")
-    return {f"lambda:{name}" for name in re.findall(r'new Operation\("(\w+)"', table)}
+    buses = (r.REPO_ROOT / "src/test/java/io/floci/aws/services/eventbridge"
+             / "EventBridgeCrossAccountBusIamIntegrationTest.java").read_text(encoding="utf-8")
+    assert re.search(r"@EnumSource\n    void \w+IsActedOnWhereItsPolicyAllowsIt\(Operation ", buses)
+    return ({f"lambda:{name}" for name in re.findall(r'new Operation\("(\w+)"', table)}
+            | {f"events:{name}" for name in re.findall(r'^        [A-Z_]+\("(\w+)",\s', buses, re.MULTILINE)})
 
 
 def test_each_operation_read_in_its_resources_account_has_a_test_of_its_handler_serving_that_account():

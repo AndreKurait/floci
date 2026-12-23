@@ -160,18 +160,19 @@ class TaskPermissionsTest {
                         + "{\"Source\":\"a\",\"EventBusName\":\"orders\"},{\"Source\":\"b\"},{}]}"));
     }
 
-    /** Each form reaches the bus of that name where the call runs, whichever account and Region an ARN names. */
+    /** A name is the bus of that name where the call runs, and an ARN the bus of its own account and Region. */
     @ParameterizedTest
     @CsvSource({
-            "orders,                                                orders",
-            "arn:aws:events:eu-west-1:111122223333:event-bus/orders, orders",
-            "arn:aws-cn:events:cn-north-1:444455556666:event-bus/orders, orders",
-            "arn:aws:events:eu-west-1:111122223333:event-bus/default, default",
-            "'',                                                    default",
-            "'  ',                                                  default",
-            "arn:aws:s3:::orders,                                   arn:aws:s3:::orders"})
+            "orders, arn:aws:events:eu-west-1:111122223333:event-bus/orders",
+            "arn:aws:events:eu-west-1:444455556666:event-bus/orders, arn:aws:events:eu-west-1:444455556666:event-bus/orders",
+            "arn:aws-cn:events:cn-north-1:444455556666:event-bus/orders, arn:aws-cn:events:cn-north-1:444455556666:event-bus/orders",
+            "arn:aws:events:us-east-1:444455556666:event-bus/default, arn:aws:events:us-east-1:444455556666:event-bus/default",
+            "arn:aws:events:::event-bus/orders, arn:aws:events:eu-west-1:111122223333:event-bus/orders",
+            "'', arn:aws:events:eu-west-1:111122223333:event-bus/default",
+            "'  ', arn:aws:events:eu-west-1:111122223333:event-bus/default",
+            "arn:aws:s3:::orders, arn:aws:events:eu-west-1:111122223333:event-bus/arn:aws:s3:::orders"})
     void aBusNameOrArnNamesTheBusItsLookupReaches(String busName, String reached) throws Exception {
-        assertEquals(List.of(new Permission("events:PutEvents", bus(reached))),
+        assertEquals(List.of(new Permission("events:PutEvents", reached)),
                 eventsPermissions(MAPPER.writeValueAsString(Map.of("Entries", List.of(Map.of("EventBusName", busName))))));
     }
 

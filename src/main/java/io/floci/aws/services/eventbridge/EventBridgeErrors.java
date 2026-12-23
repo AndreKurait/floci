@@ -20,6 +20,12 @@ final class EventBridgeErrors {
         return notFound("Event bus " + bus + " does not exist.");
     }
 
+    /** A call that reached the service without {@link EventBusReference#call} for the bus its ARN names. */
+    static AwsException busElsewhere(String bus) {
+        return new AwsException("AccessDeniedException",
+                "Event bus " + bus + " is not in the account and Region this call acts in.", 400);
+    }
+
     /** AWS does not tag archives: its tag operations, and CreateArchive with tags, answer as an operation disabled here. */
     static AwsException archiveTagsUnsupported() {
         return new AwsException("UnknownOperationException", "Operation is disabled in this region.", 400);
