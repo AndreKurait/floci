@@ -398,8 +398,8 @@ public final class VpcRoutes {
      * <p>First it resolves {@code flociHosts}, where the namespace's container reaches Floci (an instance's metadata
      * endpoint, its AWS endpoint), as the container does: the runner shares its namespace, hosts file and resolver
      * file. A name is therefore only for a container that is Floci's own, as a VPC relay's. Root in any other can write
-     * those files, so its caller gives addresses ({@code SecurityGroupFirewallManager.addressesOf}), and a blank for a
-     * name without one. Those addresses and the namespace's default gateway are where the container's metadata and AWS
+     * those files, so its caller gives addresses ({@code SecurityGroupFirewallManager.addressesOf}), which are not looked
+     * up, and a blank for a name without one. Those addresses and the namespace's default gateway are where the container's metadata and AWS
      * requests, credentials among them, go, which on AWS no route table can redirect: a route covering one of them is
      * left out and reported. A blackhole inside a network the namespace is on is set around them instead, around
      * Docker's gateway on that network and around the routers of tunnels, as the largest blocks of its destination
@@ -452,6 +452,10 @@ public final class VpcRoutes {
         hosts.addAll(flociHostsIfResolvable);
         for (int i = 0; i < hosts.size(); i++) {
             String host = hosts.get(i);
+            if (isValidIpv4Address(host)) {
+                script.append("floci=\"$floci ").append(host).append("\"\n");
+                continue;
+            }
             if (!isHostName(host)) {
                 // Not a name this script can quote: as unresolvable.
                 return script.append("echo 'an address of Floci is not a host name: none programmed, blackholes kept' >&2\n")
