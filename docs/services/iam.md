@@ -5293,7 +5293,8 @@ floci populates:
   maintenance or network performance options yet, so their `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and
   `ec2:InstanceBandwidthWeighting` stay absent, and Floci makes no interruptible Capacity Reservation allocation, so a
   reservation's `ec2:InterruptibleCapacityReservationId` and `ec2:TargetInstanceCount` are absent, as for a reservation
-  with none. A batch is evaluated once per resource, each with its own keys. An image's `ec2:Owner`, which the Service
+  with none. A batch is evaluated once per resource, each with its own keys. An EC2 request a service makes as a role
+  has these keys of the resource it names as well. An image's `ec2:Owner`, which the Service
   Authorization Reference gives as "the owner of the resource (amazon, aws-marketplace, or an AWS account ID)", is its
   `ImageOwnerAlias` where it has one and its `OwnerId` where it has none (the key's `alias`, generated from that row,
   which `tools/aws/fetch_ec2_conditions.py` vendors, and the member botocore documents as holding those aliases), so the

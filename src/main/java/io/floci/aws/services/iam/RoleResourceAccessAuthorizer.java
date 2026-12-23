@@ -206,17 +206,20 @@ public class RoleResourceAccessAuthorizer {
 
     /**
      * Why {@code decision} refuses {@code check}, decided with each set of condition keys a direct request's check has
-     * ({@link #checkContexts}) and those its resource gives it. A Resource Groups Tagging API write's check has the
-     * keys the direct request's has ({@link io.floci.aws.core.common.IamEnforcementFilter#taggingEntryRefusal}): those
-     * EC2 holds for a resource of its own, a network interface's {@code ec2:Vpc}, and each set of tags the resource may
-     * have, every one of which {@code decision} must pass.
+     * ({@link #checkContexts}) and those its resource gives it, with those EC2 holds for a resource of its own, a
+     * network interface's {@code ec2:Vpc} or a VPC peering connection's {@code ec2:AccepterVpc}. A Resource Groups
+     * Tagging API write's check has the keys the direct request's has
+     * ({@link io.floci.aws.core.common.IamEnforcementFilter#taggingEntryRefusal}), each set of tags the resource may
+     * have among them, every one of which {@code decision} must pass.
      */
     private Optional<String> checkRefusal(String operation, SentRequest request, String region, String accountId,
                                           RequestChecks.Check check, CheckDecision decision) {
         boolean taggingApiWrite = RequestChecks.isTaggingApiWrite(operation);
         for (Map<String, List<String>> requestKeys : checkContexts(operation, request, region, accountId, check)) {
-            Map<String, List<String>> keys = taggingApiWrite ? conditionContext.withEc2EntryContext(check.action(),
-                    check.resource(), region, accountId, requestKeys) : requestKeys;
+            Map<String, List<String>> keys = taggingApiWrite || check.action().startsWith("ec2:")
+                    ? conditionContext.withEc2EntryContext(check.action(), check.resource(), region, accountId,
+                            requestKeys)
+                    : requestKeys;
             List<Map<String, List<String>>> contexts = taggingApiWrite
                     ? conditionContext.withTaggingApiResourceContext(keys, check.action(), check.resource(), region,
                             accountId)
