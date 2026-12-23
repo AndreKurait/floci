@@ -1,9 +1,9 @@
 package io.floci.aws.services.autoscaling;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.AmiImageResolver;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
+import io.floci.aws.testing.TestImages;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -51,9 +51,6 @@ class AutoScalingExitedGuestDockerIntegrationTest {
     @Inject
     DockerClient docker;
 
-    @Inject
-    EmulatorConfig config;
-
     @InjectMock
     AmiImageResolver images;
 
@@ -72,7 +69,7 @@ class AutoScalingExitedGuestDockerIntegrationTest {
                 FROM %s
                 LABEL floci.test.owner="%s"
                 ENTRYPOINT ["sh", "-c", "trap 'exit 0' TERM; sleep 2147483647 & wait"]
-                """.formatted(config.services().ec2().volumeHelperImage(), name));
+                """.formatted(TestImages.DEBIAN, name));
         String image = docker.buildImageCmd(directory.toFile()).start().awaitImageId();
         when(images.resolveImage("ami-exited-guest")).thenReturn(
                 new ResolvedAmiImage(image, "image", false, null));

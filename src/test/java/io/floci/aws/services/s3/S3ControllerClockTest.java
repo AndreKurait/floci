@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -73,7 +74,7 @@ class S3ControllerClockTest {
                 mock(AccountResolver.class),
                 mock(RequestContext.class),
                 mock(IamService.class),
-                mock(IamEnforcementFilter.class),
+                enforcementFilter(),
                 null,
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 new S3VirtualHostFilter(),
@@ -128,7 +129,7 @@ class S3ControllerClockTest {
                 mock(AccountResolver.class),
                 mock(RequestContext.class),
                 mock(IamService.class),
-                mock(IamEnforcementFilter.class),
+                enforcementFilter(),
                 null,
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 new S3VirtualHostFilter(),
@@ -140,5 +141,12 @@ class S3ControllerClockTest {
         assertEquals(200, response.getStatus());
         assertThat(response.getEntity().toString(),
                 containsString("<LastModified>2031-05-06T07:08:09Z</LastModified>"));
+    }
+
+    /** A filter with a condition key resolver, which the controller takes from it. */
+    private static IamEnforcementFilter enforcementFilter() {
+        IamEnforcementFilter filter = mock(IamEnforcementFilter.class);
+        when(filter.conditionContextResolver()).thenReturn(mock(IamConditionContextResolver.class));
+        return filter;
     }
 }

@@ -10199,7 +10199,9 @@ class Ec2ServiceTest {
                 assertSame(original, volumes.getForAccount("000000000000", volumeKey).orElseThrow());
             }
             assertNull(original.getManagedFilesystem());
-            verifyNoInteractions(devices);
+            // A launch asks whether devices are available; it neither prepares nor restores one here.
+            verify(devices, atLeast(0)).isAvailable();
+            verifyNoMoreInteractions(devices);
         }
     }
 
@@ -10256,9 +10258,12 @@ class Ec2ServiceTest {
         RequestScopes.runAs("222222222222", "eu-west-1", callbacks.getFirst());
         if ("running".equals(scenario)) {
             verify(devices).attachVolume(eq(own), eq(instance), anyString());
+            verify(devices, atLeast(0)).isAvailable();
             verifyNoMoreInteractions(devices);
         } else {
-            verifyNoInteractions(devices);
+            // A launch asks whether devices are available; it neither prepares nor restores one here.
+            verify(devices, atLeast(0)).isAvailable();
+            verifyNoMoreInteractions(devices);
         }
         if ("deleted".equals(scenario)) {
             assertTrue(instances.get(instanceKey).isEmpty());

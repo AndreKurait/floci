@@ -91,10 +91,10 @@ class LambdaPackageAccessTest {
 
         verify(enforcement).authorizeDelegatedResource(eq("s3:GetObject"), eq(OBJECT), argThat(call ->
                 call.entrySet().containsAll(tags.entrySet())
-                        && !call.containsKey(IamConditionContextResolver.VERSION_ID)));
+                        && !call.containsKey("s3:versionid")));
         verify(enforcement).authorizeDelegatedResource(eq("s3:GetObjectVersion"), eq(OBJECT), argThat(call ->
                 call.entrySet().containsAll(tags.entrySet())
-                        && List.of("v1").equals(call.get(IamConditionContextResolver.VERSION_ID))));
+                        && List.of("v1").equals(call.get("s3:versionid"))));
     }
 
     @Test

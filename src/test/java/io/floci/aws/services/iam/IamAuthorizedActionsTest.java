@@ -342,6 +342,58 @@ class IamAuthorizedActionsTest {
         }
     }
 
+    /**
+     * An SES CreateEmailIdentity replicating a parent identity's DKIM signing key needs
+     * ses:ReplicateEmailIdentityDkimSigningKey on the parent identity, in the Region its
+     * {@code DomainSigningAttributesOrigin} names, as the developer guide's DEED page says, with ses:ReplicaRegion the
+     * Region the request is sent to; a value naming no Region names none, and a companion of this kind naming no path,
+     * Regions, types or keys, or a key read from a Region not set to true, is refused.
+     */
+    @Test
+    void aReplicaIdentityNeedsTheReplicationOnItsParentInTheRegionItsOriginNames() throws IOException {
+        IamAuthorizedActions.Companion deed = IamAuthorizedActions.companions("ses:CreateEmailIdentity").stream()
+                .filter(companion -> !companion.regions().isEmpty()).findFirst().orElseThrow();
+        assertEquals("ses:ReplicateEmailIdentityDkimSigningKey", deed.action());
+        assertEquals("DkimSigningAttributes.DomainSigningAttributesOrigin", deed.member());
+        assertEquals(List.of("identity"), deed.types());
+        assertEquals(Map.of("ses:ReplicaRegion", new IamAuthorizedActions.CompanionKey(null, null, true)), deed.keys());
+        assertEquals(List.of("us-east-1", "eu-west-1"),
+                deed.regionsNamed(List.of("AWS_SES_US_EAST_1", "EXTERNAL", "AWS_SES", "AWS_SES_EU_WEST_1",
+                        "AWS_SES_US_EAST_1")));
+        assertEquals(List.of("us-east-1"), new IamAuthorizedActions.CompanionKey(null, null, true)
+                .valuesFor(member -> List.of("ignored"), "us-east-1"));
+
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"ses\": {\"CreateEmailIdentity\": [";
+        String keys = "\"keys\": {\"ses:ReplicaRegion\": {\"region\": true}}";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": \"ses:A\", "
+                + "\"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, \"types\": [\"identity\"], " + keys
+                + ", \"callerPolicyWhenChained\": false}]}}}"))
+                .companions().get("ses:CreateEmailIdentity").getFirst();
+        assertEquals(Map.of("X", "us-west-2"), parsed.regions());
+        assertEquals(List.of("X"), parsed.values());
+        for (String companion : List.of(
+                "{\"action\": \"ses:A\", \"member\": \"b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {}, \"types\": [\"identity\"], "
+                        + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"\"}, "
+                        + "\"types\": [\"identity\"], " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"]}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], \"values\": [\"X\"], " + keys + "}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], \"keys\": {\"ses:ReplicaRegion\": {\"region\": false}}}",
+                "{\"action\": \"ses:A\", \"member\": \"a.b\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"identity\"], \"keys\": {\"ses:ReplicaRegion\": {\"region\": true, "
+                        + "\"value\": \"a\"}}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
     @Test
     void onlyACompanionEveryRequestOrAPathToAMemberCallsForIsCheckedOnAnyResourceAndEachKeyHasOneSource()
             throws IOException {
@@ -475,6 +527,46 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The Amazon Cognito developer guide: "If your User pool Region matches at least one value in Amazon SES Region,
+     * configure your sending authorization policy with the global service principal", and "If your Region is marked
+     * as Alternate Region, configure your sending authorization policies with the Regional service principal"; its
+     * footnote's "configure EmailConfiguration with a SourceArn parameter in the format
+     * arn:${Partition}:ses:*:${Account}:identity/${IdentityName}".
+     */
+    @Test
+    void theFileGivesWhatTheSesIdentityAUserPoolSendsFromMustAllowCognito() {
+        IamAuthorizedActions.CognitoSesSenders senders = IamAuthorizedActions.cognitoSesSenders();
+        assertEquals(List.of("EmailSendingAccount", "COGNITO_DEFAULT", "EmailConfiguration", "SourceArn"),
+                List.of(senders.member(), senders.value(), senders.configuration(), senders.sourceArn()));
+        assertEquals(Optional.of(new IamAuthorizedActions.CognitoSesSender("email.cognito-idp",
+                List.of("ses:SendEmail", "ses:SendRawEmail"), List.of("us-east-1", "us-west-2", "eu-west-1"), null)),
+                senders.sender("us-east-1"));
+        assertEquals(Optional.of(new IamAuthorizedActions.CognitoSesSender("cognito-idp.me-central-1",
+                List.of("ses:SendEmail", "ses:SendRawEmail"), List.of("eu-central-1", "eu-west-2"), "*")),
+                senders.sender("me-central-1"));
+        assertEquals(Optional.empty(), senders.sender("cn-north-1"));
+        assertEquals(Optional.empty(), senders.sender(null));
+        // With its own SES configuration, a user pool in an alternate Region uses an identity in the first one listed.
+        assertEquals("DEVELOPER", senders.otherValue());
+        assertEquals(List.of("eu-central-1"), senders.otherRegions().get("me-central-1").ses());
+        assertFalse(senders.otherRegions().containsKey("us-east-1"));
+    }
+
+    @Test
+    void cognitoSendersWithoutWhatTheIdentityMustAllowAreRefused() {
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(
+                json("""
+                        {"authorizedActions": {"sqs": {"A": "sqs:B"}}, "actionsWithoutResourceTypes": {},
+                         "authorizedByMethod": {}, "cognitoSesSenders": {"member": "EmailSendingAccount",
+                         "value": "COGNITO_DEFAULT", "configuration": "EmailConfiguration", "sourceArn": "SourceArn",
+                         "regions": {"us-east-1": {"principal": "email.cognito-idp", "actions": ["SendEmail"],
+                                                   "ses": ["us-east-1"]}},
+                         "other": {"value": "DEVELOPER", "regions": {}}}}
+                        """)));
+        assertTrue(refused.getMessage().contains("Amazon Cognito sender of us-east-1"), refused.getMessage());
+    }
+
+    /**
      * The actions botocore documents as needing no permission: GetCallerIdentity's "No permissions are required to
      * perform this operation" and GetSessionToken's "No permissions are required for users to perform this operation".
      */
@@ -523,6 +615,16 @@ class IamAuthorizedActionsTest {
     @Test
     void theFileGivesTheActionsABrowserPostIsCheckedAs() {
         assertEquals(List.of("s3:PutObject"), IamAuthorizedActions.postObject());
+    }
+
+    @Test
+    void theFileGivesTheFormFieldABrowserPostGivesTheObjectsTagsIn() {
+        assertEquals("tagging", IamAuthorizedActions.postObjectTaggingField());
+    }
+
+    @Test
+    void theFileGivesTheRequestHeaderTheFormFieldOfTheObjectsTagsStandsFor() {
+        assertEquals("x-amz-tagging", IamAuthorizedActions.postObjectTaggingHeader());
     }
 
     /**

@@ -9,6 +9,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.services.ec2.AmiImageResolver;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
+import io.floci.aws.testing.TestImages;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -125,7 +126,7 @@ class AutoScalingNativeEventSdkTest {
         private void build() throws IOException {
             docker.pingCmd().exec();
             assertThrows(NotFoundException.class, () -> docker.inspectImageCmd(tag).exec());
-            String baseImage = config.services().ec2().volumeHelperImage();
+            String baseImage = TestImages.DEBIAN;
             imageCache.ensureImageExists(baseImage);
             InspectImageResponse base = docker.inspectImageCmd(baseImage).exec();
             baseId = base.getId();

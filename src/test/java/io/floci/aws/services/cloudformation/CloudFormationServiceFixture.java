@@ -31,7 +31,12 @@ public final class CloudFormationServiceFixture {
     /** A service that creates up to {@code maxConcurrentResources} of a stack's resources at once. */
     static CloudFormationService create(CfnResourceDispatcher dispatcher, int maxConcurrentResources,
             WaitConditionSignals waitConditionSignals) {
-        return create(dispatcher, mock(S3Service.class), Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT), null,
+        return create(dispatcher, mock(S3Service.class), maxConcurrentResources, waitConditionSignals);
+    }
+
+    static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service,
+            int maxConcurrentResources, WaitConditionSignals waitConditionSignals) {
+        return create(dispatcher, s3Service, Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT), null,
                 mock(GetStackOutputRoleAuthorizer.class), maxConcurrentResources, waitConditionSignals);
     }
 

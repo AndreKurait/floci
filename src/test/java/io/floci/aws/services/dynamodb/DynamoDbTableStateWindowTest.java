@@ -685,7 +685,9 @@ class DynamoDbTableStateWindowTest {
         call("CreateTable", createRequest("Tbl", ""));
         service.describeTable("Tbl", REGION).setBillingMode(null);
 
-        call("UpdateTable", "{\"TableName\": \"Tbl\", \"BillingMode\": \"PROVISIONED\"}");
+        // The API handler refuses this switch without throughput, so call the service.
+        service.updateTable("Tbl", null, null, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                "PROVISIONED", REGION, true);
 
         assertThat(service.describeTable("Tbl", REGION).isIopsUpdating(), is(false));
         call("UpdateTable", throughputUpdate(6, 7));

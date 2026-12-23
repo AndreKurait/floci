@@ -1,5 +1,7 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -10,6 +12,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -17,12 +20,15 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.function.BiFunction;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Athena runs a DDL statement against the Glue Data Catalog with the caller's identity, so under IAM enforcement the
@@ -40,6 +46,9 @@ class AthenaGluePermissionsIntegrationTest {
 
     @TestHTTPResource("/")
     static URI baseUri;
+
+    @Inject
+    IamEnforcementFilter enforcement;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -323,6 +332,22 @@ class AthenaGluePermissionsIntegrationTest {
 
     private static void deleteResult(JsonPath execution) {
         s3().when().delete(resultPath(execution)).then().statusCode(204);
+    }
+
+    /** A {@code CREATE TABLE AS} learns its partitions while it runs, so it checks their folders then. */
+    @Test
+    void theCallersPermissionsAreStillCheckedAfterItsRequestWasAnswered() {
+        User user = user("athena-perm-later");
+        user.policy(allow(new String[]{"s3:PutObject"}, "arn:aws:s3:::data/t/*")
+                + ",{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\","
+                + "\"Resource\":\"arn:aws:s3:::data/t/region=eu/*\"}");
+        BiFunction<String, String, Optional<String>> check = RequestScopes.callAsCaller("000000000000", "us-east-1",
+                user.accessKeyId(), null, () -> enforcement.serviceRequestCheck(AthenaService.ATHENA_PRINCIPAL));
+
+        assertTrue(check.apply("s3:PutObject", "arn:aws:s3:::data/t/region=us/f").isEmpty());
+        assertTrue(check.apply("s3:PutObject", "arn:aws:s3:::data/t/region=eu/f").orElseThrow()
+                .contains("explicit deny"));
+        assertTrue(check.apply("s3:PutObject", "arn:aws:s3:::other/f").isPresent());
     }
 
     /** A Glue database the admin creates for one test, deleted afterwards. */

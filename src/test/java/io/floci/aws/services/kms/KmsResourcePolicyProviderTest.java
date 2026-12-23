@@ -294,7 +294,7 @@ class KmsResourcePolicyProviderTest {
         ResourcePolicyDecision decision = new IamPolicyEvaluator(mapper).evaluateResourcePolicy(documents, grantee,
                 "kms:GenerateDataKey", ARN, context);
         return decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
-                || provider.grantees(ARN, "kms:GenerateDataKey", context, body).contains(grantee);
+                || provider.grantees(ARN, "kms:GenerateDataKey", context, () -> body).contains(grantee);
     }
 
     /** The resolver the enforcement filter reads a KMS request's condition keys with, holding no other service. */

@@ -1,10 +1,10 @@
 package io.floci.aws.services.autoscaling;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.AmiImageResolver;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.TestImages;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -51,9 +51,6 @@ class AutoScalingForceDeleteDockerIntegrationTest {
     @Inject
     DockerClient docker;
 
-    @Inject
-    EmulatorConfig config;
-
     @InjectMock
     AmiImageResolver images;
 
@@ -65,7 +62,7 @@ class AutoScalingForceDeleteDockerIntegrationTest {
             Assumptions.abort("Docker daemon is unavailable: " + unavailable.getMessage());
         }
         when(images.resolveImage("ami-force-delete")).thenReturn(
-                ResolvedAmiImage.minimal(config.services().ec2().volumeHelperImage()));
+                ResolvedAmiImage.minimal(TestImages.DEBIAN));
         String name = "force-" + UUID.randomUUID();
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1);
              AutoScalingClient groups = AwsTestClients.create(AutoScalingClient.builder(), "test", "test", Region.US_EAST_1)) {

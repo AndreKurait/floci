@@ -9,6 +9,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
+import io.floci.aws.testing.TestImages;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -136,11 +137,11 @@ class Ec2RetainedVolumeDockerIntegrationTest {
         Files.writeString(managed.resolve("Dockerfile"), """
                 FROM %s
                 ENTRYPOINT ["sh", "-ec", "test -b /dev/sdf; findmnt -n -o FSTYPE /data | grep -qx ext4; printf mounted > /data/first-boot; trap 'exit 0' TERM; sleep 2147483647 & wait"]
-                """.formatted(config.services().ec2().volumeHelperImage()));
+                """.formatted(TestImages.DEBIAN));
         Files.writeString(recovery.resolve("Dockerfile"), """
                 FROM %s
                 ENTRYPOINT ["sh", "-ec", "trap 'exit 0' TERM; sleep 2147483647 & wait"]
-                """.formatted(config.services().ec2().volumeHelperImage()));
+                """.formatted(TestImages.DEBIAN));
         String managedImage = dockerClient.buildImageCmd(managed.toFile()).start().awaitImageId();
         String recoveryImage = dockerClient.buildImageCmd(recovery.toFile()).start().awaitImageId();
         when(images.resolveImage("ami-managed-retained")).thenReturn(new ResolvedAmiImage(

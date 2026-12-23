@@ -142,7 +142,8 @@ class CfnSchemaCoverageTest {
     /**
      * Properties read by a helper class outside the provisioner source, credited to every type whose
      * reachable code calls the helper. Explicit on purpose: a row must never say "read elsewhere".
-     * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location}.
+     * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location},
+     * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}, and
      * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.of(

@@ -105,6 +105,7 @@ class CfnRoleRequestsTest {
             AWS::Lambda::NetworkConnector | {"OperatorRole":"@a"} | a>lambda
             AWS::Lambda::WebFunctionRevision | {"ServiceConfig":{"ExecutionRoleArn":"@a"}} | a>lambda
             AWS::Logs::SubscriptionFilter | {"RoleArn":"@a"} | a>logs
+            AWS::MWAA::Environment | {"ExecutionRoleArn":"@a"} | a>airflow
             AWS::Pipes::Pipe | {"RoleArn":"@a"} | a>pipes
             AWS::RDS::DBCluster | {"MonitoringRoleArn":"@a","DomainIAMRoleName":"b","AssociatedRoles":[{"RoleArn":"@c"}]} | a>rds b>rds c>rds
             AWS::RDS::DBInstance | {"MonitoringRoleArn":"@a","DomainIAMRoleName":"b","AssociatedRoles":[{"RoleArn":"@c"},{"RoleArn":"@d"}]} | a>rds b>rds c>rds d>rds
