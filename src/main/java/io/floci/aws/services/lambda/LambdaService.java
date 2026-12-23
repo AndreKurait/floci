@@ -5466,8 +5466,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /**
      * The model constraints on the AddPermission members that become conditions. A member the condition table names
-     * that holds a value other than a string is refused, as the cast it once went through refused it, so a statement
-     * is never saved without the condition the caller asked for.
+     * that holds a value other than a string is refused, as the cast it once went through refused it, and so is an
+     * {@code InvokedViaFunctionUrl} other than a boolean, so a statement is never saved without the condition the
+     * caller asked for.
      */
     private static void validatePermissionConditions(Map<String, Object> request) {
         LambdaPermissionConditions.conditions().keySet().forEach(member -> {
@@ -5476,6 +5477,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 throw new AwsException("InvalidParameterValueException", member + " must be a string", 400);
             }
         });
+        Object invokedViaFunctionUrl = request.get("InvokedViaFunctionUrl");
+        if (invokedViaFunctionUrl != null && !(invokedViaFunctionUrl instanceof Boolean)) {
+            throw new AwsException("InvalidParameterValueException", "InvokedViaFunctionUrl must be a boolean", 400);
+        }
         validatePattern(request.get("SourceAccount"), "sourceAccount", ACCOUNT_ID_PATTERN);
         validatePattern(request.get("PrincipalOrgID"), "principalOrgID", PRINCIPAL_ORG_ID_PATTERN);
         validateEnum(request.get("FunctionUrlAuthType"), "functionUrlAuthType", FUNCTION_URL_AUTH_TYPE_VALUES);
