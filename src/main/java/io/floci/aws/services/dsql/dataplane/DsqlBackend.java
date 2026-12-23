@@ -26,4 +26,12 @@ public interface DsqlBackend {
     default Optional<String> leftoversOfFailed(DsqlCluster cluster) {
         return Optional.empty();
     }
+
+    /**
+     * Whether a reset goes on without the cluster's database, because nothing answers that could say whether it is
+     * still there. Never for one this process {@code holds}.
+     */
+    default boolean givesUpForReset(DsqlCluster cluster, boolean holds) {
+        return false;
+    }
 }

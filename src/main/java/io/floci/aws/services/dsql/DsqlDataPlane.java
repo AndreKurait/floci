@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,7 +43,9 @@ public class DsqlDataPlane {
     private final DsqlEndpoint endpoint;
     private final Map<String, DsqlCluster> running = new ConcurrentHashMap<>();
     private final Set<String> wanted = ConcurrentHashMap.newKeySet();
-    // The starts and deletions still running, which a shutdown waits for.
+    // The clusters whose database this process started and has not removed yet, whether it serves them or not.
+    private final Set<String> held = ConcurrentHashMap.newKeySet();
+    // The starts and deletions still running, which a shutdown and a reset wait for.
     private final Set<Thread> working = ConcurrentHashMap.newKeySet();
     // Whether a cluster is still wanted and its route are changed together, so a deletion during a
     // start never leaves the route of a database already gone.
@@ -68,7 +71,7 @@ public class DsqlDataPlane {
         inBackground("dsql-start-" + cluster.getIdentifier(), () -> start(cluster, onReady));
     }
 
-    /** Runs {@code work} on a thread of its own, which a shutdown waits for. */
+    /** Runs {@code work} on a thread of its own, which a shutdown and a reset wait for. */
     private void inBackground(String name, Runnable work) {
         Thread thread = Thread.ofVirtual().name(name).unstarted(() -> {
             try {
@@ -86,6 +89,7 @@ public class DsqlDataPlane {
         DsqlDatabases.Backend backend;
         try {
             backend = databases.start(cluster);
+            held.add(arn);
         } catch (Exception e) {
             LOG.warnv(e, "The database of DSQL cluster {0} did not start", cluster.getIdentifier());
             onReady.accept(false);
@@ -158,6 +162,19 @@ public class DsqlDataPlane {
         return remove(cluster, failed, persistPendingRoles);
     }
 
+    /**
+     * As {@link #deprovisionNow}, for a reset, which goes on without a database this process does not hold while its
+     * backend has nothing that could say whether it is there.
+     */
+    boolean deprovisionForReset(DsqlCluster cluster, boolean failed, Consumer<List<String>> persistPendingRoles) {
+        if (mock) {
+            return true;
+        }
+        endService(cluster);
+        return databases.givesUpForReset(cluster, held.contains(cluster.getArn()))
+                || remove(cluster, failed, persistPendingRoles);
+    }
+
     private void endService(DsqlCluster cluster) {
         synchronized (routes) {
             wanted.remove(cluster.getArn());
@@ -210,6 +227,7 @@ public class DsqlDataPlane {
     private boolean stop(DsqlCluster cluster, boolean dropData) {
         try {
             databases.stop(cluster, dropData);
+            held.remove(cluster.getArn());
             return true;
         } catch (RuntimeException e) {
             LOG.warnv(e, "The database of DSQL cluster {0} could not be removed", cluster.getIdentifier());
@@ -235,7 +253,10 @@ public class DsqlDataPlane {
             stopAtShutdown(cluster);
         }
         running.clear();
-        awaitWork();
+        for (Thread thread : awaitWork(WORK_AT_SHUTDOWN)) {
+            LOG.warnv("{0} did not finish before Floci stopped; the database of its DSQL cluster may remain",
+                    thread.getName());
+        }
     }
 
     private void stopAtShutdown(DsqlCluster cluster) {
@@ -246,19 +267,21 @@ public class DsqlDataPlane {
         }
     }
 
-    private void awaitWork() {
-        Instant deadline = Instant.now().plus(WORK_AT_SHUTDOWN);
+    /** Waits for the starts and deletions under way, and returns the threads of those that did not end in time. */
+    List<Thread> awaitWork(Duration limit) {
+        Instant deadline = Instant.now().plus(limit);
+        List<Thread> unfinished = new ArrayList<>();
         for (Thread thread : List.copyOf(working)) {
             Duration left = Duration.between(Instant.now(), deadline);
             try {
                 if (left.isNegative() || !thread.join(left)) {
-                    LOG.warnv("{0} did not finish before Floci stopped; the database of its DSQL cluster may remain",
-                            thread.getName());
+                    unfinished.add(thread);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return;
+                unfinished.add(thread);
             }
         }
+        return unfinished;
     }
 }

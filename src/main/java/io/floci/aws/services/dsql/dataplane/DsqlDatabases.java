@@ -75,6 +75,11 @@ public class DsqlDatabases {
         return strategy.leftoversOfFailed(cluster);
     }
 
+    /** Whether a reset goes on without the cluster's database: see {@link DsqlBackend#givesUpForReset}. */
+    public boolean givesUpForReset(DsqlCluster cluster, boolean holds) {
+        return strategy.givesUpForReset(cluster, holds);
+    }
+
     /** How often {@link #awaitConnection} tries again. */
     public static final Duration READY_INTERVAL = Duration.ofMillis(250);
 

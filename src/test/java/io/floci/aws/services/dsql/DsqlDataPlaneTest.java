@@ -7,6 +7,7 @@ import io.floci.aws.services.dsql.model.DsqlCluster;
 import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -22,10 +23,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -165,6 +168,44 @@ class DsqlDataPlaneTest {
 
         doThrow(new IllegalStateException("no Docker")).when(databases).stop(cluster, true);
         assertFalse(plane.deprovisionNow(cluster, false, saved::add));
+    }
+
+    @Test
+    void aResetSeesAStartThatIsNotOverYet() throws Exception {
+        DsqlDataPlane plane = new DsqlDataPlane(config("persistent"), databases, endpoint);
+        DsqlCluster cluster = cluster();
+        startsSlowly(cluster);
+
+        plane.provision(cluster, readies::add);
+        assertTrue(startBegun.await(10, TimeUnit.SECONDS));
+
+        assertEquals(1, plane.awaitWork(Duration.ofMillis(50)).size());
+        startMayFinish.countDown();
+        assertEquals(List.of(), plane.awaitWork(Duration.ofSeconds(10)));
+        assertEquals(List.of(true), readies);
+    }
+
+    // Catches: a reset that forgets a database of this process because its backend does not answer, at once or on the
+    // second try.
+    @Test
+    void aResetGivesUpOnlyADatabaseThisProcessDoesNotHold() throws Exception {
+        DsqlDataPlane plane = new DsqlDataPlane(config("persistent"), databases, endpoint);
+        DsqlCluster cluster = cluster();
+        when(databases.givesUpForReset(cluster, false)).thenReturn(true);
+        when(databases.rolesToDrop(cluster)).thenReturn(List.of());
+
+        assertTrue(plane.deprovisionForReset(cluster, false, roles -> { }), "stored, not started here");
+        verify(databases, never()).stop(any(), anyBoolean());
+
+        plane.provision(cluster, readies::add);
+        assertEquals(List.of(), plane.awaitWork(Duration.ofSeconds(10)));
+        doThrow(new IllegalStateException("no Docker")).when(databases).stop(cluster, true);
+        assertFalse(plane.deprovisionForReset(cluster, false, roles -> { }));
+        assertFalse(plane.deprovisionForReset(cluster, false, roles -> { }));
+        doNothing().when(databases).stop(cluster, true);
+        assertTrue(plane.deprovisionForReset(cluster, false, roles -> { }));
+        verify(databases, times(3)).stop(cluster, true);
+        verify(endpoint, times(4)).unregister(cluster);
     }
 
     /**

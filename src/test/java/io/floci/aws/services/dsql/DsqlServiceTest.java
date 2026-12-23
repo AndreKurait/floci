@@ -4,10 +4,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dsql.DsqlService.ClusterSettings;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.testing.StateResets;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +20,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -434,6 +438,88 @@ class DsqlServiceTest {
         verify(dataPlane, times(2)).deprovisionNow(named("first"), anyBoolean(), any());
         verify(dataPlane, times(2)).deprovisionNow(named("second"), anyBoolean(), any());
         verify(dataPlane, never()).deprovisionNow(named(open.getIdentifier()), anyBoolean(), any());
+    }
+
+    // Catches: a reset that wipes the clusters and leaves their containers, volumes or databases behind.
+    @Test
+    void aResetRemovesTheDatabasesOfEveryAccountWhileTheirClustersAreOnRecord() {
+        AccountAwareStorageBackend<DsqlCluster> storage =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT);
+        DsqlService service = service(storage, dataPlane);
+        String own = service.createCluster(REGION, false, null, null, null, null, null, null, false).getIdentifier();
+        storeCluster(storage, "111111111111", "other");
+        storage.getForAccount("111111111111", REGION + "::other").orElseThrow().setStatus(DsqlService.FAILED);
+        List<String> removed = new CopyOnWriteArrayList<>();
+        when(dataPlane.deprovisionForReset(any(), anyBoolean(), any())).thenAnswer(call -> {
+            DsqlCluster cluster = call.getArgument(0);
+            assertTrue(storage.getForAccount(cluster.getAccountId(), REGION + "::" + cluster.getIdentifier())
+                    .isPresent());
+            assertAwsError("ServiceUnavailable", 503, () -> service.createCluster(REGION, false, null, null, null,
+                    null, null, null, false));
+            assertAwsError("ServiceUnavailable", 503, () -> service.deleteCluster(REGION, own));
+            removed.add(cluster.getIdentifier() + " failed=" + call.getArgument(1));
+            return true;
+        });
+
+        StateResets.reset(wiping(storage), service);
+
+        assertEquals(Set.of(own + " failed=false", "other failed=true"), Set.copyOf(removed));
+        assertEquals(List.of(), storage.scanAllAccounts());
+        assertEquals(DsqlService.ACTIVE, service.createCluster(REGION, false, null, null, null, null, null, null,
+                false).getStatus());
+    }
+
+    // Catches: a cluster forgotten although its database is still there.
+    @Test
+    void aResetThatCannotRemoveADatabaseKeepsItsClusterAndTheStorageForTheNextOne() {
+        AccountAwareStorageBackend<DsqlCluster> storage =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT);
+        DsqlService service = service(storage, dataPlane);
+        storeCluster(storage, ACCOUNT, "first");
+        storeCluster(storage, ACCOUNT, "stuck");
+        when(dataPlane.deprovisionForReset(named("first"), anyBoolean(), any())).thenReturn(true);
+        StorageFactory factory = wiping(storage);
+
+        assertThrows(IllegalStateException.class, () -> StateResets.reset(factory, service));
+
+        verify(factory, never()).clearAll();
+        assertEquals(List.of("stuck"),
+                storage.scanAllAccounts().stream().map(DsqlCluster::getIdentifier).toList());
+        when(dataPlane.deprovisionForReset(any(), anyBoolean(), any())).thenReturn(true);
+        StateResets.reset(factory, service);
+        verify(dataPlane, times(1)).deprovisionForReset(named("first"), anyBoolean(), any());
+        assertEquals(List.of(), storage.scanAllAccounts());
+    }
+
+    // Catches: a database that comes up after the reset has read which there are.
+    @Test
+    void aResetIsRefusedWhileADatabaseStillStartsAndChangesNothing() {
+        AccountAwareStorageBackend<DsqlCluster> storage =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT);
+        DsqlService service = service(storage, dataPlane);
+        when(dataPlane.awaitWork(any())).thenReturn(List.of(new Thread("dsql-start")));
+        storeCluster(storage, ACCOUNT, "starting");
+
+        assertAwsError("ServiceUnavailable", 503, () -> StateResets.reset(wiping(storage), service));
+
+        verify(dataPlane, never()).deprovisionForReset(any(), anyBoolean(), any());
+        assertEquals(1, storage.scanAllAccounts().size());
+        service.createCluster(REGION, false, null, null, null, null, null, null, false);
+    }
+
+    private static StorageFactory wiping(AccountAwareStorageBackend<DsqlCluster> storage) {
+        StorageFactory factory = mock(StorageFactory.class);
+        doAnswer(call -> {
+            storage.clear();
+            return null;
+        }).when(factory).clearAll();
+        return factory;
+    }
+
+    private static void assertAwsError(String code, int status, Runnable call) {
+        AwsException refused = assertThrows(AwsException.class, call::run);
+        assertEquals(code, refused.getErrorCode());
+        assertEquals(status, refused.getHttpStatus());
     }
 
     private static DsqlCluster named(String identifier) {

@@ -16,6 +16,7 @@ import org.mockito.InOrder;
 
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -65,6 +66,14 @@ class DockerDsqlBackendTest {
         verify(lifecycle).removeIfFlociCreatedExistsStrict(eq(NAME), eq(true), any());
         verify(lifecycle, never()).removeIfExistsStrict(NAME);
         verify(lifecycle, never()).removeIfExistsStrict(eq(NAME), anyBoolean());
+    }
+
+    @Test
+    void aResetAsksDockerForTheClustersContainer() {
+        when(lifecycle.givesUpForReset(NAME, false)).thenReturn(true);
+
+        assertTrue(backend.givesUpForReset(cluster(), false));
+        assertFalse(backend.givesUpForReset(cluster(), true));
     }
 
     @Test

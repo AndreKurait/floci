@@ -148,6 +148,11 @@ public class DockerDsqlBackend implements DsqlBackend {
         return List.of();
     }
 
+    @Override
+    public boolean givesUpForReset(DsqlCluster cluster, boolean holds) {
+        return lifecycleManager.givesUpForReset(containerName(cluster), holds);
+    }
+
     private String containerName(DsqlCluster cluster) {
         return ContainerStorageHelper.dockerName(config, "dsql-" + cluster.getIdentifier());
     }

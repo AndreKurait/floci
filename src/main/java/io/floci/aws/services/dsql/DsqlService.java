@@ -5,8 +5,10 @@ import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dsql.model.DsqlCluster;
@@ -80,6 +82,8 @@ public class DsqlService implements Resettable, AccountPurgeable {
     private final ObjectMapper objectMapper;
     private final boolean enabled;
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
+    // Creates and deletions run inside, as what they start and stop outlives the storage.
+    private final ResetGate gate = new ResetGate("Aurora DSQL");
 
     @Inject
     public DsqlService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
@@ -119,6 +123,14 @@ public class DsqlService implements Resettable, AccountPurgeable {
                                      boolean bypassPolicyLockoutSafetyCheck, ClusterSettings settings) {
         requireValid(settings);
         String accountId = regionResolver.getAccountId();
+        return gate.call(accountId, () -> create(accountId, region, deletionProtectionEnabled, kmsEncryptionKey, tags,
+                clientToken, witnessRegion, linkedClusterArns, policy, bypassPolicyLockoutSafetyCheck, settings));
+    }
+
+    private DsqlCluster create(String accountId, String region, Boolean deletionProtectionEnabled,
+                               String kmsEncryptionKey, Map<String, String> tags, String clientToken,
+                               String witnessRegion, List<String> linkedClusterArns, String policy,
+                               boolean bypassPolicyLockoutSafetyCheck, ClusterSettings settings) {
         synchronized (lockFor(accountId + "::" + region)) {
             String request = clientRequest(deletionProtectionEnabled, kmsEncryptionKey, tags, witnessRegion,
                     linkedClusterArns, policy, settings);
@@ -244,8 +256,12 @@ public class DsqlService implements Resettable, AccountPurgeable {
     }
 
     public DsqlCluster deleteCluster(String region, String identifier) {
-        DsqlCluster cluster = getCluster(region, identifier);
         String accountId = regionResolver.getAccountId();
+        return gate.call(accountId, () -> delete(accountId, region, identifier));
+    }
+
+    private DsqlCluster delete(String accountId, String region, String identifier) {
+        DsqlCluster cluster = getCluster(region, identifier);
         boolean failed;
         synchronized (lockFor(cluster.getArn())) {
             if (cluster.isDeletionProtectionEnabled()) {
@@ -442,14 +458,51 @@ public class DsqlService implements Resettable, AccountPurgeable {
         }
     }
 
+    /**
+     * Refuses creates and deletions and waits for what they started, so that no database comes up after the reset has
+     * read which there are.
+     */
+    @Override
+    public void checkReset() {
+        gate.close();
+        if (!dataPlane.awaitWork(ResetGate.WORK_WAIT).isEmpty()) {
+            throw gate.unfinished();
+        }
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes the databases of every account's clusters while their records still name them. A cluster whose database
+     * could not be removed stays on record and fails the reset, which can then run again.
+     */
+    @Override
+    public void beforeReset() {
+        ContainerTeardowns.stopForReset(clusters.scanAllAccountEntries(key -> true), this::removeForReset);
+    }
+
+    private void removeForReset(AccountAwareStorageBackend.AccountEntry<DsqlCluster> entry) {
+        DsqlCluster cluster = entry.value();
+        if (!dataPlane.deprovisionForReset(cluster, FAILED.equals(cluster.getStatus()), roles ->
+                savePendingRoles(entry.accountId(), cluster.getRegion(), cluster.getIdentifier(), roles))) {
+            throw new IllegalStateException("Could not remove the database of DSQL cluster "
+                    + cluster.getIdentifier());
+        }
+        AccountAwareStorageBackend.deleteInRecordAccount(clusters, entry.accountId(), entry.key());
+    }
+
     @Override
     public void clear() {
-        for (DsqlCluster cluster : clusters.scanAllAccounts()) {
-            // The clusters go with the storage, so their roles are not saved.
-            dataPlane.deprovision(cluster, false, roles -> { }, () -> { });
-        }
         clusters.clear();
         locks.clear();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
     }
 
     /** Removes the databases of the account's clusters, and the roles they made on an external server. */
