@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -180,6 +181,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
                     "AWS::Lambda::Version requires FunctionName (" + r.getLogicalId() + ")");
         }
         String description = ctx.resolveOptional(props, "Description");
+        // Both settings are create-only, so they are read and checked before anything is published.
+        Integer provisionedCount = provisionedCount(props, ctx);
+        RuntimePolicy runtimePolicy = runtimePolicy(props, ctx);
 
         // Version resources are immutable in CloudFormation. An update re-invokes provision with
         // the prior physical id, and publishing again would mint a new version and repoint every
@@ -193,6 +197,8 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
 
         // CodeSha256 is PublishVersion's precondition: the version is cut only while $LATEST still has that hash.
         String codeSha256 = ctx.resolveOptional(props, "CodeSha256");
+        boolean hasSettings = provisionedCount != null || runtimePolicy != null;
+        Set<String> versionsBefore = hasSettings ? publishedVersions(ctx.region(), functionName) : Set.of();
         LambdaFunction version = lambdaService.publishVersion(ctx.region(), functionName, description, codeSha256);
 
         // Matches real CloudFormation: Ref returns the qualified ARN, GetAtt Version the version
@@ -200,7 +206,80 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         r.setPhysicalId(version.getFunctionArn());
         r.getAttributes().put("Version", version.getVersion());
         r.getAttributes().put("FunctionArn", version.getFunctionArn());
+        if (hasSettings) {
+            applyVersionSettings(version, provisionedCount, runtimePolicy,
+                    !versionsBefore.contains(version.getVersion()), ctx);
+        }
     }
+
+    /**
+     * Puts the runtime policy and the provisioned concurrency on the version just published. A failure takes
+     * back what this run made, the version only when it did not exist before, so a stack that fails to create
+     * leaves no allocation behind; a stack that keeps its failed resources keeps them.
+     */
+    private void applyVersionSettings(LambdaFunction version, Integer provisionedCount, RuntimePolicy runtimePolicy,
+                                      boolean publishedHere, ProvisionContext ctx) {
+        String functionName = version.getFunctionName();
+        String qualifier = version.getVersion();
+        try {
+            if (runtimePolicy != null) {
+                lambdaService.putRuntimeManagementConfig(ctx.region(), functionName, qualifier,
+                        runtimePolicy.updateRuntimeOn(), runtimePolicy.runtimeVersionArn());
+            }
+            if (provisionedCount != null) {
+                ProvisionedConcurrencyPool.Status status = putProvisionedConcurrency(
+                        ctx.region(), functionName, qualifier, provisionedCount, ctx.accountId());
+                awaitProvisionedConcurrency("version", functionName, qualifier, provisionedCount, status,
+                        ctx.region(), ctx.accountId());
+            }
+        } catch (RuntimeException failure) {
+            if (publishedHere && !ctx.retainFailedResources()) {
+                deletePublishedVersion(version, failure, ctx);
+            }
+            throw failure;
+        }
+    }
+
+    private void deletePublishedVersion(LambdaFunction version, RuntimeException cause, ProvisionContext ctx) {
+        try {
+            provisionedConcurrency.delete(ctx.region(), version.getFunctionName(), version.getVersion(),
+                    ctx.accountId());
+            lambdaService.deleteFunction(ctx.region(), version.getFunctionName(), version.getVersion());
+        } catch (RuntimeException cleanup) {
+            LOG.warnv(cleanup, "Could not delete version {0} of {1} after its settings failed",
+                    version.getVersion(), version.getFunctionName());
+            cause.addSuppressed(cleanup);
+        }
+    }
+
+    private Set<String> publishedVersions(String region, String functionName) {
+        Set<String> versions = new HashSet<>();
+        for (LambdaFunction published : lambdaService.listVersionsByFunction(region, functionName)) {
+            versions.add(published.getVersion());
+        }
+        return versions;
+    }
+
+    /** The {@code RuntimePolicy} of a version, checked as PutRuntimeManagementConfig checks it. */
+    private RuntimePolicy runtimePolicy(JsonNode props, ProvisionContext ctx) {
+        JsonNode raw = props.get("RuntimePolicy");
+        if (raw == null || raw.isNull()) {
+            return null;
+        }
+        JsonNode policy = ctx.engine().resolveNodeOmittingNoValue(raw);
+        if (policy == null || policy.isNull() || policy.isMissingNode()) {
+            return null;
+        }
+        if (!policy.isObject()) {
+            throw new AwsException("ValidationError", "RuntimePolicy must be an object.", 400);
+        }
+        RuntimePolicy parsed = new RuntimePolicy(ctx.resolveOptional(policy, "UpdateRuntimeOn"),
+                ctx.resolveOptional(policy, "RuntimeVersionArn"));
+        LambdaService.validateRuntimeManagementConfig(parsed.updateRuntimeOn(), parsed.runtimeVersionArn());
+        return parsed;
+    }
+
+    private record RuntimePolicy(String updateRuntimeOn, String runtimeVersionArn) { }
 
     /** True when {@code physicalId} names a still-published version of the function in the template. */
     private boolean existingVersionIsCurrent(String region, String functionName, String physicalId) {
@@ -346,7 +425,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         } else {
             status = provisionedConcurrency.get(ctx.region(), functionName, aliasName, ctx.accountId());
         }
-        awaitProvisionedConcurrency(functionName, aliasName, count, status, ctx.region(), ctx.accountId());
+        awaitProvisionedConcurrency("alias", functionName, aliasName, count, status, ctx.region(), ctx.accountId());
     }
 
     private void snapshotAlias(StackResource resource, LambdaAlias alias, ProvisionContext ctx) {
@@ -429,7 +508,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             int count = snapshot.path("provisionedCount").asInt();
             ProvisionedConcurrencyPool.Status status = putProvisionedConcurrency(
                     region, prior.getFunctionName(), prior.getName(), count, account);
-            awaitProvisionedConcurrency(prior.getFunctionName(), prior.getName(), count, status,
+            awaitProvisionedConcurrency("alias", prior.getFunctionName(), prior.getName(), count, status,
                     region, account);
         } else {
             provisionedConcurrency.delete(region, prior.getFunctionName(), prior.getName(), account);
@@ -458,7 +537,8 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         return count;
     }
 
-    private void awaitProvisionedConcurrency(String functionName, String aliasName, int requested,
+    /** Waits for the allocation on {@code qualifier}, an alias or a version as {@code kind} says. */
+    private void awaitProvisionedConcurrency(String kind, String functionName, String qualifier, int requested,
                                             ProvisionedConcurrencyPool.Status status, String region, String account) {
         long started = nanoTime.getAsLong();
         while (true) {
@@ -467,7 +547,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
                 return;
             }
             if ("FAILED".equals(status.status()) || nanoTime.getAsLong() - started >= readyWait.toNanos()) {
-                throw new AwsException("InternalFailure", "Provisioned concurrency for alias " + aliasName
+                throw new AwsException("InternalFailure", "Provisioned concurrency for " + kind + " " + qualifier
                         + " did not become READY (status " + status.status() + "): "
                         + (status.reason() == null ? "initialization deadline exceeded" : status.reason()), 500);
             }
@@ -476,9 +556,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             } catch (InterruptedException failure) {
                 Thread.currentThread().interrupt();
                 throw new AwsException("InternalFailure",
-                        "Interrupted while initializing provisioned concurrency for alias " + aliasName, 500);
+                        "Interrupted while initializing provisioned concurrency for " + kind + " " + qualifier, 500);
             }
-            status = provisionedConcurrency.get(region, functionName, aliasName, account);
+            status = provisionedConcurrency.get(region, functionName, qualifier, account);
         }
     }
 

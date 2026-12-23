@@ -405,6 +405,14 @@ A CloudFormation `AWS::Lambda::Version` passes its `CodeSha256` to `PublishVersi
 precondition: a hash the function's `$LATEST` code does not match fails the resource, as it fails
 the API call.
 
+The same resource applies `ProvisionedConcurrencyConfig` and `RuntimePolicy` to the version it
+publishes: the first allocates provisioned concurrency on that version and waits for it to be ready,
+the second sets the version's runtime management configuration (`UpdateRuntimeOn`, and the
+`RuntimeVersionArn` that `Manual` requires). Both are checked before the version is published, and a
+version this run published is deleted again if either setting cannot be applied, unless the stack
+keeps its failed resources. Both properties are create-only on the resource, so a change to either
+replaces the version.
+
 ### Invoke payload
 
 `Invoke` and `InvokeWithResponseStream` refuse a payload that is not JSON with

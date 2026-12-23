@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
@@ -64,6 +65,9 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     private static final String ALIAS_ARN =
             "arn:aws:lambda:us-east-1:000000000000:function:my-fn:production";
+
+    private static final String RUNTIME_ARN =
+            "arn:aws:lambda:us-east-1::runtime:8eeff65f6809a3ce81507fe733fe09b835899b99481ba22fd75b5a7338290ec1";
 
     private final LambdaService lambda = mock(LambdaService.class);
     private final ProvisionedConcurrencyPool concurrency = mock(ProvisionedConcurrencyPool.class);
@@ -162,6 +166,165 @@ class LambdaVersionAliasCfnProvisionerTest {
         assertThrows(IllegalArgumentException.class,
                 () -> provisioner.provision(r, mapper.createObjectNode(), ctx()));
         verifyNoInteractions(lambda);
+    }
+
+    private LambdaFunction versionNumbered(String number) {
+        LambdaFunction version = new LambdaFunction();
+        version.setFunctionName("my-fn");
+        version.setVersion(number);
+        return version;
+    }
+
+    private ObjectNode versionProperties() throws Exception {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-fn");
+        props.set("ProvisionedConcurrencyConfig", mapper.readTree("{\"ProvisionedConcurrentExecutions\":2}"));
+        return props;
+    }
+
+    @Test
+    void versionProvisionedConcurrencyIsAllocatedOnThePublishedVersion() throws Exception {
+        when(lambda.listVersionsByFunction("us-east-1", "my-fn")).thenReturn(List.of(versionNumbered("$LATEST")));
+        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+
+        provisioner.provision(r, versionProperties(), ctx());
+
+        verify(concurrency).put("us-east-1", "my-fn", "3", 2, "000000000000");
+        assertEquals("arn:aws:lambda:us-east-1:000000000000:function:my-fn:3", r.getPhysicalId());
+    }
+
+    @Test
+    void versionWaitsForItsProvisionedConcurrencyToBecomeReady() throws Exception {
+        when(lambda.listVersionsByFunction("us-east-1", "my-fn")).thenReturn(List.of(versionNumbered("$LATEST")));
+        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        when(concurrency.put("us-east-1", "my-fn", "3", 2, "000000000000"))
+                .thenReturn(capacity("IN_PROGRESS", 0, null));
+        when(concurrency.get("us-east-1", "my-fn", "3", "000000000000")).thenReturn(capacity("READY", 2, null));
+
+        timed.provision(resource("AWS::Lambda::Version", "MyFuncVersion"), versionProperties(), ctx());
+
+        verify(concurrency).get("us-east-1", "my-fn", "3", "000000000000");
+        assertEquals(TestTime.DEFAULT_START.plusMillis(200), time.now(), "one 200 ms poll");
+    }
+
+    @Test
+    void versionRuntimePolicyIsPutOnThePublishedVersion() throws Exception {
+        when(lambda.listVersionsByFunction("us-east-1", "my-fn")).thenReturn(List.of(versionNumbered("$LATEST")));
+        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-fn");
+        props.set("RuntimePolicy", mapper.readTree(
+                "{\"UpdateRuntimeOn\":\"Manual\",\"RuntimeVersionArn\":\"" + RUNTIME_ARN + "\"}"));
+
+        provisioner.provision(resource("AWS::Lambda::Version", "MyFuncVersion"), props, ctx());
+
+        verify(lambda).putRuntimeManagementConfig("us-east-1", "my-fn", "3", "Manual", RUNTIME_ARN);
+        verify(concurrency, never()).put(any(), any(), any(), anyInt(), any());
+    }
+
+    @Test
+    void aRuntimePolicyTheServiceRefusesFailsBeforeAnythingIsPublished() throws Exception {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-fn");
+        props.set("RuntimePolicy", mapper.readTree("{\"UpdateRuntimeOn\":\"Sometimes\"}"));
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::Lambda::Version", "MyFuncVersion"), props, ctx()));
+
+        verify(lambda, never()).publishVersion(any(), any(), any(), any());
+        verifyNoInteractions(concurrency);
+    }
+
+    @Test
+    void aRuntimePolicyThatIsNotAnObjectFailsBeforeAnythingIsPublished() throws Exception {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-fn");
+        props.put("RuntimePolicy", "Auto");
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::Lambda::Version", "MyFuncVersion"), props, ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verify(lambda, never()).publishVersion(any(), any(), any(), any());
+    }
+
+    @Test
+    void versionProvisionedConcurrencyWithoutExecutionsFailsBeforeAnythingIsPublished() throws Exception {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-fn");
+        props.set("ProvisionedConcurrencyConfig", mapper.readTree("{}"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::Lambda::Version", "MyFuncVersion"), props, ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verify(lambda, never()).publishVersion(any(), any(), any(), any());
+    }
+
+    @Test
+    void aRefusedAllocationDeletesTheVersionThisRunPublishedAndKeepsTheRefusal() throws Exception {
+        when(lambda.listVersionsByFunction("us-east-1", "my-fn")).thenReturn(List.of(versionNumbered("$LATEST")));
+        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        AwsException refusal = new AwsException("InvalidParameterValueException", "capacity", 400);
+        doThrow(refusal).when(concurrency).put(any(), any(), any(), anyInt(), anyString());
+        doThrow(new AwsException("ServiceException", "cleanup failed", 500))
+                .when(lambda).deleteFunction("us-east-1", "my-fn", "3");
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::Lambda::Version", "MyFuncVersion"), versionProperties(), ctx()));
+
+        assertSame(refusal, thrown);
+        assertEquals(1, thrown.getSuppressed().length);
+        InOrder order = inOrder(concurrency, lambda);
+        order.verify(concurrency).delete("us-east-1", "my-fn", "3", "000000000000");
+        order.verify(lambda).deleteFunction("us-east-1", "my-fn", "3");
+    }
+
+    @Test
+    void aRefusedAllocationLeavesAVersionThatAlreadyExisted() throws Exception {
+        when(lambda.listVersionsByFunction("us-east-1", "my-fn"))
+                .thenReturn(List.of(versionNumbered("$LATEST"), versionNumbered("3")));
+        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        doThrow(new AwsException("InvalidParameterValueException", "capacity", 400))
+                .when(concurrency).put(any(), any(), any(), anyInt(), anyString());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::Lambda::Version", "MyFuncVersion"), versionProperties(), ctx()));
+
+        verify(lambda, never()).deleteFunction(any(), any(), any());
+        verify(concurrency, never()).delete(any(), any(), any(), any());
+    }
+
+    @Test
+    void aStackThatKeepsItsFailedResourcesKeepsTheVersionWhoseAllocationFailed() throws Exception {
+        when(lambda.listVersionsByFunction("us-east-1", "my-fn")).thenReturn(List.of(versionNumbered("$LATEST")));
+        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        when(concurrency.put("us-east-1", "my-fn", "3", 2, "000000000000"))
+                .thenReturn(capacity("FAILED", 0, "runtime initialization failed"));
+        ProvisionContext retained = ctx();
+        when(retained.engine().retainFailedResources()).thenReturn(true);
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, versionProperties(), retained));
+
+        assertTrue(failure.getMessage().contains("Provisioned concurrency for version 3 did not become READY"));
+        assertEquals("arn:aws:lambda:us-east-1:000000000000:function:my-fn:3", r.getPhysicalId());
+        verify(lambda, never()).deleteFunction(any(), any(), any());
+    }
+
+    @Test
+    void aVersionWithoutSettingsReadsNoVersionList() {
+        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-fn");
+
+        provisioner.provision(resource("AWS::Lambda::Version", "MyFuncVersion"), props, ctx());
+
+        verify(lambda, never()).listVersionsByFunction(any(), any());
+        verify(lambda, never()).putRuntimeManagementConfig(any(), any(), any(), any(), any());
+        verifyNoInteractions(concurrency);
     }
 
     @Test

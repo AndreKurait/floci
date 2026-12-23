@@ -232,8 +232,6 @@ AWS::Lambda::MicrovmImage	Resources	accepted and ignored
 AWS::Lambda::MicrovmImage	Tags	accepted and ignored
 AWS::Lambda::NetworkConnector	Tags	accepted and ignored
 AWS::Lambda::Version	FunctionScalingConfig	accepted and ignored
-AWS::Lambda::Version	ProvisionedConcurrencyConfig	accepted and ignored
-AWS::Lambda::Version	RuntimePolicy	accepted and ignored
 AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored
 AWS::Logs::LogGroup	FieldIndexPolicies	accepted and ignored

@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -146,6 +147,32 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
         cloudFormation(stack, "UpdateStack", template(fn, ""));
         assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
         verify(pool).delete("us-east-1", fn, "live", ACCOUNT);
+
+        CfnStackWaits.deleteStack(stack, CFN_AUTH);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    @Test
+    void versionAppliesItsProvisionedConcurrencyAndRuntimePolicyToThePublishedVersion() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-version-pc-" + suffix;
+        String fn = "version-pc-fn-" + suffix;
+        String template = template(fn, "").replace("\"Properties\": {\"FunctionName\": {\"Ref\": \"Fn\"}}",
+                "\"Properties\": {\"FunctionName\": {\"Ref\": \"Fn\"},"
+                        + " \"ProvisionedConcurrencyConfig\": {\"ProvisionedConcurrentExecutions\": 2},"
+                        + " \"RuntimePolicy\": {\"UpdateRuntimeOn\": \"FunctionUpdate\"}}");
+
+        cloudFormation(stack, "CreateStack", template);
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+
+        verify(pool).put("us-east-1", fn, "1", 2, ACCOUNT);
+        given().when().get("/2021-07-20/functions/" + fn + "/runtime-management-config?Qualifier=1")
+                .then().statusCode(200)
+                .body("UpdateRuntimeOn", equalTo("FunctionUpdate"))
+                .body("FunctionArn", endsWith(":function:" + fn + ":1"));
+        given().when().get("/2021-07-20/functions/" + fn + "/runtime-management-config")
+                .then().statusCode(200)
+                .body("UpdateRuntimeOn", equalTo("Auto"));
 
         CfnStackWaits.deleteStack(stack, CFN_AUTH);
         CfnStackWaits.awaitStackDeleted(stack);
