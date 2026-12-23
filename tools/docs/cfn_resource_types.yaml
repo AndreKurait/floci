@@ -251,7 +251,7 @@ notes:
   AWS::Redshift::ClusterSecurityGroup: accepted; no EC2-Classic security group model
   AWS::Redshift::Cluster: 'single-node container; Port and non-dev DBName ignored; encryption, maintenance window, version upgrade, enhanced VPC routing and Availability Zone settings are stored and reported only'
   AWS::RedshiftServerless::Namespace: 'Managed admin credentials use Secrets Manager; FinalSnapshotName takes a snapshot without database contents when the namespace is deleted; RedshiftIdcApplicationArn is ignored; GetAtt uses the dotted Namespace.* form'
-  AWS::RedshiftServerless::Workgroup: 'starts a real container; one workgroup per namespace; capacity, VPC and price-performance settings are stored only; snapshot restore properties are ignored; GetAtt uses the dotted Workgroup.* form'
+  AWS::RedshiftServerless::Workgroup: 'starts a real container; one workgroup per namespace; capacity, VPC and price-performance settings are stored only; SnapshotName or SnapshotArn restores the namespace when the workgroup is created or the value changes, and a rolled-back update does not undo it; RecoveryPointId is ignored; GetAtt uses the dotted Workgroup.* form'
   AWS::CDK::Metadata: accepted; no-op
   AWS::CloudFormation::WaitConditionHandle: 'Ref returns the URL Floci serves for signals, which a container Floci launches can reach'
   AWS::CloudFormation::WaitCondition: 'waits for its `Handle`''s signals, `Count` and `Timeout`; `Data` is available through GetAtt; without a `Handle` it completes at once, as Floci has no `SignalResource`'

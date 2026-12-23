@@ -11,11 +11,13 @@ import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService.NamespaceUpdateSnapshot;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessSharedSnapshots;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService;
 import io.floci.aws.services.redshiftserverless.WorkgroupSettings;
 import io.floci.aws.services.redshiftserverless.model.ConfigParameter;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.PricePerformanceTarget;
+import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.redshiftserverless.model.SnapshotCopyConfiguration;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +26,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -33,6 +36,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,6 +51,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -71,8 +76,9 @@ class RedshiftServerlessCfnProvisionerTest {
     private final RedshiftServerlessSnapshotCopyService snapshotCopies =
             mock(RedshiftServerlessSnapshotCopyService.class);
     private final RedshiftResourcePolicies resourcePolicies = mock(RedshiftResourcePolicies.class);
-    private final RedshiftServerlessCfnProvisioner provisioner =
-            new RedshiftServerlessCfnProvisioner(service, operationCaller, snapshotCopies, resourcePolicies);
+    private final RedshiftServerlessSharedSnapshots sharedSnapshots = mock(RedshiftServerlessSharedSnapshots.class);
+    private final RedshiftServerlessCfnProvisioner provisioner = new RedshiftServerlessCfnProvisioner(service,
+            operationCaller, snapshotCopies, resourcePolicies, sharedSnapshots);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
@@ -819,6 +825,206 @@ class RedshiftServerlessCfnProvisionerTest {
         verify(service).createWorkgroup(eq(r.getPhysicalId()), eq(targetNamespace), any(), anyMap(), eq(REGION));
         assertEquals(prior, provisioner.updateCleanupPhysicalId(r));
         assertFalse(r.getAttributes().containsKey("Workgroup.MaxCapacity"), "unset on the replacement workgroup");
+    }
+
+    private static final String RESTORED_FROM = "__FlociRedshiftServerlessRestoredFrom";
+    private static final String OTHER_ACCOUNT = "111122223333";
+
+    private ObjectNode workgroupProps() {
+        return mapper.createObjectNode().put("WorkgroupName", "my-wg").put("NamespaceName", "my-ns");
+    }
+
+    private void aWorkgroupThatCanBeCreated() {
+        when(service.createWorkgroup(eq("my-wg"), eq("my-ns"), any(WorkgroupSettings.class), anyMap(), eq(REGION)))
+                .thenReturn(workgroup("my-wg", "my-ns"));
+    }
+
+    private void aWorkgroupThatCanBeUpdated() {
+        when(service.getWorkgroup("my-wg", REGION)).thenReturn(workgroup("my-wg", "my-ns"));
+        when(service.updateWorkgroup(eq("my-wg"), any(WorkgroupSettings.class), eq(REGION)))
+                .thenReturn(workgroup("my-wg", "my-ns"));
+        when(service.listTagsForResource(WORKGROUP_ARN, REGION)).thenReturn(Map.of());
+    }
+
+    private void noRestoreWasRequested() {
+        verify(service, never()).restoreFromSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(service, never()).restoreFromSharedSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createWorkgroupRestoresTheNamespaceFromTheSnapshotItNamesAfterTheWorkgroupExists() {
+        // Catches: SnapshotName accepted by the stack and the namespace never restored from it.
+        aWorkgroupThatCanBeCreated();
+        StackResource r = resource(WORKGROUP_TYPE, null);
+
+        provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1"), ctx(null));
+
+        InOrder order = inOrder(service);
+        order.verify(service).createWorkgroup(eq("my-wg"), eq("my-ns"), any(WorkgroupSettings.class), anyMap(),
+                eq(REGION));
+        order.verify(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", null, null, null, REGION, null);
+        assertEquals("/snap-1", r.getAttributes().get(RESTORED_FROM));
+    }
+
+    @Test
+    void createWorkgroupRestoresFromTheNameInASnapshotArn() {
+        // Catches: SnapshotArn accepted and ignored, or its name never recovered from the ARN.
+        aWorkgroupThatCanBeCreated();
+        String arn = "arn:aws:redshift-serverless:us-east-1:000000000000:snapshot/snap-2";
+        when(service.snapshotNameFromArn(arn, REGION, "SnapshotArn")).thenReturn("snap-2");
+
+        provisioner.provision(resource(WORKGROUP_TYPE, null), workgroupProps().put("SnapshotArn", arn), ctx(null));
+
+        verify(service).restoreFromSnapshot("my-ns", "my-wg", "snap-2", null, null, null, REGION, null);
+    }
+
+    @Test
+    void aWorkgroupWithoutASnapshotRestoresNothing() {
+        // Catches: a restore run for a workgroup the template gave no snapshot.
+        aWorkgroupThatCanBeCreated();
+        StackResource r = resource(WORKGROUP_TYPE, null);
+
+        provisioner.provision(r, workgroupProps(), ctx(null));
+
+        noRestoreWasRequested();
+        assertFalse(r.getAttributes().containsKey(RESTORED_FROM));
+    }
+
+    @Test
+    void aSnapshotNameAndAnArnTogetherAreAValidationErrorBeforeAnythingIsCreated() {
+        // Catches: both snapshot properties accepted, the workgroup made and one of them silently chosen.
+        ObjectNode props = workgroupProps().put("SnapshotName", "snap-1")
+                .put("SnapshotArn", "arn:aws:redshift-serverless:us-east-1:000000000000:snapshot/snap-1");
+
+        AwsException rejected = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(WORKGROUP_TYPE, null), props, ctx(null)));
+
+        assertEquals("ValidationException", rejected.getErrorCode());
+        verify(service, never()).createWorkgroup(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createWorkgroupRestoresASnapshotAnotherAccountSharedWithTheCaller() {
+        // Catches: SnapshotOwnerAccount ignored, so the snapshot is looked up in the caller's own account.
+        aWorkgroupThatCanBeCreated();
+        RedshiftServerlessSnapshot snapshot = new RedshiftServerlessSnapshot();
+        when(service.isOtherAccount(OTHER_ACCOUNT)).thenReturn(true);
+        when(service.findSnapshotOfAccount(OTHER_ACCOUNT, "snap-1", REGION)).thenReturn(Optional.of(snapshot));
+        when(sharedSnapshots.readable(OTHER_ACCOUNT, List.of(snapshot), REGION)).thenReturn(List.of(snapshot));
+
+        provisioner.provision(resource(WORKGROUP_TYPE, null),
+                workgroupProps().put("SnapshotName", "snap-1").put("SnapshotOwnerAccount", OTHER_ACCOUNT), ctx(null));
+
+        verify(service).restoreFromSharedSnapshot("my-ns", "my-wg", "snap-1", OTHER_ACCOUNT, null, null, REGION, null);
+        verify(service, never()).restoreFromSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aSnapshotAnotherAccountDidNotShareIsNotFoundAndNothingIsCreated() {
+        // Catches: a snapshot of another account restored by a stack although its policy shares it with nobody.
+        RedshiftServerlessSnapshot snapshot = new RedshiftServerlessSnapshot();
+        when(service.isOtherAccount(OTHER_ACCOUNT)).thenReturn(true);
+        when(service.findSnapshotOfAccount(OTHER_ACCOUNT, "snap-1", REGION)).thenReturn(Optional.of(snapshot));
+        when(sharedSnapshots.readable(OTHER_ACCOUNT, List.of(snapshot), REGION)).thenReturn(List.of());
+        ObjectNode props = workgroupProps().put("SnapshotName", "snap-1").put("SnapshotOwnerAccount", OTHER_ACCOUNT);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(WORKGROUP_TYPE, null), props, ctx(null)));
+
+        assertEquals("ResourceNotFoundException", refused.getErrorCode());
+        verify(service, never()).createWorkgroup(any(), any(), any(), any(), any());
+        verify(service, never()).restoreFromSharedSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createWorkgroupRemovesTheWorkgroupItMadeWhenTheRestoreIsRefused() {
+        // Catches: a workgroup left behind, unreferenced by the stack, after its snapshot could not be restored.
+        aWorkgroupThatCanBeCreated();
+        doThrow(new AwsException("ResourceNotFoundException", "The snapshot snap-1 was not found.", 400))
+                .when(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", null, null, null, REGION, null);
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource(WORKGROUP_TYPE, null), workgroupProps().put("SnapshotName", "snap-1"), ctx(null)));
+
+        assertEquals("ResourceNotFoundException", refused.getErrorCode());
+        verify(service).deleteWorkgroup("my-wg", REGION);
+    }
+
+    @Test
+    void anUpdateThatChangesTheSnapshotRestoresAgainOnTheSameWorkgroup() {
+        // Catches: a changed SnapshotName updating the workgroup only, leaving the namespace as it was.
+        aWorkgroupThatCanBeUpdated();
+        StackResource r = resource(WORKGROUP_TYPE, "my-wg");
+        r.getAttributes().put(RESTORED_FROM, "/snap-0");
+        ObjectNode before = workgroupProps().put("SnapshotName", "snap-0");
+
+        provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1"), ctx("my-wg", before));
+
+        verify(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", null, null, null, REGION, null);
+        verify(service, never()).createWorkgroup(any(), any(), any(), any(), any());
+        assertEquals("/snap-1", r.getAttributes().get(RESTORED_FROM));
+    }
+
+    @Test
+    void anUpdateThatLeavesTheSnapshotUnchangedDoesNotRestoreAgain() {
+        // Catches: every update of a workgroup replacing the data written since the first restore.
+        aWorkgroupThatCanBeUpdated();
+        StackResource r = resource(WORKGROUP_TYPE, "my-wg");
+        r.getAttributes().put(RESTORED_FROM, "/snap-1");
+        ObjectNode before = workgroupProps().put("SnapshotName", "snap-1");
+
+        provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1").put("BaseCapacity", 64),
+                ctx("my-wg", before));
+
+        verify(service).updateWorkgroup(eq("my-wg"), any(WorkgroupSettings.class), eq(REGION));
+        noRestoreWasRequested();
+    }
+
+    @Test
+    void anUpdateThatDropsTheSnapshotDoesNotRestoreAndAddingItBackRestoresAgain() {
+        // Catches: a removed SnapshotName restoring, or a re-added one counted as unchanged.
+        aWorkgroupThatCanBeUpdated();
+        StackResource r = resource(WORKGROUP_TYPE, "my-wg");
+        r.getAttributes().put(RESTORED_FROM, "/snap-1");
+
+        provisioner.provision(r, workgroupProps(), ctx("my-wg", workgroupProps().put("SnapshotName", "snap-1")));
+
+        noRestoreWasRequested();
+        assertFalse(r.getAttributes().containsKey(RESTORED_FROM));
+
+        provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1"), ctx("my-wg", workgroupProps()));
+
+        verify(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", null, null, null, REGION, null);
+    }
+
+    @Test
+    void anUpdateThatChangesTheSnapshotOwnerRestoresAgain() {
+        // Catches: SnapshotOwnerAccount left out of what an update compares, though the property description says
+        // that changing it with SnapshotName set restores.
+        aWorkgroupThatCanBeUpdated();
+        StackResource r = resource(WORKGROUP_TYPE, "my-wg");
+        r.getAttributes().put(RESTORED_FROM, "/snap-1");
+
+        provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1").put("SnapshotOwnerAccount", "000000000000"),
+                ctx("my-wg", workgroupProps().put("SnapshotName", "snap-1")));
+
+        verify(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", "000000000000", null, null, REGION, null);
+    }
+
+    @Test
+    void aRestoreRefusedOnUpdateKeepsTheWorkgroupAndWhatItWasLastRestoredFrom() {
+        // Catches: a failed update deleting the workgroup, or recording a snapshot that was never restored.
+        aWorkgroupThatCanBeUpdated();
+        doThrow(new AwsException("ResourceNotFoundException", "The snapshot snap-1 was not found.", 400))
+                .when(service).restoreFromSnapshot("my-ns", "my-wg", "snap-1", null, null, null, REGION, null);
+        StackResource r = resource(WORKGROUP_TYPE, "my-wg");
+        r.getAttributes().put(RESTORED_FROM, "/snap-0");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, workgroupProps().put("SnapshotName", "snap-1"),
+                ctx("my-wg", workgroupProps().put("SnapshotName", "snap-0"))));
+
+        verify(service, never()).deleteWorkgroup(any(), any());
+        assertEquals("/snap-0", r.getAttributes().get(RESTORED_FROM));
     }
 
     @ParameterizedTest

@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedC
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService.NamespaceUpdateSnapshot;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessSharedSnapshots;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService;
 import io.floci.aws.services.redshiftserverless.WorkgroupSettings;
 import io.floci.aws.services.redshiftserverless.model.ConfigParameter;
@@ -62,29 +63,41 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     private static final String NAMESPACE = "AWS::RedshiftServerless::Namespace";
     private static final String WORKGROUP = "AWS::RedshiftServerless::Workgroup";
     private static final int NAME_MAX_LENGTH = 64;
-    private static final List<String> UNSUPPORTED_WORKGROUP_PROPERTIES =
-            List.of("SnapshotArn", "SnapshotName", "SnapshotOwnerAccount", "RecoveryPointId");
+    private static final List<String> UNSUPPORTED_WORKGROUP_PROPERTIES = List.of("RecoveryPointId");
 
     /** The final snapshot a namespace takes when it is deleted, kept for the delete, which only has the resource. */
     private static final String FINAL_SNAPSHOT_ATTR = "__FlociRedshiftServerlessFinalSnapshot";
+
+    /** The snapshot the workgroup's namespace was last restored from, which an update compares the template's with. */
+    private static final String RESTORED_FROM_ATTR = "__FlociRedshiftServerlessRestoredFrom";
 
     private final RedshiftServerlessService service;
     private final CfnOperationCaller operationCaller;
     private final RedshiftServerlessSnapshotCopyService snapshotCopies;
     private final RedshiftResourcePolicies resourcePolicies;
+    private final RedshiftServerlessSharedSnapshots sharedSnapshots;
 
     @Inject
     public RedshiftServerlessCfnProvisioner(RedshiftServerlessService service, CfnOperationCaller operationCaller,
                                             RedshiftServerlessSnapshotCopyService snapshotCopies,
-                                            RedshiftResourcePolicies resourcePolicies) {
+                                            RedshiftResourcePolicies resourcePolicies,
+                                            RedshiftServerlessSharedSnapshots sharedSnapshots) {
         this.service = service;
         this.operationCaller = operationCaller;
         this.snapshotCopies = snapshotCopies;
         this.resourcePolicies = resourcePolicies;
+        this.sharedSnapshots = sharedSnapshots;
     }
 
     /** One snapshot copy configuration as a template or the service states it. */
     private record CopyTarget(String destinationRegion, String destinationKmsKeyId, Integer retention) {}
+
+    /** The snapshot a template restores a workgroup's namespace from, and the account that owns it when not the caller's. */
+    private record RestoreSource(String snapshotName, String ownerAccount) {
+        String identity() {
+            return (ownerAccount == null ? "" : ownerAccount) + "/" + snapshotName;
+        }
+    }
 
     @Override
     public Set<String> resourceTypes() {
@@ -420,7 +433,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         for (String unsupported : UNSUPPORTED_WORKGROUP_PROPERTIES) {
             if (ctx.resolveOptional(props, unsupported) != null) {
                 LOG.warnv("{0} is not supported on AWS::RedshiftServerless::Workgroup {1}; restoring from a "
-                        + "snapshot is not emulated and the property is ignored", unsupported, r.getLogicalId());
+                        + "recovery point is not emulated and the property is ignored", unsupported, r.getLogicalId());
             }
         }
         NamedChange change = ctx.changes(WORKGROUP, props, ctx.resolveOptional(props, "WorkgroupName"),
@@ -430,6 +443,12 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         String namespaceName = ctx.resolveOptional(props, "NamespaceName");
         WorkgroupSettings settings = settings(props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        RestoreSource restoreSource = restoreSource(props, ctx);
+        boolean restores = restoreSource != null
+                && (!inPlace || !restoreSource.identity().equals(r.getAttributes().get(RESTORED_FROM_ATTR)));
+        if (restores) {
+            requireSharedWithCaller(restoreSource, ctx.region());
+        }
 
         Workgroup workgroup;
         if (inPlace) {
@@ -438,8 +457,16 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         } else {
             workgroup = service.createWorkgroup(name, namespaceName, settings, tags, ctx.region());
         }
+        if (restores) {
+            restoreNamespace(name, workgroup.getNamespaceName(), restoreSource, ctx.region(), !inPlace);
+        }
 
         r.setPhysicalId(name);
+        if (restoreSource != null) {
+            r.getAttributes().put(RESTORED_FROM_ATTR, restoreSource.identity());
+        } else {
+            r.getAttributes().remove(RESTORED_FROM_ATTR);
+        }
         r.getAttributes().put("Workgroup.WorkgroupName", workgroup.getWorkgroupName());
         r.getAttributes().put("Workgroup.WorkgroupId", workgroup.getWorkgroupId());
         r.getAttributes().put("Workgroup.WorkgroupArn", workgroup.getWorkgroupArn());
@@ -461,6 +488,77 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             r.getAttributes().remove("Workgroup.MaxCapacity");
         }
         return change;
+    }
+
+    /**
+     * The snapshot the template restores from: {@code SnapshotName}, or the name {@code SnapshotArn} carries.
+     * A property pair AWS refuses is refused before anything is created.
+     */
+    private RestoreSource restoreSource(JsonNode props, ProvisionContext ctx) {
+        String snapshotName = ctx.resolveOptional(props, "SnapshotName");
+        String snapshotArn = ctx.resolveOptional(props, "SnapshotArn");
+        String ownerAccount = ctx.resolveOptional(props, "SnapshotOwnerAccount");
+        boolean named = snapshotName != null && !snapshotName.isBlank();
+        boolean arned = snapshotArn != null && !snapshotArn.isBlank();
+        if (named && arned) {
+            throw new AwsException("ValidationException", "SnapshotName and SnapshotArn cannot both be specified.", 400);
+        }
+        if (!named && !arned) {
+            return null;
+        }
+        String owner = ownerAccount == null || ownerAccount.isBlank() ? null : ownerAccount;
+        if (named) {
+            return new RestoreSource(snapshotName, owner);
+        }
+        String nameInArn = service.isOtherAccount(owner)
+                ? service.snapshotNameFromArn(snapshotArn, ctx.region(), owner, "SnapshotArn")
+                : service.snapshotNameFromArn(snapshotArn, ctx.region(), "SnapshotArn");
+        return new RestoreSource(nameInArn, owner);
+    }
+
+    /** Another account's snapshot is restored only when its policy shares it with the caller, as for reading it. */
+    private void requireSharedWithCaller(RestoreSource source, String region) {
+        if (!service.isOtherAccount(source.ownerAccount())) {
+            return;
+        }
+        boolean shared = service.findSnapshotOfAccount(source.ownerAccount(), source.snapshotName(), region)
+                .map(snapshot -> !sharedSnapshots.readable(source.ownerAccount(), List.of(snapshot), region).isEmpty())
+                .orElse(false);
+        if (!shared) {
+            throw new AwsException("ResourceNotFoundException",
+                    "The snapshot " + source.snapshotName() + " was not found.", 400);
+        }
+    }
+
+    /**
+     * Restores the workgroup's namespace from the snapshot. A workgroup this create made is removed again when the
+     * restore is refused. The restore replaces the database contents, so a rolled-back update does not undo it.
+     */
+    private void restoreNamespace(String workgroupName, String namespaceName, RestoreSource source, String region,
+                                  boolean fresh) {
+        try {
+            if (service.isOtherAccount(source.ownerAccount())) {
+                service.restoreFromSharedSnapshot(namespaceName, workgroupName, source.snapshotName(),
+                        source.ownerAccount(), null, null, region, operationCaller.caller(region));
+            } else {
+                service.restoreFromSnapshot(namespaceName, workgroupName, source.snapshotName(),
+                        source.ownerAccount(), null, null, region, operationCaller.caller(region));
+            }
+        } catch (RuntimeException e) {
+            if (fresh) {
+                removeFreshWorkgroup(workgroupName, region, e);
+            }
+            throw e;
+        }
+    }
+
+    private void removeFreshWorkgroup(String name, String region, RuntimeException failure) {
+        try {
+            service.deleteWorkgroup(name, region);
+        } catch (RuntimeException cleanupFailure) {
+            LOG.warnv(cleanupFailure, "Could not remove workgroup {0} after its restore failed", name);
+            failure.addSuppressed(cleanupFailure);
+        }
     }
 
     private static String configParametersJson(List<ConfigParameter> parameters) {

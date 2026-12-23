@@ -119,6 +119,22 @@ class RedshiftServerlessCfnIntegrationTest {
         }
         """;
 
+    private static final String RESTORE_TEMPLATE = """
+        {
+          "Resources": {
+            "Wg": {
+              "Type": "AWS::RedshiftServerless::Workgroup",
+              "Properties": {
+                "WorkgroupName": "%s",
+                "NamespaceName": "%s",
+                "BaseCapacity": %d,
+                "SnapshotName": "%s"
+              }
+            }
+          }
+        }
+        """;
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -263,6 +279,54 @@ class RedshiftServerlessCfnIntegrationTest {
                 .statusCode(200)
                 .body("snapshot.namespaceName", equalTo(namespace));
         call("DeleteSnapshot", "{\"snapshotName\":\"" + finalSnapshot + "\"}").statusCode(200);
+    }
+
+    @Test
+    void aWorkgroupStackRestoresItsNamespaceFromItsSnapshotOnlyWhenTheSnapshotChanges() {
+        // Catches: SnapshotName accepted by the stack and never restored, or restored again by every update.
+        String stack = "redshift-serverless-cfn-restore-it";
+        String namespace = "rs-cfn-restore-ns";
+        String workgroup = "rs-cfn-restore-wg";
+        String first = "rs-cfn-restore-first";
+        String second = "rs-cfn-restore-second";
+        call("CreateNamespace", "{\"namespaceName\":\"" + namespace
+                + "\",\"adminUsername\":\"original-admin\",\"adminUserPassword\":\"Secret123\"}").statusCode(200);
+        try {
+            call("CreateSnapshot", "{\"namespaceName\":\"" + namespace + "\",\"snapshotName\":\"" + first + "\"}")
+                    .statusCode(200);
+            renameAdmin(namespace, "second-admin");
+            call("CreateSnapshot", "{\"namespaceName\":\"" + namespace + "\",\"snapshotName\":\"" + second + "\"}")
+                    .statusCode(200);
+            renameAdmin(namespace, "changed-admin");
+
+            submit(stack, "CreateStack", RESTORE_TEMPLATE.formatted(workgroup, namespace, 32, first));
+            CfnStackWaits.StackState created = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+            assertEquals("CREATE_COMPLETE", created.status(), created.reason());
+            assertEquals("original-admin", serverless.getNamespace(namespace, "us-east-1").getAdminUsername());
+
+            renameAdmin(namespace, "changed-again");
+            submit(stack, "UpdateStack", RESTORE_TEMPLATE.formatted(workgroup, namespace, 64, first));
+            CfnStackWaits.StackState unchanged = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+            assertEquals("UPDATE_COMPLETE", unchanged.status(), unchanged.reason());
+            assertEquals("changed-again", serverless.getNamespace(namespace, "us-east-1").getAdminUsername());
+
+            submit(stack, "UpdateStack", RESTORE_TEMPLATE.formatted(workgroup, namespace, 64, second));
+            CfnStackWaits.StackState changed = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+            assertEquals("UPDATE_COMPLETE", changed.status(), changed.reason());
+            assertEquals("second-admin", serverless.getNamespace(namespace, "us-east-1").getAdminUsername());
+        } finally {
+            submit(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            call("DeleteSnapshot", "{\"snapshotName\":\"" + first + "\"}");
+            call("DeleteSnapshot", "{\"snapshotName\":\"" + second + "\"}");
+            call("DeleteNamespace", "{\"namespaceName\":\"" + namespace + "\"}");
+        }
+        call("GetWorkgroup", "{\"workgroupName\":\"" + workgroup + "\"}").statusCode(400);
+    }
+
+    private static void renameAdmin(String namespace, String adminUsername) {
+        call("UpdateNamespace", "{\"namespaceName\":\"" + namespace + "\",\"adminUsername\":\""
+                + adminUsername + "\",\"adminUserPassword\":\"Changed123\"}").statusCode(200);
     }
 
     private static void submit(String stack, String action, String template) {

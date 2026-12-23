@@ -226,6 +226,7 @@ import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessSharedSnapshots;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
@@ -754,7 +755,7 @@ final class CfnProvisionerFixture {
             if (redshiftServerlessService != null) {
                 discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService,
                         mock(CfnOperationCaller.class), mock(RedshiftServerlessSnapshotCopyService.class),
-                        mock(RedshiftResourcePolicies.class)));
+                        mock(RedshiftResourcePolicies.class), mock(RedshiftServerlessSharedSnapshots.class)));
             }
             if (cloudMapService != null) {
                 discovered.add(new CloudMapCfnProvisioner(cloudMapService));

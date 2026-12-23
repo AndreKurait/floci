@@ -317,9 +317,6 @@ AWS::Redshift::ClusterSecurityGroup	Description	accepted and ignored
 AWS::Redshift::ClusterSecurityGroup	Tags	accepted and ignored
 AWS::RedshiftServerless::Namespace	RedshiftIdcApplicationArn	accepted and ignored
 AWS::RedshiftServerless::Workgroup	RecoveryPointId	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
-AWS::RedshiftServerless::Workgroup	SnapshotArn	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
-AWS::RedshiftServerless::Workgroup	SnapshotName	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
-AWS::RedshiftServerless::Workgroup	SnapshotOwnerAccount	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
 AWS::RedshiftServerless::Workgroup	Workgroup	accepted and ignored
 AWS::Route53::HostedZone	HostedZoneFeatures	accepted and ignored
 AWS::Route53::HostedZone	QueryLoggingConfig	accepted and ignored
