@@ -439,6 +439,11 @@ public class StepFunctionsService
             });
         }
         executions.forEach(execution -> markAborted(execution.getExecutionArn(), execution, null, null));
+        for (MapRunChildren.Child child : mapRunChildren.purgeAccount(accountId)) {
+            if (markChildAborted(child, null, null)) {
+                child.interrupt();
+            }
+        }
         Predicate<String> ofAccount = arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null));
         Map<String, PendingTask> ended = new HashMap<>();
         synchronized (this) {
@@ -1572,10 +1577,26 @@ public class StepFunctionsService
                 .orElseThrow(() -> new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400));
     }
 
-    /** The child execution of a Distributed Map run that the request's account owns. */
+    /**
+     * The execution whose history a request reads or whose run it stops, which AWS supports for none of the Express
+     * children of a Distributed Map run, though DescribeExecution answers for them.
+     */
+    public Execution describeExecutionWithHistory(String arn) {
+        Execution execution = describeExecution(arn);
+        if (execution.getMapRunArn() != null && mapRunChild(arn).filter(MapRunChildren.Child::express).isPresent()) {
+            throw new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400);
+        }
+        return execution;
+    }
+
+    /** The child execution of a Distributed Map run that the request's account owns, in the request's Region. */
     private Optional<MapRunChildren.Child> mapRunChild(String executionArn) {
-        return mapRunChildren.find(executionArn)
-                .filter(child -> child.accountId().equals(regionResolver.getAccountId()));
+        return mapRunChildren.find(executionArn).filter(this::ownedByRequest);
+    }
+
+    private boolean ownedByRequest(MapRunChildren.Child child) {
+        return child.accountId().equals(regionResolver.getAccountId())
+                && child.region().equals(regionResolver.getRegion());
     }
 
     public Execution describeExecutionForApi(String arn) {
@@ -1790,8 +1811,9 @@ public class StepFunctionsService
     }
 
     /**
-     * Returns a filtered, newest-first page of the child executions of a Distributed Map run, for ListExecutions with
-     * a {@code mapRunArn}. Floci has no redrive, so a run's children are all not redriven.
+     * Returns a filtered, newest-first page of the child executions of a Distributed Map run, Standard and Express,
+     * for ListExecutions with a {@code mapRunArn}. Floci has no redrive, so a run's children are all not redriven. A
+     * run of another account or Region is not found.
      */
     public PaginatedResult<ExecutionSnapshot> listMapRunExecutions(String mapRunArn, String statusFilter,
                                                                     boolean redrivenOnly, Integer maxResults,
@@ -1801,15 +1823,15 @@ public class StepFunctionsService
             throw new AwsException("InvalidArn", "Invalid Arn: '" + mapRunArn + "'", 400);
         }
         int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken, LIST_EXECUTIONS_MAX_TOKEN_LENGTH);
-        String accountId = regionResolver.getAccountId();
-        boolean ownRunInProgress = mapRunChildren.knows(mapRunArn)
-                && accountId.equals(AwsArnUtils.parse(mapRunArn).accountId());
-        if (!ownRunInProgress && mapRunStore.get(mapRunArn).isEmpty()) {
+        AwsArnUtils.Arn run = AwsArnUtils.parse(mapRunArn);
+        boolean ownRun = regionResolver.getAccountId().equals(run.accountId())
+                && regionResolver.getRegion().equals(run.region());
+        if (!ownRun || (!mapRunChildren.knows(mapRunArn) && mapRunStore.get(mapRunArn).isEmpty())) {
             throw new AwsException("ResourceNotFound", "Resource not found: '" + mapRunArn + "'", 400);
         }
         List<ExecutionSnapshot> matching = redrivenOnly ? List.of()
                 : mapRunChildren.childrenOf(mapRunArn).stream()
-                        .filter(child -> child.accountId().equals(accountId))
+                        .filter(this::ownedByRequest)
                         .map(child -> new ExecutionSnapshot(child.execution(), child.execution().getStatus()))
                         .filter(snapshot -> statusFilter == null || statusFilter.equals(snapshot.status()))
                         .toList();
@@ -1864,7 +1886,7 @@ public class StepFunctionsService
     }
 
     private Execution stopExecution(String arn, String cause, String error, Consumer<EncryptionKey> keyCheck) {
-        Execution exec = describeExecution(arn);
+        Execution exec = describeExecutionWithHistory(arn);
         if (carriesData(cause, error) && running(exec)) {
             encryptionKey(exec).ifPresent(keyCheck);
         }
@@ -2005,7 +2027,7 @@ public class StepFunctionsService
     }
 
     public List<HistoryEvent> getExecutionHistory(String arn) {
-        Execution exec = describeExecution(arn);
+        Execution exec = describeExecutionWithHistory(arn);
         Optional<MapRunChildren.Child> child = exec.getMapRunArn() == null ? Optional.empty() : mapRunChild(arn);
         if (child.isPresent()) {
             return child.get().history();
@@ -2618,15 +2640,18 @@ public class StepFunctionsService
     }
 
     /**
-     * Registers the running child execution of a Distributed Map run so DescribeExecution, GetExecutionHistory,
-     * ListExecutions and StopExecution find it, or returns null when the run is already over.
+     * Registers the running child execution of a Distributed Map run so DescribeExecution and ListExecutions find it,
+     * and for a Standard child GetExecutionHistory and StopExecution too, or returns null when the run is already
+     * over. An Express child has no history. {@code stateMachine} is the one whose Map started the run.
      */
-    MapRunChildren.Child startMapRunChild(String mapRunArn, Execution child, StateMachine stateMachine) {
+    MapRunChildren.Child startMapRunChild(String mapRunArn, Execution child, StateMachine stateMachine,
+                                          boolean express) {
         if (stateMachine.getEncryptionConfiguration() != null) {
             child.setStateMachineConfiguration(
                     ExecutionConfiguration.capture(stateMachine, stateMachine.getStateMachineArn()));
         }
-        return mapRunChildren.add(mapRunArn, child, new ExecutionHistory());
+        return mapRunChildren.add(mapRunArn, child, express ? null : new ExecutionHistory(),
+                unqualifiedArn(stateMachine));
     }
 
     /**
@@ -2675,7 +2700,9 @@ public class StepFunctionsService
         if (cause != null) {
             details.put("cause", cause);
         }
-        child.history().sealWith("ExecutionAborted", details, stoppedAt);
+        if (!child.express()) {
+            child.history().sealWith("ExecutionAborted", details, stoppedAt);
+        }
         return true;
     }
 
@@ -2743,8 +2770,8 @@ public class StepFunctionsService
     /**
      * The tags of the state machine or the activity stored under {@code arn} in the account and Region it names, read
      * in place and matched on the whole ARN; a version and an execution have their state machine's, as all versions
-     * of a state machine share its tags and its executions inherit them, and an alias has none. Empty for an ARN
-     * naming nothing stored.
+     * of a state machine share its tags and its executions inherit them, the child executions of a Distributed Map run
+     * those of the state machine whose Map ran them, and an alias has none. Empty for an ARN naming nothing stored.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -2762,6 +2789,9 @@ public class StepFunctionsService
         if (resource.startsWith(StepFunctionsResourceType.EXECUTION.prefix())) {
             return AccountAwareStorageBackend.readInAccount(executionStore, account, arn)
                     .map(execution -> stateMachineTags(account, execution.getStateMachineArn(), null))
+                    .or(() -> mapRunChildren.find(arn)
+                            .filter(child -> child.accountId().equals(account))
+                            .map(child -> stateMachineTags(account, child.stateMachineArn(), null)))
                     .orElse(Map.of());
         }
         String[] stateMachine = resource.split(":", -1);

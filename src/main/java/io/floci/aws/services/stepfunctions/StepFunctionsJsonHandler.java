@@ -691,7 +691,7 @@ public class StepFunctionsJsonHandler {
 
         PaginatedResult<HistoryEvent> page = Pagination.paginateExpiring(() -> {
             // The stored history is decrypted whether or not the response carries its data.
-            service.encryptionKey(service.describeExecution(arn)).ifPresent(keyCheck);
+            service.encryptionKey(service.describeExecutionWithHistory(arn)).ifPresent(keyCheck);
             List<HistoryEvent> live = service.getExecutionHistory(arn);
             // Branch and iteration threads append under the history's own monitor while a client reads.
             synchronized (live) {

@@ -7,6 +7,7 @@ import io.floci.aws.services.stepfunctions.model.Execution;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,9 +21,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>They are kept here and not in the execution store: a map run has up to millions of children, and the store
  * writes its whole file on every put. They are not persisted either, so a restart leaves none of them behind.
  *
- * <p>A run owns its children. Running children are always kept. At most {@code retainedFinished} finished children
- * are kept across all runs: past that, the oldest closed run goes with all its children, and when no other run is
- * left to go, the run in progress or the newest one drops its oldest finished children.
+ * <p>A run owns its children, Standard and Express alike. A Standard child has a history; an Express child has none,
+ * as AWS answers neither GetExecutionHistory nor StopExecution for one. Running children are always kept. At most
+ * {@code retainedFinished} finished children are kept across all runs: past that, the oldest closed run goes with all
+ * its children, and when no other run is left to go, the run in progress or the newest one drops its oldest finished
+ * children.
  */
 final class MapRunChildren {
 
@@ -52,13 +55,17 @@ final class MapRunChildren {
         return runs.containsKey(mapRunArn);
     }
 
-    /** Adds a running child to its run, or returns null when the run is closed or was never opened. */
-    synchronized Child add(String mapRunArn, Execution execution, ExecutionHistory history) {
+    /**
+     * Adds a running child to its run, or returns null when the run is closed or was never opened. A null history
+     * makes it an Express child. {@code stateMachineArn} is the state machine whose Map started the run, whose tags
+     * the child inherits.
+     */
+    synchronized Child add(String mapRunArn, Execution execution, ExecutionHistory history, String stateMachineArn) {
         Run run = runs.get(mapRunArn);
         if (run == null || run.closed) {
             return null;
         }
-        Child child = new Child(run, execution, history);
+        Child child = new Child(run, execution, history, stateMachineArn);
         run.children.put(execution.getExecutionArn(), child);
         children.put(execution.getExecutionArn(), child);
         return child;
@@ -112,6 +119,31 @@ final class MapRunChildren {
         runs.clear();
         children.clear();
         finishedCount = 0;
+    }
+
+    /**
+     * Forgets every run of the account with its children and returns those not yet over, which the caller ends. A
+     * child of another account stays.
+     */
+    synchronized List<Child> purgeAccount(String accountId) {
+        List<Child> unfinished = new ArrayList<>();
+        Iterator<Run> iterator = runs.values().iterator();
+        while (iterator.hasNext()) {
+            Run run = iterator.next();
+            if (!accountId.equals(run.accountId)) {
+                continue;
+            }
+            for (Child child : run.children.values()) {
+                children.remove(child.executionArn());
+                if (!child.finished) {
+                    child.finished = true;
+                    unfinished.add(child);
+                }
+            }
+            finishedCount -= run.finished.size();
+            iterator.remove();
+        }
+        return unfinished;
     }
 
     private boolean markFinished(Child child) {
@@ -180,45 +212,69 @@ final class MapRunChildren {
 
     private static final class Run {
         private final String arn;
+        private final String accountId;
         private final Map<String, Child> children = new LinkedHashMap<>();
         private final Deque<Child> finished = new ArrayDeque<>();
         private boolean closed;
 
         private Run(String arn) {
             this.arn = arn;
+            this.accountId = AwsArnUtils.parse(arn).accountId();
         }
     }
 
-    /** A child execution, its history, and the thread running it while it runs. */
+    /**
+     * A child execution, its history, and the thread running it while it runs. An Express child has no history. It
+     * belongs to the account and Region its ARN names, and inherits the tags of the state machine whose Map ran it.
+     */
     static final class Child {
         private final Run run;
         private final Execution execution;
         private final ExecutionHistory history;
+        private final String stateMachineArn;
         private final String accountId;
+        private final String region;
         private Thread worker;
         private boolean finished;
 
-        private Child(Run run, Execution execution, ExecutionHistory history) {
+        private Child(Run run, Execution execution, ExecutionHistory history, String stateMachineArn) {
             this.run = run;
             this.execution = execution;
             this.history = history;
-            this.accountId = AwsArnUtils.parse(execution.getExecutionArn()).accountId();
+            this.stateMachineArn = stateMachineArn;
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(execution.getExecutionArn());
+            this.accountId = arn.accountId();
+            this.region = arn.region();
         }
 
         Execution execution() {
             return execution;
         }
 
+        /** The history of a Standard child, null for an Express child. */
         ExecutionHistory history() {
             return history;
+        }
+
+        boolean express() {
+            return history == null;
         }
 
         String executionArn() {
             return execution.getExecutionArn();
         }
 
+        /** The state machine whose Map ran the child, as opposed to the child's own state machine. */
+        String stateMachineArn() {
+            return stateMachineArn;
+        }
+
         String accountId() {
             return accountId;
+        }
+
+        String region() {
+            return region;
         }
 
         boolean running() {
