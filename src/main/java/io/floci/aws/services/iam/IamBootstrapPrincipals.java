@@ -135,8 +135,8 @@ final class IamBootstrapPrincipals {
             // Jackson errors can contain the original JSON, so never retain or log the cause.
             throw invalid("must contain readable valid JSON");
         }
-        if (root == null || !root.isArray() || root.isEmpty() || root.size() > 32) {
-            throw invalid("must contain between one and 32 explicit bootstrap administrators");
+        if (root == null || !root.isArray() || root.isEmpty()) {
+            throw invalid("must contain at least one explicit bootstrap administrator");
         }
         List<Principal> result = new ArrayList<>();
         Set<String> ids = new HashSet<>();

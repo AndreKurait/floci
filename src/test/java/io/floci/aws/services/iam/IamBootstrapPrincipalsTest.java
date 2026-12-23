@@ -12,7 +12,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -56,6 +59,26 @@ class IamBootstrapPrincipalsTest {
         bootstrap.validateStoredIdentities();
         bootstrap.seed();
         assertSame(user, users.getForAccount(ACCOUNT, "bootstrap-admin").orElseThrow());
+    }
+
+    @Test
+    void seedsAnAdministratorInEachOfTwoHundredAccounts() throws Exception {
+        List<String> accounts = IntStream.rangeClosed(1, 200).mapToObj("%012d"::formatted).toList();
+        IamBootstrapPrincipals bootstrap = bootstrap(file(accounts.stream()
+                .map(account -> entry(account, "AKIA0000" + account))
+                .collect(Collectors.joining(",", "[", "]"))));
+        bootstrap.validateStoredIdentities();
+        bootstrap.seed();
+        for (String account : accounts) {
+            assertEquals("arn:aws:iam::" + account + ":user/bootstrap-admin",
+                    users.getForAccount(account, "bootstrap-admin").orElseThrow().getArn());
+            assertEquals(SECRET, keys.getForAccount(account, "AKIA0000" + account).orElseThrow().getSecretAccessKey());
+        }
+    }
+
+    @Test
+    void refusesAnEmptyDeclaration() throws Exception {
+        assertThrows(IllegalStateException.class, () -> bootstrap(file("[]")));
     }
 
     @Test
