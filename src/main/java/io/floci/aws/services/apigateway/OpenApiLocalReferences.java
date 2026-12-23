@@ -25,8 +25,9 @@ public final class OpenApiLocalReferences {
 
     /**
      * Throws a {@code BadRequestException} when a {@code $ref} of the JSON or YAML {@code document}, at any depth,
-     * holds a string that does not start with {@code #}. A document the parser cannot read is left to the parser's
-     * own error.
+     * holds a scalar that is not text starting with {@code #}: a YAML scalar of another type, such as a binary one, is
+     * read as a reference as well. An object under that name is not a reference. A document the parser cannot read is
+     * left to the parser's own error.
      */
     public static void require(String document) {
         // Two readers parse a document, the 2.0 one that resolves what a reference names and the 3.x one the parser
@@ -64,7 +65,7 @@ public final class OpenApiLocalReferences {
         while (!pending.isEmpty()) {
             JsonNode node = pending.pop();
             JsonNode ref = node.get(REF);
-            if (ref != null && ref.isTextual() && !ref.textValue().startsWith("#")) {
+            if (ref != null && ref.isValueNode() && !(ref.isTextual() && ref.textValue().startsWith("#"))) {
                 return true;
             }
             for (JsonNode child : node) {

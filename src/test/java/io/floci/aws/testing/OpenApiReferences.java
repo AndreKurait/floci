@@ -87,16 +87,53 @@ public final class OpenApiReferences {
                       properties:
                         part:
                           $ref: "%2$s"
-                """);
+                """),
+        /**
+         * The reference is a YAML scalar that is not text, a binary one, so it names a file by text that is also
+         * base64.
+         */
+        SWAGGER2_YAML_BINARY_REFERENCE("""
+                x-a: 1
+                x-a: 2
+                swagger: "2.0"
+                info:
+                  title: "%1$s"
+                  version: "1"
+                definitions:
+                  Item:
+                    type: object
+                    properties:
+                      part:
+                        $ref: !!binary %2$s
+                paths:
+                  /items:
+                    get:
+                      responses:
+                        "200":
+                          description: ok
+                          schema:
+                            $ref: "#/definitions/Item"
+                """, true);
 
         private final String template;
+        private final boolean binaryReference;
 
         Shape(String template) {
+            this(template, false);
+        }
+
+        Shape(String template, boolean binaryReference) {
             this.template = template;
+            this.binaryReference = binaryReference;
         }
 
         public String document(String title, String reference) {
             return template.formatted(title, reference);
+        }
+
+        /** A binary reference takes only the target that is base64 text, and the other shapes never take it. */
+        boolean accepts(Target target) {
+            return binaryReference == (target == Target.BASE64_NAME);
         }
     }
 
@@ -104,18 +141,21 @@ public final class OpenApiReferences {
     public enum Target {
         LOOPBACK_URL,
         ABSOLUTE_FILE,
-        RELATIVE_FILE
+        RELATIVE_FILE,
+        /** A file name that is also base64 text, as a YAML binary scalar needs: letters only, a multiple of four. */
+        BASE64_NAME
     }
 
-    /** Every {@link Shape} with every {@link Target}. */
+    /** Every {@link Shape} with each {@link Target} it accepts. */
     public static Stream<Arguments> externalReferences() {
-        return Arrays.stream(Shape.values())
-                .flatMap(shape -> Arrays.stream(Target.values()).map(target -> Arguments.of(shape, target)));
+        return Arrays.stream(Shape.values()).flatMap(shape -> Arrays.stream(Target.values())
+                .filter(shape::accepts)
+                .map(target -> Arguments.of(shape, target)));
     }
 
     /**
      * The text of a reference to {@code target}: the probe's URL, the path of a schema file written under
-     * {@code directory}, or a file name that is not there.
+     * {@code directory}, or a file name that is not there, written as base64 text for {@code BASE64_NAME}.
      */
     public static String reference(Target target, ExternalReferenceProbe probe, Path directory) throws IOException {
         return switch (target) {
@@ -123,6 +163,7 @@ public final class OpenApiReferences {
             case ABSOLUTE_FILE -> Files.writeString(directory.resolve("schema.json"), "{\"type\":\"string\"}")
                     .toAbsolutePath().toString();
             case RELATIVE_FILE -> "definitions.json#/Item";
+            case BASE64_NAME -> "external";
         };
     }
 }
