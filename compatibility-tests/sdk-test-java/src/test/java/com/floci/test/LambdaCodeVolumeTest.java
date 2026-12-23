@@ -16,6 +16,8 @@ import software.amazon.awssdk.services.lambda.model.Runtime;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -25,7 +27,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @DisplayName("Lambda code large enough to be served from a code volume")
 class LambdaCodeVolumeTest {
 
-    private static final String FUNCTION_NAME = TestFixtures.uniqueName("code-volume-fn");
+    private static final List<String> FUNCTION_NAMES = List.of(
+            TestFixtures.uniqueName("code-volume-fn-a"), TestFixtures.uniqueName("code-volume-fn-b"));
 
     private static LambdaClient lambda;
 
@@ -41,30 +44,40 @@ class LambdaCodeVolumeTest {
         if (lambda == null) {
             return;
         }
-        try {
-            lambda.deleteFunction(DeleteFunctionRequest.builder().functionName(FUNCTION_NAME).build());
-        } catch (Exception ignored) {
-            // The function does not exist if the test failed before creating it. Cleanup must not hide the test's own result.
+        for (String name : FUNCTION_NAMES) {
+            try {
+                lambda.deleteFunction(DeleteFunctionRequest.builder().functionName(name).build());
+            } catch (Exception ignored) {
+                // The function does not exist if the test failed before creating it. Cleanup must not hide the test's own result.
+            }
         }
         lambda.close();
     }
 
     @Test
-    @DisplayName("Invoke - a function with 33 MB of unzipped code runs")
-    void functionWithLargeCodeRuns() throws IOException {
-        lambda.createFunction(CreateFunctionRequest.builder()
-                .functionName(FUNCTION_NAME)
-                .runtime(Runtime.NODEJS20_X)
-                .role("arn:aws:iam::000000000000:role/lambda-role")
-                .handler("index.handler")
-                .timeout(60)
-                .code(FunctionCode.builder().zipFile(SdkBytes.fromByteArray(largeCodeZip())).build())
-                .build());
+    @DisplayName("Invoke - two functions with the same 33 MB of unzipped code run from one read-only copy")
+    void functionsWithTheSameLargeCodeShareOneReadOnlyCopy() throws IOException {
+        SdkBytes code = SdkBytes.fromByteArray(largeCodeZip());
+        List<String> results = new ArrayList<>();
+        for (String name : FUNCTION_NAMES) {
+            lambda.createFunction(CreateFunctionRequest.builder()
+                    .functionName(name)
+                    .runtime(Runtime.NODEJS20_X)
+                    .role("arn:aws:iam::000000000000:role/lambda-role")
+                    .handler("index.handler")
+                    .timeout(60)
+                    .code(FunctionCode.builder().zipFile(code).build())
+                    .build());
 
-        InvokeResponse response = lambda.invoke(InvokeRequest.builder().functionName(FUNCTION_NAME).build());
+            InvokeResponse response = lambda.invoke(InvokeRequest.builder().functionName(name).build());
 
-        assertThat(response.functionError()).isNull();
-        assertThat(response.payload().asUtf8String()).isEqualTo("{\"ok\":true}");
+            assertThat(response.functionError()).isNull();
+            results.add(response.payload().asUtf8String());
+        }
+
+        assertThat(results.get(0)).startsWith("{\"write\":\"EROFS\",\"changed\":");
+        // The time a file was last changed is the time it was copied, so a second copy would have another.
+        assertThat(results.get(1)).isEqualTo(results.get(0));
     }
 
     /** Zeros compress to almost nothing, so the zip stays small while the unzipped code passes 32 MB. */
@@ -72,7 +85,18 @@ class LambdaCodeVolumeTest {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
             zip.putNextEntry(new ZipEntry("index.js"));
-            zip.write("exports.handler = async () => ({ ok: true });".getBytes(StandardCharsets.UTF_8));
+            zip.write("""
+                    const fs = require('fs');
+                    exports.handler = async () => {
+                      let write = 'allowed';
+                      try {
+                        fs.writeFileSync('/var/task/written', '');
+                      } catch (error) {
+                        write = error.code;
+                      }
+                      return { write, changed: fs.statSync('/var/task/padding.bin').ctimeMs };
+                    };
+                    """.getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
             zip.putNextEntry(new ZipEntry("padding.bin"));
             zip.write(new byte[33 * 1024 * 1024]);
