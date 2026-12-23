@@ -8,6 +8,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -17,6 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** What the settings of an {@code AWS::Serverless::HttpApi} and of the events bound to it expand into. */
 class SamHttpApiTransformTest {
+
+    private static final String CODE = "\"Runtime\":\"python3.12\",\"Handler\":\"index.handler\","
+            + "\"InlineCode\":\"def handler(e,c): return {}\",";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SamTransformProcessor processor = new SamTransformProcessor(mapper);
@@ -122,6 +126,59 @@ class SamHttpApiTransformTest {
         assertFalse(resources.has("ApiRouteFnDefault"));
     }
 
+    @Test
+    void whatAConditionalApiExpandsIntoSharesItsConditionAndPolicies() throws Exception {
+        JsonNode template = expandAll("""
+                "Api":{"Type":"AWS::Serverless::HttpApi","Condition":"Live","DeletionPolicy":"Retain",
+                  "UpdateReplacePolicy":"Delete","Properties":{"Auth":{"Authorizers":{"Jwt":{
+                    "IdentitySource":"$request.header.A","JwtConfiguration":{"issuer":"i","audience":["a"]}}}}}},
+                "Fn":{"Type":"AWS::Serverless::Function","Condition":"On","Properties":{%1$s"Events":{
+                  "A":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Api"},"Path":"/a","Method":"GET"}}}}},
+                "Other":{"Type":"AWS::Serverless::Function","Properties":{%1$s"Events":{
+                  "B":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Api"},"Path":"/b","Method":"GET"}}}}}"""
+                .formatted(CODE));
+
+        JsonNode resources = template.path("Resources");
+        String both = resources.at("/ApiRouteFnA/Condition").asString();
+        assertEquals("{\"Fn::And\":[{\"Condition\":\"On\"},{\"Condition\":\"Live\"}]}",
+                template.path("Conditions").path(both).toString());
+        for (String ofBoth : List.of("ApiIntegrationFn", "FnHttpApiPermissionApi")) {
+            assertEquals(both, resources.path(ofBoth).path("Condition").asString(), ofBoth);
+        }
+        for (String ofTheApi : List.of("Api", "ApiApiDefaultStage", "ApiJwtAuthorizer", "ApiIntegrationOther",
+                "ApiRouteOtherB", "OtherHttpApiPermissionApi")) {
+            assertEquals("Live", resources.path(ofTheApi).path("Condition").asString(), ofTheApi);
+            assertEquals("Retain", resources.path(ofTheApi).path("DeletionPolicy").asString(), ofTheApi);
+            assertEquals("Delete", resources.path(ofTheApi).path("UpdateReplacePolicy").asString(), ofTheApi);
+        }
+    }
+
+    @Test
+    void whatAConditionalFunctionAddsToTheApiIsLeftOutWithIt() throws Exception {
+        JsonNode resources = expandAll("""
+                "Api":{"Type":"AWS::Serverless::HttpApi","Properties":{
+                  "RouteSettings":{"GET /a":{"ThrottlingRateLimit":2}},
+                  "DefinitionBody":{"openapi":"3.0.1","paths":{"/a":{"get":{}}}}}},
+                "Blue":{"Type":"AWS::Serverless::Function","Condition":"On","Properties":{%1$s"Events":{
+                  "A":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Api"},"Path":"/a","Method":"GET",
+                    "RouteSettings":{"ThrottlingBurstLimit":3}}}}}},
+                "Green":{"Type":"AWS::Serverless::Function","Condition":"Live","Properties":{%1$s"Events":{
+                  "A":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Api"},"Path":"/a","Method":"GET"}}}}}"""
+                .formatted(CODE)).path("Resources");
+
+        assertEquals("{\"Fn::If\":[\"On\",{\"ThrottlingRateLimit\":2,\"ThrottlingBurstLimit\":3},"
+                + "{\"ThrottlingRateLimit\":2}]}",
+                resources.at("/ApiApiDefaultStage/Properties/RouteSettings/GET ~1a").toString());
+        JsonNode operation = resources.at("/Api/Properties/Body/paths/~1a/get");
+        JsonNode integration = operation.at("/x-amazon-apigateway-integration/Fn::If");
+        assertEquals("Live", integration.path(0).asString());
+        assertTrue(integration.path(1).path("uri").toString().contains("Green"), integration.toString());
+        assertEquals("On", integration.path(2).path("Fn::If").path(0).asString());
+        assertTrue(integration.path(2).path("Fn::If").path(1).path("uri").toString().contains("Blue"));
+        assertEquals("{\"Ref\":\"AWS::NoValue\"}", integration.path(2).path("Fn::If").path(2).toString());
+        assertEquals("On", resources.at("/BlueHttpApiPermissionApi/Condition").asString());
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
         "\"DefinitionUri\":\"s3://b/k\",\"CorsConfiguration\":true | | CorsConfiguration works only with inline",
@@ -146,11 +203,16 @@ class SamHttpApiTransformTest {
     }
 
     private JsonNode expand(String apiProperties, String events) throws Exception {
+        return expandAll("""
+                "Api":{"Type":"AWS::Serverless::HttpApi","Properties":{%s}},
+                "Fn":{"Type":"AWS::Serverless::Function","Properties":{%s"Events":{%s}}}"""
+                .formatted(apiProperties, CODE, events)).path("Resources");
+    }
+
+    private JsonNode expandAll(String resources) throws Exception {
         return processor.expandSamTemplate(mapper.readTree("""
-                {"Transform":"AWS::Serverless-2016-10-31","Parameters":{"Name":{"Type":"String"}},"Resources":{
-                  "Api":{"Type":"AWS::Serverless::HttpApi","Properties":{%s}},
-                  "Fn":{"Type":"AWS::Serverless::Function","Properties":{"Runtime":"python3.12",
-                    "Handler":"index.handler","InlineCode":"def handler(e,c): return {}","Events":{%s}}}}}
-                """.formatted(apiProperties, events)), Map.of("Name", "live")).path("Resources");
+                {"Transform":"AWS::Serverless-2016-10-31","Parameters":{"Name":{"Type":"String"}},
+                 "Conditions":{"On":{"Fn::Equals":["a","a"]},"Live":{"Fn::Equals":["a","a"]}},"Resources":{%s}}
+                """.formatted(resources)), Map.of("Name", "live"));
     }
 }

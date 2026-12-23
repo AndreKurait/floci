@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -182,6 +183,61 @@ class SamHttpApiIntegrationTest {
             assertEquals("1.0", integration.getString("payloadFormatVersion"), routeKey);
         }
         assertNotNull(routeValue(apiId, "$default", "target"));
+    }
+
+    @Test
+    void aConditionalFunctionBringsAndTakesItsRoutes() {
+        String template = """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Conditions:
+                  Extra: !Equals [%2$s, extra]
+                Resources:
+                  Api:
+                    Type: AWS::Serverless::HttpApi
+                    Properties:
+                      Name: %1$s
+                      DefinitionBody:
+                        openapi: 3.0.1
+                        info: {title: api, version: '1.0'}
+                        paths: {/documented: {get: {}}}
+                  Handler:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      Runtime: python3.12
+                      Handler: index.handler
+                      InlineCode: 'def handler(e,c): return {}'
+                      Events:
+                        Item: {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: /items, Method: GET}}
+                  Extras:
+                    Type: AWS::Serverless::Function
+                    Condition: Extra
+                    Properties:
+                      Runtime: python3.12
+                      Handler: index.handler
+                      InlineCode: 'def handler(e,c): return {}'
+                      Events:
+                        Documented: {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: /documented, Method: GET}}
+                        Extra: {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: /extra, Method: GET,
+                          RouteSettings: {ThrottlingBurstLimit: 7}}}
+                """;
+        deploy("CreateStack", template.formatted(stackName, "none"), "CREATE_COMPLETE");
+        String apiId = apiId();
+        assertEquals(Set.of("GET /items", "GET /documented"), routeKeys(apiId));
+        assertNull(routeValue(apiId, "GET /documented", "target"));
+
+        deploy("UpdateStack", template.formatted(stackName, "extra"), "UPDATE_COMPLETE");
+        assertEquals(Set.of("GET /items", "GET /documented", "GET /extra"), routeKeys(apiId));
+        assertNotNull(routeValue(apiId, "GET /documented", "target"));
+        assertEquals(7, get("/v2/apis/" + apiId + "/stages/$default")
+                .getInt("routeSettings.'GET /extra'.throttlingBurstLimit"));
+
+        deploy("UpdateStack", template.formatted(stackName, "none"), "UPDATE_COMPLETE");
+        assertEquals(Set.of("GET /items", "GET /documented"), routeKeys(apiId));
+    }
+
+    private static Set<String> routeKeys(String apiId) {
+        return Set.copyOf(get("/v2/apis/" + apiId + "/routes?maxResults=500").getList("items.routeKey"));
     }
 
     private void deploy(String action, String template, String status) {

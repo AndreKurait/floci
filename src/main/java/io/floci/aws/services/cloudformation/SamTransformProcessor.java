@@ -154,6 +154,7 @@ class SamTransformProcessor {
         List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(samLogicalIds, resources, parameters);
         Map<String, String> generatedReferences = new LinkedHashMap<>();
         SamDeploymentPreferences deployments = new SamDeploymentPreferences(objectMapper, expanded);
+        SamConditions conditions = new SamConditions(objectMapper, expanded);
         Map<String, List<String>> apiStageDependencies = new LinkedHashMap<>();
 
         for (String logicalId : samLogicalIds) {
@@ -189,8 +190,9 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::HttpApi" -> {
-                    String stageId = expandServerlessHttpApi(logicalId, mergeGlobals(globals, "HttpApi", properties),
-                            httpApiRoutes, expandedResources, parameters, apiStageDependencies);
+                    String stageId = expandServerlessHttpApi(logicalId, resDef,
+                            mergeGlobals(globals, "HttpApi", properties), httpApiRoutes, expandedResources,
+                            parameters, apiStageDependencies, conditions);
                     generatedReferences.put(logicalId + ".Stage", stageId);
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
@@ -465,11 +467,12 @@ class SamTransformProcessor {
     }
 
     /**
-     * @param path  {@link #DEFAULT_ROUTE} for the route of an event without a path and a method
-     * @param event the properties of the event that declares the route
+     * @param condition the function's condition, or {@code null}
+     * @param path      {@link #DEFAULT_ROUTE} for the route of an event without a path and a method
+     * @param event     the properties of the event that declares the route
      */
-    private record HttpApiRoute(String functionLogicalId, String eventId, String apiLogicalId, String path,
-                                String httpMethod, JsonNode event) {
+    private record HttpApiRoute(String functionLogicalId, String condition, String eventId, String apiLogicalId,
+                                String path, String httpMethod, JsonNode event) {
 
         String key() {
             return DEFAULT_ROUTE.equals(path) ? path : httpMethod.toUpperCase(Locale.ROOT) + " " + path;
@@ -518,17 +521,20 @@ class SamTransformProcessor {
                 }
                 String httpMethod = method.isString() && !ANY_METHOD.equalsIgnoreCase(JsonNodes.asText(method))
                         ? JsonNodes.asText(method) : "ANY";
-                routes.add(new HttpApiRoute(logicalId, entry.getKey(), apiLogicalId, JsonNodes.asText(path),
-                        httpMethod, p));
+                routes.add(new HttpApiRoute(logicalId, SamConditions.of(resDef), entry.getKey(), apiLogicalId,
+                        JsonNodes.asText(path), httpMethod, p));
             }
         }
         return routes;
     }
 
-    private String expandServerlessHttpApi(String logicalId, JsonNode properties, List<HttpApiRoute> allRoutes,
-                                           ObjectNode resources, UnaryOperator<JsonNode> parameters,
-                                           Map<String, List<String>> stageDependencies) {
+    private String expandServerlessHttpApi(String logicalId, JsonNode source, JsonNode properties,
+                                           List<HttpApiRoute> allRoutes, ObjectNode resources,
+                                           UnaryOperator<JsonNode> parameters,
+                                           Map<String, List<String>> stageDependencies, SamConditions conditions) {
         resources.remove(logicalId);
+        Set<String> others = Set.copyOf(resources.propertyNames());
+        String apiCondition = SamConditions.of(source);
         List<HttpApiRoute> routes = allRoutes.stream()
                 .filter(route -> logicalId.equals(route.apiLogicalId())).toList();
 
@@ -576,7 +582,8 @@ class SamTransformProcessor {
         for (String field : List.of("AccessLogSettings", "DefaultRouteSettings", "StageVariables")) {
             copyIfPresent(properties, field, stageProps);
         }
-        JsonNode routeSettings = httpApiRouteSettings(logicalId, properties.path("RouteSettings"), routes);
+        JsonNode routeSettings = httpApiRouteSettings(logicalId, properties.path("RouteSettings"), routes,
+                conditions);
         if (isPropertyPresent(routeSettings)) {
             stageProps.set("RouteSettings", routeSettings);
         }
@@ -591,9 +598,10 @@ class SamTransformProcessor {
         for (HttpApiRoute route : routes) {
             SamHttpApiAuth.Guard guard = auth.ofEvent(route.functionLogicalId(), route.eventId(), route.httpMethod(),
                     route.event().path("Auth"));
+            String condition = conditions.both(route.condition(), apiCondition);
             JsonNode operation = httpApiOperation(body, route);
             if (operation instanceof ObjectNode merged) {
-                mergeHttpApiRoute(merged, route);
+                mergeHttpApiRoute(merged, route, conditions);
                 if (isTruthy(route.event().path("Auth"))) {
                     auth.guard(merged, guard);
                     if (guard.isPublic()) {
@@ -601,17 +609,23 @@ class SamTransformProcessor {
                     }
                 }
             } else {
-                ObjectNode routeProps = expandHttpApiRoute(logicalId, route, resources);
+                ObjectNode routeProps = expandHttpApiRoute(logicalId, route, condition, resources);
                 auth.apply(guard, routeProps);
                 if (auth.usesAuthorizer(guard)) {
                     routeProps.set("AuthorizerId",
                             ref(authorizerId(logicalId, guard.authorizer(), auth, authorizerIds, resources)));
                 }
             }
-            addInvokePermission(route.functionLogicalId() + "HttpApiPermission" + sanitize(logicalId),
-                    ref(route.functionLogicalId()), logicalId, invokedRoute(route), resources);
+            setCondition(condition, addInvokePermission(
+                    route.functionLogicalId() + "HttpApiPermission" + sanitize(logicalId),
+                    ref(route.functionLogicalId()), logicalId, invokedRoute(route), resources));
         }
         auth.guardOthers(body, opened);
+        for (String generated : resources.propertyNames()) {
+            if (!others.contains(generated) && !generated.equals(logicalId)) {
+                passThrough(source, (ObjectNode) resources.path(generated));
+            }
+        }
         return stageLogicalId;
     }
 
@@ -671,7 +685,8 @@ class SamTransformProcessor {
     }
 
     /** The stage's settings of single routes, in which those of an event take precedence over the API's. */
-    private JsonNode httpApiRouteSettings(String logicalId, JsonNode declared, List<HttpApiRoute> routes) {
+    private JsonNode httpApiRouteSettings(String logicalId, JsonNode declared, List<HttpApiRoute> routes,
+                                          SamConditions conditions) {
         JsonNode settings = declared.deepCopy();
         for (HttpApiRoute route : routes) {
             JsonNode own = route.event().path("RouteSettings");
@@ -688,9 +703,12 @@ class SamTransformProcessor {
             if (!settings.isObject() || isIntrinsicObject(settings)) {
                 throw invalidResource(logicalId, "Property 'RouteSettings' should be a map.");
             }
-            ObjectNode target = settings.path(route.key()) instanceof ObjectNode existing
-                    ? existing : ((ObjectNode) settings).putObject(route.key());
-            own.properties().forEach(entry -> target.set(entry.getKey(), entry.getValue().deepCopy()));
+            JsonNode current = settings.path(route.key());
+            JsonNode base = route.condition() == null ? current : declared.path(route.key());
+            ObjectNode merged = base.isObject() ? (ObjectNode) base.deepCopy() : objectMapper.createObjectNode();
+            own.properties().forEach(entry -> merged.set(entry.getKey(), entry.getValue().deepCopy()));
+            ((ObjectNode) settings).set(route.key(), route.condition() == null
+                    ? merged : conditions.onlyIf(route.condition(), merged, current));
         }
         return settings;
     }
@@ -730,13 +748,17 @@ class SamTransformProcessor {
      * second route with the same key. Preserve the operation's documentation while adding the
      * Lambda integration only when the body does not already provide one.
      */
-    private void mergeHttpApiRoute(ObjectNode operation, HttpApiRoute route) {
+    private void mergeHttpApiRoute(ObjectNode operation, HttpApiRoute route, SamConditions conditions) {
         JsonNode existing = operation.path("x-amazon-apigateway-integration");
+        boolean chosen = CloudFormationTemplateEngine.callsIntrinsic(existing);
+        if (chosen && route.condition() == null) {
+            return;
+        }
         ObjectNode integration;
-        if (existing.isObject()) {
+        if (existing.isObject() && !chosen) {
             integration = (ObjectNode) existing;
         } else {
-            integration = operation.putObject("x-amazon-apigateway-integration");
+            integration = objectMapper.createObjectNode();
             integration.put("type", "aws_proxy");
             integration.put("httpMethod", "POST");
             integration.put("payloadFormatVersion", "2.0");
@@ -746,6 +768,8 @@ class SamTransformProcessor {
         if (isTruthy(route.event().path("PayloadFormatVersion"))) {
             integration.set("payloadFormatVersion", versionText(route.event().path("PayloadFormatVersion")));
         }
+        operation.set("x-amazon-apigateway-integration", route.condition() == null ? integration
+                : conditions.onlyIf(route.condition(), integration, chosen ? existing : objectMapper.missingNode()));
     }
 
     /** A version such as {@code 2.0}, which YAML reads as a number unless it is quoted, as text. */
@@ -763,7 +787,8 @@ class SamTransformProcessor {
     }
 
     /** Adds the route of an event with its integration, and returns the route's properties. */
-    private ObjectNode expandHttpApiRoute(String apiLogicalId, HttpApiRoute route, ObjectNode resources) {
+    private ObjectNode expandHttpApiRoute(String apiLogicalId, HttpApiRoute route, String condition,
+                                          ObjectNode resources) {
         String integrationLogicalId = uniqueId(
                 apiLogicalId + "Integration" + sanitize(route.functionLogicalId()), resources);
         ObjectNode integDef = objectMapper.createObjectNode();
@@ -776,6 +801,7 @@ class SamTransformProcessor {
         integProps.set("PayloadFormatVersion", isTruthy(version) ? versionText(version) : StringNode.valueOf("2.0"));
         copyIfPresent(route.event(), "TimeoutInMillis", integProps);
         integDef.set("Properties", integProps);
+        setCondition(condition, integDef);
         resources.set(integrationLogicalId, integDef);
 
         String routeLogicalId = uniqueId(
@@ -795,6 +821,7 @@ class SamTransformProcessor {
         join.set("Fn::Join", joinArgs);
         routeProps.set("Target", join);
         routeDef.set("Properties", routeProps);
+        setCondition(condition, routeDef);
         resources.set(routeLogicalId, routeDef);
         return routeProps;
     }
@@ -811,8 +838,8 @@ class SamTransformProcessor {
     }
 
     /** Lets API Gateway invoke {@code function} for {@code invoked}, a route or authorizer of the API, as SAM does. */
-    private void addInvokePermission(String logicalId, JsonNode function, String apiLogicalId, String invoked,
-                                     ObjectNode resources) {
+    private ObjectNode addInvokePermission(String logicalId, JsonNode function, String apiLogicalId, String invoked,
+                                           ObjectNode resources) {
         ObjectNode permission = objectMapper.createObjectNode();
         permission.put("Type", "AWS::Lambda::Permission");
         ObjectNode properties = permission.putObject("Properties");
@@ -824,6 +851,22 @@ class SamTransformProcessor {
                 "${__ApiId__}" + invoked).toString());
         sourceArn.addObject().set("__ApiId__", ref(apiLogicalId));
         resources.set(uniqueId(logicalId, resources), permission);
+        return permission;
+    }
+
+    private static void setCondition(String condition, ObjectNode resource) {
+        if (condition != null) {
+            resource.put("Condition", condition);
+        }
+    }
+
+    /** Gives a generated resource the attributes SAM hands on to it, unless it has one of its own. */
+    private static void passThrough(JsonNode source, ObjectNode generated) {
+        for (String attribute : List.of("Condition", "DeletionPolicy", "UpdateReplacePolicy")) {
+            if (source.hasNonNull(attribute) && !generated.has(attribute)) {
+                generated.set(attribute, source.path(attribute).deepCopy());
+            }
+        }
     }
 
     private Map<String, String> expandImplicitRestApiAuthorizers(String apiId, JsonNode auth,
@@ -1820,7 +1863,7 @@ class SamTransformProcessor {
      * {@code hashInput}, cut to CloudFormation's 255-character limit. SHA-1 is SAM's choice and is
      * kept so the names match; nothing here relies on it being collision-resistant.
      */
-    private static String generatedConditionName(String name, String hashInput) {
+    static String generatedConditionName(String name, String hashInput) {
         String conditionName = name + Digests.sha1Hex(hashInput).substring(0, 10);
         return conditionName.length() > 255 ? conditionName.substring(0, 255) : conditionName;
     }
@@ -1829,7 +1872,7 @@ class SamTransformProcessor {
         return objectMapper.createObjectNode().put("Condition", conditionName);
     }
 
-    private static ObjectNode conditions(ObjectNode template) {
+    static ObjectNode conditions(ObjectNode template) {
         JsonNode existing = template.path("Conditions");
         return existing.isObject() ? (ObjectNode) existing : template.putObject("Conditions");
     }

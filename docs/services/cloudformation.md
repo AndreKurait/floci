@@ -2092,6 +2092,8 @@ apply as well:
   [logical ID of the stage](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-httpapi.html),
   such as `<ApiLogicalId>ApiGatewayDefaultStage`, stand for the stage in `Ref` and `DependsOn`. The processed template
   calls it `<ApiLogicalId>ApiDefaultStage`.
+- What the API expands into has its `Condition`, `DeletionPolicy` and `UpdateReplacePolicy`. The routes of a function
+  with a `Condition` are only created where it holds.
 
 ## Conditions
 
