@@ -87,6 +87,7 @@ class AuthorizerNullGuardTest {
             entry("AthenaService.enforcement", "marks credentials that are no forward access session"),
             entry("CognitoSesIdentityAccess.authorizer", "the injected constructor passes it; one built in a test checks no "
                     + "identity policy"),
+            entry("EcsContainerManager.roleTrust", REFUSES),
             entry("EcsService.roleAuthorizer", "names a role's ARN here; the iam:PassRole check decides by it"),
             entry("Ec2Service.ebsKeys", "fails under IAM enforcement, and checks no key with it off"),
             entry("LambdaService.environmentKeys", "the injected constructor passes it; one built in a test checks no key"),

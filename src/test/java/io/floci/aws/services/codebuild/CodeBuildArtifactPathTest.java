@@ -34,6 +34,7 @@ import java.util.zip.ZipInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -452,25 +453,37 @@ class CodeBuildArtifactPathTest {
         runner.uploadArtifacts("us-east-1", build, project, artifacts("files:\n  - out.txt\n"), workspace);
 
         assertEquals(List.of("out.txt"), List.copyOf(uploads().keySet()));
-        assertTrue(putOptions().isEmpty());
+        assertPutByTheRoleUnderNoKey();
     }
 
     @Test
-    void anArtifactOfAProjectWithoutAKeyIsPutAsItWas() throws IOException {
-        runner.uploadArtifacts("us-east-1", build, project("NONE"), artifacts("files:\n  - out.txt\n"), workspace);
+    void anArtifactOfAProjectWithoutAKeyIsPutByTheRoleUnderNoKeyOfItsOwn() throws IOException {
+        Project project = project("NONE");
+        project.setServiceRole(ROLE);
+
+        runner.uploadArtifacts("us-east-1", build, project, artifacts("files:\n  - out.txt\n"), workspace);
 
         assertEquals(List.of("out.txt"), List.copyOf(uploads().keySet()));
-        assertTrue(putOptions().isEmpty());
+        assertPutByTheRoleUnderNoKey();
     }
 
     @Test
     void aBlankKeyIsNoKey() throws IOException {
         Project project = project("NONE");
         project.setEncryptionKey(" ");
+        project.setServiceRole(ROLE);
 
         runner.uploadArtifacts("us-east-1", build, project, artifacts("files:\n  - out.txt\n"), workspace);
 
-        assertTrue(putOptions().isEmpty());
+        assertPutByTheRoleUnderNoKey();
+    }
+
+    /** The key the bucket encrypts by default is asked whether the role may use it, so the write names the role. */
+    private void assertPutByTheRoleUnderNoKey() {
+        PutObjectOptions options = putOptions().getFirst();
+        assertNull(options.getServerSideEncryption());
+        assertNull(options.getSseKmsKeyId());
+        assertEquals(ROLE, options.getCallerRole());
     }
 
     private Map<String, String> upload(String packaging, String artifactsYaml) throws IOException {
