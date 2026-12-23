@@ -2634,9 +2634,16 @@ public class StepFunctionsService
                         "Resource not found: '" + mapRunArn + "'", 400));
     }
 
-    /** Opens a Distributed Map run, whose child executions {@link #startMapRunChild} then registers. */
+    /**
+     * Opens a Distributed Map run, whose child executions {@link #startMapRunChild} then registers, unless its account
+     * has been purged: a worker that is still ending registers no child, as it stores no execution.
+     */
     void openMapRun(String mapRunArn) {
-        mapRunChildren.open(mapRunArn);
+        synchronized (executionStartLock) {
+            if (!purged(mapRunArn)) {
+                mapRunChildren.open(mapRunArn);
+            }
+        }
     }
 
     /**
