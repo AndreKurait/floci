@@ -456,9 +456,9 @@ class Ec2VolumeBlockDeviceManagerTest {
         Path calls = Files.createFile(directory.resolve("calls"));
         HelperShellFixture.writeTool(bin, "losetup", """
                 case "$1" in
-                    -f) echo "/dev/loop99 (lost)" ;;
+                    -f) echo "/dev/loop1048575 (lost)" ;;
                     -ln) stat -c %i "$VOLUMES"*.raw ;;
-                    -j) [ ! -s "$CALLS" ] || echo "/dev/loop99: []: ($2)" ;;
+                    -j) [ ! -s "$CALLS" ] || echo "/dev/loop1048575: []: ($2)" ;;
                     -*) exit 1 ;;
                     *) echo "losetup $1" >> "$CALLS" ;;
                 esac
@@ -471,8 +471,10 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertEquals(0, HelperShellFixture.run(command.toArray(String[]::new), directory, Map.of("CALLS", calls.toString(),
                 "VOLUMES", volumes, "PATH", bin + ":" + System.getenv("PATH"))), HelperShellFixture.output(directory));
 
-        assertEquals(List.of("mknod /dev/loop99 b 7 99", "losetup /dev/loop99"), Files.readAllLines(calls));
-        assertEquals(mounted ? "/dev/loop99" : "1 /dev/loop99 0", HelperShellFixture.output(directory).trim());
+        assertEquals(List.of("mknod /dev/loop1048575 b 7 1048575", "losetup /dev/loop1048575"),
+                Files.readAllLines(calls));
+        assertEquals(mounted ? "/dev/loop1048575" : "1 /dev/loop1048575 0",
+                HelperShellFixture.output(directory).trim());
     }
 
     @Test
