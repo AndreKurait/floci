@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -11,6 +12,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,6 +23,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,11 +49,17 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** A package several functions name in S3 is unpacked once, and each of them has it whatever the others do. */
@@ -65,6 +74,7 @@ class LambdaSharedPackagesTest {
     Path directory;
 
     private final ZipExtractor extractor = spy(new ZipExtractor());
+    private final WarmPool warmPool = mock(WarmPool.class);
     private S3Service s3;
     private LambdaService lambda;
 
@@ -78,7 +88,7 @@ class LambdaSharedPackagesTest {
         s3.createBucket(BUCKET, REGION);
         LambdaFunctionStore functions = new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>());
         LambdaAliasStore aliases = new LambdaAliasStore(storage);
-        lambda = new LambdaService(functions, null, new LambdaConcurrencyLimiter(), mock(WarmPool.class),
+        lambda = new LambdaService(functions, null, new LambdaConcurrencyLimiter(), warmPool,
                 new CodeStore(directory.resolve("lambda")), extractor, null, regions, null, aliases,
                 new LambdaTargetResolver(functions, aliases), s3, null, null, null, null, storage, null, null, null, null,
                 JacksonConfig.jsonMapper(), null, null, null, null, null,
@@ -162,6 +172,71 @@ class LambdaSharedPackagesTest {
         assertEquals("two", code(create("later")));
         assertEquals("two", code(lambda.updateFunctionCode(REGION, "before", Map.of("S3Bucket", BUCKET, "S3Key", KEY))));
         assertEquals(2, extractions());
+    }
+
+    /** On AWS no upload changes a function. Here only one with another package does. */
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "persistent"})
+    void anotherUploadOfTheSamePackageChangesNoFunctionAndIsReadOnce(String s3Mode) throws IOException {
+        start(s3Mode);
+        upload("one");
+        List<LambdaFunction> functions = List.of(create("first"), create("second"), create("third"));
+        List<String> revisions = functions.stream().map(LambdaFunction::getRevisionId).toList();
+        Path directoryOfAll = Path.of(functions.getFirst().getCodeLocalPath()).toRealPath();
+        clearInvocations(warmPool);
+        AtomicInteger readings = new AtomicInteger();
+        doAnswer(call -> {
+            S3Service.ObjectRead read = (S3Service.ObjectRead) call.callRealMethod();
+            return new S3Service.ObjectRead(read.object(), new FilterInputStream(read.body()) {
+                @Override
+                public long transferTo(OutputStream out) throws IOException {
+                    readings.incrementAndGet();
+                    return super.transferTo(out);
+                }
+            });
+        }).when(s3).openObject(BUCKET, KEY, null);
+
+        upload("one");
+        lambda.onS3ObjectUpdated(new S3ObjectUpdatedEvent(BUCKET, KEY));
+
+        assertEquals(revisions, functions.stream().map(LambdaFunction::getRevisionId).toList());
+        for (LambdaFunction function : functions) {
+            assertEquals(directoryOfAll, Path.of(function.getCodeLocalPath()).toRealPath());
+        }
+        verifyNoInteractions(warmPool);
+        assertEquals(1, extractions());
+        assertEquals("persistent".equals(s3Mode) ? 1 : 0, readings.get(), "readings of the ZIP from disk");
+
+        upload("two");
+        lambda.onS3ObjectUpdated(new S3ObjectUpdatedEvent(BUCKET, KEY));
+
+        for (LambdaFunction function : functions) {
+            assertEquals("two", code(function));
+        }
+        verify(warmPool, times(3)).pushCodeUpdate(any());
+        assertEquals(1, packages());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theSamePackageEndsAFailedSyncAndBringsBackLostFiles(boolean lost) throws IOException {
+        start("persistent");
+        upload("one");
+        LambdaFunction function = create("only");
+        String revision = function.getRevisionId();
+        s3.putObject(BUCKET, KEY, "no archive".getBytes(StandardCharsets.UTF_8), "application/zip", Map.of());
+        lambda.onS3ObjectUpdated(new S3ObjectUpdatedEvent(BUCKET, KEY));
+        assertEquals("Failed", lambda.lastUpdateStatus(function));
+        if (lost) {
+            FileTrees.delete(Path.of(function.getCodeLocalPath()).toRealPath());
+        }
+
+        upload("one");
+        lambda.onS3ObjectUpdated(new S3ObjectUpdatedEvent(BUCKET, KEY));
+
+        assertEquals("Successful", lambda.lastUpdateStatus(function));
+        assertEquals("one", code(function));
+        assertEquals(!lost, revision.equals(function.getRevisionId()));
     }
 
     /** An update deploys the package anew also to the function that has it already. */

@@ -5269,8 +5269,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String s3ObjectVersion,
                                       String region, LambdaPackageAccess.Reads reads) {
-        deployPackage(fn, readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region, object -> open(fn, object, region)),
-                region);
+        deployPackage(fn, readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region,
+                object -> open(fn, object, region, null)), region);
         // The reactive sync reads the bucket the name is in the function's account. Where another account's caller read
         // a bucket of its own, that is one nobody has been checked for. It also follows each upload to the key, which
         // leaves the version a function names as it is.
@@ -5289,12 +5289,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return reads.read("code", s3Bucket, s3Key, s3ObjectVersion, region, reader);
     }
 
-    /** A link to the files that functions with the same package have, or the ZIP, staged beside the function's code. */
-    private DeploymentPackage open(LambdaFunction fn, S3Service.ObjectRead object, String region) throws IOException {
+    /**
+     * A link to the files that functions with the same package have, or the ZIP, staged beside the function's code. Null
+     * when it is the package with the SHA-256 {@code had}, which the function keeps.
+     */
+    private DeploymentPackage open(LambdaFunction fn, S3Service.ObjectRead object, String region, String had)
+            throws IOException {
         DeploymentPackage opened = null;
         try (object) {
             SharedPackages.Destination destination = destination(fn, region);
-            opened = sharedPackages.open(SharedPackages.Source.of(ownerAccount(fn), object.object()), destination,
+            opened = sharedPackages.open(SharedPackages.Source.of(ownerAccount(fn), object.object()), destination, had,
                     () -> DeploymentPackage.read(object, destination.codePath().getParent()));
             return opened;
         } catch (IOException | RuntimeException e) {
@@ -6488,14 +6492,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     fn.getFunctionName(), bucketName, key);
             try {
                 // The upload has no caller of Lambda: the one who linked the function to the object was checked then.
-                deployPackage(fn, open(fn, s3Service.openObject(bucketName, key, null), region), region);
-                fn.setLastModified(Instant.now().toEpochMilli());
-                fn.setRevisionId(UUID.randomUUID().toString());
-                functionStore.saveForAccount(ownerAccount(fn), region, fn);
+                String had = Files.isDirectory(destination(fn, region).codePath()) ? fn.getCodeSha256() : null;
+                DeploymentPackage zip = open(fn, s3Service.openObject(bucketName, key, null), region, had);
+                if (zip == null) {
+                    LOG.infov("Reactive S3 Sync: function {0} has this code already", fn.getFunctionName());
+                } else {
+                    deployPackage(fn, zip, region);
+                    fn.setLastModified(Instant.now().toEpochMilli());
+                    fn.setRevisionId(UUID.randomUUID().toString());
+                    functionStore.saveForAccount(ownerAccount(fn), region, fn);
 
-                // Push to warm workers
-                warmPool.pushCodeUpdate(fn);
-                warmPool.deployed(fn, null);
+                    // Push to warm workers
+                    warmPool.pushCodeUpdate(fn);
+                    warmPool.deployed(fn, null);
+                }
                 failedReactiveSyncs.remove(fn.getFunctionArn());
             } catch (Exception e) {
                 LOG.warnv("Failed reactive sync for function {0}: {1}", fn.getFunctionName(), e.getMessage());
