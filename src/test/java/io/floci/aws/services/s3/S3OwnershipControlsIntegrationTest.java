@@ -130,6 +130,12 @@ class S3OwnershipControlsIntegrationTest {
                     .when().put("/" + BUCKET + "-canned-" + cannedAcl)
                     .then().statusCode(200);
         }
+        // S3 ignores the canned ACLs for objects here, also while ACLs are disabled.
+        for (String cannedAcl : new String[] {"private", "bucket-owner-read", "bucket-owner-full-control"}) {
+            given().header("x-amz-acl", cannedAcl)
+                    .when().put("/" + BUCKET + "-enforced-" + cannedAcl)
+                    .then().statusCode(200);
+        }
         given().header("x-amz-object-ownership", "ObjectWriter")
                 .header("x-amz-acl", "private")
                 .header("x-amz-grant-read", "id=\"123456789012\"")

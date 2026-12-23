@@ -200,6 +200,27 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
         bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>BucketOwnerPreferred</ObjectOwnership>"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"BucketOwnerFullControl", "BucketOwnerRead"})
+    void aCannedAclForObjectsCreatesABucketWithoutAcls(String accessControl) {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-owner-acl-" + suffix;
+        String stackId = stack("CreateStack", "cfn-owner-acl-stack-" + suffix, """
+                {"Resources": {"Bucket": {"Type": "AWS::S3::Bucket",
+                  "Properties": {"BucketName": "%s", "AccessControl": "%s"}}}}
+                """.formatted(bucket, accessControl));
+
+        awaitStatus(stackId, "CREATE_COMPLETE");
+        bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>BucketOwnerEnforced</ObjectOwnership>"));
+        bucketGet(bucket, "acl").body(containsString("<Permission>FULL_CONTROL</Permission>"))
+                .body(not(containsString("<Permission>READ</Permission>"))).body(not(containsString("<URI>")));
+        given().header("x-amz-acl", "bucket-owner-full-control").body("uploaded")
+            .when().put("/" + bucket + "/object").then().statusCode(200);
+        given().header("x-amz-acl", "public-read").body("uploaded")
+            .when().put("/" + bucket + "/public")
+            .then().statusCode(400).body(containsString("AccessControlListNotSupported"));
+    }
+
     @Test
     void failedUpdateRestoresChangedOwnershipControls() {
         assertFailedUpdateRestoresOwnershipControls("ObjectWriter");
