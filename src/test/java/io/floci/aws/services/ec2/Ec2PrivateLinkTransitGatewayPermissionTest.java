@@ -97,6 +97,22 @@ class Ec2PrivateLinkTransitGatewayPermissionTest {
     }
 
     @Test
+    void aPrincipalEitherListRefusesChangesNeitherList() {
+        Ec2PrivateLinkService provider = provider();
+        provider.replaceAllPermissions(REGION, SERVICE_ID, List.of(OTHER_ROOT), List.of(ROOT));
+        String pathed = "arn:aws:iam::" + CONSUMER + ":role/app/web";
+
+        AwsException attachment = assertThrows(AwsException.class, () -> provider.replaceAllPermissions(REGION,
+                SERVICE_ID, List.of("*"), List.of(pathed)));
+        AwsException endpoint = assertThrows(AwsException.class, () -> provider.replaceAllPermissions(REGION,
+                SERVICE_ID, List.of(pathed), List.of(OTHER_ROOT)));
+
+        assertEquals("InvalidParameterValue", attachment.getErrorCode());
+        assertEquals("InvalidParameterValue", endpoint.getErrorCode());
+        assertEquals(List.of(ENDPOINT + ":" + OTHER_ROOT, TGW + ":" + ROOT), described(provider, List.of()));
+    }
+
+    @Test
     void aPermissionTypeThatIsNeitherKindIsRefused() {
         Ec2PrivateLinkService provider = provider();
 

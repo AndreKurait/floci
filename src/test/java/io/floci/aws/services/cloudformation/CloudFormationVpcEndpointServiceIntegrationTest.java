@@ -221,6 +221,49 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
         }
     }
 
+    @Test
+    void aPrincipalOneListRefusesLeavesTheGrantsOfBothKindsAsTheyWere() {
+        String stack = "vpce-refused-" + UUID.randomUUID().toString().substring(0, 8);
+        String other = stack + "-other";
+        String connecting = "arn:aws:iam::111122223333:root";
+        String attaching = "arn:aws:iam::444455556666:root";
+        String pathed = "arn:aws:iam::555566667777:role/app/web";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(stack).templateBody(attachmentTemplate(stack, attaching).toString())
+                    .parameters(parameter("Acceptance", "true"), parameter("Principal", connecting),
+                            parameter("Marker", "one")));
+            try {
+                String serviceId = outputs(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE")).get("ServiceRef");
+
+                cfn.updateStack(r -> r.stackName(stack).templateBody(attachmentTemplate(stack, pathed).toString())
+                        .parameters(parameter("Acceptance", "true"), parameter("Principal", "*"),
+                                parameter("Marker", "two")));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(List.of(connecting), principals(ec2, serviceId, PermissionType.VPC_ENDPOINT));
+                assertEquals(List.of(attaching), principals(ec2, serviceId, PermissionType.TRANSIT_GATEWAY_ATTACHMENT));
+
+                ObjectNode permissions = JacksonConfig.jsonMapper().createObjectNode();
+                ObjectNode properties = permissions.putObject("Resources").putObject("Permissions")
+                        .put("Type", "AWS::EC2::VPCEndpointServicePermissions").putObject("Properties");
+                properties.put("ServiceId", serviceId).putArray("AllowedPrincipals").add("*");
+                properties.putArray("TransitGatewayAttachmentAllowedPrincipals").add(pathed);
+                try {
+                    cfn.createStack(r -> r.stackName(other).templateBody(permissions.toString()));
+                    CfnStackWaits.awaitStatus(cfn, other, "ROLLBACK_COMPLETE");
+                } finally {
+                    cfn.deleteStack(r -> r.stackName(other));
+                    cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(other));
+                }
+                assertEquals(List.of(connecting), principals(ec2, serviceId, PermissionType.VPC_ENDPOINT));
+                assertEquals(List.of(attaching), principals(ec2, serviceId, PermissionType.TRANSIT_GATEWAY_ATTACHMENT));
+            } finally {
+                cfn.deleteStack(r -> r.stackName(stack));
+                cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
+            }
+        }
+    }
+
     private static ObjectNode attachmentTemplate(String name, String... attachmentPrincipals) {
         ObjectNode root = (ObjectNode) JacksonConfig.jsonMapper().readTree(template(name));
         if (attachmentPrincipals.length > 0) {
