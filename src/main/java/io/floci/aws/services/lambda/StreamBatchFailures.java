@@ -25,6 +25,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -171,21 +172,22 @@ public class StreamBatchFailures {
         String destinationAccount = AwsArnUtils.accountOrDefault(destinationArn, esm.getAccountId());
         try {
             if (AwsArnUtils.isArnFor(destinationArn, "sqs")) {
-                if (!mayUseKey(esm, destinationArn)) {
-                    return false;
-                }
                 String region = AwsArnUtils.regionOrDefault(destinationArn, esm.getRegion());
                 String queueUrl = AwsArnUtils.arnToQueueUrl(destinationArn, baseUrl);
                 String record = invocationRecord(esm, batch, invokeResult, invokeCount, condition, false);
-                RequestScopes.runAs(destinationAccount, () -> sqsService.sendMessage(queueUrl, record, null, region));
-            } else if (AwsArnUtils.isArnFor(destinationArn, "sns")) {
-                if (!mayUseKey(esm, destinationArn)) {
+                if (!sendAsRole(esm, "sqs:SendMessage", destinationArn, region, () ->
+                        RequestScopes.runAs(destinationAccount, () ->
+                                sqsService.sendMessage(queueUrl, record, null, region)))) {
                     return false;
                 }
+            } else if (AwsArnUtils.isArnFor(destinationArn, "sns")) {
                 String region = AwsArnUtils.regionOrDefault(destinationArn, esm.getRegion());
                 String record = invocationRecord(esm, batch, invokeResult, invokeCount, condition, false);
-                RequestScopes.runAs(destinationAccount, () ->
-                        snsService.publish(destinationArn, null, record, "ESM OnFailure", region));
+                if (!sendAsRole(esm, "sns:Publish", destinationArn, region, () ->
+                        RequestScopes.runAs(destinationAccount, () ->
+                                snsService.publish(destinationArn, null, record, "ESM OnFailure", region)))) {
+                    return false;
+                }
             } else if (AwsArnUtils.isArnFor(destinationArn, "s3")) {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(destinationArn);
                 if (arn.resource().isBlank()) {
@@ -216,6 +218,25 @@ public class StreamBatchFailures {
     /** The execution role of the function the mapping invokes, which Lambda sends the record as; null when it is gone. */
     private String executionRole(EventSourceMapping esm) {
         return functions.resolveMappingTarget(esm).map(LambdaFunction::getRole).orElse(null);
+    }
+
+    /**
+     * Runs {@code send} as the function's execution role, which Lambda sends as, once the role's policies, and the
+     * policy of the queue or topic when it is in another account, allow it {@code action} on it, and the role may
+     * use its KMS key. A role that may not is refused with {@code AccessDenied}, which the caller logs, discarding the
+     * batch. Returns whether the record was sent, which it is not when the key refuses the role.
+     */
+    private boolean sendAsRole(EventSourceMapping esm, String action, String destinationArn, String region,
+                               Runnable send) {
+        AtomicBoolean sent = new AtomicBoolean();
+        roles.runWithServiceRole("lambda", executionRole(esm), action, destinationArn, esm.getAccountId(), region,
+                () -> {
+                    if (mayUseKey(esm, destinationArn)) {
+                        send.run();
+                        sent.set(true);
+                    }
+                });
+        return sent.get();
     }
 
     /**

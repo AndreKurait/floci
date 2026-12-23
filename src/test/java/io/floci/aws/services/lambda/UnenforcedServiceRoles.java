@@ -18,6 +18,10 @@ final class UnenforcedServiceRoles extends ServiceRoleCallAuthorizer {
         super(null, null, null, null, null, null, null);
     }
 
+    static ServiceRoleCallAuthorizer unenforced() {
+        return new UnenforcedServiceRoles();
+    }
+
     static StreamBatchFailures batchFailures(SqsService sqs, SnsService sns, S3Service s3, ObjectMapper mapper,
                                              EmulatorConfig config) {
         return batchFailures(sqs, sns, s3, mapper, config, mock(LambdaTargetResolver.class),
