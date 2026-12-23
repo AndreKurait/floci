@@ -2693,11 +2693,7 @@ public class Ec2QueryHandler {
                 .filter(svc -> {
                     for (Map.Entry<String, List<String>> filter : filters) {
                         String name = filter.getKey();
-                        List<String> values = filter.getValue();
-                        if (values.isEmpty()) {
-                            continue; // Empty filter matches everything
-                        }
-                        if (!matchesFilter(svc, name, values)) {
+                        if (!matchesFilter(svc, name, filter.getValue())) {
                             return false;
                         }
                     }

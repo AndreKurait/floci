@@ -3272,14 +3272,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describePrefixLists(region, ids, filterList(filters));
     }
 
+    /**
+     * The filter names DescribePrefixLists documents. A name outside this set is refused, because the
+     * matcher would otherwise have answered it for every prefix list.
+     */
+    static final Set<String> DESCRIBE_PREFIX_LISTS_FILTER_NAMES = Set.of("prefix-list-id", "prefix-list-name");
+
     List<PrefixList> describePrefixLists(String region, List<String> ids,
                                          List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_PREFIX_LISTS_FILTER_NAMES);
         List<List<String>> names = filterValues(filters, "prefix-list-name");
         List<List<String>> filterIds = filterValues(filters, "prefix-list-id");
         return awsManagedPrefixLists(region).stream()
                 .filter(pl -> ids.isEmpty() || ids.contains(pl.getPrefixListId()))
-                .filter(pl -> everyFilterContains(filterIds, pl.getPrefixListId()))
-                .filter(pl -> everyFilterContains(names, pl.getPrefixListName()))
+                .filter(pl -> everyFilterMatches(filterIds, pl.getPrefixListId()))
+                .filter(pl -> everyFilterMatches(names, pl.getPrefixListName()))
                 .map(pl -> new PrefixList(pl.getPrefixListId(), pl.getPrefixListName(),
                         pl.currentEntries().stream()
                                 .map(PrefixListEntry::getCidr)
@@ -3499,8 +3506,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeManagedPrefixLists(region, prefixListIds, filterList(filters));
     }
 
+    /**
+     * The filter names DescribeManagedPrefixLists documents, with tag:&lt;key&gt; admitted through tag-key, plus
+     * tag-value, which the matcher has always honoured. A name outside this set is refused, because the matcher
+     * would otherwise have answered it for every prefix list.
+     */
+    static final Set<String> DESCRIBE_MANAGED_PREFIX_LISTS_FILTER_NAMES = Set.of(
+            "owner-id", "prefix-list-id", "prefix-list-name", "tag-key", "tag-value");
+
     List<ManagedPrefixList> describeManagedPrefixLists(String region, List<String> prefixListIds,
                                                        List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_MANAGED_PREFIX_LISTS_FILTER_NAMES);
         List<ManagedPrefixList> all = new ArrayList<>(awsManagedPrefixLists(region));
         managedPrefixLists.scan(k -> true).stream()
                 .filter(list -> region.equals(list.getRegion()))
@@ -18774,6 +18790,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return stored;
     }
 
+    /**
+     * The filter names DescribeTags documents, with tag:&lt;key&gt; admitted by prefix. A name outside this set is
+     * refused, because the matcher would otherwise have answered it for every tag.
+     */
+    static final Set<String> DESCRIBE_TAGS_FILTER_NAMES = Set.of("key", "resource-id", "resource-type", "value");
+
     /** Every tag in {@code region} that matches {@code filters}, unpaged. */
     public List<Map<String, String>> describeTags(String region, Map<String, List<String>> filters) {
         List<Map.Entry<String, List<String>>> filterList = filters != null
@@ -18792,6 +18814,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public PaginatedResult<Map<String, String>> describeTags(String region,
                                                              List<Map.Entry<String, List<String>>> filters,
                                                              Integer maxResults, String nextToken) {
+        requireSupportedFilters(filterNames(filters).stream().filter(name -> !name.startsWith("tag:")).toList(),
+                DESCRIBE_TAGS_FILTER_NAMES);
         if (maxResults != null && (maxResults < 5 || maxResults > 1000)) {
             throw new AwsException("InvalidMaxResults",
                     "Value (" + maxResults + ") for parameter MaxResults is invalid. "
@@ -18844,6 +18868,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                      String resourceType, Tag tag) {
         String name = filter.getKey();
         List<String> values = filter.getValue();
+        if (values == null || values.isEmpty()) {
+            return false;
+        }
         String value = tag.getValue() != null ? tag.getValue() : "";
         if (name.startsWith("tag:")) {
             return name.substring("tag:".length()).equals(tag.getKey()) && matchesFilterValue(values, value);
@@ -18853,7 +18880,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "value" -> matchesFilterValue(values, value);
             case "resource-id" -> matchesFilterValue(values, resourceId);
             case "resource-type" -> matchesFilterValue(values, resourceType);
-            default -> true;
+            default -> false;
         };
     }
 
@@ -23674,7 +23701,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "group-long-name" -> matchesValue(az.get("groupLongName"), values);
             case "opt-in-status" -> matchesValue(az.get("optInStatus"), values);
             case "message", "parent-zone-id", "parent-zone-name" -> matchesValue("", values);
-            default -> true;
+            default -> false;
         };
     }
 
@@ -24092,7 +24119,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(a -> matchesValue(values, a.getIpv6CidrBlock()));
                 case "ipv6-cidr-block-association.state" -> vpc.getIpv6CidrBlockAssociationSet().stream()
                         .anyMatch(a -> matchesValue(values, a.getIpv6CidrBlockState()));
-                default -> true;
+                default -> false;
             };
         }
         if (resource instanceof Subnet subnet) {
@@ -24137,7 +24164,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "prefix-list-id" -> matchesValue(values, prefixList.getPrefixListId());
                 case "prefix-list-name" -> matchesValue(values, prefixList.getPrefixListName());
                 case "owner-id" -> matchesValue(values, prefixList.getOwnerId());
-                default -> true;
+                default -> false;
             };
         }
         if (resource instanceof TransitGatewayRouteTable routeTable) {
