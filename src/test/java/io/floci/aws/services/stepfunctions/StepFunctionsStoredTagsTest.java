@@ -55,14 +55,16 @@ class StepFunctionsStoredTagsTest {
 
     @Test
     void aStateMachinesVersionsAndExecutionsHaveItsTagsAndAnAliasNone() {
-        String arn = service.createStateMachine("orders", DEFINITION, ROLE, "STANDARD", REGION,
-                Map.of("team", "data")).getStateMachineArn();
+        StateMachine machine = service.createStateMachine("orders", DEFINITION, ROLE, "STANDARD", REGION,
+                Map.of("team", "data"));
+        String arn = machine.getStateMachineArn();
         StateMachineVersion version = service.publishStateMachineVersion(arn, null, null);
         service.createStateMachineAlias("live", null,
                 List.of(new RoutingConfiguration(version.getStateMachineVersionArn(), 100)));
         Execution execution = new Execution();
         execution.setExecutionArn("arn:aws:states:" + REGION + ":" + ACCOUNT + ":execution:orders:run-1");
         execution.setStateMachineArn(arn);
+        execution.setStateMachineIncarnationId(machine.getIncarnationId());
         executionStore.put(execution.getExecutionArn(), execution);
 
         assertEquals(Map.of("team", "data"), service.storedTags(arn));
@@ -78,6 +80,28 @@ class StepFunctionsStoredTagsTest {
         service.untagResource(arn, List.of("team"));
 
         assertEquals(Map.of("stage", "prod"), service.storedTags(version.getStateMachineVersionArn()));
+    }
+
+    // Catches: the execution of a deleted state machine takes the tags of one made again under its name.
+    @Test
+    void anExecutionHasTheTagsOfTheStateMachineThatRanItAndNoneOnceItIsDeletedOrMadeAgain() {
+        StateMachine machine = service.createStateMachine("orders", DEFINITION, ROLE, "STANDARD", REGION,
+                Map.of("team", "data"));
+        Execution execution = new Execution();
+        execution.setExecutionArn("arn:aws:states:" + REGION + ":" + ACCOUNT + ":execution:orders:run-1");
+        execution.setStateMachineArn(machine.getStateMachineArn());
+        execution.setStateMachineIncarnationId(machine.getIncarnationId());
+        executionStore.put(execution.getExecutionArn(), execution);
+
+        assertEquals(Map.of("team", "data"), service.storedTags(execution.getExecutionArn()));
+
+        service.deleteStateMachine(machine.getStateMachineArn());
+
+        assertEquals(Map.of(), service.storedTags(execution.getExecutionArn()));
+
+        service.createStateMachine("orders", DEFINITION, ROLE, "STANDARD", REGION, Map.of("team", "other"));
+
+        assertEquals(Map.of(), service.storedTags(execution.getExecutionArn()));
     }
 
     // Catches: the child of a deleted state machine stays readable, and one made again under its name lends it its tags.

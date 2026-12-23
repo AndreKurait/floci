@@ -1609,6 +1609,13 @@ public class StepFunctionsService
                 .isPresent();
     }
 
+    /** Whether the state machine the execution ran on is the one stored now, as {@link #visibleExecution} asks. */
+    private boolean ofCurrentStateMachine(String account, Execution execution) {
+        return AccountAwareStorageBackend.readInAccount(stateMachineStore, account, execution.getStateMachineArn())
+                .filter(owner -> Objects.equals(owner.getIncarnationId(), execution.getStateMachineIncarnationId()))
+                .isPresent();
+    }
+
     private boolean ownedByRequest(MapRunChildren.Child child) {
         return child.accountId().equals(regionResolver.getAccountId())
                 && child.region().equals(regionResolver.getRegion());
@@ -2794,8 +2801,9 @@ public class StepFunctionsService
     /**
      * The tags of the state machine or the activity stored under {@code arn} in the account and Region it names, read
      * in place and matched on the whole ARN; a version and an execution have their state machine's, as all versions
-     * of a state machine share its tags and its executions inherit them, the child executions of a Distributed Map run
-     * those of the state machine whose Map ran them, and an alias has none. Empty for an ARN naming nothing stored.
+     * of a state machine share its tags and its executions inherit them while it is the one they ran on, not one made
+     * again under its name, the child executions of a Distributed Map run those of the state machine whose Map ran
+     * them, and an alias has none. Empty for an ARN naming nothing stored.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -2812,6 +2820,7 @@ public class StepFunctionsService
         }
         if (resource.startsWith(StepFunctionsResourceType.EXECUTION.prefix())) {
             return AccountAwareStorageBackend.readInAccount(executionStore, account, arn)
+                    .filter(execution -> execution.getMapRunArn() != null || ofCurrentStateMachine(account, execution))
                     .map(execution -> stateMachineTags(account, execution.getStateMachineArn(), null))
                     .or(() -> mapRunChildren.find(arn)
                             .filter(child -> child.accountId().equals(account))
