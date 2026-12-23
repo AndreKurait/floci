@@ -68,7 +68,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
      * That Dockerfile's base, the helper when the build fails: volumes keep working, snapshots hold no data, and a
      * launch of an image with its own data mounts fails, as the base cannot make their file system.
      */
-    static final String HELPER_BASE_IMAGE = "alpine:3.21";
+    static final String HELPER_BASE_IMAGE =
+            "alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab";
 
     private final DockerClient dockerClient;
     private final ContainerBuilder containerBuilder;

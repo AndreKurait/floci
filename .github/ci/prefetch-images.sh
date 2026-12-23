@@ -315,10 +315,12 @@ grep -q '/memorydb/'    "$SHARD_FILE" && configured_image memorydb default-image
 # EcrRegistryAuthenticationDockerNightlyIntegrationTest runs the backing registry, and its probes on the same image.
 starts EcrRegistryAuthenticationDockerNightlyIntegrationTest && configured_image ecr registry-image
 grep -q '/ecr/'         "$SHARD_FILE" && configured_image ecr registry-image
-# The EC2 volume helper holds the loop devices of the volumes these classes attach; it is built locally from this base.
+# The EC2 volume helper holds the loop devices of the volumes these classes attach; it is built locally from this base,
+# which its recipe names by digest.
+VOLUME_HELPER_BASE="$(sed -n '1s|^FROM docker.io/library/||p' src/main/resources/docker/ec2-volume-helper.Dockerfile)"
 starts Ec2GuestShutdownDockerNightlyIntegrationTest EksNodeRestartDockerNightlyIntegrationTest \
        EksAutoModeBlockStorageDockerNightlyIntegrationTest Ec2VolumeBlockDeviceDockerNightlyIntegrationTest \
-       Ec2RetainedVolumeDockerIntegrationTest && pull alpine:3.21
+       Ec2RetainedVolumeDockerIntegrationTest && [ -n "$VOLUME_HELPER_BASE" ] && pull "$VOLUME_HELPER_BASE"
 # The guests these classes start, or the base of an image they build for them.
 DEBIAN_IMAGE="$(test_image DEBIAN)"
 starts Ec2VolumeBlockDeviceDockerNightlyIntegrationTest Ec2RetainedVolumeDockerIntegrationTest \

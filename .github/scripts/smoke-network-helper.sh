@@ -113,7 +113,8 @@ done
 aws s3api list-buckets --output json >/dev/null
 for setting in FLOCI_SERVICES_EC2_METADATA_HELPER_IMAGE \
         FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_HELPER_IMAGE \
-        FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXY_IMAGE; do
+        FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXY_IMAGE \
+        FLOCI_SERVICES_EC2_VOLUME_HELPER_IMAGE; do
     [[ "$(docker exec "$parent" printenv "$setting")" == "$helper_image" ]]
 done
 
