@@ -10,6 +10,7 @@ import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +19,7 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class Ec2MetadataServerTest {
@@ -218,6 +220,24 @@ class Ec2MetadataServerTest {
         instance.setArchitecture(null);
         assertEquals("x86_64", new JsonObject(Ec2MetadataServer.instanceIdentityDocument(
                 instance, "000000000000", "us-west-2a")).getString("architecture"));
+    }
+
+    /** The names the EC2 User Guide shows, all of them there: the AWS SDK for Java 1 reads no document that lacks one. */
+    @Test
+    void identityDocumentHasEveryFieldOfAwsEvenWithoutAValue() {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-0123456789abcdef0");
+        instance.setRegion("eu-west-1");
+        instance.setLaunchTime(Instant.parse("2026-01-02T03:04:05.678Z"));
+
+        JsonObject document = new JsonObject(Ec2MetadataServer.instanceIdentityDocument(
+                instance, "111122223333", "eu-west-1a"));
+
+        assertEquals(Set.of("accountId", "architecture", "availabilityZone", "billingProducts", "devpayProductCodes",
+                "imageId", "instanceId", "instanceType", "kernelId", "marketplaceProductCodes", "pendingTime",
+                "privateIp", "ramdiskId", "region", "version"), document.fieldNames());
+        assertEquals("2026-01-02T03:04:05Z", document.getString("pendingTime"));
+        assertNull(document.getValue("billingProducts"));
     }
 
     @Test

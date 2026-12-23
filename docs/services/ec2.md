@@ -1177,7 +1177,7 @@ their metadata version or parsers.
 | `GET /latest/meta-data/identity-credentials/ec2/info` | Instance identity role info (`Code`, `LastUpdated`, `AccountId`) |
 | `GET /latest/meta-data/identity-credentials/ec2/security-credentials/ec2-instance` | Instance identity role credentials |
 | `GET /latest/user-data` | Original user-data bytes, including compressed content |
-| `GET /latest/dynamic/instance-identity/document` | Identity document JSON |
+| `GET /latest/dynamic/instance-identity/document` | Identity document JSON with all fields AWS gives it. Those Floci has no value for, such as `billingProducts` or `kernelId`, are `null` |
 | `GET /latest/dynamic/instance-identity/signature` | RSA signature of the document (SHA-256, base64). Floci signs with a key of its own that is new after a restart, not with the key of the certificates AWS publishes |
 
 Service metadata uses the instance's region, so stock agents can construct their partition-specific ARNs and AWS endpoints.
