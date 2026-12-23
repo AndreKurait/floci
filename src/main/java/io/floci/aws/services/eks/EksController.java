@@ -26,6 +26,8 @@ import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateNodegroupConfigRequest;
+import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -269,6 +271,36 @@ public class EksController {
         eksService.requireClusterInRequestRegion(name);
         Nodegroup nodeGroup = eksService.deleteNodeGroup(name, nodegroupName);
         return Response.ok(Map.of("nodegroup", toNodegroupResponse(nodeGroup))).build();
+    }
+
+    /** The body is checked against its botocore shape before it is bound, as {@link #createCluster} checks its own. */
+    @POST
+    @Path("/clusters/{name}/node-groups/{nodegroupName}/update-config")
+    public Response updateNodegroupConfig(@PathParam("name") String name,
+                                          @PathParam("nodegroupName") String nodegroupName, JsonNode body) {
+        return Response.ok(Map.of("update", eksService.updateNodeGroupConfig(name, nodegroupName,
+                bound("UpdateNodegroupConfig", body, UpdateNodegroupConfigRequest.class)))).build();
+    }
+
+    @POST
+    @Path("/clusters/{name}/node-groups/{nodegroupName}/update-version")
+    public Response updateNodegroupVersion(@PathParam("name") String name,
+                                           @PathParam("nodegroupName") String nodegroupName, JsonNode body) {
+        return Response.ok(Map.of("update", eksService.updateNodeGroupVersion(name, nodegroupName,
+                bound("UpdateNodegroupVersion", body, UpdateNodegroupVersionRequest.class)))).build();
+    }
+
+    /** {@code body} checked against the shape of {@code operation} and bound to {@code type}; null without one. */
+    private <T> T bound(String operation, JsonNode body, Class<T> type) {
+        if (body == null || body.isNull()) {
+            return null;
+        }
+        EksRequestShapes.check(operation, body);
+        try {
+            return objectMapper.treeToValue(body, type);
+        } catch (JacksonException e) {
+            throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
+        }
     }
 
     /**
@@ -547,7 +579,7 @@ public class EksController {
                 || (addonNamed && !addons.hasAddon(cluster, addonName))) {
             throw new AwsException("ResourceNotFoundException", "The requested resource does not exist.", 404);
         }
-        PaginatedResult<String> page = addons.listUpdateIds(cluster, addonName, nodegroupName,
+        PaginatedResult<String> page = addons.listUpdateIds(cluster, addonName, nodegroupArn(name, nodegroupName),
                 Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken);
         return Response.ok(page.nextToken() == null
                 ? Map.of("updateIds", page.items())
@@ -561,8 +593,14 @@ public class EksController {
                                    @QueryParam("addonName") String addonName,
                                    @QueryParam("nodegroupName") String nodegroupName) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
-        Update update = addons.describeUpdate(cluster, updateId, addonName);
+        Update update = addons.describeUpdate(cluster, updateId, addonName, nodegroupArn(name, nodegroupName));
         return Response.ok(Map.of("update", update)).build();
+    }
+
+    /** The ARN of the node group a request names, which must exist; null when it names none. */
+    private String nodegroupArn(String clusterName, String nodegroupName) {
+        return nodegroupName == null || nodegroupName.isBlank() ? null
+                : eksService.describeNodeGroup(clusterName, nodegroupName).getNodegroupArn();
     }
 
     @DELETE

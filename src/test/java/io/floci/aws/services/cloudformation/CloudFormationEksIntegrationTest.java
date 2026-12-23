@@ -216,6 +216,14 @@ class CloudFormationEksIntegrationTest {
             CfnStackWaits.updateStack(client, stack, settingsStack("t3.large", changed, false), "UPDATE_COMPLETE");
             assertNotEquals(updated.getString("nodegroup.launchTemplate.version"),
                     given().get(path).jsonPath().getString("nodegroup.launchTemplate.version"));
+
+            // As a client's, each update is recorded: two of each stack update that got to the nodegroup, of which
+            // one was rolled back, and one of the last.
+            String base = "/clusters/" + names[0] + "/updates";
+            List<String> ids = given().queryParam("nodegroupName", names[1]).get(base).jsonPath().getList("updateIds");
+            assertEquals(List.of("ConfigUpdate", "VersionUpdate", "ConfigUpdate", "VersionUpdate", "VersionUpdate"),
+                    ids.stream().map(id -> given().queryParam("nodegroupName", names[1]).get(base + "/" + id)
+                            .jsonPath().getString("update.type")).toList());
         } finally {
             CfnStackWaits.deleteStack(stack);
         }

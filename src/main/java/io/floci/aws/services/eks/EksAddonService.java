@@ -31,6 +31,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -40,6 +41,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
@@ -56,6 +58,7 @@ public class EksAddonService {
     private final StorageBackend<String, StoredAddon> storage;
     private final StorageBackend<String, StoredUpdate> updatesStorage;
     private final StorageBackend<String, String> deletedArns;
+    private final AtomicLong lastUpdateMillis = new AtomicLong();
     private final EksAddonCatalog catalog;
     private final IamService iam;
     private final EksPodIdentityAssociationService podIdentityAssociations;
@@ -89,10 +92,29 @@ public class EksAddonService {
     @RegisterForReflection
     public record StoredAddon(Addon addon, String clientRequestToken) {}
 
+    /**
+     * An update with what it was made to, the add-on {@code addonName}, the node group {@code nodegroupArn} or, with
+     * neither, the cluster, and the request that made it: {@code request} for UpdateClusterConfig and {@code kept} for
+     * another operation that takes a {@code clientRequestToken}.
+     */
     @RegisterForReflection
-    public record StoredUpdate(Update update, String addonName, UpdateClusterConfigRequest request) {
+    public record StoredUpdate(Update update, String addonName, UpdateClusterConfigRequest request,
+                               String nodegroupArn, KeptRequest kept) {
         public StoredUpdate(Update update, String addonName) {
             this(update, addonName, null);
+        }
+
+        public StoredUpdate(Update update, String addonName, UpdateClusterConfigRequest request) {
+            this(update, addonName, request, null, null);
+        }
+    }
+
+    /** A request as its update keeps it: {@code body} is its JSON, the entries of its maps in order. */
+    @RegisterForReflection
+    public record KeptRequest(String operation, String clientRequestToken, String body) {
+        static KeptRequest of(String operation, String clientRequestToken, Object request) {
+            return new KeptRequest(operation, clientRequestToken, MAPPER.writer()
+                    .with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsString(request));
         }
     }
 
@@ -410,11 +432,45 @@ public class EksAddonService {
      */
     public Update recordUpdate(Cluster cluster, String type, List<UpdateParam> params, String addonName,
                                UpdateClusterConfigRequest request) {
-        Update update = new Update(UUID.randomUUID().toString(), "Successful", type, params,
-                EpochSeconds.fromInstant(Instant.now()), List.of());
-        updatesStorage.put(prefix(cluster) + update.id(),
+        return store(cluster, type, params, update ->
                 new StoredUpdate(update, addonName == null ? null : addonName.trim(), request));
+    }
+
+    /** As above, for an update made to the node group {@code nodegroupArn}; {@code kept} is null for a stack's. */
+    public Update recordNodegroupUpdate(Cluster cluster, String nodegroupArn, String type, List<UpdateParam> params,
+                                        KeptRequest kept) {
+        return store(cluster, type, params, update -> new StoredUpdate(update, null, null, nodegroupArn, kept));
+    }
+
+    private Update store(Cluster cluster, String type, List<UpdateParam> params,
+                         Function<Update, StoredUpdate> stored) {
+        // Each a millisecond after the one before at least, as the time is what puts updates in order.
+        long createdAt = lastUpdateMillis.updateAndGet(last -> Math.max(last + 1, Instant.now().toEpochMilli()));
+        Update update = new Update(UUID.randomUUID().toString(), "Successful", type, params,
+                EpochSeconds.fromMillis(createdAt), List.of());
+        updatesStorage.put(prefix(cluster) + update.id(), stored.apply(update));
         return update;
+    }
+
+    /**
+     * The update an earlier request of the operation and token of {@code kept} made to the node group
+     * {@code nodegroupArn}, or to the cluster when it is null. Empty when there is none or {@code kept} has no token;
+     * the token of an earlier request with another body is refused.
+     */
+    public Optional<Update> repeatedUpdate(Cluster cluster, String nodegroupArn, KeptRequest kept) {
+        if (kept.clientRequestToken() == null || kept.clientRequestToken().isBlank()) {
+            return Optional.empty();
+        }
+        String p = prefix(cluster);
+        Optional<StoredUpdate> earlier = updatesStorage.scan(k -> k.startsWith(p)).stream()
+                .filter(stored -> stored.kept() != null && Objects.equals(nodegroupArn, stored.nodegroupArn())
+                        && kept.operation().equals(stored.kept().operation())
+                        && kept.clientRequestToken().equals(stored.kept().clientRequestToken()))
+                .findFirst();
+        if (earlier.isPresent() && !kept.equals(earlier.get().kept())) {
+            throw new AwsException("InvalidParameterException", TOKEN_REUSED, 400);
+        }
+        return earlier.map(StoredUpdate::update);
     }
 
     /** The update an earlier UpdateClusterConfig with this {@code clientRequestToken} made, with its request. */
@@ -426,19 +482,18 @@ public class EksAddonService {
     }
 
     /**
-     * The ids of the updates made to the cluster itself (no {@code addonName}) or to one add-on, oldest first.
-     * Updates to node groups are not recorded, so a node group filter matches none.
+     * The ids of the updates made to the cluster itself, or to the add-on {@code addonName} or the node group
+     * {@code nodegroupArn} when one is named, oldest first.
      */
-    public PaginatedResult<String> listUpdateIds(Cluster cluster, String addonName, String nodegroupName,
+    public PaginatedResult<String> listUpdateIds(Cluster cluster, String addonName, String nodegroupArn,
                                                  Integer maxResults, String nextToken) {
         String p = prefix(cluster);
-        boolean clusterLevel = addonName == null || addonName.isBlank();
-        List<Update> updates = nodegroupName != null && !nodegroupName.isBlank() ? List.of()
-                : updatesStorage.scan(key -> key.startsWith(p)).stream()
-                        .filter(u -> clusterLevel ? u.addonName() == null
-                                : u.addonName() != null && addonName.trim().equalsIgnoreCase(u.addonName().trim()))
-                        .map(StoredUpdate::update)
-                        .toList();
+        boolean addonNamed = addonName != null && !addonName.isBlank();
+        List<Update> updates = updatesStorage.scan(key -> key.startsWith(p)).stream()
+                .filter(u -> Objects.equals(nodegroupArn, u.nodegroupArn())
+                        && (addonNamed ? isOfAddon(u, addonName) : u.addonName() == null))
+                .map(StoredUpdate::update)
+                .toList();
         // Pagination orders by cursor, so the cursor leads with the fixed-width creation time to keep oldest first.
         PaginatedResult<Update> page = Pagination.paginate(updates,
                 u -> String.format("%020.6f|%s", u.createdAt(), u.id()), maxResults, nextToken, DEFAULT_PAGE_SIZE,
@@ -450,22 +505,35 @@ public class EksAddonService {
         return storage.get(prefix(cluster) + addonName.trim().toLowerCase(Locale.ROOT)).isPresent();
     }
 
-    public Update describeUpdate(Cluster cluster, String updateId, String addonName) {
+    /**
+     * The update {@code updateId}. {@code addonName} is the add-on it must be of when it is named, and
+     * {@code nodegroupArn} the node group, which EKS requires for a node group's update.
+     */
+    public Update describeUpdate(Cluster cluster, String updateId, String addonName, String nodegroupArn) {
         StoredUpdate stored = storedUpdate(cluster, updateId);
-        if (addonName != null && !addonName.isBlank()
-                && (stored.addonName() == null || !stored.addonName().trim().equalsIgnoreCase(addonName.trim()))) {
+        if (addonName != null && !addonName.isBlank() && !isOfAddon(stored, addonName)) {
             throw new AwsException("ResourceNotFoundException",
                     "No update: " + updateId + " found for addon: " + addonName, 404);
+        }
+        if (!Objects.equals(nodegroupArn, stored.nodegroupArn())) {
+            throw new AwsException("ResourceNotFoundException", "No update: " + updateId + " found for "
+                    + (nodegroupArn == null ? "cluster: " + cluster.getName() : "nodegroup: " + nodegroupArn), 404);
         }
         return stored.update();
     }
 
+    private static boolean isOfAddon(StoredUpdate stored, String addonName) {
+        return stored.addonName() != null && stored.addonName().trim().equalsIgnoreCase(addonName.trim());
+    }
+
     /**
-     * The name of the add-on the update {@code updateId} was made to, looked up as {@link #describeUpdate} looks
-     * it up, which returns the update whether or not the request names its add-on.
+     * The ARN of the add-on or node group the update {@code updateId} was made to, whether or not the request names
+     * it; empty for an update of the cluster.
      */
-    public String updateAddonName(Cluster cluster, String updateId) {
-        return storedUpdate(cluster, updateId).addonName();
+    public Optional<String> updatedResourceArn(Cluster cluster, String updateId) {
+        StoredUpdate stored = storedUpdate(cluster, updateId);
+        return stored.addonName() != null ? Optional.of(describe(cluster, stored.addonName()).addonArn())
+                : Optional.ofNullable(stored.nodegroupArn());
     }
 
     private StoredUpdate storedUpdate(Cluster cluster, String updateId) {

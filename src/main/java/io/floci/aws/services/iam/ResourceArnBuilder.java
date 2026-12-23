@@ -2003,12 +2003,12 @@ public class ResourceArnBuilder {
             case "access-entries" -> eksHeldArn(cluster, collection,
                     pathSegment(String.join("/", List.of(segments).subList(3, accessEntryEnd(segments, method)))));
             case "updates" -> {
-                // The updates Floci keeps are its add-ons', and EKS returns one whether or not the request names
-                // its add-on, so the update is checked against the add-on it was made to.
-                Optional<String> addon = segments.length == 4 && eksService != null
+                // An update is checked against the add-on or node group it was made to, whether or not the request
+                // names that, and one of the cluster against the cluster.
+                Optional<String> updated = segments.length == 4 && eksService != null
                         ? eksService.get().findResourceArn(cluster, collection, pathSegment(segments[3]))
                         : Optional.empty();
-                yield addon.orElseGet(() -> eksClusterArn(cluster, region, accountId));
+                yield updated.orElseGet(() -> eksClusterArn(cluster, region, accountId));
             }
             case "identity-provider-configs" ->
                     "associate".equals(segments[3]) ? eksClusterArn(cluster, region, accountId) : "*";

@@ -2410,7 +2410,9 @@ def doc_names(lead: str, kind: str, formats: dict[str, str]) -> bool:
     """Whether a member's documentation says it names a resource of the type, by the type's name or its format's
     leading resource word, word for word and followed by a word that ends it: "The name of the stream processor you
     want to delete" names a `streamprocessor`, "The ID of the pipeline execution" no `pipeline`. A hyphenated word
-    before it qualifies it: "The URL of a dead-letter queue" names a `queue`."""
+    before it qualifies it: "The URL of a dead-letter queue" names a `queue`. So does `managed` before a node group,
+    the only kind EKS has ("The name of the managed node group to update"), and no other `managed`: a managed job
+    template of IoT is none of the account's job templates."""
     word = RESOURCE_PART_RE.match(formats.get(kind, ""))
     targets = {re.sub(r"[^a-z0-9]", "", kind.lower())} | ({re.sub(r"[^a-z0-9]", "", word.group(1).lower())} if word else set())
     for regex in (DOC_NAMES_RE, DOC_LIST_RE):
@@ -2418,7 +2420,7 @@ def doc_names(lead: str, kind: str, formats: dict[str, str]) -> bool:
         if not match:
             continue
         words = re.split(r"[\s,;()]+", match.group("phrase"))
-        starts = [0, 1] if len(words) > 1 and "-" in words[0] else [0]
+        starts = [0, 1] if len(words) > 1 and ("-" in words[0] or words[:3] == ["managed", "node", "group"]) else [0]
         for start in starts:
             joined = ""
             for index, piece in enumerate(words[start:start + 4], start):

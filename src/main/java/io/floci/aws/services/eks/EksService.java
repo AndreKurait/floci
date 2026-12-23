@@ -31,6 +31,7 @@ import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.VpcRouters;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
@@ -72,7 +73,11 @@ import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateLabelsPayload;
+import io.floci.aws.services.eks.model.UpdateNodegroupConfigRequest;
+import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
+import io.floci.aws.services.eks.model.UpdateTaintsPayload;
 import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.aws.services.eks.model.ZonalShiftConfig;
 import io.floci.core.storage.StorageBackend;
@@ -1318,8 +1323,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * The ARN of what an EKS route names in the caller's account, looked up as its handler looks it up: the
      * cluster {@code clusterName} when {@code collection} is null, or else the node group, Fargate profile,
      * add-on, access entry or Pod Identity association {@code name} in that cluster, by the route's
-     * collection segment, or for the update {@code name} the add-on it was made to. Empty when there is none,
-     * or the handler would refuse the lookup. Deleted add-ons and Fargate profiles retain their ARN for scoped IAM deletion waiters.
+     * collection segment, or for the update {@code name} the add-on or node group it was made to. Empty when there
+     * is none, or the handler would refuse the lookup. Deleted add-ons and Fargate profiles retain their ARN for
+     * scoped IAM deletion waiters.
      */
     public Optional<String> findResourceArn(String clusterName, String collection, String name) {
         Optional<Cluster> cluster = storage.get(requestClusterKey(clusterName));
@@ -1333,10 +1339,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 case "addons" -> addons.authorizationArn(cluster.get(), name).orElse(null);
                 case "access-entries" -> accessEntries.describe(cluster.get(), name).accessEntryArn();
                 case "pod-identity-associations" -> podIdentityAssociations.describe(cluster.get(), name).associationArn();
-                case "updates" -> {
-                    String addon = addons.updateAddonName(cluster.get(), name);
-                    yield addon == null ? null : addons.describe(cluster.get(), addon).addonArn();
-                }
+                case "updates" -> addons.updatedResourceArn(cluster.get(), name).orElse(null);
                 default -> null;
             });
         } catch (AwsException expected) {
@@ -3094,43 +3097,142 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     /**
-     * Changes a node group in place: each of the members UpdateNodegroupConfig and UpdateNodegroupVersion change
-     * ({@code scalingConfig}, {@code labels}, {@code taints}, {@code updateConfig}, {@code nodeRepairConfig},
-     * {@code warmPoolConfig}, {@code version}, {@code releaseVersion} and {@code launchTemplate}) that
-     * {@code changes} names replaces the stored one, and any other member of it is not read. A size
+     * UpdateNodegroupConfig. As every update here it is complete at once, and {@code clientRequestToken} makes a
+     * repeat of the request return the update of the first one.
+     */
+    public Update updateNodeGroupConfig(String clusterName, String nodegroupName,
+                                        UpdateNodegroupConfigRequest request) {
+        if (request == null || request.namesNoSetting()) {
+            throw new AwsException("InvalidParameterException", "UpdateNodegroupConfig needs at least one of labels, "
+                    + "taints, scalingConfig, updateConfig, nodeRepairConfig and warmPoolConfig", 400);
+        }
+        return updateNodeGroupByRequest(clusterName, nodegroupName, request, null,
+                EksAddonService.KeptRequest.of("UpdateNodegroupConfig", request.clientRequestToken(), request));
+    }
+
+    /**
+     * UpdateNodegroupVersion. A request naming no version moves the node group to the release of the recommended AMI
+     * for the Kubernetes version it has, or for the launch template version it names.
+     */
+    public Update updateNodeGroupVersion(String clusterName, String nodegroupName,
+                                         UpdateNodegroupVersionRequest request) {
+        UpdateNodegroupVersionRequest asked = request != null ? request
+                : new UpdateNodegroupVersionRequest(null, null, null, null, null);
+        return updateNodeGroupByRequest(clusterName, nodegroupName, null, asked,
+                EksAddonService.KeptRequest.of("UpdateNodegroupVersion", asked.clientRequestToken(), asked));
+    }
+
+    private Update updateNodeGroupByRequest(String clusterName, String nodegroupName,
+                                            UpdateNodegroupConfigRequest settings,
+                                            UpdateNodegroupVersionRequest version,
+                                            EksAddonService.KeptRequest kept) {
+        Cluster cluster = requireClusterInRequestRegion(clusterName);
+        EksAddonService.requireActiveCluster(cluster);
+        synchronized (capacityLock(regionResolver.getAccountId(), clusterKey(cluster))) {
+            Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
+            Optional<Update> repeated = addons.repeatedUpdate(cluster, nodeGroup.getNodegroupArn(), kept);
+            if (repeated.isPresent()) {
+                return repeated.get();
+            }
+            if (nodeGroup.getStatus() != NodegroupStatus.ACTIVE && nodeGroup.getStatus() != NodegroupStatus.DEGRADED) {
+                throw new AwsException("ResourceInUseException",
+                        "Nodegroup cannot be updated as it is currently not in Active State", 409);
+            }
+            return updateNodeGroup(cluster, nodeGroup, settings, version, kept).getFirst();
+        }
+    }
+
+    /**
+     * What a stack changes on a node group, as the UpdateNodegroupConfig and UpdateNodegroupVersion that make the
+     * same change, each only when {@code changes} names one of its members: {@code scalingConfig}, {@code labels},
+     * {@code taints}, {@code updateConfig}, {@code nodeRepairConfig} and {@code warmPoolConfig}, and {@code version},
+     * {@code releaseVersion} and {@code launchTemplate}. {@code labels} and {@code taints} are whole, so one they
+     * leave out is removed. Both are checked before anything is written, and any other member is not read.
+     *
+     * @return the updates made, none when the node group has all of {@code changes} already
+     */
+    public List<Update> updateNodeGroup(String clusterName, String nodegroupName, Nodegroup changes) {
+        Cluster cluster = describeCluster(clusterName);
+        synchronized (capacityLock(regionResolver.getAccountId(), clusterKey(cluster))) {
+            Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
+            UpdateNodegroupConfigRequest settings = new UpdateNodegroupConfigRequest(
+                    changes.getLabels() == null ? null
+                            : UpdateLabelsPayload.between(nodeGroup.getLabels(), changes.getLabels()),
+                    changes.getTaints() == null ? null
+                            : UpdateTaintsPayload.between(nodeGroup.getTaints(), changes.getTaints()),
+                    changes.getScalingConfig(), members(changes.getUpdateConfig()),
+                    members(changes.getNodeRepairConfig()), members(changes.getWarmPoolConfig()), null);
+            boolean versionNamed = changes.getVersion() != null || changes.getReleaseVersion() != null
+                    || changes.getLaunchTemplate() != null;
+            return updateNodeGroup(cluster, nodeGroup, settings.namesNoSetting() ? null : settings,
+                    versionNamed ? new UpdateNodegroupVersionRequest(changes.getVersion(),
+                            changes.getReleaseVersion(), members(changes.getLaunchTemplate()), null, null) : null,
+                    null);
+        }
+    }
+
+    /**
+     * Changes a node group in place and records the update of each request that is not null. A size
      * {@code scalingConfig} leaves out stays, and the node group's Auto Scaling group takes the new sizes. Everything
-     * is checked before anything is written.
+     * is checked before anything is written. Called with the cluster's capacity lock held.
      *
      * <p>The cluster's one node stands for its node groups' nodes and is not replaced, so, as for a node group created
      * on a running cluster, labels and taints do not reach it, nor does the user data of a launch template version.
      */
-    public Nodegroup updateNodeGroup(String clusterName, String nodegroupName, Nodegroup changes) {
-        Cluster cluster = describeCluster(clusterName);
-        String clusterKey = clusterKey(cluster);
-        String accountId = regionResolver.getAccountId();
-        synchronized (capacityLock(accountId, clusterKey)) {
-            Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
-            Nodegroup next = nodeGroup.copy();
-            if (changes.getScalingConfig() != null) {
-                next.setScalingConfig(mergedScalingConfig(nodeGroup.getScalingConfig(), changes.getScalingConfig()));
+    private List<Update> updateNodeGroup(Cluster cluster, Nodegroup nodeGroup, UpdateNodegroupConfigRequest settings,
+                                         UpdateNodegroupVersionRequest version, EksAddonService.KeptRequest kept) {
+        Nodegroup next = nodeGroup.copy();
+        if (settings != null) {
+            changeNodeGroupSettings(nodeGroup, settings, next);
+        }
+        List<UpdateParam> versionParams = version == null ? null
+                : changeNodeGroupVersion(cluster, nodeGroup, version, next);
+        storeNodeGroupSettings(regionResolver.getAccountId(), cluster, nodeGroup, next);
+        boolean nodeChanges = version != null
+                || (settings != null && (settings.labels() != null || settings.taints() != null));
+        if (nodeChanges && !config.services().eks().mock()) {
+            LOG.infov("EKS node group {0} of cluster {1} is updated without replacing the running node; changed "
+                    + "labels, taints, AMI release and launch template user data are not applied to it",
+                    nodeGroup.getNodegroupName(), cluster.getName());
+        }
+        List<Update> updates = new ArrayList<>();
+        if (settings != null) {
+            updates.add(addons.recordNodegroupUpdate(cluster, nodeGroup.getNodegroupArn(), "ConfigUpdate",
+                    EksNodegroupUpdateParams.of(settings), kept));
+        }
+        if (version != null) {
+            updates.add(addons.recordNodegroupUpdate(cluster, nodeGroup.getNodegroupArn(), "VersionUpdate",
+                    versionParams, kept));
+        }
+        return updates;
+    }
+
+    /** The members of a structure a node group keeps as it was sent; null when there is none. */
+    private static Map<String, Object> members(Object structure) {
+        return structure == null ? null : MAPPER.convertValue(structure, new TypeReference<>() { });
+    }
+
+    private static void changeNodeGroupSettings(Nodegroup nodeGroup, UpdateNodegroupConfigRequest settings,
+                                                Nodegroup next) {
+        if (settings.scalingConfig() != null) {
+            next.setScalingConfig(mergedScalingConfig(nodeGroup.getScalingConfig(), settings.scalingConfig()));
+        }
+        if (settings.labels() != null) {
+            next.setLabels(settings.labels().applyTo(nodeGroup.getLabels()));
+        }
+        if (settings.taints() != null) {
+            next.setTaints(settings.taints().applyTo(nodeGroup.getTaints()));
+        }
+        next.setUpdateConfig(namedOr(settings.updateConfig(), nodeGroup.getUpdateConfig()));
+        next.setNodeRepairConfig(namedOr(settings.nodeRepairConfig(), nodeGroup.getNodeRepairConfig()));
+        if (settings.warmPoolConfig() != null) {
+            Map<String, Object> warmPool = new LinkedHashMap<>(settings.warmPoolConfig());
+            // "If not specified during an update, the current value is preserved" (WarmPoolConfig, API reference).
+            Map<String, Object> current = members(nodeGroup.getWarmPoolConfig());
+            if (warmPool.get("enabled") == null && current != null && current.get("enabled") != null) {
+                warmPool.put("enabled", current.get("enabled"));
             }
-            next.setLabels(namedOr(changes.getLabels(), nodeGroup.getLabels()));
-            next.setTaints(namedOr(changes.getTaints(), nodeGroup.getTaints()));
-            next.setUpdateConfig(namedOr(changes.getUpdateConfig(), nodeGroup.getUpdateConfig()));
-            next.setNodeRepairConfig(namedOr(changes.getNodeRepairConfig(), nodeGroup.getNodeRepairConfig()));
-            next.setWarmPoolConfig(namedOr(changes.getWarmPoolConfig(), nodeGroup.getWarmPoolConfig()));
-            boolean versionChanges = changesVersion(changes);
-            if (versionChanges) {
-                changeNodeGroupVersion(cluster, nodeGroup, changes, next);
-            }
-            storeNodeGroupSettings(accountId, cluster, nodeGroup, next);
-            if (!config.services().eks().mock()
-                    && (versionChanges || changes.getLabels() != null || changes.getTaints() != null)) {
-                LOG.infov("EKS node group {0} of cluster {1} is updated without replacing the running node; changed "
-                        + "labels, taints, AMI release and launch template user data are not applied to it",
-                        nodegroupName, clusterName);
-            }
-            return nodeGroup;
+            next.setWarmPoolConfig(warmPool);
         }
     }
 
@@ -3149,12 +3251,6 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     /** {@code named}, or {@code current} when an update leaves it out. */
     private static <T> T namedOr(T named, T current) {
         return named != null ? named : current;
-    }
-
-    /** Whether {@code changes} names a member of UpdateNodegroupVersion. */
-    private static boolean changesVersion(Nodegroup changes) {
-        return changes.getVersion() != null || changes.getReleaseVersion() != null
-                || changes.getLaunchTemplate() != null;
     }
 
     /** Writes the settings of {@code settings} that an update can change to {@code nodeGroup}, and stores it. */
@@ -3181,27 +3277,53 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     /**
-     * The version half of {@link #updateNodeGroup}, with the rules of EKS's reference: a node group's Kubernetes
-     * version is moved to the cluster's, which is the one the cluster's node runs, and its launch template must be the
-     * one it was created with, in another version. A release the request does not name is the one a create would give.
+     * The version half of {@link #updateNodeGroup}, with the rules of EKS's reference and user guide: a node group's
+     * Kubernetes version is at most its cluster's and goes back by one minor version at most, its launch template must
+     * be the one it was created with, in another version, and one that names its own AMI takes no version or release.
+     * A release the request does not name is the one a create would give.
+     *
+     * @return the parameters of the update
      */
-    private void changeNodeGroupVersion(Cluster cluster, Nodegroup nodeGroup, Nodegroup changes, Nodegroup next) {
-        if (changes.getVersion() != null) {
-            if (!changes.getVersion().equals(nodeGroup.getVersion())
-                    && !changes.getVersion().equals(cluster.getVersion())) {
-                throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
-                        + " can only be updated to its cluster's Kubernetes version, " + cluster.getVersion(), 400);
-            }
-            next.setVersion(changes.getVersion());
-        }
+    private List<UpdateParam> changeNodeGroupVersion(Cluster cluster, Nodegroup nodeGroup,
+                                                     UpdateNodegroupVersionRequest request, Nodegroup next) {
         String region = resolveClusterRegion(cluster);
-        if (changes.getLaunchTemplate() != null) {
-            requireSameLaunchTemplate(region, nodeGroup, changes.getLaunchTemplate());
-            next.setLaunchTemplate(changes.getLaunchTemplate());
+        if (request.launchTemplate() != null) {
+            requireSameLaunchTemplate(region, nodeGroup, request.launchTemplate());
+            next.setLaunchTemplate(request.launchTemplate());
         }
-        next.setReleaseVersion(changes.getReleaseVersion() != null ? changes.getReleaseVersion()
-                : defaultReleaseVersion(null, validateLaunchTemplate(region, next.getLaunchTemplate()),
-                        next.getVersion(), next.getAmiType()));
+        LaunchTemplateData template = validateLaunchTemplate(region, next.getLaunchTemplate());
+        if (template != null && template.getImageId() != null && !template.getImageId().isBlank()
+                && (request.version() != null || request.releaseVersion() != null)) {
+            throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                    + " runs the AMI its launch template names, so version and releaseVersion can't be specified", 400);
+        }
+        if (request.version() != null) {
+            requireNodeGroupVersion(cluster, nodeGroup, request.version());
+            next.setVersion(request.version());
+        }
+        next.setReleaseVersion(defaultReleaseVersion(request.releaseVersion(), template, next.getVersion(),
+                next.getAmiType()));
+        return EksNodegroupUpdateParams.of(request, next, request.launchTemplate() == null ? null
+                : launchTemplate(region, request.launchTemplate()));
+    }
+
+    private static void requireNodeGroupVersion(Cluster cluster, Nodegroup nodeGroup, String version) {
+        if (version.equals(nodeGroup.getVersion()) || version.equals(cluster.getVersion())) {
+            return;
+        }
+        int minor = minorVersion(version);
+        if (minor < 0 || minor > minorVersion(cluster.getVersion())
+                || minor < minorVersion(nodeGroup.getVersion()) - 1) {
+            throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                    + " can't be updated from Kubernetes version " + nodeGroup.getVersion() + " to " + version
+                    + ": it goes up to its cluster's, " + cluster.getVersion() + ", or back by one minor version", 400);
+        }
+    }
+
+    /** The minor version of a Kubernetes version EKS names, such as 31 for 1.31; -1 for anything else. */
+    private static int minorVersion(String version) {
+        Matcher matcher = K8S_VERSION_PATTERN.matcher(version == null ? "" : version);
+        return matcher.matches() ? Integer.parseInt(matcher.group(1)) : -1;
     }
 
     private void requireSameLaunchTemplate(String region, Nodegroup nodeGroup, Object requested) {
@@ -3223,10 +3345,15 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return null;
         }
         String id = asNonBlankString(map.get("id"));
-        String name = asNonBlankString(map.get("name"));
-        return id != null || name == null ? id
-                : ec2Service.describeLaunchTemplates(region, List.of(), List.of(name), Map.of()).getFirst()
-                        .getLaunchTemplateId();
+        return id != null || asNonBlankString(map.get("name")) == null ? id
+                : launchTemplate(region, map).getLaunchTemplateId();
+    }
+
+    /** The launch template {@code specification} names by its ID or its name. */
+    private LaunchTemplate launchTemplate(String region, Map<?, ?> specification) {
+        String id = asNonBlankString(specification.get("id"));
+        return ec2Service.describeLaunchTemplates(region, id != null ? List.of(id) : List.of(),
+                id != null ? List.of() : List.of(asNonBlankString(specification.get("name"))), Map.of()).getFirst();
     }
 
     /** The sizes {@code requested} names, and {@code current}'s where it leaves one out, in EKS's order. */

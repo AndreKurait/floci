@@ -527,6 +527,39 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     @Test
+    void anEksNodegroupsUpdatesAreCheckedOnTheNodegroup() {
+        // Catches: a node group update made or read with a grant on another node group.
+        String user = user("route-eks-ng");
+        String name = "route-ng-" + suffix();
+        String base = "/clusters/" + name + "/node-groups";
+        eksCluster(name);
+        String[] arns = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String group = "ng-" + i;
+            arns[i] = eks().body("{\"nodegroupName\":\"" + group + "\",\"subnets\":[\"subnet-1\"],\"nodeRole\":"
+                    + "\"arn:aws:iam::" + ACCOUNT + ":role/route-node\"}").post(base).then().statusCode(200)
+                    .extract().path("nodegroup.nodegroupArn");
+            cleanup.register(() -> eks().delete(base + "/" + group));
+        }
+        String[][] routes = {{"eks:UpdateNodegroupConfig", "/update-config", "{\"scalingConfig\":{\"maxSize\":5}}"},
+            {"eks:UpdateNodegroupVersion", "/update-version", "{}"}};
+        for (String[] route : routes) {
+            policy(user, allow(route[0], arns[1]));
+            refused(as(user, "eks").body(route[2]).post(base + "/ng-0" + route[1]).then(), route[0]);
+            policy(user, allow(route[0], arns[0]));
+            as(user, "eks").body(route[2]).post(base + "/ng-0" + route[1]).then().statusCode(200);
+        }
+        String updates = "/clusters/" + name + "/updates";
+        List<String> ids = eks().queryParam("nodegroupName", "ng-0").get(updates).then().statusCode(200)
+                .extract().path("updateIds");
+        String[][] reads = {{"eks:ListUpdates", updates}, {"eks:DescribeUpdate", updates + "/" + ids.getFirst()}};
+        for (String[] read : reads) {
+            policy(user, allow(read[0], arns[1]));
+            refused(as(user, "eks").queryParam("nodegroupName", "ng-0").get(read[1]).then(), read[0]);
+        }
+    }
+
+    @Test
     void anEksClusterRouteIsCheckedAgainstTheClusterEksActsOn() {
         // EKS clusters are Regional: a request signed for the cluster's Region is checked against the cluster it
         // acts on, and one signed for another Region acts on that Region's cluster of the name, which is not there.

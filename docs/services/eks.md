@@ -61,13 +61,15 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `DescribeAddon` | Describe an addon by cluster and addon name |
 | `ListAddons` | List addon names installed in a cluster with pagination |
 | `UpdateAddon` | Update addon configuration, version, or service account role |
-| `ListUpdates` | List the ids of the updates made to a cluster or one add-on, oldest first, with pagination |
-| `DescribeUpdate` | Describe an update for an addon or a cluster's configuration |
+| `ListUpdates` | List the ids of the updates made to a cluster, one add-on or one node group, oldest first, with pagination |
+| `DescribeUpdate` | Describe an update of an addon, a node group or a cluster's configuration |
 | `DeleteAddon` | Delete an addon from a cluster |
 | `DescribeAddonVersions` | Describe supported addon versions by Kubernetes version or addon name |
 | `CreateNodegroup` | Create node group metadata for a cluster |
 | `DescribeNodegroup` | Describe a node group by cluster and name |
 | `ListNodegroups` | List node group names for a cluster |
+| `UpdateNodegroupConfig` | Change a node group's sizes, labels, taints, update, node repair and warm pool configuration |
+| `UpdateNodegroupVersion` | Change a node group's Kubernetes version, AMI release or launch template version |
 | `DeleteNodegroup` | Delete a node group |
 | `CreateFargateProfile` | Create Fargate profile metadata for a cluster |
 | `DescribeFargateProfile` | Describe a Fargate profile by cluster and name |
@@ -859,14 +861,22 @@ ALB is made and its address written, but its listener serves no traffic until th
 - **Validation**: When `launchTemplate` is supplied, Floci validates it against EC2. Requests must specify either `id` or `name`, but not both; supplying neither or both is rejected with `InvalidParameterException` (HTTP 400). The template and requested version (defaulting to the template's default version when omitted) must exist in EC2, otherwise the request is rejected with `InvalidParameterException` (HTTP 400). The other structured inputs (`remoteAccess`, `taints`, `nodeRepairConfig`, `warmPoolConfig`) are not validated against external resources.
 - **No backfill**: Node groups created before this was supported genuinely had no launch template, taints, remote access, node repair config, or warm pool config, so there is nothing to reconstruct. They continue to omit those members, which is the correct answer for them.
 
+### Updating a node group
+
+`UpdateNodegroupConfig` and `UpdateNodegroupVersion` store the new settings and return an update of the type `ConfigUpdate` or `VersionUpdate` that is `Successful` at once. `ListUpdates` and `DescribeUpdate` return it when the request names the node group in `nodegroupName`, which `DescribeUpdate` requires for a node group's update. A repeat of a request with the same `clientRequestToken` returns the first one's update, and that token with other parameters is refused with `InvalidParameterException`.
+
+- `labels` and `taints` add, change and remove the entries they name and keep the others. Two taints are the same when their key and effect are.
+- A size `scalingConfig` leaves out stays, and the node group's Auto Scaling group takes the new sizes. Sizes out of order (minimum, desired, maximum) are refused with `InvalidParameterException`.
+- `version` can be the cluster's version or an earlier one, but no more than one minor version below the node group's own, which is the way back before a cluster's version is rolled back. `launchTemplate` can name another version of the launch template the node group was created with, and no other template. A launch template that names its own AMI takes no `version` or `releaseVersion`.
+- Without a `version` the node group keeps its Kubernetes version, and without a `releaseVersion` it reports the release a node group created with these settings would.
+- The cluster's one node is not replaced: changed labels and taints, a new version or AMI release and a new launch template version's user data do not reach the running node, as for a node group created on a running cluster. `DescribeNodegroup` reports the new settings. `force` changes nothing, as no node is drained.
+
 ### CloudFormation nodegroups
 
-`AWS::EKS::Nodegroup` creates its nodegroup with every setting above that its template declares. An update changes `ScalingConfig`, `Labels`, `Taints`, `UpdateConfig`, `NodeRepairConfig`, `WarmPoolConfig`, `Version`, `ReleaseVersion` and `LaunchTemplate` in place, and a stack rollback puts them back:
+`AWS::EKS::Nodegroup` creates its nodegroup with every setting above that its template declares. An update makes the changes of `ScalingConfig`, `Labels`, `Taints`, `UpdateConfig`, `NodeRepairConfig` and `WarmPoolConfig` as an `UpdateNodegroupConfig` does, and those of `Version`, `ReleaseVersion` and `LaunchTemplate` as an `UpdateNodegroupVersion` does, with the same rules and the same updates in `ListUpdates`. A stack rollback puts the settings back and records no update.
 
-- A property the template drops stays as it is, and so does a size that `ScalingConfig` leaves out.
-- The nodegroup's Auto Scaling group takes the new sizes. Sizes out of order (minimum, desired, maximum) are refused with `InvalidParameterException`, which fails the update.
-- `Version` is only taken when it is the cluster's, the one version EKS accepts there. `LaunchTemplate` may name another version of the launch template the nodegroup was created with, and no other template. A version read from the template, as `Fn::GetAtt` `LatestVersionNumber`, is followed when only the launch template changes. Without a `ReleaseVersion` the nodegroup reports the release a nodegroup created with these settings would.
-- The cluster's one node is not replaced: changed labels and taints, a new AMI release and a new launch template version's user data do not reach the running node, as for a nodegroup created on a running cluster. `DescribeNodegroup` reports the new settings.
+- A property the template drops stays as it is. A label or taint that `Labels` or `Taints` no longer lists is removed.
+- A version read from the template, as `Fn::GetAtt` `LatestVersionNumber`, is followed when only the launch template changes.
 - `ForceUpdateEnabled` is ignored, as no node is drained.
 
 ### Launch template user data execution
@@ -1992,7 +2002,4 @@ The following EKS features are not yet supported:
 
 - `UpdateClusterVersion`
 - `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection`, `zonalShiftConfig`, `remoteNetworkConfig`, `controlPlaneScalingConfig` and the EKS Auto Mode members
-- `UpdateNodegroupConfig` / `UpdateNodegroupVersion` as API calls (a CloudFormation stack updates its nodegroups in place)
-- Add-ons (`CreateAddon`, `DescribeAddon`, `ListAddons`)
 - Identity provider configs
-- Access policies

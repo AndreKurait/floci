@@ -5181,6 +5181,20 @@ def test_a_url_of_the_type_is_found_by_its_service():
     assert r.doc_names("the url of a dead-letter queue", "queue", formats)
 
 
+def test_a_managed_node_group_is_a_nodegroup_and_a_managed_job_template_no_job_template():
+    formats = {"nodegroup": "arn:${Partition}:eks:${Region}:${Account}:nodegroup/${ClusterName}/${NodegroupName}/${UUID}"}
+    assert r.doc_names("the name of the managed node group to update", "nodegroup", formats)
+    formats = {"jobtemplate": "arn:${Partition}:iot:${Region}:${Account}:jobtemplate/${JobTemplateId}"}
+    assert not r.doc_names("the unique name of a managed job template", "jobtemplate", formats)
+
+
+def test_the_vendored_table_finds_an_eks_node_group_by_cluster_and_name():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    found = {"type": "nodegroup", "fill": {}, "find": ["clusterName", "nodegroupName"], "apis": ["rest-json/2017-11-01"]}
+    for operation in ("DeleteNodegroup", "DescribeNodegroup", "UpdateNodegroupConfig", "UpdateNodegroupVersion"):
+        assert table["operations"][f"eks:{operation}"]["resources"] == [found], operation
+
+
 def test_a_lead_drops_its_own_service_name():
     model = {"metadata": {"serviceFullName": "Amazon Simple Queue Service", "serviceAbbreviation": "Amazon SQS"}}
     assert r._without_service_name("the url of the amazon sqs queue to delete", model) == "the url of the queue to delete"

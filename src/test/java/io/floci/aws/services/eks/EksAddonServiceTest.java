@@ -504,6 +504,18 @@ class EksAddonServiceTest {
     }
 
     @Test
+    void updatesMadeInTheSameMillisecondAreListedInTheOrderTheyWereMade() {
+        // Catches: a node group's configuration and version updates, made together by a stack, listed in any order.
+        Fixture fixture = fixture();
+        List<String> made = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            made.add(fixture.service.recordNodegroupUpdate(fixture.cluster, "arn:ng", "ConfigUpdate", List.of(), null)
+                    .id());
+        }
+        assertEquals(made, fixture.service.listUpdateIds(fixture.cluster, null, "arn:ng", null, null).items());
+    }
+
+    @Test
     void describeUpdateAndNotFound() {
         Fixture fixture = fixture();
         fixture.cluster.setVersion("1.29");
@@ -516,23 +528,23 @@ class EksAddonServiceTest {
         assertEquals("AddonUpdate", update.type());
 
         // Describe without addonName filter
-        Update fetched = fixture.service.describeUpdate(fixture.cluster, update.id(), null);
+        Update fetched = fixture.service.describeUpdate(fixture.cluster, update.id(), null, null);
         assertEquals(update.id(), fetched.id());
         assertEquals("Successful", fetched.status());
 
         // Describe with matching addonName filter
-        Update fetchedFiltered = fixture.service.describeUpdate(fixture.cluster, update.id(), "vpc-cni");
+        Update fetchedFiltered = fixture.service.describeUpdate(fixture.cluster, update.id(), "vpc-cni", null);
         assertEquals(update.id(), fetchedFiltered.id());
 
         // Describe with mismatched addonName filter
         AwsException exMismatch = assertThrows(AwsException.class, () ->
-                fixture.service.describeUpdate(fixture.cluster, update.id(), "coredns"));
+                fixture.service.describeUpdate(fixture.cluster, update.id(), "coredns", null));
         assertEquals("ResourceNotFoundException", exMismatch.getErrorCode());
         assertEquals(404, exMismatch.getHttpStatus());
 
         // Describe nonexistent updateId
         AwsException exNotFound = assertThrows(AwsException.class, () ->
-                fixture.service.describeUpdate(fixture.cluster, "missing-update-id", null));
+                fixture.service.describeUpdate(fixture.cluster, "missing-update-id", null, null));
         assertEquals("ResourceNotFoundException", exNotFound.getErrorCode());
         assertEquals(404, exNotFound.getHttpStatus());
     }

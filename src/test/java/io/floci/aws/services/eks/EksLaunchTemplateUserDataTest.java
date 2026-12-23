@@ -85,7 +85,7 @@ class EksLaunchTemplateUserDataTest {
 
         eksService = new EksService(storageFactory, config, regionResolver, clusterManager, ec2Service,
                 new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
-                mock(EksPodIdentityAssociationService.class));
+                mock(EksPodIdentityAssociationService.class), mock(EksAddonService.class));
 
         CreateClusterRequest clusterReq = new CreateClusterRequest();
         clusterReq.setName(CLUSTER_NAME);
@@ -118,7 +118,8 @@ class EksLaunchTemplateUserDataTest {
     @Test
     void anUpdateTakesAnotherVersionOfTheNodeGroupsLaunchTemplateAloneAndRunsNoUserData() {
         // Catches: an update that points a node group at another launch template, or at a Kubernetes version its
-        // cluster does not run, and one that runs a new version's user data on the node it does not replace.
+        // cluster does not run, one that names a version beside the AMI of the group's own launch template, and one
+        // that runs a new version's user data on the node it does not replace.
         String encoded = Base64.getEncoder().encodeToString("echo one".getBytes(StandardCharsets.UTF_8));
         String ltId = createLaunchTemplate("lt-update", encoded);
         String otherId = createLaunchTemplate("lt-other", encoded);
@@ -149,6 +150,8 @@ class EksLaunchTemplateUserDataTest {
         assertEquals(byName, updated.getLaunchTemplate());
         assertEquals("ami-0123456789abcdef0", updated.getReleaseVersion());
         assertEquals(created.getNodegroupArn(), updated.getNodegroupArn());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> eksService.updateNodeGroup(CLUSTER_NAME, "ng-1", version(created.getVersion()))).getErrorCode());
         verify(clusterManager, times(1)).executeUserData(any(Cluster.class), any(), any());
     }
 
