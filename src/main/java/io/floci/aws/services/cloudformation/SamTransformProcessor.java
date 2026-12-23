@@ -219,6 +219,10 @@ class SamTransformProcessor {
                                 .path("Properties").path("FunctionVersion").path("Fn::GetAtt").path(0)));
                     }
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
+                    SamFunctionEvents added = new SamFunctionEvents(objectMapper, expandedResources, targets,
+                            conditions, parameters, logicalId, resDef, functionProperties.hasNonNull("Role") ? null
+                                    : (ObjectNode) expandedResources.path(logicalId + "Role"));
+                    events.stream().filter(event -> logicalId.equals(event.functionId())).forEach(added::add);
                 }
                 case "AWS::Serverless::WebFunction" ->
                         expandWebFunction(logicalId, resDef, mergeGlobals(globals, "WebFunction", properties),
@@ -1097,14 +1101,6 @@ class SamTransformProcessor {
             resources.set(roleLogicalId, roleResource);
         }
 
-        JsonNode events = properties.path("Events");
-        if (events.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> eventFields = events.properties().iterator();
-            while (eventFields.hasNext()) {
-                Map.Entry<String, JsonNode> entry = eventFields.next();
-                expandFunctionEvent(logicalId, entry.getKey(), entry.getValue(), resources);
-            }
-        }
         return aliasLogicalId;
     }
 
@@ -1585,7 +1581,8 @@ class SamTransformProcessor {
                 resolved = createdArn;
             }
         }
-        context.policies().add(destinationPolicy(type, destinationLogicalId, resolved));
+        context.policies().add(new SamRolePolicies(objectMapper)
+                .delivery("S3Bucket".equals(type) ? "S3" : type, destinationLogicalId, resolved));
         return resolved;
     }
 
@@ -1602,43 +1599,8 @@ class SamTransformProcessor {
         return value != null && EVENT_INVOKE_DESTINATION_TYPES.contains(value) ? value : null;
     }
 
-    /** The inline policy SAM adds to the execution role for a destination of {@code type}. */
-    private ObjectNode destinationPolicy(String type, String destinationLogicalId, JsonNode destination) {
-        ArrayNode statements = objectMapper.createArrayNode();
-        String policySuffix = type;
-        switch (type) {
-            case "SQS" -> statements.add(allow("sqs:SendMessage", destination.deepCopy()));
-            // SAM's own policy template spells the action in lower case.
-            case "SNS" -> statements.add(allow("sns:publish", destination.deepCopy()));
-            case "EventBridge" -> statements.add(allow("events:PutEvents", destination.deepCopy()));
-            case "Lambda" -> statements.add(allow("lambda:InvokeFunction", destination.deepCopy()));
-            default -> {
-                ObjectNode objects = objectMapper.createObjectNode();
-                objects.set("Fn::Join", objectMapper.createArrayNode().add("/")
-                        .add(objectMapper.createArrayNode().add(destination.deepCopy()).add("*")));
-                statements.add(allow("s3:PutObject", objects));
-                statements.add(allow("s3:ListBucket", destination.deepCopy()));
-                policySuffix = "S3";
-            }
-        }
-        ObjectNode document = objectMapper.createObjectNode();
-        document.set("Statement", statements);
-        ObjectNode policy = objectMapper.createObjectNode();
-        policy.set("PolicyDocument", document);
-        policy.put("PolicyName", destinationLogicalId + policySuffix + "Policy");
-        return policy;
-    }
-
-    private ObjectNode allow(String action, JsonNode resource) {
-        ObjectNode statement = objectMapper.createObjectNode();
-        statement.put("Action", action);
-        statement.put("Effect", "Allow");
-        statement.set("Resource", resource);
-        return statement;
-    }
-
     /** SAM refuses to replace a resource the template already declares with one it generates. */
-    private static void requireUnused(ObjectNode resources, String functionId, String logicalId, String resourceType) {
+    static void requireUnused(ObjectNode resources, String functionId, String logicalId, String resourceType) {
         if (resources.has(logicalId)) {
             throw new AwsException("ValidationError", "Transforming resource with id [" + functionId
                     + "] attempts to create a new resource with id [" + logicalId + "] and type \"" + resourceType
@@ -2049,58 +2011,6 @@ class SamTransformProcessor {
 
         code.put("ZipFile", "// No code specified");
         return code;
-    }
-
-    private void expandFunctionEvent(String functionLogicalId, String eventName,
-                                     JsonNode eventDef, ObjectNode resources) {
-        String eventType = JsonNodes.asText(eventDef.path("Type"), "");
-        JsonNode eventProps = eventDef.path("Properties");
-
-        switch (eventType) {
-            case "SQS", "Kinesis", "DynamoDB" ->
-                    expandEventSourceMapping(functionLogicalId, eventName, eventProps, resources);
-            case "Api" ->
-                    LOG.debugv("SAM Api event for {0}.{1} — handled by Api resource",
-                            functionLogicalId, eventName);
-            case "HttpApi" ->
-                    LOG.debugv("SAM HttpApi event for {0}.{1} — handled by HttpApi resource",
-                            functionLogicalId, eventName);
-            default ->
-                    LOG.debugv("SAM event type {0} for {1}.{2} not expanded",
-                            eventType, functionLogicalId, eventName);
-        }
-    }
-
-    private void expandEventSourceMapping(String functionLogicalId, String eventName,
-                                          JsonNode eventProps, ObjectNode resources) {
-        String esmLogicalId = functionLogicalId + eventName;
-
-        ObjectNode esmDef = objectMapper.createObjectNode();
-        esmDef.put("Type", "AWS::Lambda::EventSourceMapping");
-
-        ObjectNode esmProps = objectMapper.createObjectNode();
-
-        ObjectNode funcRef = objectMapper.createObjectNode();
-        funcRef.put("Ref", functionLogicalId);
-        esmProps.set("FunctionName", funcRef);
-
-        JsonNode sourceArn = eventProps.path("Queue");
-        if (sourceArn.isMissingNode()) {
-            sourceArn = eventProps.path("Stream");
-        }
-        if (!sourceArn.isMissingNode()) {
-            esmProps.set("EventSourceArn", sourceArn.deepCopy());
-        }
-
-        copyIfPresent(eventProps, "BatchSize", esmProps);
-        copyIfPresent(eventProps, "Enabled", esmProps);
-
-        esmDef.set("Properties", esmProps);
-        ArrayNode dependsOn = objectMapper.createArrayNode();
-        dependsOn.add(functionLogicalId);
-        esmDef.set("DependsOn", dependsOn);
-
-        resources.set(esmLogicalId, esmDef);
     }
 
     private void expandServerlessSimpleTable(String logicalId, JsonNode properties, ObjectNode resources) {
