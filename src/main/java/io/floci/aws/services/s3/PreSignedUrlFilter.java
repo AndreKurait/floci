@@ -37,7 +37,6 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
-import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
 
 @Provider
 @Priority(Priorities.AUTHENTICATION)
@@ -407,7 +406,7 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
 
     private String resolveSecretKey(String accessKeyId, String sessionToken) {
         if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
-            return LEGACY_SECRET_KEY;
+            return SigV4RequestValidator.legacySecretKey(iamService).orElse(null);
         }
         if (iamService != null) {
             // S3's own signature check: a session minted for a backend's S3 calls verifies here, and nowhere else.

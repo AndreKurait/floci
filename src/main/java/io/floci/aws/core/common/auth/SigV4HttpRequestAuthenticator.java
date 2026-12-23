@@ -15,7 +15,6 @@ import java.util.Locale;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
-import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
 
 /**
  * Authenticates an HTTP request by the SigV4 signature it carries, in its {@code Authorization} header or in a
@@ -179,11 +178,11 @@ public final class SigV4HttpRequestAuthenticator {
 
     /**
      * The secret of a key Floci issued, when the session token fits it. The local {@code test} key
-     * signs with {@code test}.
+     * signs with {@link SigV4RequestValidator#legacySecretKey its own}.
      */
     private String secretKey(String accessKeyId, String sessionToken) {
         if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
-            return LEGACY_SECRET_KEY;
+            return SigV4RequestValidator.legacySecretKey(iamService).orElse(null);
         }
         if (SessionTokenCheck.of(iamService, accessKeyId, sessionToken) != SessionTokenCheck.VALID) {
             return null;

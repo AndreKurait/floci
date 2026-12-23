@@ -49,8 +49,8 @@ public final class SigV4RequestValidator {
     /**
      * Well-known local-dev credential pair used pervasively by default AWS SDK clients
      * (AwsBasicCredentials.create("test", "test")) against this emulator. Every site that honors it
-     * reads it from here. Deliberately not a fallback for any other unregistered access key, only
-     * this exact, already-public pair is honored.
+     * reads it from here, and its secret through {@link #legacySecretKey}. Deliberately not a fallback
+     * for any other unregistered access key, only this exact, already-public pair is honored.
      */
     public static final String LEGACY_ACCESS_KEY_ID = "test";
     public static final String LEGACY_SECRET_KEY = "test";
@@ -62,6 +62,16 @@ public final class SigV4RequestValidator {
 
     public SigV4RequestValidator(IamService iamService) {
         this.iamService = iamService;
+    }
+
+    /**
+     * The secret {@link #LEGACY_ACCESS_KEY_ID} signs with, wherever a signature is checked. There is none once bootstrap
+     * administrators are declared: the key acts as the default account's root and its secret is published, while each
+     * declared account has a key whose secret only its holder knows.
+     */
+    public static Optional<String> legacySecretKey(IamService iamService) {
+        return iamService != null && iamService.declaresBootstrapAdministrators()
+                ? Optional.empty() : Optional.of(LEGACY_SECRET_KEY);
     }
 
     /**
@@ -160,21 +170,15 @@ public final class SigV4RequestValidator {
             String region = credParts[2];
             String service = credParts[3];
 
-            String secretKey;
-            if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
-                secretKey = LEGACY_SECRET_KEY;
-            } else {
-                Optional<String> registeredSecretKey = registeredSecretKey(
-                        accessKeyId, findParam(parameters, "X-Amz-Security-Token"), ownerAccountId);
-                if (registeredSecretKey.isEmpty()) {
-                    LOG.debugv("{0} references unregistered access key={1}", logLabel, sanitizeForLog(accessKeyId));
-                    return false;
-                }
-                secretKey = registeredSecretKey.get();
+            Optional<String> secretKey = LEGACY_ACCESS_KEY_ID.equals(accessKeyId) ? legacySecretKey(iamService)
+                    : registeredSecretKey(accessKeyId, findParam(parameters, "X-Amz-Security-Token"), ownerAccountId);
+            if (secretKey.isEmpty()) {
+                LOG.debugv("{0} references unregistered access key={1}", logLabel, sanitizeForLog(accessKeyId));
+                return false;
             }
 
-            boolean valid = signatureMatches(parameters, "GET", canonicalHostHeaderValue, secretKey, dateTime, date,
-                    region, service, signature);
+            boolean valid = signatureMatches(parameters, "GET", canonicalHostHeaderValue, secretKey.get(), dateTime,
+                    date, region, service, signature);
             if (!valid) {
                 LOG.debugv("{0} signature mismatch for accessKey={1}", logLabel, sanitizeForLog(accessKeyId));
             }
@@ -249,7 +253,7 @@ public final class SigV4RequestValidator {
             }
             String sessionToken = findParam(parameters, "X-Amz-Security-Token");
             Optional<IamService.OwnedSecretKey> key = LEGACY_ACCESS_KEY_ID.equals(scope[0])
-                    ? Optional.of(new IamService.OwnedSecretKey(LEGACY_SECRET_KEY, null))
+                    ? legacySecretKey(iamService).map(secret -> new IamService.OwnedSecretKey(secret, null))
                     : iamService.findSecretKeyInAnyAccount(scope[0], sessionToken);
             if (key.isEmpty()) {
                 LOG.debugv("{0} references unregistered access key={1}", logLabel, sanitizeForLog(scope[0]));

@@ -98,6 +98,16 @@ class SsmChannelAuthenticationTest {
         assertEquals("AccessDeniedException", denied.getErrorCode());
     }
 
+    @Test
+    void publishedTestKeyOpensNoChannelOnceAdministratorsAreDeclared() {
+        when(iam.declaresBootstrapAdministrators()).thenReturn(true);
+
+        AwsException denied = assertThrows(AwsException.class, () -> authenticate(URI_VALUE, BODY));
+
+        assertEquals("AccessDeniedException", denied.getErrorCode());
+        verifyNoInteractions(authorizer);
+    }
+
     @ParameterizedTest
     @CsvSource({"us-east-1,aws", "us-gov-east-1,aws-us-gov", "cn-north-1,aws-cn"})
     void resourceAuthorizationUsesTheExactSessionAndCallerPartition(String region, String partition) {

@@ -7013,7 +7013,10 @@ This option requires `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, IAM enabled,
 only then does a request need an administrator's secret, not just its access key ID. While that check is
 off, Floci starts with a warning, so the clients of an existing setup can move to the declared keys one
 by one before it is turned on. No numeric-key, unknown-key, or public
-credential authentication exception is added. Each declared identity receives the explicit
+credential authentication exception is added, and where signatures are checked the published pair
+`test`/`test`, which otherwise acts as the root of the default account, is refused like any unknown key:
+give clients that use it, such as initialization hooks, a declared administrator's key. Each declared
+identity receives the explicit
 `AdministratorAccess` managed-policy grant in its declared partition. Use these administrators
 to provision normal scoped IAM users or roles through the AWS SDK, including CloudFormation.
 

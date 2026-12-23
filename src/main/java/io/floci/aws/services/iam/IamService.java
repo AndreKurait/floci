@@ -6775,6 +6775,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // Internal helpers
     // =========================================================================
 
+    /** Whether the operator declares administrators of its own accounts ({@code floci.services.iam.bootstrap-principals-file}). */
+    public boolean declaresBootstrapAdministrators() {
+        return bootstrapPrincipals != null;
+    }
+
     /**
      * Returns the secret for an active access key, an unexpired temporary session or a service's key. A credential only
      * one service's own signature checks may verify ({@link #findSecretKeyForVerification}) has none here, as for a key

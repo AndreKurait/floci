@@ -31,7 +31,6 @@ import java.util.Locale;
 import java.util.Map;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
-import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
 
 /**
  * Verifies the SigV4 signature on an AppSync GraphQL data-plane request, so {@code AWS_IAM} auth
@@ -253,7 +252,7 @@ public class IamAuthValidator {
      */
     private String resolveSecretKey(String accessKeyId) {
         if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
-            return LEGACY_SECRET_KEY;
+            return SigV4RequestValidator.legacySecretKey(iamService).orElse(null);
         }
         return iamService.findSecretKey(accessKeyId).orElse(null);
     }

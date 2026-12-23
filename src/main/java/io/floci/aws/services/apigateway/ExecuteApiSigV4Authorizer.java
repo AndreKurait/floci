@@ -29,7 +29,6 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
-import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
 
 /**
  * Verifies the SigV4 signature on an execute-api data-plane request, so a route or method whose
@@ -300,7 +299,7 @@ public class ExecuteApiSigV4Authorizer {
      */
     private String resolveSecretKey(String accessKeyId) {
         if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
-            return LEGACY_SECRET_KEY;
+            return SigV4RequestValidator.legacySecretKey(iamService).orElse(null);
         }
         String callerAccount = iamService.resolveAccountId(accessKeyId).orElse(null);
         if (callerAccount == null) {
