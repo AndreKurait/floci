@@ -444,6 +444,68 @@ class ApiGatewayDomainNameIntegrationTest {
     }
 
     @Test
+    void createStoresTheIpAddressTypeAndPatchReplacesIt() {
+        String domain = "ip-type.apigw-domain-it.example.com";
+        createDomain("{\"domainName\":\"" + domain
+                + "\",\"endpointConfiguration\":{\"types\":[\"REGIONAL\"],\"ipAddressType\":\"dualstack\"}}")
+            .body("endpointConfiguration.types[0]", equalTo("REGIONAL"))
+            .body("endpointConfiguration.ipAddressType", equalTo("dualstack"));
+
+        given().when().get("/domainnames/" + domain).then()
+            .statusCode(200)
+            .body("endpointConfiguration.ipAddressType", equalTo("dualstack"));
+        given().when().get("/v2/domainnames/" + domain).then()
+            .statusCode(200)
+            .body("domainNameConfigurations[0].ipAddressType", equalTo("dualstack"));
+
+        patchDomain(domain, "{\"op\":\"replace\",\"path\":\"/endpointConfiguration/ipAddressType\",\"value\":\"ipv4\"}")
+            .statusCode(200)
+            .body("endpointConfiguration.ipAddressType", equalTo("ipv4"))
+            .body("endpointConfiguration.types[0]", equalTo("REGIONAL"));
+        given().when().get("/domainnames/" + domain).then()
+            .statusCode(200)
+            .body("endpointConfiguration.ipAddressType", equalTo("ipv4"));
+
+        deleteDomain(domain);
+    }
+
+    @Test
+    void aDomainCreatedWithoutAnIpAddressTypeReportsNoneFromTheRestApiAndIpv4FromTheHttpApi() {
+        String domain = "no-ip-type.apigw-domain-it.example.com";
+        createDomain("{\"domainName\":\"" + domain + "\"}")
+            .body("endpointConfiguration", not(hasKey("ipAddressType")));
+        given().when().get("/v2/domainnames/" + domain).then()
+            .statusCode(200)
+            .body("domainNameConfigurations[0].ipAddressType", equalTo("ipv4"));
+
+        patchDomain(domain, "{\"op\":\"replace\",\"path\":\"/endpointConfiguration/ipAddressType\",\"value\":\"dualstack\"}")
+            .statusCode(200)
+            .body("endpointConfiguration.ipAddressType", equalTo("dualstack"));
+
+        deleteDomain(domain);
+    }
+
+    @Test
+    void anIpAddressTypeThatIsNeitherIpv4NorDualstackIsRefused() {
+        String domain = "ip-type-invalid.apigw-domain-it.example.com";
+        given().contentType(ContentType.JSON)
+            .body("{\"domainName\":\"" + domain + "\",\"endpointConfiguration\":{\"ipAddressType\":\"ipv6\"}}")
+            .when().post("/domainnames").then()
+            .statusCode(400)
+            .body("message", equalTo("Invalid value for IP address type: ipv6"));
+        given().when().get("/domainnames/" + domain).then().statusCode(404);
+
+        createDomain("{\"domainName\":\"" + domain + "\",\"endpointConfiguration\":{\"ipAddressType\":\"dualstack\"}}");
+        patchDomain(domain, "{\"op\":\"replace\",\"path\":\"/endpointConfiguration/ipAddressType\",\"value\":\"ipv6\"}")
+            .statusCode(400);
+        given().when().get("/domainnames/" + domain).then()
+            .statusCode(200)
+            .body("endpointConfiguration.ipAddressType", equalTo("dualstack"));
+
+        deleteDomain(domain);
+    }
+
+    @Test
     void aTruststoreNeedsItsUri() {
         String domain = "truststore-uri.apigw-domain-it.example.com";
         given().contentType(ContentType.JSON)

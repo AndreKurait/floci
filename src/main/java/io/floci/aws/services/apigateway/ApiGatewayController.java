@@ -2852,7 +2852,8 @@ public class ApiGatewayController {
         configuration.put("hostedZoneId", d.getRegionalHostedZoneId());
         configuration.put("endpointType", d.getEndpointConfigurationType());
         configuration.put("domainNameStatus", d.getDomainNameStatus());
-        configuration.put("ipAddressType", "ipv4");
+        // An HTTP API domain answers ipv4 until a REST API's setting says otherwise: both read one store.
+        configuration.put("ipAddressType", d.getIpAddressType() != null ? d.getIpAddressType() : "ipv4");
         String certificateArn = ApiGatewayService.v2CertificateArn(d);
         if (certificateArn != null) {
             configuration.put("certificateArn", certificateArn);
@@ -2892,7 +2893,11 @@ public class ApiGatewayController {
         node.put("domainNameArn", ApiGatewayService.domainNameArn(region, d.getDomainName()));
         node.put("domainNameStatus", d.getDomainNameStatus());
         node.put("endpointConfigurationType", d.getEndpointConfigurationType());
-        node.putObject("endpointConfiguration").putArray("types").add(d.getEndpointConfigurationType());
+        ObjectNode endpointConfiguration = node.putObject("endpointConfiguration");
+        endpointConfiguration.putArray("types").add(d.getEndpointConfigurationType());
+        if (d.getIpAddressType() != null) {
+            endpointConfiguration.put("ipAddressType", d.getIpAddressType());
+        }
         if (d.getCertificateName() != null) node.put("certificateName", d.getCertificateName());
         if (d.getCertificateArn() != null) node.put("certificateArn", d.getCertificateArn());
         // An edge-optimized domain reports only its distribution (aws-cli

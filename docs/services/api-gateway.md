@@ -530,8 +530,12 @@ already has one is a `ConflictException`. While a base path mapping, or an API m
 API, names a REST API's stage, `DeleteStage` refuses that stage and `DeleteRestApi` refuses the API with a
 `BadRequestException` naming one such domain, the first by name, as AWS does; nothing is deleted. A `PRIVATE` endpoint type is refused: private custom
 domains are not emulated. `CreateDomainName` and `UpdateDomainName` store and return the
-`routingMode`, the `endpointAccessMode`, the `ownershipVerificationCertificateArn` and the
+`routingMode`, the `endpointAccessMode`, the `endpointConfiguration.ipAddressType` (`ipv4` or
+`dualstack`, patched at `/endpointConfiguration/ipAddressType`), the `ownershipVerificationCertificateArn` and the
 `mutualTlsAuthentication` (`truststoreUri` and `truststoreVersion`), and change nothing else for them.
+A domain is reached over whichever address family the caller uses, so the IP address type changes no
+address. A domain created without one reports none from the REST API, and `ipv4` from the HTTP API's
+`GetDomainName`.
 Routing rules are not emulated, so the only routing mode taken is `BASE_PATH_MAPPING_ONLY` and the two
 that use routing rules are refused with a `BadRequestException`. The truststore is never read and no
 client certificate is checked against it. The endpoint access mode takes `BASIC` or `STRICT`, and the

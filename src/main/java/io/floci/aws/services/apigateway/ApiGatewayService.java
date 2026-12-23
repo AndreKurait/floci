@@ -203,9 +203,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final Set<String> DOMAIN_ROUTING_MODES =
             Set.of(BASE_PATH_MAPPING_ONLY, "ROUTING_RULE_THEN_BASE_PATH_MAPPING", "ROUTING_RULE_ONLY");
     private static final Set<String> ENDPOINT_ACCESS_MODES = Set.of("BASIC", "STRICT");
+    /** The address types AWS names for a REST API custom domain: IPv4 only, or IPv4 and IPv6. */
+    private static final Set<String> DOMAIN_IP_ADDRESS_TYPES = Set.of("ipv4", "dualstack");
+    private static final String DOMAIN_IP_ADDRESS_TYPE_PATH = "/endpointConfiguration/ipAddressType";
     /** The domain patch paths that take a value, beside the certificate, security policy and type ones. */
     private static final Set<String> DOMAIN_VALUED_PATHS = Set.of("/routingMode", "/endpointAccessMode",
-            "/ownershipVerificationCertificateArn", "/mutualTlsAuthentication/truststoreUri",
+            DOMAIN_IP_ADDRESS_TYPE_PATH, "/ownershipVerificationCertificateArn", "/mutualTlsAuthentication/truststoreUri",
             "/mutualTlsAuthentication/truststoreVersion");
     /** The domain patch paths a {@code remove} operation takes. */
     private static final Set<String> DOMAIN_REMOVABLE_PATHS = Set.of("/ownershipVerificationCertificateArn",
@@ -4001,9 +4004,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /**
      * The settings of a {@code CreateDomainName} request that are stored and returned but change nothing
-     * Floci does: the routing mode, the endpoint access mode, the ownership verification certificate and the
-     * mutual TLS truststore. Requests are never routed by routing rules, no handshake checks a client
-     * certificate against the truststore, which is never read, and STRICT's host and SNI checks are not made.
+     * Floci does: the routing mode, the endpoint access mode, the IP address type, the ownership verification
+     * certificate and the mutual TLS truststore. Requests are never routed by routing rules, no handshake checks
+     * a client certificate against the truststore, which is never read, STRICT's host and SNI checks are not
+     * made, and the domain is reached over whichever address family the caller uses.
      */
     private static void applyRequestedDomainSettings(CustomDomain domain, Map<String, Object> request) {
         String routingMode = domainSetting(request, "routingMode");
@@ -4013,6 +4017,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         String endpointAccessMode = domainSetting(request, "endpointAccessMode");
         if (endpointAccessMode != null) {
             domain.setEndpointAccessMode(requireEndpointAccessMode(endpointAccessMode));
+        }
+        if (request.get("endpointConfiguration") instanceof Map<?, ?> configuration) {
+            Object ipAddressType = configuration.get("ipAddressType");
+            if (ipAddressType != null) {
+                domain.setIpAddressType(requireDomainIpAddressType(ipAddressType));
+            }
         }
         domain.setOwnershipVerificationCertificateArn(domainSetting(request, "ownershipVerificationCertificateArn"));
         Object mutualTls = request.get("mutualTlsAuthentication");
@@ -4052,6 +4062,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     "Only " + BASE_PATH_MAPPING_ONLY + " routing is supported", 400);
         }
         return routingMode;
+    }
+
+    private static String requireDomainIpAddressType(Object ipAddressType) {
+        if (!(ipAddressType instanceof String type) || !DOMAIN_IP_ADDRESS_TYPES.contains(type)) {
+            throw new AwsException("BadRequestException",
+                    "Invalid value for IP address type: " + ipAddressType, 400);
+        }
+        return type;
     }
 
     private static String requireEndpointAccessMode(String endpointAccessMode) {
@@ -4190,6 +4208,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         String newEndpointConfigurationType = domain.getEndpointConfigurationType();
         String newRoutingMode = domain.getRoutingMode();
         String newEndpointAccessMode = domain.getEndpointAccessMode();
+        String newIpAddressType = domain.getIpAddressType();
         String newOwnershipCertificateArn = domain.getOwnershipVerificationCertificateArn();
         String newTruststoreUri = domain.getMutualTlsTruststoreUri();
         String newTruststoreVersion = domain.getMutualTlsTruststoreVersion();
@@ -4231,6 +4250,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 newRoutingMode = requireSupportedRoutingMode(value);
             } else if ("/endpointAccessMode".equals(path)) {
                 newEndpointAccessMode = requireEndpointAccessMode(value);
+            } else if (DOMAIN_IP_ADDRESS_TYPE_PATH.equals(path)) {
+                newIpAddressType = requireDomainIpAddressType(value);
             } else if ("/ownershipVerificationCertificateArn".equals(path)) {
                 newOwnershipCertificateArn = removal ? null : value;
             } else if ("/mutualTlsAuthentication/truststoreUri".equals(path)) {
@@ -4273,6 +4294,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         domain.setSecurityPolicy(newSecurityPolicy);
         domain.setRoutingMode(newRoutingMode);
         domain.setEndpointAccessMode(newEndpointAccessMode);
+        domain.setIpAddressType(newIpAddressType);
         domain.setOwnershipVerificationCertificateArn(newOwnershipCertificateArn);
         domain.setMutualTlsTruststoreUri(newTruststoreUri);
         domain.setMutualTlsTruststoreVersion(newTruststoreVersion);

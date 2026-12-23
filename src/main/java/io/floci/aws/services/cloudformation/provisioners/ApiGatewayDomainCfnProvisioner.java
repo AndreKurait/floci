@@ -25,13 +25,13 @@ import java.util.Set;
  * reports for the type, {@code <DomainName>|<BasePath>}, with {@code (none)} as the API's spelling
  * of an empty base path.
  *
- * <p>{@code RoutingMode}, {@code EndpointAccessMode}, {@code OwnershipVerificationCertificateArn} and
- * {@code MutualTlsAuthentication} go to the domain as the API takes them, on create and, patched in
- * place, on update; the domain stores and returns them. They change nothing Floci does: routing rules
- * are not emulated, so the two routing modes that use them are refused with the API's error, a client
- * certificate is never checked against the truststore, which is never read, and the strict host check
- * is not made. A property the template drops keeps its stored value, as the other properties do.
- * {@code EndpointConfiguration.IpAddressType} is accepted and ignored: nothing in the emulator reads it.
+ * <p>{@code RoutingMode}, {@code EndpointAccessMode}, {@code OwnershipVerificationCertificateArn},
+ * {@code MutualTlsAuthentication} and {@code EndpointConfiguration.IpAddressType} go to the domain as the
+ * API takes them, on create and, patched in place, on update; the domain stores and returns them. They
+ * change nothing Floci does: routing rules are not emulated, so the two routing modes that use them are
+ * refused with the API's error, a client certificate is never checked against the truststore, which is
+ * never read, the strict host check is not made, and a domain is reached over whichever address family the
+ * caller uses. A property the template drops keeps its stored value, as the other properties do.
  * The other {@code AWS::ApiGateway::*} types still live in the legacy switch.
  */
 @ApplicationScoped
@@ -75,10 +75,10 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** The template's view of a domain: the name, and everything that can change without a replacement. */
-    private record DomainSpec(String endpointType, String certificateArn, String regionalCertificateArn,
-                              String securityPolicy, String routingMode, String endpointAccessMode,
-                              String ownershipVerificationCertificateArn, Map<String, String> mutualTls,
-                              Map<String, String> tags) {
+    private record DomainSpec(String endpointType, String ipAddressType, String certificateArn,
+                              String regionalCertificateArn, String securityPolicy, String routingMode,
+                              String endpointAccessMode, String ownershipVerificationCertificateArn,
+                              Map<String, String> mutualTls, Map<String, String> tags) {
     }
 
     private void provisionDomainName(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -86,7 +86,7 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         if (isBlank(domainName)) {
             throw new IllegalArgumentException("AWS::ApiGateway::DomainName requires DomainName");
         }
-        DomainSpec desired = new DomainSpec(endpointType(props, ctx),
+        DomainSpec desired = new DomainSpec(endpointType(props, ctx), endpointIpAddressType(props, ctx),
                 ctx.resolveOptional(props, "CertificateArn"),
                 ctx.resolveOptional(props, "RegionalCertificateArn"),
                 ctx.resolveOptional(props, "SecurityPolicy"),
@@ -119,11 +119,19 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("DistributionHostedZoneId", orEmpty(provisioned.getDistributionHostedZoneId()));
     }
 
-    private static String endpointType(JsonNode props, ProvisionContext ctx) {
+    private static JsonNode endpointConfiguration(JsonNode props, ProvisionContext ctx) {
         if (props == null || !props.hasNonNull("EndpointConfiguration")) {
             return null;
         }
-        JsonNode configuration = ctx.engine().resolveNode(props.get("EndpointConfiguration"));
+        return ctx.engine().resolveNode(props.get("EndpointConfiguration"));
+    }
+
+    private static String endpointIpAddressType(JsonNode props, ProvisionContext ctx) {
+        return resolvedMember(endpointConfiguration(props, ctx), "IpAddressType", ctx);
+    }
+
+    private static String endpointType(JsonNode props, ProvisionContext ctx) {
+        JsonNode configuration = endpointConfiguration(props, ctx);
         JsonNode types = configuration == null ? null : configuration.path("Types");
         if (types == null || !types.isArray() || types.size() == 0) {
             return null;
@@ -162,8 +170,13 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
     private static Map<String, Object> createDomainRequest(String domainName, DomainSpec spec) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("domainName", domainName);
-        if (spec.endpointType() != null) {
-            request.put("endpointConfiguration", Map.of("types", List.of(spec.endpointType())));
+        if (spec.endpointType() != null || spec.ipAddressType() != null) {
+            Map<String, Object> endpointConfiguration = new LinkedHashMap<>();
+            if (spec.endpointType() != null) {
+                endpointConfiguration.put("types", List.of(spec.endpointType()));
+            }
+            putIfPresent(endpointConfiguration, "ipAddressType", spec.ipAddressType());
+            request.put("endpointConfiguration", endpointConfiguration);
         }
         putIfPresent(request, "certificateArn", spec.certificateArn());
         putIfPresent(request, "regionalCertificateArn", spec.regionalCertificateArn());
@@ -188,6 +201,8 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         addReplace(operations, "/securityPolicy", existing.getSecurityPolicy(), desired.securityPolicy());
         addReplace(operations, "/routingMode", existing.getRoutingMode(), desired.routingMode());
         addReplace(operations, "/endpointAccessMode", existing.getEndpointAccessMode(), desired.endpointAccessMode());
+        addReplace(operations, "/endpointConfiguration/ipAddressType",
+                existing.getIpAddressType(), desired.ipAddressType());
         addReplace(operations, "/ownershipVerificationCertificateArn",
                 existing.getOwnershipVerificationCertificateArn(), desired.ownershipVerificationCertificateArn());
         if (desired.mutualTls() != null) {

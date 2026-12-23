@@ -16,10 +16,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The RoutingMode, EndpointAccessMode, OwnershipVerificationCertificateArn and MutualTlsAuthentication of an
- * AWS::ApiGateway::DomainName: stored and returned by the domain, changed in place by an update, kept when a
- * template drops them. Floci neither routes by rules nor checks a client certificate, so a routing rule mode
- * fails the resource.
+ * The RoutingMode, EndpointAccessMode, OwnershipVerificationCertificateArn, MutualTlsAuthentication and
+ * EndpointConfiguration.IpAddressType of an AWS::ApiGateway::DomainName: stored and returned by the domain,
+ * changed in place by an update, kept when a template drops them. Floci neither routes by rules nor checks a
+ * client certificate, so a routing rule mode fails the resource.
  */
 @QuarkusTest
 class ApiGatewayDomainSettingsCfnIntegrationTest {
@@ -121,12 +121,66 @@ class ApiGatewayDomainSettingsCfnIntegrationTest {
         }
     }
 
+    @Test
+    void theIpAddressTypeIsStoredAndAnUpdateChangesItInPlaceAndADropKeepsIt() {
+        String stack = "apigw-domain-ip-type";
+        String domain = "iptype.apigw-domain-settings-it.example.com";
+        try (CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             ApiGatewayClient api = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
+                     Apache5HttpClient.builder())) {
+            CfnStackWaits.createStack(cf, stack, templateWithIpAddressType(domain, "ipv4"), "CREATE_COMPLETE");
+            try {
+                GetDomainNameResponse created = api.getDomainName(r -> r.domainName(domain));
+                assertEquals("ipv4", created.endpointConfiguration().ipAddressTypeAsString());
+                assertEquals("REGIONAL", created.endpointConfiguration().typesAsStrings().get(0));
+
+                CfnStackWaits.updateStack(cf, stack, templateWithIpAddressType(domain, "dualstack"),
+                        "UPDATE_COMPLETE");
+                assertEquals(domain, physicalId(cf, stack, "ApiDomain"), "updated in place");
+                GetDomainNameResponse updated = api.getDomainName(r -> r.domainName(domain));
+                assertEquals("dualstack", updated.endpointConfiguration().ipAddressTypeAsString());
+
+                CfnStackWaits.updateStack(cf, stack, template(domain, ""), "UPDATE_COMPLETE");
+                GetDomainNameResponse dropped = api.getDomainName(r -> r.domainName(domain));
+                assertEquals("dualstack", dropped.endpointConfiguration().ipAddressTypeAsString(), "a drop keeps it");
+            } finally {
+                CfnStackWaits.deleteStack(cf, stack);
+            }
+        }
+    }
+
+    @Test
+    void anIpAddressTypeThatIsNeitherIpv4NorDualstackFailsTheResource() {
+        String stack = "apigw-domain-ip-type-invalid";
+        try (CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cf, stack,
+                    templateWithIpAddressType("badip.apigw-domain-settings-it.example.com", "ipv6"),
+                    "ROLLBACK_COMPLETE");
+            try {
+                String reason = CfnStackWaits.failedResourceReason(stack);
+                assertTrue(reason.contains("Invalid value for IP address type: ipv6"), reason);
+            } finally {
+                CfnStackWaits.deleteStack(cf, stack);
+            }
+        }
+    }
+
     private static String settings(String routingMode, String accessMode, String ownershipArn,
                                    String truststoreUri, String truststoreVersion) {
         return ",\"RoutingMode\":\"" + routingMode + "\",\"EndpointAccessMode\":\"" + accessMode
                 + "\",\"OwnershipVerificationCertificateArn\":\"" + ownershipArn
                 + "\",\"MutualTlsAuthentication\":{\"TruststoreUri\":\"" + truststoreUri
                 + "\",\"TruststoreVersion\":\"" + truststoreVersion + "\"}";
+    }
+
+    private static String templateWithIpAddressType(String domain, String ipAddressType) {
+        return """
+                {"Resources":{
+                  "ApiDomain":{"Type":"AWS::ApiGateway::DomainName","Properties":{
+                    "DomainName":"%s","EndpointConfiguration":{"Types":["REGIONAL"],"IpAddressType":"%s"},
+                    "RegionalCertificateArn":"%s"}}
+                }}
+                """.formatted(domain, ipAddressType, CERTIFICATE_ARN);
     }
 
     /** A regional domain; {@code settings} are further properties of it, joined with a leading comma. */

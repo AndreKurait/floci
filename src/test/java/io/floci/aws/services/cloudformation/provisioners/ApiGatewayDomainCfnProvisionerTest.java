@@ -380,6 +380,87 @@ class ApiGatewayDomainCfnProvisionerTest {
                 replace("/mutualTlsAuthentication/truststoreUri", "s3://trust/ca.pem")));
     }
 
+    private ObjectNode domainPropsWithIpAddressType(String ipAddressType) {
+        ObjectNode props = domainProps(CERTIFICATE_ARN, "TLS_1_2");
+        ObjectNode configuration = props.putObject("EndpointConfiguration");
+        configuration.putArray("Types").add("REGIONAL");
+        configuration.put("IpAddressType", ipAddressType);
+        return props;
+    }
+
+    @Test
+    void createSendsTheIpAddressTypeBesideTheEndpointType() {
+        when(apiGateway.createDomainName(eq(REGION), anyMap())).thenReturn(regionalDomain(DOMAIN));
+
+        provisioner.provision(resource(DOMAIN_TYPE), domainPropsWithIpAddressType("dualstack"), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(apiGateway).createDomainName(eq(REGION), request.capture());
+        assertEquals(Map.of("types", List.of("REGIONAL"), "ipAddressType", "dualstack"),
+                request.getValue().get("endpointConfiguration"));
+    }
+
+    @Test
+    void createSendsTheIpAddressTypeOfAnEndpointConfigurationThatHasNoTypes() {
+        when(apiGateway.createDomainName(eq(REGION), anyMap())).thenReturn(regionalDomain(DOMAIN));
+        ObjectNode props = domainProps(CERTIFICATE_ARN, "TLS_1_2");
+        props.putObject("EndpointConfiguration").put("IpAddressType", "ipv4");
+
+        provisioner.provision(resource(DOMAIN_TYPE), props, ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(apiGateway).createDomainName(eq(REGION), request.capture());
+        assertEquals(Map.of("ipAddressType", "ipv4"), request.getValue().get("endpointConfiguration"));
+    }
+
+    @Test
+    void updatePatchesTheIpAddressTypeWhenItChanges() {
+        CustomDomain existing = regionalDomain(DOMAIN);
+        existing.setIpAddressType("ipv4");
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenReturn(existing);
+        when(apiGateway.updateDomainName(eq(REGION), eq(DOMAIN), anyList())).thenReturn(regionalDomain(DOMAIN));
+
+        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), domainPropsWithIpAddressType("dualstack"), ctx(DOMAIN));
+
+        verify(apiGateway).updateDomainName(REGION, DOMAIN,
+                List.of(replace("/endpointConfiguration/ipAddressType", "dualstack")));
+    }
+
+    @Test
+    void updateGivingTheIpAddressTypeToADomainThatHasNoneAddsIt() {
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenReturn(regionalDomain(DOMAIN));
+        when(apiGateway.updateDomainName(eq(REGION), eq(DOMAIN), anyList())).thenReturn(regionalDomain(DOMAIN));
+
+        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), domainPropsWithIpAddressType("ipv4"), ctx(DOMAIN));
+
+        verify(apiGateway).updateDomainName(REGION, DOMAIN,
+                List.of(replace("/endpointConfiguration/ipAddressType", "ipv4")));
+    }
+
+    @Test
+    void updateWithTheSameIpAddressTypeDoesNotPatch() {
+        CustomDomain existing = regionalDomain(DOMAIN);
+        existing.setIpAddressType("dualstack");
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenReturn(existing);
+
+        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), domainPropsWithIpAddressType("dualstack"), ctx(DOMAIN));
+
+        verify(apiGateway, never()).updateDomainName(any(), any(), anyList());
+    }
+
+    @Test
+    void updateThatDropsTheIpAddressTypeKeepsTheStoredOne() {
+        CustomDomain existing = regionalDomain(DOMAIN);
+        existing.setIpAddressType("dualstack");
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenReturn(existing);
+
+        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), domainProps(CERTIFICATE_ARN, "TLS_1_2"), ctx(DOMAIN));
+
+        verify(apiGateway, never()).updateDomainName(any(), any(), anyList());
+    }
+
     @Test
     void updateDrivesTagsToTheTemplate() {
         CustomDomain existing = regionalDomain(DOMAIN);

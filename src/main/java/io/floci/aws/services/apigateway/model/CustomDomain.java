@@ -19,6 +19,7 @@ public class CustomDomain {
     private String distributionDomainName;
     private String distributionHostedZoneId;
     private String endpointConfigurationType; // REGIONAL or EDGE
+    private String ipAddressType; // ipv4 or dualstack, null until a request sets it
     private String domainNameStatus; // AVAILABLE, UPDATING, PENDING
     private String securityPolicy;
     private String routingMode;
@@ -66,6 +67,9 @@ public class CustomDomain {
 
     public String getEndpointConfigurationType() { return endpointConfigurationType; }
     public void setEndpointConfigurationType(String endpointConfigurationType) { this.endpointConfigurationType = endpointConfigurationType; }
+
+    public String getIpAddressType() { return ipAddressType; }
+    public void setIpAddressType(String ipAddressType) { this.ipAddressType = ipAddressType; }
 
     public String getDomainNameStatus() { return domainNameStatus; }
     public void setDomainNameStatus(String domainNameStatus) { this.domainNameStatus = domainNameStatus; }
