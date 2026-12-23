@@ -2750,6 +2750,36 @@ class LambdaServiceTest {
         assertEquals(List.of("customer-code"), s3.listBuckets().stream().map(b -> b.getName()).toList());
     }
 
+    /** The warm pool may start environments ahead of the calls, so it hears of everything new that calls reach. */
+    @Test
+    void theWarmPoolHearsOfEveryDeployment() throws Exception {
+        S3Service s3 = singleAccountS3();
+        String zip = createZipBase64("index.js");
+        when(s3.openObject("code-bucket", "function.zip", null)).thenAnswer(call -> heldObject(zip));
+        WarmPool pool = mock(WarmPool.class);
+        List<String> deployed = new ArrayList<>();
+        doAnswer(call -> deployed.add(call.<LambdaFunction>getArgument(0).getVersion() + " as " + call.getArgument(1)))
+                .when(pool).deployed(any(), any());
+        LambdaService backed = s3BackedService(s3, pool, new ZipExtractor());
+        String name = "deployed-" + UUID.randomUUID();
+        Map<String, Object> request = baseRequest(name);
+        request.put("Code", Map.of("S3Bucket", "code-bucket", "S3Key", "function.zip"));
+
+        backed.createFunction(REGION, request);
+        assertEquals(List.of("$LATEST as null"), deployed);
+        backed.onS3ObjectUpdated(new S3ObjectUpdatedEvent("code-bucket", "function.zip"));
+        backed.updateFunctionConfiguration(REGION, name, Map.of("MemorySize", 512));
+        backed.publishVersion(REGION, name, null);
+        backed.createAlias(REGION, name, "live", "1", null, null);
+        assertEquals(List.of("$LATEST as null", "$LATEST as null", "$LATEST as null", "1 as 1", "1 as live"), deployed);
+
+        deployed.clear();
+        backed.updateFunctionCode(REGION, name, Map.of("ZipFile", zipWithBody("second"), "Publish", true));
+        backed.updateAlias(REGION, name, "live", null, "described", null);
+        backed.updateAlias(REGION, name, "live", "2", null, null);
+        assertEquals(List.of("$LATEST as null", "2 as 2", "2 as live"), deployed);
+    }
+
     /** An S3 mock where one account owns every bucket, so a function and the upload name the same bucket. */
     private static S3Service singleAccountS3() {
         S3Service s3 = mock(S3Service.class);

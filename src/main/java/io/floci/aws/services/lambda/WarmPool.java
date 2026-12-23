@@ -34,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
@@ -48,6 +49,9 @@ import java.util.function.Predicate;
  *    least-recently-used idle container of any function to make room.
  *  - {@code true}: each invocation gets a fresh container that is stopped immediately
  *    after the invocation completes.
+ *
+ * In the first mode, the functions {@code pre-initialized-functions} names get environments when they are deployed,
+ * ahead of their calls. Each stays in the pool until its first call.
  */
 @ApplicationScoped
 @Startup
@@ -57,6 +61,11 @@ public class WarmPool implements ContainerTeardown, Resettable {
 
     private static final int DEFAULT_MAX_POOL_SIZE = Math.max(4, Runtime.getRuntime().availableProcessors());
 
+    /** How long an environment may initialize ahead of its first call, unless the function's timeout is longer. */
+    private static final int AHEAD_INIT_SECONDS = 130;
+    /** How long an environment ahead of calls waits for the calls that are starting theirs. */
+    private static final long AHEAD_YIELD_NANOS = TimeUnit.SECONDS.toNanos(10);
+
     private final LambdaRuntimeLauncher lambdaRuntimeLauncher;
     private final ProvisionedConcurrencyPool provisioned;
     private final EmulatorConfig config;
@@ -65,6 +74,12 @@ public class WarmPool implements ContainerTeardown, Resettable {
     private final int maxIdleTotal;
     private final long drainTimeoutNanos;
     private final DeadlineWaits waits;
+    private final PreInitializedFunctions preInitialized;
+    /** Few environments initialize ahead of calls at once, so that they leave the machine to the calls. */
+    private final Semaphore initializingAhead =
+            new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 8));
+    /** The environments in the pool that no call has used yet. */
+    private final Set<ContainerHandle> awaitingFirstCall = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, PoolState> poolStates = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<ContainerHandle, Lease> activeLeases = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<ContainerHandle, String> owned = new ConcurrentHashMap<>();
@@ -87,6 +102,8 @@ public class WarmPool implements ContainerTeardown, Resettable {
         private boolean draining;
         private boolean stopped;
         private int activeLaunches;
+        /** Those of the active launches that a call waits for. */
+        private int callLaunches;
         private long deadlineNanos;
     }
 
@@ -99,7 +116,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
     }
 
     private record IdleEntry(PoolState poolState, String environmentKey,
-                             ArrayDeque<ContainerHandle> idle, ContainerHandle handle) {
+                             ArrayDeque<ContainerHandle> idle, ContainerHandle handle, boolean awaitsFirstCall) {
     }
 
     @Inject
@@ -122,6 +139,8 @@ public class WarmPool implements ContainerTeardown, Resettable {
         this.maxIdleTotal = resolveMaxTotal(config);
         this.drainTimeoutNanos = TimeUnit.SECONDS.toNanos(resolveDrainTimeout(config));
         this.waits = waits;
+        this.preInitialized = config.services().lambda().preInitializedFunctions()
+                .map(PreInitializedFunctions::of).orElse(PreInitializedFunctions.NONE);
     }
 
     public WarmPool(LambdaRuntimeLauncher launcher, EmulatorConfig config, Clock clock) {
@@ -138,6 +157,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
         this.maxIdleTotal = 0;
         this.drainTimeoutNanos = TimeUnit.SECONDS.toNanos(15);
         this.waits = DeadlineWaits.SYSTEM;
+        this.preInitialized = PreInitializedFunctions.NONE;
     }
 
     static int resolveDrainTimeout(EmulatorConfig config) {
@@ -277,7 +297,9 @@ public class WarmPool implements ContainerTeardown, Resettable {
      */
     public ContainerHandle acquire(LambdaFunction fn) {
         awaitEnvironmentInit(fn);
-        return acquireEnvironment(fn);
+        ContainerHandle handle = acquireEnvironment(fn);
+        awaitingFirstCall.remove(handle);
+        return handle;
     }
 
     /**
@@ -300,19 +322,23 @@ public class WarmPool implements ContainerTeardown, Resettable {
             return false;
         }
         try {
-            ContainerHandle handle = acquireEnvironment(fn);
-            try {
-                handle.getRuntimeApiServer().awaitInitialization(timeoutMs);
-            } catch (Exception | Error e) {
-                destroyHandle(handle);
-                throw e;
-            }
-            release(handle);
+            releaseInitialized(acquireEnvironment(fn), timeoutMs);
             return true;
         } finally {
             initializing.remove(environmentKey, done);
             done.complete(null);
         }
+    }
+
+    /** Returns an environment to the pool once its init has finished, or stops it when the init fails. */
+    private void releaseInitialized(ContainerHandle handle, long timeoutMs) throws Exception {
+        try {
+            handle.getRuntimeApiServer().awaitInitialization(timeoutMs);
+        } catch (Exception | Error e) {
+            destroyHandle(handle);
+            throw e;
+        }
+        release(handle);
     }
 
     private void awaitEnvironmentInit(LambdaFunction fn) {
@@ -337,26 +363,21 @@ public class WarmPool implements ContainerTeardown, Resettable {
         }
         boolean ephemeral = config != null && config.services().lambda().ephemeral();
         ContainerHandle handle = null;
-        PoolState poolState = null;
-        long leaseEpoch = 0;
-        String environmentKey = executionEnvironmentKey(fn);
-        String functionScope = ephemeral ? null : functionScope(fn);
+        Lease lease = null;
 
         if (!ephemeral) {
             synchronized (capLock) {
                 requireCurrentAdmission(admission);
-                poolState = poolStates.computeIfAbsent(fn.getFunctionName(), ignored -> new PoolState());
-                synchronized (poolState) {
-                    leaseEpoch = poolState.epochByEnvironment.computeIfAbsent(environmentKey, ignored -> 0L);
-                }
+                lease = lease(fn);
             }
+            PoolState poolState = lease.poolState();
             // Probe outside the locks, then recheck this acquisition's lifecycle before leasing.
             while (true) {
                 ContainerHandle candidate;
                 synchronized (capLock) {
                     requireCurrentAdmission(admission);
                     synchronized (poolState) {
-                        ArrayDeque<ContainerHandle> idle = poolState.idleByEnvironment.get(environmentKey);
+                        ArrayDeque<ContainerHandle> idle = poolState.idleByEnvironment.get(lease.environmentKey());
                         candidate = idle == null ? null : idle.pollFirst();
                     }
                 }
@@ -378,28 +399,50 @@ public class WarmPool implements ContainerTeardown, Resettable {
                 stopQuietly(candidate);
             }
         }
+        return lend(fn, handle, lease, admission, false);
+    }
 
+    /** What a container started or taken now for {@code fn} belongs to. Called with {@link #capLock} held. */
+    private Lease lease(LambdaFunction fn) {
+        String environmentKey = executionEnvironmentKey(fn);
+        PoolState poolState = poolStates.computeIfAbsent(fn.getFunctionName(), ignored -> new PoolState());
+        synchronized (poolState) {
+            return new Lease(poolState, poolState.epochByEnvironment.computeIfAbsent(environmentKey, ignored -> 0L),
+                    environmentKey, functionScope(fn));
+        }
+    }
+
+    /**
+     * Lends {@code handle}, or a container launched now when it is null.
+     *
+     * @param lease null for a container that never returns to the pool
+     * @param ahead whether no call waits for the container
+     */
+    private ContainerHandle lend(LambdaFunction fn, ContainerHandle handle, Lease lease, LifecycleState admission,
+                                 boolean ahead) {
         boolean launching = handle == null;
         if (launching) {
             synchronized (capLock) {
                 requireCurrentAdmission(admission);
                 admission.activeLaunches++;
+                admission.callLaunches += ahead ? 0 : 1;
             }
         }
         try {
             if (launching) {
-                LOG.debugv(ephemeral ? "Ephemeral start for function: {0}" : "Cold start for function: {0}",
+                LOG.debugv(lease == null ? "Ephemeral start for function: {0}" : "Cold start for function: {0}",
                         fn.getFunctionName());
-                handle = launchWithinBudget(fn);
-                owned.put(handle, environmentKey);
+                // Only a call may cost another function its idle container.
+                handle = ahead ? lambdaRuntimeLauncher.launch(fn) : launchWithinBudget(fn);
+                owned.put(handle, executionEnvironmentKey(fn));
             } else {
                 LOG.debugv("Reusing warm container for function: {0}", fn.getFunctionName());
             }
             boolean rejected;
             synchronized (capLock) {
                 rejected = admission.stopped || admission != lifecycleState;
-                if (!rejected && !ephemeral) {
-                    activeLeases.put(handle, new Lease(poolState, leaseEpoch, environmentKey, functionScope));
+                if (!rejected && lease != null) {
+                    activeLeases.put(handle, lease);
                 }
                 if (!rejected) {
                     handle.setState(ContainerState.BUSY);
@@ -421,9 +464,85 @@ public class WarmPool implements ContainerTeardown, Resettable {
             if (launching) {
                 synchronized (capLock) {
                     admission.activeLaunches--;
+                    admission.callLaunches -= ahead ? 0 : 1;
                     capLock.notifyAll();
                 }
             }
+        }
+    }
+
+    /**
+     * Called once {@code fn} is deployed, or an alias names it. Starts the environments that the configuration wants
+     * waiting for its calls, in the background, as Lambda does for some functions: it "might occasionally initialize
+     * execution environments ahead of invocation requests" (Lambda Developer Guide, execution environment lifecycle).
+     *
+     * @param qualifier the version or alias that calls name to reach {@code fn}, or null for its unpublished version
+     */
+    void deployed(LambdaFunction fn, String qualifier) {
+        int environments = preInitialized.environments(fn.getFunctionName(), qualifier);
+        if (environments == 0 || fn.isHotReload() || config.services().lambda().ephemeral()) {
+            return;
+        }
+        LifecycleState admission;
+        Lease lease;
+        synchronized (capLock) {
+            admission = lifecycleState;
+            if (admission.draining || admission.stopped) {
+                return;
+            }
+            lease = lease(fn);
+        }
+        for (int i = 0; i < environments; i++) {
+            Thread.ofVirtual().name("lambda-pre-initialize").start(() -> initializeAhead(fn, lease, admission));
+        }
+    }
+
+    /**
+     * Puts one initialized environment of {@code fn} into the pool. One that fails, or that a later deployment or a
+     * deletion overtakes, never gets there, so a call at worst finds what it would have found without it.
+     */
+    private void initializeAhead(LambdaFunction fn, Lease lease, LifecycleState admission) {
+        initializingAhead.acquireUninterruptibly();
+        try {
+            yieldToCalls(admission);
+            if (isStale(lease)) {
+                return;
+            }
+            ContainerHandle handle = lend(fn, null, lease, admission, true);
+            awaitingFirstCall.add(handle);
+            releaseInitialized(handle, Math.max(AHEAD_INIT_SECONDS, fn.getTimeout()) * 1000L);
+            if (awaitingFirstCall.contains(handle)) {
+                LOG.infov("An environment of function {0} waits for its first call", fn.getFunctionName());
+            }
+        } catch (Exception failure) {
+            LOG.infov("No environment of function {0} could start ahead of its calls: {1}", fn.getFunctionName(),
+                    failure.getMessage() == null ? failure.toString() : failure.getMessage());
+        } finally {
+            initializingAhead.release();
+        }
+    }
+
+    /** Whether the next call of the function finds an environment that started ahead of it. */
+    boolean awaitsFirstCall(String functionName) {
+        return awaitingFirstCall.stream().anyMatch(handle -> handle.getState() == ContainerState.WARM
+                && handle.getFunctionName().equals(functionName));
+    }
+
+    /** Lets the calls that are starting an environment go first, for a while. */
+    private void yieldToCalls(LifecycleState admission) throws InterruptedException {
+        long deadline = waits.nanoTime() + AHEAD_YIELD_NANOS;
+        synchronized (capLock) {
+            long remaining;
+            while (admission.callLaunches > 0 && !admission.draining && !admission.stopped
+                    && (remaining = deadline - waits.nanoTime()) > 0) {
+                waits.waitOn(capLock, remaining);
+            }
+        }
+    }
+
+    private static boolean isStale(Lease lease) {
+        synchronized (lease.poolState()) {
+            return lease.epoch() != lease.poolState().epochByEnvironment.getOrDefault(lease.environmentKey(), 0L);
         }
     }
 
@@ -553,13 +672,13 @@ public class WarmPool implements ContainerTeardown, Resettable {
     }
 
     /**
-     * Removes idle containers, oldest {@code lastUsed} first across every function, until at
-     * most {@code keep} remain, and returns the removed handles for the caller to stop outside
-     * the locks. Must be called under {@link #capLock}. The snapshot and the removal take each
-     * pool's lock separately, so a handle that {@link #acquire} pops in between is simply no
-     * longer in its deque and is left to its new lease. A drain in that window detaches the
-     * whole deque from its pool and stops its contents itself; the removal checks the deque is
-     * still the live one for its environment, so a drained handle is not stopped twice.
+     * Removes idle containers, oldest {@code lastUsed} first across every function but those that
+     * wait for their first call last, until at most {@code keep} remain, and returns the removed
+     * handles for the caller to stop outside the locks. Must be called under {@link #capLock}. The
+     * snapshot and the removal take each pool's lock separately, so a handle that {@link #acquire}
+     * pops in between is simply no longer in its deque and is left to its new lease. A drain in that
+     * window detaches the whole deque from its pool and stops its contents itself; the removal checks
+     * the deque is still the live one for its environment, so a drained handle is not stopped twice.
      */
     private List<ContainerHandle> evictIdleBeyond(int keep) {
         List<IdleEntry> entries = new ArrayList<>();
@@ -567,7 +686,8 @@ public class WarmPool implements ContainerTeardown, Resettable {
             synchronized (poolState) {
                 for (Map.Entry<String, ArrayDeque<ContainerHandle>> idle : poolState.idleByEnvironment.entrySet()) {
                     for (ContainerHandle handle : idle.getValue()) {
-                        entries.add(new IdleEntry(poolState, idle.getKey(), idle.getValue(), handle));
+                        entries.add(new IdleEntry(poolState, idle.getKey(), idle.getValue(), handle,
+                                awaitingFirstCall.contains(handle)));
                     }
                 }
             }
@@ -576,7 +696,8 @@ public class WarmPool implements ContainerTeardown, Resettable {
         if (excess <= 0) {
             return List.of();
         }
-        entries.sort(Comparator.comparingLong(entry -> entry.handle().getLastUsedMs()));
+        entries.sort(Comparator.comparing(IdleEntry::awaitsFirstCall)
+                .thenComparingLong(entry -> entry.handle().getLastUsedMs()));
         List<ContainerHandle> evicted = new ArrayList<>(excess);
         for (IdleEntry entry : entries.subList(0, excess)) {
             synchronized (entry.poolState()) {
@@ -828,7 +949,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
             synchronized (poolState) {
                 for (ArrayDeque<ContainerHandle> idle : poolState.idleByEnvironment.values()) {
                     idle.removeIf(handle -> {
-                        if (handle.getState() == ContainerState.WARM
+                        if (handle.getState() == ContainerState.WARM && !awaitingFirstCall.contains(handle)
                                 && (now - handle.getLastUsedMs()) >= idleTimeoutMs) {
                             toEvict.add(handle);
                             return true;
@@ -926,6 +1047,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
                 return;
             }
             pendingTeardown.add(handle);
+            awaitingFirstCall.remove(handle);
             lambdaRuntimeLauncher.stop(handle);
             owned.remove(handle);
             pendingTeardown.remove(handle);
