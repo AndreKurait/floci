@@ -5,11 +5,13 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.docker.LaunchActivity;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.applicationautoscaling.LambdaCapacityAdjuster;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.EnvironmentKeyCheckedLauncher;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
@@ -914,11 +916,101 @@ class ProvisionedConcurrencyPoolTest {
         first.initialized.complete(null);
         ready();
         assertSame(first.handle, pool.acquire(version, "live"));
+        replacementTarget(false);
         put(2);
         assertEquals(0, first.stops.get());
         assertEquals(ContainerState.BUSY, first.handle.getState());
         assertTrue(pool.release(first.handle, false));
         assertEquals(1, first.stops.get());
+    }
+
+    // Catches: a scaling policy under load that stops the environments the function has before it starts more.
+    @Test
+    void aHigherNumberKeepsTheEnvironmentsThatAreThere() throws Exception {
+        put(1);
+        Environment first = launched();
+        first.initialized.complete(null);
+        ready();
+        assertSame(first.handle, pool.acquire(version, "live"));
+
+        put(3);
+        List<Environment> added = List.of(launched(), launched());
+        assertStatus("IN_PROGRESS", 3, 1, 0);
+        added.forEach(environment -> environment.initialized.complete(null));
+        awaitAvailable(2);
+
+        assertStatus("READY", 3, 3, 2);
+        assertTrue(pool.release(first.handle, false));
+        assertStatus("READY", 3, 3, 3);
+        assertEquals(0, first.stops.get());
+        assertEquals(3, launcher.starts.get());
+    }
+
+    @Test
+    void aLowerNumberStopsIdleEnvironmentsAtOnceAndUsedOnesAfterTheirCalls() throws Exception {
+        put(3);
+        List<Environment> environments = List.of(launched(), launched(), launched());
+        environments.forEach(environment -> environment.initialized.complete(null));
+        awaitAvailable(3);
+        ContainerHandle used = pool.acquire(version, "live");
+        ContainerHandle alsoUsed = pool.acquire(version, "live");
+
+        put(1);
+        assertStatus("READY", 1, 1, 0);
+        assertEquals(1, stops(environments));
+        assertTrue(pool.release(used, false));
+        assertEquals(2, stops(environments));
+        assertTrue(pool.release(alsoUsed, false));
+
+        assertStatus("READY", 1, 1, 1);
+        assertEquals(2, stops(environments));
+        assertEquals(3, launcher.starts.get());
+    }
+
+    @Test
+    void aNumberLoweredWhileEnvironmentsStartKeepsAsManyAsItAsksFor() throws Exception {
+        put(3);
+        List<Environment> environments = List.of(launched(), launched(), launched());
+
+        put(1);
+        environments.getFirst().initialized.complete(null);
+        awaitAvailable(1);
+        environments.forEach(environment -> environment.initialized.complete(null));
+        await().atMost(Duration.ofSeconds(5)).until(() -> stops(environments) == 2);
+
+        assertEquals(0, environments.getFirst().stops.get());
+        assertStatus("READY", 1, 1, 1);
+        assertEquals(3, launcher.starts.get());
+    }
+
+    /** A target of Application Auto Scaling raises the number to its minimum capacity when it is registered. */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void aScalingTargetRaisesTheNumberAndStartsNoMoreThanTheLimit(int limit) throws Exception {
+        limitEnvironments(limit, new LambdaConcurrencyLimiter());
+        put(1);
+        if (limit > 0) {
+            launched().initialized.complete(null);
+        }
+        awaitAvailable(1);
+        ready();
+
+        new LambdaCapacityAdjuster(pool, new RegionResolver(REGION, ACCOUNT))
+                .setCapacity("function:example:live", 10, REGION);
+
+        assertStatus("READY", 10, 10, 10);
+        assertNull(launcher.launched.poll(300, TimeUnit.MILLISECONDS));
+        assertEquals(limit, launcher.starts.get());
+    }
+
+    private void assertStatus(String status, int requested, int allocated, int available) {
+        ProvisionedConcurrencyPool.Status actual = get();
+        assertEquals(List.of(status, requested, allocated, available),
+                List.of(actual.status(), actual.requested(), actual.allocated(), actual.available()));
+    }
+
+    private static int stops(List<Environment> environments) {
+        return environments.stream().mapToInt(environment -> environment.stops.get()).sum();
     }
 
     // Catches: the idle warm-pool total (128 by default) capping provisioned concurrency again, which
@@ -1163,6 +1255,7 @@ class ProvisionedConcurrencyPoolTest {
         first.initialized.complete(null);
         ready();
         launcher.stopFailures.set(2);
+        replacementTarget(false);
 
         assertEquals("IN_PROGRESS", assertDoesNotThrow(() -> put(2)).status());
         assertTrue(first.alive);
