@@ -232,7 +232,15 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     private record ImportPlan(OpenAPI openAPI, String pathPrefix, List<AuthorizerSpec> authorizerSpecs,
                               List<String> warnings, List<String> importInfo) {}
 
-    private ImportPlan plan(String specBody, String basePathMode, boolean failOnWarnings) {
+    /**
+     * What an import with {@code basePathMode} puts before the path of each route of the definition. A definition the
+     * import refuses is refused here too, with {@code failOnWarnings} one that has a warning.
+     */
+    public static String routePrefix(String specBody, String basePathMode, boolean failOnWarnings) {
+        return plan(specBody, basePathMode, failOnWarnings).pathPrefix();
+    }
+
+    private static ImportPlan plan(String specBody, String basePathMode, boolean failOnWarnings) {
         if (specBody == null || specBody.isBlank()) {
             throw new AwsException("BadRequestException", "Body is required for OpenAPI import", 400);
         }

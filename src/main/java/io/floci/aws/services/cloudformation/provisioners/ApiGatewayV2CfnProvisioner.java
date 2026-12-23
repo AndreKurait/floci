@@ -13,9 +13,11 @@ import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.apigatewayv2.model.VpcLink;
+import io.floci.aws.services.cloudformation.CfnRolePass;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -36,6 +38,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -61,6 +64,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String VPC_LINK = "AWS::ApiGatewayV2::VpcLink";
 
     private static final String AUTHORIZER_SNAPSHOT = CfnRollback.API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
+    private static final String API_SNAPSHOT = CfnRollback.API_GATEWAY_V2_API_UPDATE_SNAPSHOT_ATTR;
     private static final String ROUTE_SNAPSHOT = CfnRollback.API_GATEWAY_V2_ROUTE_UPDATE_SNAPSHOT_ATTR;
     private static final String STAGE_SNAPSHOT = CfnRollback.API_GATEWAY_V2_STAGE_UPDATE_SNAPSHOT_ATTR;
     private static final String BODY_ROUTE_IDS_ATTR = "__FlociApiGatewayV2BodyRouteIds";
@@ -72,13 +76,15 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private final ApiGatewayV2Service apiGatewayV2Service;
     private final S3Service s3Service;
     private final ObjectMapper objectMapper;
+    private final CfnRolePass rolePass;
 
     @Inject
     public ApiGatewayV2CfnProvisioner(ApiGatewayV2Service apiGatewayV2Service, S3Service s3Service,
-                                      ObjectMapper objectMapper) {
+                                      ObjectMapper objectMapper, CfnRolePass rolePass) {
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.s3Service = s3Service;
         this.objectMapper = objectMapper;
+        this.rolePass = rolePass;
     }
 
     @Override
@@ -256,6 +262,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (!result.applicable()
                 && (resource.getAttributes().containsKey(AUTHORIZER_SNAPSHOT)
                         || resource.getAttributes().containsKey(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR)
+                        || resource.getAttributes().containsKey(API_SNAPSHOT)
                         || resource.getAttributes().containsKey(ROUTE_SNAPSHOT)
                         || resource.getAttributes().containsKey(STAGE_SNAPSHOT))) {
             return new UpdateCleanupResult(true, true, null, 0, null);
@@ -268,6 +275,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(API_REPLACEMENT_BODY_IDS_ATTR);
         resource.getAttributes().remove(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT);
+        resource.getAttributes().remove(API_SNAPSHOT);
         resource.getAttributes().remove(ROUTE_SNAPSHOT);
         resource.getAttributes().remove(STAGE_SNAPSHOT);
         resource.getAttributes().remove(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR);
@@ -303,6 +311,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (STAGE.equals(resource.getResourceType())) {
             return rollbackStageUpdate(resource);
         }
+        if (API.equals(resource.getResourceType())) {
+            return rollbackApiUpdate(resource);
+        }
         return false;
     }
 
@@ -326,6 +337,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (!API.equals(previous.getResourceType())) {
             return;
         }
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, API_SNAPSHOT);
         retainBodyResourceIds(previous, BODY_ROUTE_IDS_ATTR, bodyResourceIds(attempted, BODY_ROUTE_IDS_ATTR));
         retainBodyResourceIds(previous, BODY_INTEGRATION_IDS_ATTR,
                 bodyResourceIds(attempted, BODY_INTEGRATION_IDS_ATTR));
@@ -348,6 +360,15 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         req.put("routeSelectionExpression", ctx.resolveOptional(props, "RouteSelectionExpression"));
         req.put("description", ctx.resolveOptional(props, "Description"));
         req.put("apiKeySelectionExpression", ctx.resolveOptional(props, "ApiKeySelectionExpression"));
+        req.put("version", ctx.resolveOptionalWritten(props, "Version"));
+        req.put("disableExecuteApiEndpoint", ctx.resolveOptionalBoolean(props, "DisableExecuteApiEndpoint"));
+        req.put("disableSchemaValidation", ctx.resolveOptionalBoolean(props, "DisableSchemaValidation"));
+        req.put("ipAddressType", ctx.resolveOptionalWritten(props, "IpAddressType"));
+        req.put("target", ctx.resolveOptionalWritten(props, "Target"));
+        req.put("routeKey", ctx.resolveOptionalWritten(props, "RouteKey"));
+        String credentialsArn = ctx.resolveOptionalWritten(props, "CredentialsArn");
+        rolePass.require(credentialsArn, "apigateway", region);
+        req.put("credentialsArn", credentialsArn);
 
         Map<String, String> tags = parseTags(props != null ? props.get("Tags") : null, engine);
         if (!tags.isEmpty()) {
@@ -360,32 +381,111 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
         // Read before anything changes, so a document that cannot be read leaves the API as it was.
         JsonNode body = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
+        String basePath = ctx.resolveOptionalWritten(props, "BasePath");
+        boolean failOnWarnings = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "FailOnWarnings"));
+        String routePrefix = body == null || basePath == null && !failOnWarnings ? ""
+                : ApiGatewayV2OpenApiImporter.routePrefix(body.toString(), basePath, failOnWarnings);
 
+        // A snapshot describes the update in flight; one an earlier update left behind is stale.
+        r.getAttributes().remove(API_SNAPSHOT);
         if (ctx.isUpdate() && !req.get("protocolType").equals(
                 apiGatewayV2Service.getApi(region, ctx.priorPhysicalId()).getProtocolType())) {
-            replaceApi(r, body, ctx, req);
+            replaceApi(r, body, routePrefix, ctx, req);
             return;
         }
-        boolean created = !ctx.isUpdate();
-        Api api;
-        if (created) {
-            api = apiGatewayV2Service.createApi(region, req);
-        } else {
-            api = apiGatewayV2Service.updateApi(region, ctx.priorPhysicalId(), req);
-        }
-        setApiAttributes(r, api, ctx);
         // A Body that cannot be materialized fails the provision after the API exists. Its own
         // rollback has already removed what it generated, or kept the ids of what it could not, and
-        // on a kept API put back the routes, integrations and authorizers it replaced; what
-        // UpdateApi changed stays. An API this provision created is then deleted too, with every
-        // child it still has, or left marked for the stack's rollback when that delete fails.
-        CfnRollback.guarded(r, ctx, created,
+        // on a kept API put back the routes, integrations and authorizers it replaced; the snapshot
+        // puts back what UpdateApi changed. An API this provision created is deleted instead, with
+        // every child it still has, or left marked for the stack's rollback when that delete fails.
+        if (ctx.isUpdate()) {
+            String apiId = ctx.priorPhysicalId();
+            rememberApi(r, region, apiId);
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackApiUpdate(r), () -> {
+                setApiAttributes(r, apiGatewayV2Service.updateApi(region, apiId, req), ctx);
+                rememberBody(r, reconcileBodyRoutes(r, region, apiId, body, routePrefix));
+            });
+            return;
+        }
+        Api api = apiGatewayV2Service.createApi(region, req);
+        setApiAttributes(r, api, ctx);
+        CfnRollback.guarded(r, ctx, true,
                 () -> deleteApi(region, api.getApiId()),
                 () -> { },
-                () -> reconcileBodyRoutes(r, region, api.getApiId(), body));
+                () -> reconcileBodyRoutes(r, region, api.getApiId(), body, routePrefix));
     }
 
-    private void replaceApi(StackResource resource, JsonNode body, ProvisionContext ctx,
+    private void rememberApi(StackResource resource, String region, String apiId) {
+        ObjectNode snapshot = objectMapper.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("apiId", apiId);
+        snapshot.set("api", objectMapper.valueToTree(apiGatewayV2Service.getApi(region, apiId)));
+        snapshot.set("quickCreate", objectMapper.valueToTree(quickCreated(region, apiId)));
+        snapshot.put("quickCreatedStage", quickCreatedStage(region, apiId).isPresent());
+        resource.getAttributes().put(API_SNAPSHOT, snapshot.toString());
+    }
+
+    /** Adds the Body resources an update has replaced to its snapshot, for a rollback after a later failure. */
+    private void rememberBody(StackResource resource, ApiChildren replaced) {
+        ObjectNode snapshot = (ObjectNode) CfnRollback.updateSnapshot(resource, API_SNAPSHOT);
+        snapshot.set("body", objectMapper.valueToTree(replaced));
+        resource.getAttributes().put(API_SNAPSHOT, snapshot.toString());
+    }
+
+    private ApiChildren quickCreated(String region, String apiId) {
+        return new ApiChildren(
+                apiGatewayV2Service.getRoutes(region, apiId).stream().filter(Route::isApiGatewayManaged).toList(),
+                apiGatewayV2Service.getIntegrations(region, apiId).stream()
+                        .filter(Integration::isApiGatewayManaged).toList(),
+                List.of());
+    }
+
+    private Optional<Stage> quickCreatedStage(String region, String apiId) {
+        return apiGatewayV2Service.getStages(region, apiId).stream().filter(Stage::isApiGatewayManaged).findFirst();
+    }
+
+    /**
+     * Puts the API back from the snapshot taken before an in-place update. Its own settings go first, as they say
+     * whether the API's endpoint is open.
+     */
+    private boolean rollbackApiUpdate(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, API_SNAPSHOT);
+        if (snapshot == null) {
+            return false;
+        }
+        String region = JsonNodes.asText(snapshot.required("region"));
+        String apiId = JsonNodes.asText(snapshot.required("apiId"));
+        apiGatewayV2Service.restoreApi(region, objectMapper.convertValue(snapshot.required("api"), Api.class));
+
+        ApiChildren quickCreate = objectMapper.convertValue(snapshot.required("quickCreate"), ApiChildren.class);
+        ApiChildren body = snapshot.has("body")
+                ? objectMapper.convertValue(snapshot.required("body"), ApiChildren.class) : null;
+        List<RuntimeException> failures = new ArrayList<>(cleanupBodyResources(region, apiId,
+                quickCreated(region, apiId).ids().without(quickCreate.ids())));
+        if (!snapshot.required("quickCreatedStage").booleanValue()) {
+            quickCreatedStage(region, apiId).ifPresent(
+                    stage -> apiGatewayV2Service.deleteStage(region, apiId, stage.getStageName()));
+        }
+        if (body != null) {
+            // Both sets stay on the resource until the restore is through, so that a retry finds them.
+            BodyResources replacement = bodyResources(resource).without(body.ids());
+            retainBodyResourceIds(resource, body.ids());
+            failures.addAll(cleanupBodyResources(region, apiId, replacement));
+            restoreChildren(region, apiId, body, replacement.routeIds());
+        }
+        restoreChildren(region, apiId, quickCreate, List.of());
+        if (!failures.isEmpty()) {
+            throw failures.getFirst();
+        }
+        if (body != null) {
+            storeBodyResources(resource, body.ids());
+        }
+        // Spent only once the restore succeeded, so a restore that throws can be tried again.
+        resource.getAttributes().remove(API_SNAPSHOT);
+        return true;
+    }
+
+    private void replaceApi(StackResource resource, JsonNode body, String routePrefix, ProvisionContext ctx,
                             Map<String, Object> request) {
         Map<String, String> previous = new HashMap<>(resource.getAttributes());
         Api replacement = apiGatewayV2Service.createApi(ctx.region(), request);
@@ -401,7 +501,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         resource.getAttributes().put(API_REPLACEMENT_BODY_IDS_ATTR, bodyIds.toString());
         try {
-            reconcileBodyRoutes(resource, ctx.region(), replacement.getApiId(), body);
+            reconcileBodyRoutes(resource, ctx.region(), replacement.getApiId(), body, routePrefix);
         } catch (RuntimeException failure) {
             try {
                 rollbackUpdate(resource);
@@ -452,9 +552,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
      * Reconciles the routes, integrations and authorizers materialized from an ApiGatewayV2 OpenAPI
      * body, {@code null} when the resource declares none. Only ids stored on this resource are
      * removed, so separately declared V2 resources stay outside this generated-resource lifecycle.
+     * {@code routePrefix} goes before the path of each route. Returns those it replaced.
      */
-    private void reconcileBodyRoutes(StackResource r, String region, String apiId, JsonNode body) {
-        BodyResourceState previous = null;
+    private ApiChildren reconcileBodyRoutes(StackResource r, String region, String apiId, JsonNode body,
+                                            String routePrefix) {
+        ApiChildren previous = null;
         try {
             previous = snapshotBodyResources(r, region, apiId);
             // API Gateway requires route keys to be unique. Remove only the tracked body-generated
@@ -467,12 +569,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
 
         if (body == null) {
-            return;
+            return previous;
         }
 
         BodyResources replacement;
         try {
-            replacement = materializeBodyRoutes(region, apiId, body);
+            replacement = materializeBodyRoutes(region, apiId, body, routePrefix);
         } catch (BodyMaterializationException e) {
             rollbackBodyReplacement(r, region, apiId, e.resources(), previous, e);
             throw e;
@@ -482,9 +584,19 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     previous, e);
             throw e;
         }
-        storeBodyResourceIds(r, BODY_ROUTE_IDS_ATTR, replacement.routeIds());
-        storeBodyResourceIds(r, BODY_INTEGRATION_IDS_ATTR, replacement.integrationIds());
-        storeBodyResourceIds(r, BODY_AUTHORIZER_IDS_ATTR, replacement.authorizerIds());
+        storeBodyResources(r, replacement);
+        return previous;
+    }
+
+    private static void storeBodyResources(StackResource r, BodyResources resources) {
+        storeBodyResourceIds(r, BODY_ROUTE_IDS_ATTR, resources.routeIds());
+        storeBodyResourceIds(r, BODY_INTEGRATION_IDS_ATTR, resources.integrationIds());
+        storeBodyResourceIds(r, BODY_AUTHORIZER_IDS_ATTR, resources.authorizerIds());
+    }
+
+    private static BodyResources bodyResources(StackResource r) {
+        return new BodyResources(bodyResourceIds(r, BODY_ROUTE_IDS_ATTR),
+                bodyResourceIds(r, BODY_INTEGRATION_IDS_ATTR), bodyResourceIds(r, BODY_AUTHORIZER_IDS_ATTR));
     }
 
     /**
@@ -492,7 +604,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
      * HTTP operation as the route API Gateway V2 serves, including its OpenAPI security requirement
      * and a route target when it declares an integration extension.
      */
-    private BodyResources materializeBodyRoutes(String region, String apiId, JsonNode body) {
+    private BodyResources materializeBodyRoutes(String region, String apiId, JsonNode body, String routePrefix) {
         List<String> routeIds = new ArrayList<>();
         List<String> integrationIds = new ArrayList<>();
         List<String> authorizerIds = new ArrayList<>();
@@ -519,7 +631,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     }
 
                     Map<String, Object> routeRequest = new HashMap<>();
-                    routeRequest.put("routeKey", openApiRouteKey(method, pathEntry.getKey()));
+                    routeRequest.put("routeKey", openApiRouteKey(method, routePrefix + pathEntry.getKey()));
                     applyOpenApiRouteSecurity(body, operation.getValue(), pathEntry.getKey(), method,
                             authorizers, routeRequest);
                     JsonNode integration = operation.getValue().path("x-amazon-apigateway-integration");
@@ -753,10 +865,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void deleteBodyResources(StackResource r, String region, String apiId) {
-        deleteBodyResources(region, apiId, new BodyResources(
-                bodyResourceIds(r, BODY_ROUTE_IDS_ATTR),
-                bodyResourceIds(r, BODY_INTEGRATION_IDS_ATTR),
-                bodyResourceIds(r, BODY_AUTHORIZER_IDS_ATTR)));
+        deleteBodyResources(region, apiId, bodyResources(r));
         r.getAttributes().remove(BODY_ROUTE_IDS_ATTR);
         r.getAttributes().remove(BODY_INTEGRATION_IDS_ATTR);
         r.getAttributes().remove(BODY_AUTHORIZER_IDS_ATTR);
@@ -774,7 +883,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private BodyResourceState snapshotBodyResources(StackResource r, String region, String apiId) {
+    private ApiChildren snapshotBodyResources(StackResource r, String region, String apiId) {
         List<Route> routes = new ArrayList<>();
         for (String routeId : bodyResourceIds(r, BODY_ROUTE_IDS_ATTR)) {
             try {
@@ -805,21 +914,16 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
-        return new BodyResourceState(routes, integrations, authorizers);
+        return new ApiChildren(routes, integrations, authorizers);
     }
 
     private void rollbackBodyReplacement(StackResource r, String region, String apiId,
-                                         BodyResources replacement, BodyResourceState previous,
+                                         BodyResources replacement, ApiChildren previous,
                                          RuntimeException failure) {
         List<RuntimeException> cleanupFailures = cleanupBodyResources(region, apiId, replacement);
 
         if (previous != null) {
-            storeBodyResourceIds(r, BODY_ROUTE_IDS_ATTR,
-                    previous.routes().stream().map(Route::getRouteId).toList());
-            storeBodyResourceIds(r, BODY_INTEGRATION_IDS_ATTR,
-                    previous.integrations().stream().map(Integration::getIntegrationId).toList());
-            storeBodyResourceIds(r, BODY_AUTHORIZER_IDS_ATTR,
-                    previous.authorizers().stream().map(Authorizer::getAuthorizerId).toList());
+            storeBodyResources(r, previous.ids());
         }
         if (!cleanupFailures.isEmpty()) {
             cleanupFailures.forEach(failure::addSuppressed);
@@ -829,22 +933,28 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         try {
-            // Routes refer to integrations and authorizers, so restore both before their routes.
-            for (Authorizer authorizer : previous.authorizers()) {
-                apiGatewayV2Service.restoreAuthorizer(region, apiId, authorizer);
-            }
-            for (Integration integration : previous.integrations()) {
-                apiGatewayV2Service.restoreIntegration(region, apiId, integration);
-            }
-            for (Route route : previous.routes()) {
-                apiGatewayV2Service.restoreRoute(region, apiId, route, replacement.routeIds());
-            }
+            restoreChildren(region, apiId, previous, replacement.routeIds());
         } catch (RuntimeException restoreFailure) {
             failure.addSuppressed(restoreFailure);
             String reason = restoreFailure.getMessage() != null
                     ? restoreFailure.getMessage()
                     : restoreFailure.getClass().getSimpleName();
             r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
+        }
+    }
+
+    /** Puts children back under their ids; a route with the key of one of {@code replaceableRouteIds} displaces it. */
+    private void restoreChildren(String region, String apiId, ApiChildren children,
+                                 List<String> replaceableRouteIds) {
+        // Routes refer to integrations and authorizers, so restore both before their routes.
+        for (Authorizer authorizer : children.authorizers()) {
+            apiGatewayV2Service.restoreAuthorizer(region, apiId, authorizer);
+        }
+        for (Integration integration : children.integrations()) {
+            apiGatewayV2Service.restoreIntegration(region, apiId, integration);
+        }
+        for (Route route : children.routes()) {
+            apiGatewayV2Service.restoreRoute(region, apiId, route, replaceableRouteIds);
         }
     }
 
@@ -930,10 +1040,28 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private record BodyResources(List<String> routeIds, List<String> integrationIds,
-                                 List<String> authorizerIds) {}
+                                 List<String> authorizerIds) {
 
-    private record BodyResourceState(List<Route> routes, List<Integration> integrations,
-                                     List<Authorizer> authorizers) {}
+        private BodyResources without(BodyResources kept) {
+            return new BodyResources(minus(routeIds, kept.routeIds), minus(integrationIds, kept.integrationIds),
+                    minus(authorizerIds, kept.authorizerIds));
+        }
+
+        private static List<String> minus(List<String> ids, List<String> kept) {
+            return ids.stream().filter(id -> !kept.contains(id)).toList();
+        }
+    }
+
+    /** Children of an API as the service holds them, for a rollback; written into an update's snapshot as JSON. */
+    @RegisterForReflection
+    record ApiChildren(List<Route> routes, List<Integration> integrations, List<Authorizer> authorizers) {
+
+        private BodyResources ids() {
+            return new BodyResources(routes.stream().map(Route::getRouteId).toList(),
+                    integrations.stream().map(Integration::getIntegrationId).toList(),
+                    authorizers.stream().map(Authorizer::getAuthorizerId).toList());
+        }
+    }
 
     private record OpenApiAuthorizerBinding(String authorizationType, String authorizerId) {}
 

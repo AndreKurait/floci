@@ -24,8 +24,14 @@ public class Stage {
     private RouteSettings defaultRouteSettings;
     /** Per-route overrides, keyed by route key (e.g. "POST /orders"). */
     private Map<String, RouteSettings> routeSettings;
+    /** Whether quick create made it, as AWS reports it. */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean apiGatewayManaged;
 
     public Stage() {}
+
+    public boolean isApiGatewayManaged() { return apiGatewayManaged; }
+    public void setApiGatewayManaged(boolean apiGatewayManaged) { this.apiGatewayManaged = apiGatewayManaged; }
 
     public String getStageName() { return stageName; }
     public void setStageName(String stageName) { this.stageName = stageName; }

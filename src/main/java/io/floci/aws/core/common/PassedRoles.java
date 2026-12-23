@@ -1466,7 +1466,7 @@ final class PassedRoles {
     }
 
     /** The roles that are IAM role ARNs; anything else is left for the operation to refuse. */
-    private static List<PassedRole> passed(List<String> roleArns, String service) {
+    static List<PassedRole> passed(List<String> roleArns, String service) {
         List<PassedRole> passed = new ArrayList<>();
         for (String roleArn : roleArns) {
             if (roleArn != null && ROLE_ARN.matcher(roleArn).matches()) {

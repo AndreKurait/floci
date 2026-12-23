@@ -1,0 +1,123 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.path.json.JsonPath;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+
+import java.util.List;
+import java.util.stream.Collectors;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** With IAM enforcement on, a stack passes a role to API Gateway only where whoever runs it may. */
+@QuarkusTest
+@TestProfile(IamEnforcedServiceSettingsProfile.class)
+class CloudFormationRolePassIamIntegrationTest {
+
+    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    private static final String FIRST = "arn:aws:iam::" + ACCOUNT + ":role/first";
+    private static final String SECOND = "arn:aws:iam::" + ACCOUNT + ":role/second";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private final String name = uniqueName("role-pass-");
+    private CloudFormationClient root;
+    private CloudFormationClient caller;
+    private String user;
+
+    @BeforeEach
+    void setUp() {
+        root = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+        user = uniqueName("cfn-");
+        EnforcementFixtures.UserCredentials credentials =
+                EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(ACCOUNT, "iam"), user);
+        caller = AwsTestClients.create(CloudFormationClient.builder(), credentials.accessKeyId(),
+                credentials.secretAccessKey(), Region.US_EAST_1);
+    }
+
+    @AfterEach
+    void tearDown() {
+        CfnStackWaits.deleteStack(root, name);
+        root.close();
+        caller.close();
+    }
+
+    @Test
+    void theCallerOfTheStackNeedsToPassTheRoleOfAQuickCreatedIntegration() {
+        for (String grants : List.of(STACKS, STACKS + "," + pass(FIRST, "lambda"),
+                STACKS + "," + pass(SECOND, "apigateway"))) {
+            allow(grants);
+            caller.createStack(request -> request.stackName(name).templateBody(template(FIRST)));
+            CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+            assertTrue(reasons().contains("iam:PassRole on resource: " + FIRST), reasons());
+            assertEquals(List.of(), credentials());
+            CfnStackWaits.deleteStack(root, name);
+        }
+
+        allow(STACKS + "," + pass(FIRST, "apigateway"));
+        caller.createStack(request -> request.stackName(name).templateBody(template(FIRST)));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+        assertEquals(List.of(FIRST), credentials());
+
+        caller.updateStack(request -> request.stackName(name).templateBody(template(SECOND)));
+        CfnStackWaits.awaitStatus(root, name, "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(reasons().contains("iam:PassRole on resource: " + SECOND), reasons());
+        assertEquals(List.of(FIRST), credentials());
+    }
+
+    private void allow(String statements) {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "stacks",
+                policyOf(statements));
+    }
+
+    private static String pass(String role, String service) {
+        return """
+                {"Effect": "Allow", "Action": "iam:PassRole", "Resource": "%s",
+                 "Condition": {"StringEquals": {"iam:PassedToService": "%s.amazonaws.com"}}}
+                """.formatted(role, service);
+    }
+
+    private String template(String role) {
+        return """
+                {"Resources": {"Api": {"Type": "AWS::ApiGatewayV2::Api", "Properties": {"Name": "%s",
+                 "ProtocolType": "HTTP", "Target": "arn:aws:lambda:us-east-1:%s:function:handler",
+                 "CredentialsArn": "%s"}}}}
+                """.formatted(name, ACCOUNT, role);
+    }
+
+    /** The roles of the integrations of the stack's API; none when there is no API. */
+    private List<String> credentials() {
+        List<String> ids = read("/v2/apis").getList("items.findAll { it.name == '" + name + "' }.apiId");
+        return ids.stream().flatMap(id -> read("/v2/apis/" + id + "/integrations")
+                .<String>getList("items.credentialsArn").stream()).toList();
+    }
+
+    private static JsonPath read(String path) {
+        return RestAssured.given().header("Authorization", auth(ACCOUNT, "apigateway")).get(path)
+                .then().statusCode(200).extract().jsonPath();
+    }
+
+    private String reasons() {
+        return root.describeStackEvents(request -> request.stackName(name)).stackEvents().stream()
+                .map(event -> String.valueOf(event.resourceStatusReason())).collect(Collectors.joining("\n"));
+    }
+}

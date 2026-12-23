@@ -443,6 +443,12 @@ public final class CfnRollback {
     /** The API Gateway V2 authorizer settings, including its optional role, before an in-place update. */
     public static final String API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2AuthorizerUpdate";
 
+    /**
+     * The API Gateway V2 API as it was before an in-place update: its settings, what quick create made for it, and,
+     * once the update replaced them, the routes, integrations and authorizers of its {@code Body}.
+     */
+    public static final String API_GATEWAY_V2_API_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2ApiUpdate";
+
     /** The API Gateway V2 route as it was before an in-place update. */
     public static final String API_GATEWAY_V2_ROUTE_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayV2RouteUpdate";
 

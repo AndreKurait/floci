@@ -15,7 +15,7 @@ AWS::ApiGateway::RestApi	own
 AWS::ApiGateway::Stage	own
 AWS::ApiGateway::UsagePlan	own
 AWS::ApiGateway::UsagePlanKey	none:no property is updated in place
-AWS::ApiGatewayV2::Api	none:the update keeps a property the template drops
+AWS::ApiGatewayV2::Api	own
 AWS::ApiGatewayV2::ApiMapping	own
 AWS::ApiGatewayV2::Authorizer	own
 AWS::ApiGatewayV2::Deployment	none:an update changes nothing

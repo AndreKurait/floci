@@ -28,8 +28,14 @@ public class Route {
     private Map<String, String> requestModels;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Map<String, ParameterConstraints> requestParameters;
+    /** Whether quick create made it, as AWS reports it. */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean apiGatewayManaged;
 
     public Route() {}
+
+    public boolean isApiGatewayManaged() { return apiGatewayManaged; }
+    public void setApiGatewayManaged(boolean apiGatewayManaged) { this.apiGatewayManaged = apiGatewayManaged; }
 
     public String getRouteId() { return routeId; }
     public void setRouteId(String routeId) { this.routeId = routeId; }

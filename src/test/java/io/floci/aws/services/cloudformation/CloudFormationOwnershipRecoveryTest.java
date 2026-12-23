@@ -205,7 +205,8 @@ class CloudFormationOwnershipRecoveryTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<Stack>create(eq("cloudformation"), eq("cloudformation-stacks.json"), any())).thenReturn(storage);
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(
-                List.of(new ApiGatewayV2CfnProvisioner(api, s3, mapper))), mock(CfnDynamicReferences.class), config);
+                List.of(new ApiGatewayV2CfnProvisioner(api, s3, mapper, mock(CfnRolePass.class)))),
+                mock(CfnDynamicReferences.class), config);
         return new CloudFormationService(dispatcher, s3, mock(CfnReadAccess.class),
                 mock(GetStackOutputRoleAuthorizer.class), mock(CfnDynamicReferences.class), mapper,
                 config, mock(RegionResolver.class), Clock.systemUTC(), factory);

@@ -60,7 +60,8 @@ class ApiGatewayV2RouteAuthorizerDropTest {
         provisioner = CfnProvisionerFixture.builder()
                 .apiGatewayV2(service)
                 .objectMapper(mapper)
-                .provisioners(new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper))
+                .provisioners(new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper,
+                        mock(CfnRolePass.class)))
                 .build();
         apiId = service.createApi(REGION, Map.of("name", "drop-api", "protocolType", "HTTP")).getApiId();
     }

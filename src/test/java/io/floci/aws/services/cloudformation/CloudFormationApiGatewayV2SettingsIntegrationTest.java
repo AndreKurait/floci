@@ -15,6 +15,8 @@ import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stack;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stackAction;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -33,6 +35,53 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @Test
+    void apiSettingsFollowTheTemplateAndComeBackAfterAFailedUpdate() {
+        String stackName = "v2-api-settings-stack";
+        String settings = """
+                ,"Version":"%s","IpAddressType":"dualstack","DisableExecuteApiEndpoint":%s,"Target":"%s",
+                "RouteKey":"%s","BasePath":"prepend","Body":{"openapi":"3.0.1","info":{"title":"t","version":"1"},
+                  "servers":[{"url":"https://a.example/v1"}],"paths":{"/%s":{"get":{}}}}
+                """;
+        String first = settings.formatted("1", "true", "https://a.example", "GET /quick", "body");
+        String second = settings.formatted("2", "false", "https://b.example", "GET /changed", "other");
+        stackAction("CreateStack", stackName, apiTemplate(first, ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+
+        Stack created = stack(cloudFormationService, stackName);
+        assertApi(created, "1", true, "https://a.example", "GET /quick", "GET /v1/body");
+
+        stackAction("UpdateStack", stackName, apiTemplate(second, failingResourceAfter("Api")));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertApi(created, "1", true, "https://a.example", "GET /quick", "GET /v1/body");
+
+        stackAction("UpdateStack", stackName, apiTemplate(second, ""));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+        assertApi(created, "2", false, "https://b.example", "GET /changed", "GET /v1/other");
+    }
+
+    private void assertApi(Stack stack, String version, boolean endpointDisabled, String target, String... routeKeys) {
+        get(stack, "")
+                .body("version", equalTo(version))
+                .body("ipAddressType", equalTo("dualstack"))
+                .body("disableExecuteApiEndpoint", equalTo(endpointDisabled));
+        get(stack, "/routes")
+                .body("items.routeKey", containsInAnyOrder(routeKeys))
+                .body("items.findAll { it.apiGatewayManaged }.routeKey", contains(routeKeys[0]));
+        get(stack, "/integrations")
+                .body("items.integrationUri", contains(target))
+                .body("items[0].apiGatewayManaged", equalTo(true));
+        get(stack, "/stages/$default").body("apiGatewayManaged", equalTo(true));
+    }
+
+    /** An HTTP API; {@code settings} adds properties, starting with a comma. */
+    private static String apiTemplate(String settings, String extraResources) {
+        return """
+                {"Resources":{"Api":{"Type":"AWS::ApiGatewayV2::Api","Properties":{"Name":"settings-api",
+                  "ProtocolType":"HTTP"%s}}%s}}
+                """.formatted(settings, extraResources);
     }
 
     @Test

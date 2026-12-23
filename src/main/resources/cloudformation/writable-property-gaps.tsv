@@ -20,15 +20,6 @@ AWS::ApiGateway::Stage	ClientCertificateId	accepted and ignored
 AWS::ApiGateway::Stage	DocumentationVersion	accepted and ignored
 AWS::ApiGateway::Stage	Tags	accepted and ignored
 AWS::ApiGateway::Stage	Variables	accepted and ignored
-AWS::ApiGatewayV2::Api	BasePath	accepted and ignored
-AWS::ApiGatewayV2::Api	CredentialsArn	accepted and ignored
-AWS::ApiGatewayV2::Api	DisableExecuteApiEndpoint	accepted and ignored
-AWS::ApiGatewayV2::Api	DisableSchemaValidation	accepted and ignored
-AWS::ApiGatewayV2::Api	FailOnWarnings	accepted and ignored
-AWS::ApiGatewayV2::Api	IpAddressType	accepted and ignored
-AWS::ApiGatewayV2::Api	RouteKey	accepted and ignored
-AWS::ApiGatewayV2::Api	Target	accepted and ignored
-AWS::ApiGatewayV2::Api	Version	accepted and ignored
 AWS::ApiGatewayV2::Authorizer	IdentityValidationExpression	accepted and ignored
 AWS::ApiGatewayV2::Deployment	StageName	accepted and ignored
 AWS::ApiGatewayV2::Integration	TlsConfig	accepted and ignored

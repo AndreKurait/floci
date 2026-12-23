@@ -1990,11 +1990,19 @@ recovery remain outside this rollback support.
 
 ### CloudFormation V2 settings
 
-`AWS::ApiGatewayV2::Stage` and `AWS::ApiGatewayV2::Route` take every property of the resource. A failed stack
-update puts the stage or route back as it was, a stage's tags included. `AccessLogSettings`, `DefaultRouteSettings`, `RouteSettings` and
-`ClientCertificateId` are stored and returned, but a v2 stage writes no access or execution log, throttles no
-request and sends no client certificate. A route's `RequestModels` and `RequestParameters` are stored too, and no
-message is validated against them.
+`AWS::ApiGatewayV2::Api`, `AWS::ApiGatewayV2::Stage` and `AWS::ApiGatewayV2::Route` take every property of the
+resource. A failed stack update puts the resource back as it was, tags included, and an API's `Body` routes with it.
+`AccessLogSettings`, `DefaultRouteSettings`, `RouteSettings` and `ClientCertificateId` are stored and returned, but a
+v2 stage writes no access or execution log, throttles no request and sends no client certificate. A route's
+`RequestModels` and `RequestParameters` are stored too, and no message is validated against them, whatever an API's
+`DisableSchemaValidation` says. `IpAddressType` is stored and does not change the addresses an API is reached at.
+
+An API's `Target`, `CredentialsArn` and `RouteKey` are its quick create, as in `CreateApi`: an integration, a route
+(`$default` without a `RouteKey`) and an auto-deployed `$default` stage, each returned with `apiGatewayManaged` set.
+`UpdateApi` and a stack update change that integration and route, and a stack update that adds a `Target` creates
+them. [A target cannot be removed](https://docs.aws.amazon.com/apigatewayv2/latest/api-reference/apis-apiid.html), so
+a template that drops it keeps them. With IAM enforcement on, the identity running the stack needs `iam:PassRole` on
+`CredentialsArn`, as the caller of `CreateApi` does.
 
 ### CloudFormation V2 child replacement
 

@@ -50,6 +50,9 @@ public class ApiGatewayV2Service {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2Service.class);
 
+    /** The key of the catch-all route and the name of the stage served at the API's root. */
+    private static final String DEFAULT_KEY = "$default";
+
     private final AccountAwareStorageBackend<Api> apiStore;
     private final StorageBackend<String, Route> routeStore;
     private final StorageBackend<String, Integration> integrationStore;
@@ -132,6 +135,8 @@ public class ApiGatewayV2Service {
         api.setApiKeySelectionExpression(apiKeySelectionExpression);
         api.setVersion((String) request.get("version"));
         api.setDisableExecuteApiEndpoint(booleanValue(request.get("disableExecuteApiEndpoint")));
+        api.setDisableSchemaValidation(booleanValue(request.get("disableSchemaValidation")));
+        api.setIpAddressType(ipAddressType(request));
 
         api.setApiEndpoint(apiEndpointFormatter.format(api.getApiId(), region, "WEBSOCKET".equals(protocolType)));
 
@@ -153,30 +158,76 @@ public class ApiGatewayV2Service {
         // auto-deploy "$default" stage. Without this the API has no route and no stage, so
         // ApiGatewayExecuteApiHostFilter's stage lookup fails and every invocation falls
         // through to whichever other virtual-hosted-style filter claims the request next.
-        Object targetValue = request.get("target");
-        String target = targetValue != null ? String.valueOf(targetValue) : null;
+        String target = stringOrNull(request.get("target"));
         if ("HTTP".equals(protocolType) && target != null && !target.isBlank()) {
-            boolean isLambdaTarget = AwsArnUtils.looksLikeArn(target);
-            Map<String, Object> integrationRequest = new HashMap<>(Map.of(
-                    "integrationType", isLambdaTarget ? "AWS_PROXY" : "HTTP_PROXY",
-                    "integrationUri", target,
-                    "integrationMethod", isLambdaTarget ? "POST" : "ANY",
-                    "payloadFormatVersion", "2.0"));
-            if (isLambdaTarget) {
-                integrationRequest.put("credentialsArn", request.get("credentialsArn"));
-            }
-            Integration integration = createIntegration(region, apiId, integrationRequest);
-            createRoute(region, apiId, Map.of(
-                    "routeKey", "$default",
-                    "target", "integrations/" + integration.getIntegrationId()));
-            createStage(region, apiId, Map.of(
-                    "stageName", "$default",
-                    "autoDeploy", "true"));
-            LOG.infov("Quick create: provisioned {0} integration, $default route and stage for API {1} -> {2}",
-                    integration.getIntegrationType(), apiId, target);
+            quickCreate(region, apiId, target, request);
         }
 
         return api;
+    }
+
+    /** The integration, route and stage AWS makes for an API whose request names a {@code target}. */
+    private void quickCreate(String region, String apiId, String target, Map<String, Object> request) {
+        Integration integration = new Integration();
+        integration.setIntegrationId(shortId(8));
+        integration.setApiGatewayManaged(true);
+        integration.setConnectionType("INTERNET");
+        integration.setPayloadFormatVersion("2.0");
+        setQuickCreateTarget(integration, target, stringOrNull(request.get("credentialsArn")));
+        integrationStore.put(integrationKey(region, apiId, integration.getIntegrationId()), integration);
+
+        String routeKey = stringOrNull(request.get("routeKey"));
+        Route route = createRoute(region, apiId, Map.of(
+                "routeKey", routeKey == null || routeKey.isBlank() ? DEFAULT_KEY : routeKey,
+                "target", "integrations/" + integration.getIntegrationId()));
+        route.setApiGatewayManaged(true);
+        routeStore.put(routeKey(region, apiId, route.getRouteId()), route);
+
+        // An API that got its target later may have a $default stage of its own, which stays as it is.
+        if (stageStore.get(stageKey(region, apiId, DEFAULT_KEY)).isEmpty()) {
+            Stage stage = createStage(region, apiId, Map.of("stageName", DEFAULT_KEY, "autoDeploy", "true"));
+            stage.setApiGatewayManaged(true);
+            stageStore.put(stageKey(region, apiId, DEFAULT_KEY), stage);
+        }
+        LOG.infov("Quick create: provisioned {0} integration, {1} route and $default stage for API {2} -> {3}",
+                integration.getIntegrationType(), route.getRouteKey(), apiId, target);
+    }
+
+    /** A Lambda function's ARN makes the integration AWS_PROXY, a URL HTTP_PROXY, which takes no credentials. */
+    private static void setQuickCreateTarget(Integration integration, String target, String credentialsArn) {
+        boolean isLambdaTarget = AwsArnUtils.looksLikeArn(target);
+        String type = isLambdaTarget ? "AWS_PROXY" : "HTTP_PROXY";
+        if (!type.equals(integration.getIntegrationType())) {
+            integration.setIntegrationType(type);
+            integration.setIntegrationMethod(isLambdaTarget ? "POST" : "ANY");
+        }
+        integration.setIntegrationUri(target);
+        integration.setCredentialsArn(isLambdaTarget ? credentialsArn : null);
+    }
+
+    /**
+     * UpdateApi's {@code target}, {@code credentialsArn} and {@code routeKey}, which change what quick create made. A
+     * target makes it for an API that has none; without one there is nothing the other two apply to.
+     */
+    private void updateQuickCreate(String region, String apiId, Integration managed, Route managedRoute,
+                                   Map<String, Object> request) {
+        String target = stringOrNull(request.get("target"));
+        String credentialsArn = stringOrNull(request.get("credentialsArn"));
+        if (managed == null) {
+            if (target != null && !target.isBlank()) {
+                quickCreate(region, apiId, target, request);
+            }
+            return;
+        }
+        if (target != null && !target.isBlank() || credentialsArn != null) {
+            Integration updated = new Integration(managed);
+            setQuickCreateTarget(updated, target == null || target.isBlank() ? managed.getIntegrationUri() : target,
+                    credentialsArn == null ? managed.getCredentialsArn() : credentialsArn);
+            integrationStore.put(integrationKey(region, apiId, updated.getIntegrationId()), updated);
+        }
+        if (managedRoute != null && request.get("routeKey") != null) {
+            updateRoute(region, apiId, managedRoute.getRouteId(), Map.of("routeKey", request.get("routeKey")));
+        }
     }
 
     public Api getApi(String region, String apiId) {
@@ -287,6 +338,20 @@ public class ApiGatewayV2Service {
         if (request.containsKey("tags")) {
             ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags, apiId);
         }
+        String ipAddressType = ipAddressType(request);
+        boolean http = "HTTP".equals(api.getProtocolType());
+        Integration managed = !http ? null : getIntegrations(region, apiId).stream()
+                .filter(Integration::isApiGatewayManaged).findFirst().orElse(null);
+        Route managedRoute = !http ? null : getRoutes(region, apiId).stream()
+                .filter(Route::isApiGatewayManaged).findFirst().orElse(null);
+        String target = http ? stringOrNull(request.get("target")) : null;
+        if (managed == null && target != null && !target.isBlank()) {
+            String routeKey = stringOrNull(request.get("routeKey"));
+            ensureRouteKeyAvailable(region, apiId, routeKey == null || routeKey.isBlank() ? DEFAULT_KEY : routeKey,
+                    null);
+        } else if (managedRoute != null) {
+            ensureRouteKeyAvailable(region, apiId, stringOrNull(request.get("routeKey")), managedRoute.getRouteId());
+        }
 
         if (request.containsKey("name") && request.get("name") != null) {
             api.setName((String) request.get("name"));
@@ -307,6 +372,12 @@ public class ApiGatewayV2Service {
                 && request.get("disableExecuteApiEndpoint") != null) {
             api.setDisableExecuteApiEndpoint(booleanValue(request.get("disableExecuteApiEndpoint")));
         }
+        if (request.get("disableSchemaValidation") != null) {
+            api.setDisableSchemaValidation(booleanValue(request.get("disableSchemaValidation")));
+        }
+        if (ipAddressType != null) {
+            api.setIpAddressType(ipAddressType);
+        }
         if (request.containsKey("tags")) {
             api.setTags(ReservedTags.stripApiGatewayReservedTags(tags));
         }
@@ -317,7 +388,16 @@ public class ApiGatewayV2Service {
         }
 
         apiStore.put(apiKey(region, apiId), api);
+        if (http) {
+            updateQuickCreate(region, apiId, managed, managedRoute, request);
+        }
         return api;
+    }
+
+    /** Puts an API's own settings back as they were, for a higher-level transactional rollback. */
+    public void restoreApi(String region, Api api) {
+        getApi(region, api.getApiId());
+        putApi(region, api);
     }
 
     /** Removes the optional HTTP API CORS configuration. */
@@ -325,6 +405,14 @@ public class ApiGatewayV2Service {
         Api api = getApi(region, apiId);
         api.setCorsConfiguration(null);
         apiStore.put(apiKey(region, apiId), api);
+    }
+
+    private static String ipAddressType(Map<String, Object> request) {
+        Object value = request.get("ipAddressType");
+        if (value != null && !"ipv4".equals(value) && !"dualstack".equals(value)) {
+            throw new AwsException("BadRequestException", "ipAddressType must be ipv4 or dualstack", 400);
+        }
+        return (String) value;
     }
 
     private static boolean booleanValue(Object value) {
@@ -658,6 +746,7 @@ public class ApiGatewayV2Service {
         restored.setOperationName(route.getOperationName());
         restored.setRequestModels(route.getRequestModels());
         restored.setRequestParameters(route.getRequestParameters());
+        restored.setApiGatewayManaged(route.isApiGatewayManaged());
         routeStore.put(routeKey(region, apiId, restored.getRouteId()), restored);
     }
 

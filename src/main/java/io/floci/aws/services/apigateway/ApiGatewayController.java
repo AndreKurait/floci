@@ -2967,6 +2967,12 @@ public class ApiGatewayController {
         if (api.getVersion() != null) {
             node.put("version", api.getVersion());
         }
+        if (api.isDisableSchemaValidation()) {
+            node.put("disableSchemaValidation", true);
+        }
+        if (api.getIpAddressType() != null) {
+            node.put("ipAddressType", api.getIpAddressType());
+        }
         if (api.getWarnings() != null && !api.getWarnings().isEmpty()) {
             ArrayNode warnings = node.putArray("warnings");
             api.getWarnings().forEach(warnings::add);
@@ -3021,6 +3027,9 @@ public class ApiGatewayController {
         }
         if (r.getTarget() != null) node.put("target", r.getTarget());
         if (r.getRouteResponseSelectionExpression() != null) node.put("routeResponseSelectionExpression", r.getRouteResponseSelectionExpression());
+        if (r.isApiGatewayManaged()) {
+            node.put("apiGatewayManaged", true);
+        }
         node.put("apiKeyRequired", r.isApiKeyRequired());
         if (r.getModelSelectionExpression() != null) {
             node.put("modelSelectionExpression", r.getModelSelectionExpression());
@@ -3046,6 +3055,9 @@ public class ApiGatewayController {
     private ObjectNode toV2IntegrationNode(Integration i) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("integrationId", i.getIntegrationId());
+        if (i.isApiGatewayManaged()) {
+            node.put("apiGatewayManaged", true);
+        }
         if (i.getDescription() != null) {
             node.put("description", i.getDescription());
         }
@@ -3127,6 +3139,9 @@ public class ApiGatewayController {
         node.put("stageName", s.getStageName());
         if (s.getDeploymentId() != null) node.put("deploymentId", s.getDeploymentId());
         node.put("autoDeploy", s.isAutoDeploy());
+        if (s.isApiGatewayManaged()) {
+            node.put("apiGatewayManaged", true);
+        }
         node.put("createdDate", Instant.ofEpochMilli(s.getCreatedDate()).toString());
         node.put("lastUpdatedDate", Instant.ofEpochMilli(s.getLastUpdatedDate()).toString());
         if (s.getStageVariables() != null) {

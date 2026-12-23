@@ -1,8 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2ServiceFixture;
+import io.floci.aws.services.apigatewayv2.model.Api;
+import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -14,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.CfnProvisionerFixture.engine;
@@ -21,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 
 /** What the AWS::ApiGatewayV2 resources store of their optional settings, over the real service. */
@@ -28,8 +33,20 @@ class ApiGatewayV2SettingsTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    private static final String API = "AWS::ApiGatewayV2::Api";
+    private static final String FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function:handler";
+    private static final String ROLE = "arn:aws:iam::000000000000:role/gateway";
     private static final String ROUTE = "AWS::ApiGatewayV2::Route";
     private static final String STAGE = "AWS::ApiGatewayV2::Stage";
+    private static final String API_SETTINGS = """
+            ,"Description":"first","Version":"1.0","DisableExecuteApiEndpoint":"true","DisableSchemaValidation":true,
+            "IpAddressType":"dualstack","Tags":{"team":"one"}""";
+    private static final String QUICK_CREATE = """
+            ,"Target":"%s","CredentialsArn":"%s","RouteKey":"GET /items\"""".formatted(FUNCTION, ROLE);
+    private static final String BODY = """
+            ,"Body":{"openapi":"3.0.1","info":{"title":"t","version":"1"},"servers":[{"url":"https://a.example/v1"}],
+              "paths":{"/%s":{"get":{"x-amazon-apigateway-integration":{"type":"http_proxy","httpMethod":"GET",
+              "uri":"https://a.example","payloadFormatVersion":"1.0"}}}}}""";
     private static final String ROUTE_SETTINGS = """
             ,"ApiKeyRequired":"true","OperationName":"connect","ModelSelectionExpression":"$request.body.kind",
             "RouteResponseSelectionExpression":"$default","RequestModels":{"$default":"Order"},
@@ -42,6 +59,7 @@ class ApiGatewayV2SettingsTest {
             "Tags":{"team":"one"}""";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final CfnRolePass rolePass = mock(CfnRolePass.class);
     private ApiGatewayV2Service service;
     private CfnResourceDispatcher provisioner;
     private String apiId;
@@ -52,10 +70,155 @@ class ApiGatewayV2SettingsTest {
         provisioner = CfnProvisionerFixture.builder()
                 .apiGatewayV2(service)
                 .objectMapper(mapper)
-                .provisioners(new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper))
+                .provisioners(new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper,
+                        rolePass))
                 .build();
         apiId = service.createApi(REGION, Map.of("name", "settings-api", "protocolType", "WEBSOCKET",
                 "routeSelectionExpression", "$request.body.action")).getApiId();
+    }
+
+    @Test
+    void anApiIsCreatedWithEverySetting() throws Exception {
+        assertApiSettings(create(API, api(API_SETTINGS + QUICK_CREATE)));
+    }
+
+    @Test
+    void anApiSettingAddedByAnUpdateIsStoredAndOneTheTemplateDropsIsKept() throws Exception {
+        StackResource created = create(API, api(""));
+        assertEquals(List.of(), service.getRoutes(REGION, created.getPhysicalId()));
+
+        update(created, api(""), api(API_SETTINGS + QUICK_CREATE));
+        assertApiSettings(created);
+
+        update(created, api(API_SETTINGS + QUICK_CREATE), api(API_SETTINGS));
+        assertApiSettings(created);
+    }
+
+    @Test
+    void anUpdateChangesWhatQuickCreateMade() throws Exception {
+        StackResource created = create(API, api(QUICK_CREATE));
+        String id = created.getPhysicalId();
+        String integrationId = service.getIntegrations(REGION, id).getFirst().getIntegrationId();
+
+        update(created, api(QUICK_CREATE), api(",\"Target\":\"https://b.example\",\"RouteKey\":\"GET /other\""));
+
+        Integration integration = service.getIntegrations(REGION, id).getFirst();
+        assertEquals(integrationId, integration.getIntegrationId());
+        assertEquals("HTTP_PROXY", integration.getIntegrationType());
+        assertEquals("ANY", integration.getIntegrationMethod());
+        assertEquals("https://b.example", integration.getIntegrationUri());
+        assertNull(integration.getCredentialsArn());
+        assertEquals(List.of("GET /other"), routeKeys(id));
+    }
+
+    @Test
+    void aTargetAddedToAnApiThatHasItsDefaultRouteIsRefusedAndChangesNothing() throws Exception {
+        StackResource created = create(API, api(""));
+        String id = created.getPhysicalId();
+        service.createRoute(REGION, id, Map.of("routeKey", "$default"));
+
+        StackResource refused = update(created, api(""),
+                api(",\"Description\":\"second\",\"Target\":\"" + FUNCTION + "\""));
+
+        assertEquals("Route with key '$default' already exists", refused.getStatusReason());
+        assertNull(service.getApi(REGION, id).getDescription());
+        assertEquals(List.of(), service.getIntegrations(REGION, id));
+        assertEquals(List.of(), service.getStages(REGION, id));
+    }
+
+    @Test
+    void aRolledBackApiUpdatePutsBackItsSettingsItsQuickCreateAndItsBody() throws Exception {
+        String before = API_SETTINGS + QUICK_CREATE + BODY.formatted("before");
+        StackResource created = create(API, api(before));
+        String id = created.getPhysicalId();
+        List<String> routes = routeKeys(id);
+        assertEquals(List.of("GET /before", "GET /items"), routes);
+
+        StackResource updated = update(created, api(before), api("""
+                ,"Description":"second","DisableExecuteApiEndpoint":false,"Tags":{"a":"b"},"Target":"https://b.example",
+                "RouteKey":"GET /other\"""" + BODY.formatted("after")));
+        assertFalse(service.getApi(REGION, id).isDisableExecuteApiEndpoint());
+        assertEquals(List.of("GET /after", "GET /other"), routeKeys(id));
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+        assertEquals(List.of("GET /before", "GET /items"), routeKeys(id));
+        assertEquals(2, service.getIntegrations(REGION, id).size());
+        assertApiSettings(created);
+        assertFalse(updated.getAttributes().containsKey("__FlociApiGatewayV2ApiUpdate"));
+
+        // The routes it put back are those of the body again, so the next update replaces them.
+        update(updated, api(before), api(API_SETTINGS));
+        assertEquals(List.of("GET /items"), routeKeys(id));
+    }
+
+    @Test
+    void aRolledBackUpdateRemovesTheQuickCreateItAddedAndLeavesTheStacksOwnStage() throws Exception {
+        StackResource created = create(API, api(""));
+        StackResource staged = create(API, api(""));
+        service.createStage(REGION, staged.getPhysicalId(), Map.of("stageName", "$default", "description", "mine"));
+
+        for (StackResource resource : List.of(created, staged)) {
+            StackResource updated = update(resource, api(""), api(QUICK_CREATE));
+            assertEquals(1, service.getStages(REGION, resource.getPhysicalId()).size());
+            assertTrue(provisioner.rollbackUpdate(updated));
+            assertEquals(List.of(), service.getRoutes(REGION, resource.getPhysicalId()));
+            assertEquals(List.of(), service.getIntegrations(REGION, resource.getPhysicalId()));
+        }
+
+        assertEquals(List.of(), service.getStages(REGION, created.getPhysicalId()));
+        assertEquals("mine", service.getStage(REGION, staged.getPhysicalId(), "$default").getDescription());
+    }
+
+    @Test
+    void theBasePathOfABodyGoesBeforeItsRoutes() throws Exception {
+        for (Map.Entry<String, String> mode : Map.of("prepend", "GET /v1/items", "ignore", "GET /items").entrySet()) {
+            StackResource created = create(API,
+                    api(",\"BasePath\":\"" + mode.getKey() + "\"" + BODY.formatted("items")));
+            assertEquals(List.of(mode.getValue()), routeKeys(created.getPhysicalId()));
+        }
+    }
+
+    @Test
+    void aRoleTheStackMayNotPassLeavesTheApiAsItWas() throws Exception {
+        StackResource created = create(API, api(""));
+        doThrow(new AwsException("AccessDeniedException", "may not pass", 403)).when(rolePass)
+                .require(ROLE, "apigateway", REGION);
+
+        StackResource refused = update(created, api(""), api(API_SETTINGS + QUICK_CREATE));
+
+        assertEquals("may not pass", refused.getStatusReason());
+        assertNull(service.getApi(REGION, created.getPhysicalId()).getVersion());
+        assertEquals(List.of(), service.getIntegrations(REGION, created.getPhysicalId()));
+    }
+
+    private void assertApiSettings(StackResource resource) {
+        String id = resource.getPhysicalId();
+        Api api = service.getApi(REGION, id);
+        assertEquals("first", api.getDescription());
+        assertEquals("1.0", api.getVersion());
+        assertTrue(api.isDisableExecuteApiEndpoint());
+        assertTrue(api.isDisableSchemaValidation());
+        assertEquals("dualstack", api.getIpAddressType());
+        assertEquals(Map.of("team", "one"), api.getTags());
+        Integration integration = service.getIntegrations(REGION, id).stream()
+                .filter(Integration::isApiGatewayManaged).findFirst().orElseThrow();
+        assertEquals("AWS_PROXY", integration.getIntegrationType());
+        assertEquals(FUNCTION, integration.getIntegrationUri());
+        assertEquals("POST", integration.getIntegrationMethod());
+        assertEquals(ROLE, integration.getCredentialsArn());
+        Route route = service.findRouteByKey(REGION, id, "GET /items");
+        assertTrue(route.isApiGatewayManaged());
+        assertEquals("integrations/" + integration.getIntegrationId(), route.getTarget());
+        assertTrue(service.getStage(REGION, id, "$default").isApiGatewayManaged());
+        assertTrue(service.getStage(REGION, id, "$default").isAutoDeploy());
+    }
+
+    private List<String> routeKeys(String id) {
+        return service.getRoutes(REGION, id).stream().map(Route::getRouteKey).sorted().toList();
+    }
+
+    private static String api(String settings) {
+        return "{\"Name\":\"stack-api\",\"ProtocolType\":\"HTTP\"" + settings + "}";
     }
 
     @Test
