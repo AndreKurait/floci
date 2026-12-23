@@ -1024,7 +1024,7 @@ public class EmbeddedDnsServer {
         boolean externalPeer = publicAwsApi && !routed && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
         boolean emulatorAddress = matchesSuffix(name) && (type == 1 || type == 28) && !externalPeer && !authoritative;
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin,
-                emulatorAddress, clientAddress);
+                emulatorAddress, clientAddress).filter(answer -> !lacksDeclaredPeer(name, answer));
         if (emulatorAddress && stored.filter(answer -> yieldsToEmulator(name, answer)).isPresent()) {
             String address = routed && isAwsEndpointName(name)
                     ? routedApiAddress(name, origin, clientAddress) : listenerAddress;
@@ -1151,7 +1151,8 @@ public class EmbeddedDnsServer {
         boolean authoritative = hasAuthoritativeSuffix(name);
         boolean emulatorAddress = standardQuery && matchesSuffix(name) && (type == 1 || type == 28)
                 && !externalPeer && !authoritative;
-        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp, origin, emulatorAddress, clientAddress);
+        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp, origin, emulatorAddress, clientAddress)
+                .filter(answer -> !lacksDeclaredPeer(name, answer));
         Optional<DnsAnswer> emulatorName = externalPeer || authoritative ? Optional.empty() : resolveEmulatorName(name,
                 routedApi ? routedApiAddress(name, origin, clientAddress) : myIp, type);
         if (emulatorName.isPresent() && stored.isEmpty()) {
@@ -1188,6 +1189,14 @@ public class EmbeddedDnsServer {
                         : Optional.empty())
                 .map(answer -> answer.upstream() ? upstream : QueryPlan.answering(answer))
                 .orElse(upstream);
+    }
+
+    /**
+     * Whether a public zone covers a declared public peer's name but holds no record for it. The peer is served outside
+     * Floci, where nobody enters its record in the zone, so the zone does not deny the name.
+     */
+    private boolean lacksDeclaredPeer(String name, DnsAnswer stored) {
+        return publicAwsApi && stored.responseCode() == 3 && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
     }
 
     /**
