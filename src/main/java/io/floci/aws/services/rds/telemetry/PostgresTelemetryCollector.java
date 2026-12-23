@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.telemetry;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
@@ -27,7 +28,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 @ApplicationScoped
-public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Resettable {
+public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(PostgresTelemetryCollector.class);
     private static final int SWEEP_INTERVAL_SECONDS = 1;
@@ -177,6 +178,11 @@ public class PostgresTelemetryCollector implements StartupHook, ShutdownHook, Re
     @Override
     public void clear() {
         history.clearIndex();
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        history.forgetAccount(accountId);
     }
 
     @Override

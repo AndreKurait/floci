@@ -388,6 +388,28 @@ class RdsExportTaskServiceTest {
     }
 
     @Test
+    void purgingAnAccountCancelsItsExportAndFailsUntilTheWorkerEnds() {
+        AccountAwareStorageBackend<ExportTask> persisted =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT);
+        List<Boolean> canceledSeen = new ArrayList<>();
+        RdsExportTaskService[] holder = new RdsExportTaskService[1];
+        holder[0] = new RdsExportTaskService(persisted, rdsService, s3Service, (task, source, progress) -> {
+            holder[0].purgeAccount("222222222222");
+            canceledSeen.add(progress.canceled());
+            assertThrows(IllegalStateException.class, () -> holder[0].purgeAccount(ACCOUNT));
+            canceledSeen.add(progress.canceled());
+            return outcome(0, List.of());
+        }, regionResolver, false, CLOCK, workers::add);
+        start(holder[0], "appdb-export", List.of());
+
+        runWorkers();
+
+        assertThat(canceledSeen, contains(false, true));
+        assertThat(describe(holder[0], "appdb-export").getStatus(), equalTo("CANCELED"));
+        holder[0].purgeAccount(ACCOUNT);
+    }
+
+    @Test
     void aTaskARestartInterruptedIsFailed() {
         AccountAwareStorageBackend<ExportTask> persisted =
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT);

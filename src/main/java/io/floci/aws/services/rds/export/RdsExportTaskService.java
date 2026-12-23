@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.export;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -22,6 +23,7 @@ import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -45,7 +47,7 @@ import java.util.regex.Pattern;
  * source.
  */
 @ApplicationScoped
-public class RdsExportTaskService implements Resettable {
+public class RdsExportTaskService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(RdsExportTaskService.class);
 
@@ -394,6 +396,31 @@ public class RdsExportTaskService implements Resettable {
      */
     void onStart(@Observes StartupEvent ignored) {
         LOG.debugv("RDS export task service ready");
+    }
+
+    /**
+     * Cancels the account's exports. A running one removes its restore container and volume as it ends, so the purge
+     * fails until none runs: the worker finds its task in the records, which must stay until then.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (!(tasks instanceof AccountAwareStorageBackend<ExportTask> accountTasks)) {
+            return;
+        }
+        List<String> running = new ArrayList<>();
+        synchronized (lock) {
+            for (ExportTask task : accountTasks.scanForAccount(accountId, key -> key.startsWith(KEY_PREFIX))) {
+                if (task.isTerminal()) {
+                    continue;
+                }
+                task.setStatus(ExportTask.STATUS_CANCELING);
+                accountTasks.putForAccount(accountId, key(task.getRegion(), task.getExportTaskIdentifier()), task);
+                running.add(task.getRuntimeArn());
+            }
+        }
+        if (!running.isEmpty()) {
+            throw new IllegalStateException("RDS exports of the closed account are still ending: " + running);
+        }
     }
 
     @Override

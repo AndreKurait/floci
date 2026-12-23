@@ -2089,6 +2089,29 @@ class RdsContainerManagerTest {
     }
 
     @Test
+    void purgingAnAccountStopsOnlyItsContainers() {
+        EmulatorConfig config = config(tempDir.resolve("purge-root"));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        stubStarts(lifecycleManager,
+                new ContainerLifecycleManager.ContainerInfo("container-a", Map.of(3306,
+                        new ContainerLifecycleManager.EndpointInfo("db1", 3306))),
+                new ContainerLifecycleManager.ContainerInfo("container-b", Map.of(3306,
+                        new ContainerLifecycleManager.EndpointInfo("db2", 3307))));
+        RdsContainerManager manager = autoPauseManager(config, lifecycleManager);
+        String closed = "arn:aws:rds:us-east-1:111111111111:db:a";
+        String open = "arn:aws:rds:us-east-1:222222222222:db:b";
+        manager.start(closed, "a", null, DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db");
+        manager.start(open, "b", null, DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db");
+
+        manager.purgeAccount("111111111111");
+
+        verify(lifecycleManager).stopAndRemoveStrict(eq("container-a"), any(), anyInt(), eq(true));
+        verify(lifecycleManager, never()).stopAndRemoveStrict(eq("container-b"), any(), anyInt(), eq(true));
+        assertNull(manager.getActiveHandle(closed));
+        assertEquals("container-b", manager.getActiveHandle(open).getContainerId());
+    }
+
+    @Test
     void failedStopRetainsOwnershipAndActiveHandle() {
         EmulatorConfig config = config(tempDir.resolve("host-root"));
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);

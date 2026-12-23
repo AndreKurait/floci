@@ -40,6 +40,8 @@ public class PostgresLoadHistory {
     private final Map<String, Budget> accounts = new HashMap<>();
     private final NavigableSet<Entry> expiry = new TreeSet<>(Comparator.comparing(Entry::expiresAt)
             .thenComparing(BY_TIME));
+    /** The accounts closed for good, whose stored samples are deleted without this index. */
+    private final Set<String> purgedAccounts = new HashSet<>();
     private boolean indexed;
 
     @Inject
@@ -62,6 +64,9 @@ public class PostgresLoadHistory {
     synchronized void record(String account, String region, String resourceId, int retentionDays,
                              PostgresLoadSample sample) {
         initialize();
+        if (purgedAccounts.contains(account)) {
+            return;
+        }
         Resource resource = new Resource(account, region + "/" + resourceId + "/");
         Instant timestamp = sample.sampledAt();
         Instant expiresAt = timestamp.plus(Duration.ofDays(retentionDays));
@@ -112,13 +117,15 @@ public class PostgresLoadHistory {
         if (indexed) {
             return;
         }
-        clearIndex();
+        dropIndex();
         samples.scanAllAccountsWithRawKeys().forEach((key, stored) -> {
             int accountEnd = key.indexOf('/');
             int timestampStart = key.lastIndexOf('/') + 1;
             Resource resource = new Resource(key.substring(0, accountEnd),
                     key.substring(accountEnd + 1, timestampStart));
-            index(new Entry(resource, stored.sample().sampledAt(), stored.expiresAt(), weight(stored.sample())));
+            if (!purgedAccounts.contains(resource.account())) {
+                index(new Entry(resource, stored.sample().sampledAt(), stored.expiresAt(), weight(stored.sample())));
+            }
         });
         for (Budget budget : new ArrayList<>(resources.values())) {
             enforceBudget(budget);
@@ -131,6 +138,25 @@ public class PostgresLoadHistory {
     }
 
     synchronized void clearIndex() {
+        dropIndex();
+        purgedAccounts.clear();
+    }
+
+    /** Takes the account out of the index, so that its samples no longer count against the others' budget. */
+    synchronized void forgetAccount(String account) {
+        purgedAccounts.add(account);
+        Budget budget = accounts.remove(account);
+        if (budget == null) {
+            return;
+        }
+        for (Entry entry : budget.entries) {
+            total.remove(entry);
+            expiry.remove(entry);
+        }
+        resources.keySet().removeIf(resource -> account.equals(resource.account()));
+    }
+
+    private void dropIndex() {
         indexed = false;
         resources.clear();
         accounts.clear();
