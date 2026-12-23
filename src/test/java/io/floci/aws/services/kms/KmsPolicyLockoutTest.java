@@ -151,9 +151,13 @@ class KmsPolicyLockoutTest {
         refused(policy(allow(aws("999999999999"), "\"kms:*\"")), ROOT_CALLER);
     }
 
+    /** Default credentials say which account calls. On AWS the caller is the role or user that the policy names. */
     @Test
-    void aRoleOtherThanTheCallersDoesNotKeepTheRoot() {
-        refused(policy(allow(aws(OTHER_ROLE), "\"kms:*\"")), ROOT_CALLER);
+    void anyPrincipalOfItsAccountKeepsACallerKnownByItsAccountAlone() {
+        accepted(policy(allow(aws(OTHER_ROLE), "\"kms:*\"")), ROOT_CALLER);
+        accepted(policy(allow(aws("arn:aws:iam::" + ACCOUNT + ":user/admin"), "\"kms:Put*\"")), ROOT_CALLER);
+        refused(policy(allow(aws(OTHER_ROLE), "\"kms:Decrypt\"")), ROOT_CALLER);
+        refused(policy(allow(aws("arn:aws:iam::999999999999:role/reader"), "\"kms:*\"")), ROOT_CALLER);
     }
 
     @Test
