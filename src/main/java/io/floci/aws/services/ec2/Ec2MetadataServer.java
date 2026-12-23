@@ -19,6 +19,7 @@ import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -219,6 +220,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     @Inject
     void hosts(MetadataHosts hosts) {
         this.hosts = hosts;
+    }
+
+    /** Decides whether EC2 may assume the role of an instance's profile. */
+    @Inject
+    void roles(ServiceRoleAuthorizer roles) {
+        credentials.roles(roles);
     }
 
     /** Signs the identity documents; one of its own outside CDI. */
@@ -1158,24 +1165,21 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         String token = ctx.request().getHeader("x-aws-ec2-metadata-token");
         RoleDelivery delivery = token != null && !token.isBlank()
                 ? RoleDelivery.IMDS_V2 : RoleDelivery.IMDS_V1;
-        if (inst instanceof MetadataHost host) {
-            Optional<MetadataHosts.Answer> answer = hosts.credentials(host, ctx.pathParam("role"), delivery);
-            if (answer.isEmpty()) {
-                ctx.response().setStatusCode(404).end();
-                return;
-            }
-            ctx.response().putHeader("content-type", "application/json").end(answer.get().credentials() != null
-                    ? credentialsJson(answer.get().credentials())
-                    : refusedRoleJson(ctx.pathParam("role"), answer.get().refusedService()));
-            return;
-        }
-        Optional<SessionCredential> result = credentials.get(inst, ctx.pathParam("role"), delivery, Instant.now());
-        if (result.isEmpty()) {
+        String role = ctx.pathParam("role");
+        Optional<MetadataHosts.Answer> answer = roleCredentials(inst, role, delivery);
+        if (answer.isEmpty()) {
             ctx.response().setStatusCode(404).end();
             return;
         }
-        SessionCredential session = result.get();
-        ctx.response().putHeader("content-type", "application/json").end(credentialsJson(session));
+        ctx.response().putHeader("content-type", "application/json").end(answer.get().credentials() != null
+                ? credentialsJson(answer.get().credentials())
+                : refusedRoleJson(role, answer.get().refusedService()));
+    }
+
+    /** What the service answers {@code inst} for the role {@code roleName}; empty when it has no role of that name. */
+    Optional<MetadataHosts.Answer> roleCredentials(Instance inst, String roleName, RoleDelivery delivery) {
+        return inst instanceof MetadataHost host ? hosts.credentials(host, roleName, delivery)
+                : credentials.get(inst, roleName, delivery, Instant.now());
     }
 
     private void handleListing(RoutingContext ctx, String entries) {

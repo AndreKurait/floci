@@ -1194,6 +1194,12 @@ addresses, and do not imply full VPC CNI compatibility.
 
 IAM credentials are served when the instance has an `IamInstanceProfile.Arn` that resolves to an existing instance profile with one role in the profile's account. The role list uses the role name, which can differ from the profile name. Missing profiles, missing roles, and requests for another role return `404`.
 
+With IAM enforcement on, the role's trust policy has to let `ec2.amazonaws.com` assume it whenever a new session is due,
+the first one and each renewal. When it does not, the role's document has `"Code": "AssumeRoleUnauthorizedAccess"` and no
+credentials, [as on AWS](https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_iam-ec2.html#troubleshoot_iam-ec2_errors-info-doc-unauthorized-access).
+A session the instance already has stays good until it expires. A corrected trust policy counts at the next request, where
+AWS waits for its next scheduled refresh. With enforcement off, trust is not asked.
+
 The `/latest/meta-data/iam/info` response uses that same validated attachment.
 Its `InstanceProfileArn` and `InstanceProfileId` are the actual IAM profile
 values; an EC2 instance ID is not a profile ID. Missing, deleted or mismatched

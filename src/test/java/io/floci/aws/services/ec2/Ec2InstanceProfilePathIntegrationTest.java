@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
@@ -16,12 +17,13 @@ import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 @QuarkusTest
 class Ec2InstanceProfilePathIntegrationTest {
     @Inject IamService iam;
     @Inject Ec2Service ec2;
+    @Inject ServiceRoleAuthorizer roles;
 
     @ParameterizedTest
     @ValueSource(strings = {"direct", "template", "fleet"})
@@ -42,6 +44,8 @@ class Ec2InstanceProfilePathIntegrationTest {
         request(account, "iam", "AddRoleToInstanceProfile").formParam("InstanceProfileName", name)
                 .formParam("RoleName", name).post("/").then().statusCode(200);
         Ec2InstanceCredentials credentials = new Ec2InstanceCredentials(iam);
+        // With enforcement off, as here, a role that trusts nobody is handed out too.
+        credentials.roles(roles);
         try {
             RequestSpecification run = request(account, "ec2", "RunInstances")
                     .formParam("MinCount", "1").formParam("MaxCount", "1");
@@ -79,7 +83,8 @@ class Ec2InstanceProfilePathIntegrationTest {
             Instance instance = ec2.findInstanceForAccount(account, "us-east-1", instanceId).orElseThrow();
             credentials.register(instance);
             assertEquals(roleArn, credentials.role(instance).orElseThrow().getArn());
-            assertTrue(credentials.get(instance, name, RoleDelivery.IMDS_V2, Instant.now()).isPresent());
+            assertNotNull(credentials.get(instance, name, RoleDelivery.IMDS_V2, Instant.now()).orElseThrow()
+                    .credentials());
         } finally {
             credentials.clear();
             if (instanceId != null) {

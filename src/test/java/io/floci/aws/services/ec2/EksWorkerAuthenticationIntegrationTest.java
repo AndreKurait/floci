@@ -56,7 +56,8 @@ class EksWorkerAuthenticationIntegrationTest {
             // Mock EC2 launches remain pending because no container manager runs in this profile.
             instance.setState(InstanceState.running());
             credentials.register(instance);
-            SessionCredential session = credentials.get(instance, name, RoleDelivery.IMDS_V2, Instant.now()).orElseThrow();
+            SessionCredential session = credentials.get(instance, name, RoleDelivery.IMDS_V2, Instant.now()).orElseThrow()
+                    .credentials();
             String token = SigV4TokenTestHelper.createEksToken(name, session.getAccessKeyId(),
                     session.getSecretAccessKey(), Instant.now(), 60, session.getSessionToken());
             String incarnation = eks.findAuthenticationCluster(account, name).orElseThrow().getCreatedAt().toString();

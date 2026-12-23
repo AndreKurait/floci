@@ -3,8 +3,10 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -23,14 +25,21 @@ import java.util.Optional;
 final class Ec2InstanceCredentials {
     private static final String IDENTITY_ROLE_NAME = "aws:ec2-instance";
     private static final String BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    private static final String EC2 = ServicePrincipals.of("ec2");
 
     private final IamService iam;
     private final SecureRandom random = new SecureRandom();
     private final Map<Instance, List<Issued>> sessions = new IdentityHashMap<>();
     private final Map<Instance, List<SessionCredential>> identitySessions = new IdentityHashMap<>();
+    /** Decides whether EC2 may assume an instance's role; null outside CDI unless a test sets its own. */
+    private volatile ServiceRoleAuthorizer roles;
 
     Ec2InstanceCredentials(IamService iam) {
         this.iam = iam;
+    }
+
+    void roles(ServiceRoleAuthorizer roles) {
+        this.roles = roles;
     }
 
     synchronized void register(Instance instance) {
@@ -97,10 +106,7 @@ final class Ec2InstanceCredentials {
                 roleArn, now.plusSeconds(3600), null, accountId);
         session.setRoleSessionName(instance.getInstanceId());
         session.setEc2InstanceId(instance.getInstanceId());
-        if (instance.getRegion() != null && !instance.getRegion().isBlank()) {
-            session.setEc2InstanceArn(AwsArnUtils.Arn.of(
-                    "ec2", instance.getRegion(), accountId, Ec2ResourceType.INSTANCE.prefix() + instance.getInstanceId()).toString());
-        }
+        session.setEc2InstanceArn(instanceArn(instance, accountId));
         session.setAssumedRoleId(accountId + ":" + IDENTITY_ROLE_NAME + ":" + instance.getInstanceId());
         iam.registerEc2InstanceSession(session);
         history.add(session);
@@ -165,9 +171,12 @@ final class Ec2InstanceCredentials {
      * for 2.0 refuses
      * (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-transition-to-version-2.html),
      * so a session fetched with a token is never the one handed to a request without one.
+     *
+     * <p>With IAM enforcement on, the role's trust policy has to let EC2 assume it each time a new session is due. One
+     * handed out before stays good until it expires. Empty when the instance has no role of that name.
      */
-    synchronized Optional<SessionCredential> get(Instance instance, String roleName, RoleDelivery delivery,
-                                                 Instant now) {
+    synchronized Optional<MetadataHosts.Answer> get(Instance instance, String roleName, RoleDelivery delivery,
+                                                    Instant now) {
         List<Issued> history = sessions.get(instance);
         if (history == null) {
             return Optional.empty();
@@ -190,14 +199,30 @@ final class Ec2InstanceCredentials {
             Issued issued = history.get(i);
             if (issued.delivery() == delivery) {
                 if (issued.session().getExpiration().isAfter(now.plusSeconds(300))) {
-                    return Optional.of(issued.session());
+                    return Optional.of(new MetadataHosts.Answer(issued.session(), null));
                 }
                 break;
             }
         }
+        if (!mayAssume(resolved.get(), instance)) {
+            return Optional.of(new MetadataHosts.Answer(null, EC2));
+        }
         SessionCredential session = issue(instance, resolved.get(), delivery, now);
         history.add(new Issued(session, resolved.get().getRoleId(), instance.getIamInstanceProfileArn(), delivery));
-        return Optional.of(session);
+        return Optional.of(new MetadataHosts.Answer(session, null));
+    }
+
+    private boolean mayAssume(IamRole role, Instance instance) {
+        String account = AwsArnUtils.parse(role.getArn()).accountId();
+        return roles == null
+                || roles.refusal(role.getArn(), account, EC2, instanceArn(instance, account), List.of()).isEmpty();
+    }
+
+    /** The ARN of {@code instance} in {@code account}; null when its Region is not known. */
+    private static String instanceArn(Instance instance, String account) {
+        return instance.getRegion() == null || instance.getRegion().isBlank() ? null
+                : AwsArnUtils.Arn.of("ec2", instance.getRegion(), account,
+                        Ec2ResourceType.INSTANCE.prefix() + instance.getInstanceId()).toString();
     }
 
     /** A new session of {@code role} for {@code instance}, registered with IAM, which the caller keeps track of. */
@@ -207,10 +232,7 @@ final class Ec2InstanceCredentials {
                 role.getArn(), now.plusSeconds(3600), null, account);
         session.setEc2InstanceId(instance.getInstanceId());
         session.setEc2RoleId(role.getRoleId());
-        if (instance.getRegion() != null && !instance.getRegion().isBlank()) {
-            session.setEc2InstanceArn(AwsArnUtils.Arn.of(
-                    "ec2", instance.getRegion(), account, Ec2ResourceType.INSTANCE.prefix() + instance.getInstanceId()).toString());
-        }
+        session.setEc2InstanceArn(instanceArn(instance, account));
         session.setAssumedRoleId(role.getRoleId() + ":" + instance.getInstanceId());
         session.setEc2RoleDelivery(delivery.version());
         iam.registerEc2InstanceSession(session);

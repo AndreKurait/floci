@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -151,13 +152,13 @@ class Ec2InstanceCredentialsTest {
         Fixture fixture = fixture();
         SessionCredential v2 = fixture.get(NOW);
         SessionCredential v1 = fixture.credentials.get(fixture.instance, "worker", RoleDelivery.IMDS_V1, NOW)
-                .orElseThrow();
+                .orElseThrow().credentials();
         assertNotEquals(v2.getAccessKeyId(), v1.getAccessKeyId());
         assertEquals("2.0", v2.getEc2RoleDelivery());
         assertEquals("1.0", v1.getEc2RoleDelivery());
         assertSame(v2, fixture.get(NOW.plusSeconds(60)));
         assertSame(v1, fixture.credentials.get(fixture.instance, "worker", RoleDelivery.IMDS_V1,
-                NOW.plusSeconds(60)).orElseThrow());
+                NOW.plusSeconds(60)).orElseThrow().credentials());
     }
 
     @Test
@@ -187,6 +188,35 @@ class Ec2InstanceCredentialsTest {
     }
 
     @Test
+    void theRolesTrustIsAskedForEachNewSession() {
+        Fixture fixture = fixture();
+        fixture.refused(false);
+        SessionCredential first = fixture.get(NOW);
+
+        fixture.refused(true);
+        assertSame(first, fixture.get(NOW.plusSeconds(3299)));
+        assertEquals(new MetadataHosts.Answer(null, "ec2.amazonaws.com"), fixture.answer(NOW.plusSeconds(3300)));
+        verify(fixture.iam, times(1)).registerEc2InstanceSession(any());
+        verify(fixture.iam, never()).unregisterSession(any(), any());
+
+        fixture.refused(false);
+        assertNotEquals(first.getAccessKeyId(), fixture.get(NOW.plusSeconds(3301)).getAccessKeyId());
+    }
+
+    @Test
+    void aRecreatedRoleThatDoesNotTrustEc2LosesTheOldSessionAndGetsNone() {
+        Fixture fixture = fixture();
+        SessionCredential first = fixture.get(NOW);
+        fixture.role.setRoleId("AROA-recreated");
+        fixture.refused(true);
+
+        assertNull(fixture.get(NOW.plusSeconds(1)));
+
+        verify(fixture.iam).unregisterSession(ACCOUNT, first.getAccessKeyId());
+        verify(fixture.iam, times(1)).registerEc2InstanceSession(any());
+    }
+
+    @Test
     void wrongRoleMissingProfileAndMismatchedProfileArnDoNotIssueCredentials() {
         Fixture fixture = fixture();
         assertTrue(fixture.credentials.get(fixture.instance, "other", RoleDelivery.IMDS_V2, NOW).isEmpty());
@@ -213,10 +243,12 @@ class Ec2InstanceCredentialsTest {
             other.setInstanceId("i-second");
             other.setIamInstanceProfileArn(PROFILE);
             fixture.credentials.register(other);
-            SessionCredential second = fixture.credentials.get(other, "worker", RoleDelivery.IMDS_V2, NOW).orElseThrow();
+            SessionCredential second = fixture.credentials.get(other, "worker", RoleDelivery.IMDS_V2, NOW).orElseThrow()
+                    .credentials();
             assertNotEquals(first.getAccessKeyId(), second.getAccessKeyId());
             fixture.credentials.unregister(fixture.instance);
-            assertSame(second, fixture.credentials.get(other, "worker", RoleDelivery.IMDS_V2, NOW).orElseThrow());
+            assertSame(second, fixture.credentials.get(other, "worker", RoleDelivery.IMDS_V2, NOW).orElseThrow()
+                    .credentials());
             fixture.credentials.clear();
             verify(fixture.iam).unregisterSession(ACCOUNT, second.getAccessKeyId());
         }
@@ -236,7 +268,8 @@ class Ec2InstanceCredentialsTest {
         fixture.credentials.refresh(refreshed, refreshed);
         fixture.credentials.unregister(fixture.instance);
 
-        assertSame(second, fixture.credentials.get(refreshed, "worker", RoleDelivery.IMDS_V2, NOW.plusSeconds(3300)).orElseThrow());
+        assertSame(second, fixture.credentials.get(refreshed, "worker", RoleDelivery.IMDS_V2, NOW.plusSeconds(3300))
+                .orElseThrow().credentials());
         verify(fixture.iam, never()).unregisterSession(ACCOUNT, first.getAccessKeyId());
         verify(fixture.iam, never()).unregisterSession(ACCOUNT, second.getAccessKeyId());
         fixture.credentials.unregister(refreshed);
@@ -269,7 +302,20 @@ class Ec2InstanceCredentialsTest {
 
     private record Fixture(IamService iam, IamRole role, Instance instance, Ec2InstanceCredentials credentials) {
         SessionCredential get(Instant now) {
+            return answer(now).credentials();
+        }
+
+        MetadataHosts.Answer answer(Instant now) {
             return credentials.get(instance, "worker", RoleDelivery.IMDS_V2, now).orElseThrow();
+        }
+
+        /** Has EC2 refused the role from now on, or no longer. */
+        void refused(boolean refused) {
+            ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
+            when(roles.refusal(role.getArn(), ACCOUNT, "ec2.amazonaws.com",
+                    "arn:aws:ec2:us-east-1:" + ACCOUNT + ":instance/i-first", List.of()))
+                    .thenReturn(refused ? Optional.of("the role does not trust EC2") : Optional.empty());
+            credentials.roles(roles);
         }
     }
 }
