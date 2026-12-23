@@ -87,7 +87,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             snapshotTags(resource, bucket.getTags());
             resource.getAttributes().put(LOGGING_SNAPSHOT, MAPPER.valueToTree(bucket.getLogging()).toString());
             service.replaceBucketTags(name, tags, ctx.region());
-            if (desiredLogging != null || ctx.previouslyDeclared(LOGGING)) {
+            if (changesLogging(desiredLogging, bucket.getLogging(), ctx)) {
                 logging.put(operationCaller.caller(ctx.region()), name, desiredLogging, ctx.region());
             }
         } else {
@@ -106,6 +106,20 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         resource.setPhysicalId(bucket.getVectorBucketArn());
         resource.getAttributes().put("VectorBucketArn", bucket.getVectorBucketArn());
         resource.getAttributes().put("CreationTime", bucket.getCreationTime().toString());
+    }
+
+    /**
+     * Whether an update of a bucket calls PutVectorBucketLogging, which asks the caller four permissions on the target
+     * bucket for any configuration it sets. A bucket already logging as the template says needs no call, so an update
+     * of its tags asks the target nothing; one the template stopped declaring logging for is turned off, and one an
+     * older Floci stored without the logging its template declared gets it.
+     */
+    private static boolean changesLogging(VectorBucketLogging desired, VectorBucketLogging current,
+                                          ProvisionContext ctx) {
+        if (desired == null) {
+            return current != null && ctx.previouslyDeclared(LOGGING);
+        }
+        return !desired.equals(current);
     }
 
     private void provisionIndex(StackResource resource, JsonNode props, Map<String, String> tags,

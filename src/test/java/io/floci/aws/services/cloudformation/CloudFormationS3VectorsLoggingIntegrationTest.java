@@ -13,6 +13,8 @@ import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 
 /** The logging of a vector bucket follows the template, for whoever may read the settings of the bucket it goes to. */
@@ -21,6 +23,7 @@ import static org.hamcrest.Matchers.equalTo;
 class CloudFormationS3VectorsLoggingIntegrationTest extends CloudFormationEnforcementFixture {
 
     private static final String ENABLED = "vectorBucketLoggingStatus.loggingEnabled";
+    private static final String TAGGED = ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"search\"}]";
 
     private final String target = "target-" + suffix;
 
@@ -58,6 +61,28 @@ class CloudFormationS3VectorsLoggingIntegrationTest extends CloudFormationEnforc
         deploy("CreateStack", caller(STACKS_ONLY, allow("s3:ListBucket", "s3:GetBucketLocation",
                         "s3:GetEncryptionConfiguration", "s3:GetBucketObjectLockConfiguration")),
                 template(logging("first/"), ""), "CREATE_COMPLETE");
+    }
+
+    // Catches: an update of the tags alone asking its caller for s3:ListBucket and three more actions on the target,
+    // which only a change of the logging needs.
+    @Test
+    void anUpdateLeavingTheLoggingAloneAsksItsCallerNothingOfTheTarget() {
+        deploy("CreateStack", root, template(logging("first/"), ""), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY), template(logging("first/") + TAGGED, ""), "UPDATE_COMPLETE");
+
+        logged().statusCode(200).body(ENABLED + ".targetPrefix", equalTo("first/"));
+    }
+
+    @Test
+    void anUpdateChangingTheLoggingAsksItsCallerForTheTargetsSettings() {
+        deploy("CreateStack", root, template(logging("first/"), ""), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY), template(logging("second/"), ""), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: s3:ListBucket"));
+        logged().statusCode(200).body(ENABLED + ".targetPrefix", equalTo("first/"));
     }
 
     private ValidatableResponse logged() {
