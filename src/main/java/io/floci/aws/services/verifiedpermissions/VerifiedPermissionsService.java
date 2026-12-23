@@ -398,9 +398,18 @@ public class VerifiedPermissionsService implements Resettable {
      * for a policy is the policy id alone.
      */
     public String policyStoreIdOf(String policyId, String region) {
+        return storeIdOf(policies, policyId, region);
+    }
+
+    /** As {@link #policyStoreIdOf}, for the identity source whose id is {@code identitySourceId}. */
+    public String policyStoreIdOfIdentitySource(String identitySourceId, String region) {
+        return storeIdOf(identitySources, identitySourceId, region);
+    }
+
+    private static String storeIdOf(StorageBackend<String, ?> entries, String id, String region) {
         String prefix = region + ":";
-        String suffix = ":" + policyId;
-        return policies.keys().stream()
+        String suffix = ":" + id;
+        return entries.keys().stream()
                 .filter(key -> key.startsWith(prefix) && key.endsWith(suffix))
                 .map(key -> key.substring(prefix.length(), key.length() - suffix.length()))
                 .findFirst()

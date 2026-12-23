@@ -190,6 +190,7 @@ import io.floci.aws.services.cloudformation.provisioners.StepFunctionsCfnProvisi
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsVersionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.TransferCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsIdentitySourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WafV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WafV2RuleGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
@@ -571,6 +572,8 @@ final class CfnProvisionerFixture {
             }
             if (verifiedPermissionsService != null) {
                 discovered.add(new VerifiedPermissionsCfnProvisioner(verifiedPermissionsService));
+                discovered.add(new VerifiedPermissionsIdentitySourceCfnProvisioner(verifiedPermissionsService,
+                        CfnResourceAccesses.unchecked()));
             }
             if (ecrService != null) {
                 discovered.add(new EcrCfnProvisioner(ecrService));

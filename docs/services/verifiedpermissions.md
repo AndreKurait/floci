@@ -124,6 +124,13 @@ RS256 signatures. The token must contain a valid `exp`, must not be before `nbf`
 the configured token type and audience or client ID. Identity-token claims become principal
 attributes. Access-token claims are exposed under `context.token`.
 
+[`AWS::VerifiedPermissions::IdentitySource`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-verifiedpermissions-identitysource.html)
+makes one from a stack. Its `Configuration` and `PrincipalEntityType` update in place, a new `PolicyStoreId` makes
+another one. AWS doesn't say what dropping `PrincipalEntityType` does; in Floci the earlier one stays, as after an
+[`UpdateIdentitySource`](https://docs.aws.amazon.com/verifiedpermissions/latest/apireference/API_UpdateIdentitySource.html)
+without it. With [IAM enforcement](cloudformation.md#permissions-for-a-stacks-resources) on, the stack's requests
+need `verifiedpermissions:CreateIdentitySource`, `UpdateIdentitySource` and `DeleteIdentitySource` on the policy store.
+
 ## Persistence and isolation
 
 Policy stores and all child resources use Floci's configured storage backend. Keys include the

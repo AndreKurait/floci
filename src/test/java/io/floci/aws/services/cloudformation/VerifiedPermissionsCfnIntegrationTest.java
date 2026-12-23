@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasEntry;
@@ -23,9 +24,9 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Stands a STRICT policy store with its schema, a policy template, a static policy and a policy
- * linked to the template through {@code Fn::GetAtt PolicyTemplateId}, reads each back through
- * Verified Permissions' own API, updates the descriptions and tags in place, and deletes the stack.
+ * Stands a STRICT policy store with its schema, an identity source, a policy template, a static policy and
+ * a policy linked to the template through {@code Fn::GetAtt PolicyTemplateId}, reads each back through
+ * Verified Permissions' own API, updates the descriptions, tags and client in place, and deletes the stack.
  *
  * <p>Runs against the real Cedar sidecar image, started by {@code CedarSidecarManager} as in
  * production, since the service parses every policy and validates every schema through it. Needs
@@ -67,6 +68,17 @@ class VerifiedPermissionsCfnIntegrationTest {
                 "Tags": [{"Key": "team", "Value": {"Ref": "Team"}}]
               }
             },
+            "Users": {
+              "Type": "AWS::VerifiedPermissions::IdentitySource",
+              "Properties": {
+                "PolicyStoreId": {"Ref": "Store"},
+                "PrincipalEntityType": "Demo::User",
+                "Configuration": {"CognitoUserPoolConfiguration": {
+                  "UserPoolArn": "arn:aws:cognito-idp:us-east-1:000000000000:userpool/us-east-1_Example",
+                  "ClientIds": [{"Ref": "Phase"}]
+                }}
+              }
+            },
             "ReadTemplate": {
               "Type": "AWS::VerifiedPermissions::PolicyTemplate",
               "Properties": {
@@ -101,6 +113,8 @@ class VerifiedPermissionsCfnIntegrationTest {
             "StoreRef": {"Value": {"Ref": "Store"}},
             "StoreArn": {"Value": {"Fn::GetAtt": ["Store", "Arn"]}},
             "StoreId": {"Value": {"Fn::GetAtt": ["Store", "PolicyStoreId"]}},
+            "UsersRef": {"Value": {"Ref": "Users"}},
+            "UsersId": {"Value": {"Fn::GetAtt": ["Users", "IdentitySourceId"]}},
             "TemplateRef": {"Value": {"Ref": "ReadTemplate"}},
             "TemplateId": {"Value": {"Fn::GetAtt": ["ReadTemplate", "PolicyTemplateId"]}},
             "ReadAllRef": {"Value": {"Ref": "ReadAll"}},
@@ -132,6 +146,8 @@ class VerifiedPermissionsCfnIntegrationTest {
         String linkedId = created.get("LinkedId");
         assertEquals(storeId, created.get("StoreRef"));
         assertEquals(storeArn, created.get("StoreArn"));
+        String usersId = created.get("UsersId");
+        assertEquals(usersId, created.get("UsersRef"));
         assertEquals(storeId + "|" + templateId, created.get("TemplateRef"));
         assertEquals(readAllId, created.get("ReadAllRef"));
         assertEquals("STATIC", created.get("ReadAllType"));
@@ -148,6 +164,10 @@ class VerifiedPermissionsCfnIntegrationTest {
         avp("GetSchema", "{\"policyStoreId\":\"" + storeId + "\"}")
                 .statusCode(200)
                 .body("namespaces[0]", equalTo("Demo"));
+        avp("GetIdentitySource", "{\"policyStoreId\":\"" + storeId + "\",\"identitySourceId\":\"" + usersId + "\"}")
+                .statusCode(200)
+                .body("principalEntityType", equalTo("Demo::User"))
+                .body("configuration.cognitoUserPoolConfiguration.clientIds", contains("create"));
         avp("GetPolicyTemplate", "{\"policyStoreId\":\"" + storeId + "\",\"policyTemplateId\":\"" + templateId + "\"}")
                 .statusCode(200)
                 .body("policyTemplateId", matchesPattern("PT[A-Za-z0-9]+"))
@@ -170,6 +190,10 @@ class VerifiedPermissionsCfnIntegrationTest {
         Map<String, String> updated = outputs();
 
         assertEquals(storeId, updated.get("StoreRef"));
+        assertEquals(usersId, updated.get("UsersRef"));
+        avp("GetIdentitySource", "{\"policyStoreId\":\"" + storeId + "\",\"identitySourceId\":\"" + usersId + "\"}")
+                .statusCode(200)
+                .body("configuration.cognitoUserPoolConfiguration.clientIds", contains("update"));
         assertEquals(storeId + "|" + templateId, updated.get("TemplateRef"));
         assertEquals(readAllId, updated.get("ReadAllRef"));
         assertEquals(linkedId, updated.get("LinkedRef"));

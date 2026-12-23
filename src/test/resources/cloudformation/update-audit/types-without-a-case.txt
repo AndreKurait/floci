@@ -165,6 +165,7 @@ AWS::StepFunctions::Activity
 AWS::StepFunctions::StateMachineVersion
 AWS::Transfer::Server
 AWS::Transfer::User
+AWS::VerifiedPermissions::IdentitySource
 AWS::VerifiedPermissions::Policy
 AWS::VerifiedPermissions::PolicyStore
 AWS::VerifiedPermissions::PolicyTemplate

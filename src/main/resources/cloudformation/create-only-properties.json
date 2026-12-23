@@ -1400,6 +1400,9 @@
     "ServerId",
     "UserName"
   ],
+  "AWS::VerifiedPermissions::IdentitySource": [
+    "PolicyStoreId"
+  ],
   "AWS::VerifiedPermissions::Policy": [
     "PolicyStoreId"
   ],

@@ -295,6 +295,7 @@ AWS::StepFunctions::StateMachineAlias	StepFunctionsAliasCfnProvisioner
 AWS::StepFunctions::StateMachineVersion	StepFunctionsVersionCfnProvisioner
 AWS::Transfer::Server	TransferCfnProvisioner
 AWS::Transfer::User	TransferCfnProvisioner
+AWS::VerifiedPermissions::IdentitySource	VerifiedPermissionsIdentitySourceCfnProvisioner
 AWS::VerifiedPermissions::Policy	VerifiedPermissionsCfnProvisioner
 AWS::VerifiedPermissions::PolicyStore	VerifiedPermissionsCfnProvisioner
 AWS::VerifiedPermissions::PolicyTemplate	VerifiedPermissionsCfnProvisioner

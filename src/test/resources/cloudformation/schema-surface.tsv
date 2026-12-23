@@ -294,6 +294,7 @@ AWS::StepFunctions::StateMachineAlias	Arn	DeploymentPreference,Description,Name,
 AWS::StepFunctions::StateMachineVersion	Arn	Description,StateMachineArn,StateMachineRevisionId
 AWS::Transfer::Server	Arn,As2ServiceManagedEgressIpAddresses,ServerId,State	Certificate,CreateWithHostKey,Domain,EndpointDetails,EndpointType,IdentityProviderDetails,IdentityProviderType,IpAddressType,LoggingRole,PostAuthenticationLoginBanner,PreAuthenticationLoginBanner,ProtocolDetails,Protocols,S3StorageOptions,SecurityPolicyName,StructuredLogDestinations,Tags,WorkflowDetails	iam:PassRole
 AWS::Transfer::User	Arn	HomeDirectory,HomeDirectoryMappings,HomeDirectoryType,Policy,PosixProfile,Role,ServerId,SshPublicKeys,Tags,UserName	iam:PassRole
+AWS::VerifiedPermissions::IdentitySource	Details,IdentitySourceId	Configuration,PolicyStoreId,PrincipalEntityType
 AWS::VerifiedPermissions::Policy	PolicyId,PolicyType	Definition,Name,PolicyStoreId
 AWS::VerifiedPermissions::PolicyStore	Arn,EncryptionState,PolicyStoreId	DeletionProtection,Description,EncryptionSettings,Schema,Tags,ValidationSettings
 AWS::VerifiedPermissions::PolicyTemplate	PolicyTemplateId	Description,Name,PolicyStoreId,Statement

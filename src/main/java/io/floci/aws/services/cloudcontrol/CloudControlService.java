@@ -597,7 +597,7 @@ public class CloudControlService {
      * The identifier Cloud Control hands out for a created resource: the type's primary identifier,
      * which for most types is the physical id. A compound one joins its parts with {@code |}, as
      * Cloud Control does; an {@code AWS::ApiGatewayV2::ApiMapping} is {@code <ApiMappingId>|<DomainName>}
-     * and an {@code AWS::VerifiedPermissions::Policy} {@code <PolicyId>|<PolicyStoreId>}, where
+     * and an {@code AWS::VerifiedPermissions::Policy} {@code <PolicyId>|<PolicyStoreId>}, an identity source too, where
      * CloudFormation's {@code Ref} is the bare id.
      */
     private static String identifierOf(String typeName, String physicalId, JsonNode desiredState) {
@@ -605,7 +605,8 @@ public class CloudControlService {
                 && desiredState.path("DomainName").isString()) {
             return physicalId + "|" + JsonNodes.asText(desiredState.path("DomainName"));
         }
-        if ("AWS::VerifiedPermissions::Policy".equals(typeName) && desiredState != null
+        if (("AWS::VerifiedPermissions::Policy".equals(typeName)
+                || "AWS::VerifiedPermissions::IdentitySource".equals(typeName)) && desiredState != null
                 && desiredState.path("PolicyStoreId").isString()) {
             return physicalId + "|" + JsonNodes.asText(desiredState.path("PolicyStoreId"));
         }
@@ -628,6 +629,7 @@ public class CloudControlService {
             case "AWS::VerifiedPermissions::PolicyTemplate" -> "PolicyTemplateId";
             case "AWS::VerifiedPermissions::Policy" -> "PolicyId";
             case "AWS::S3Tables::TableBucket" -> "TableBucketARN";
+            case "AWS::VerifiedPermissions::IdentitySource" -> "IdentitySourceId";
             default -> "Id";
         };
     }

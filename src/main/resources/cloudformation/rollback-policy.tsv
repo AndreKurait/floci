@@ -295,6 +295,7 @@ AWS::StepFunctions::StateMachineAlias	own
 AWS::StepFunctions::StateMachineVersion	own
 AWS::Transfer::Server	own
 AWS::Transfer::User	own
+AWS::VerifiedPermissions::IdentitySource	own
 AWS::VerifiedPermissions::Policy	own
 AWS::VerifiedPermissions::PolicyStore	own
 AWS::VerifiedPermissions::PolicyTemplate	own

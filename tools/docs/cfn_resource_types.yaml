@@ -103,7 +103,7 @@ type_order:
   AWS::IAM: [Role, User, Group, UserToGroupAddition, AccessKey, Policy, RolePolicy, UserPolicy, GroupPolicy, ManagedPolicy, InstanceProfile, OIDCProvider]
   AWS::Organizations: [Organization, OrganizationalUnit, Account, Policy, ResourcePolicy]
   AWS::KMS: [Key, Alias]
-  AWS::VerifiedPermissions: [PolicyStore, PolicyTemplate, Policy]
+  AWS::VerifiedPermissions: [PolicyStore, PolicyTemplate, Policy, IdentitySource]
   AWS::SecretsManager: [Secret, ResourcePolicy, RotationSchedule, SecretTargetAttachment]
   AWS::ECS: [Cluster, TaskDefinition, Service]
   AWS::EFS: [FileSystem, MountTarget, AccessPoint]
