@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.ElapsedConditionKeys;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -80,6 +81,19 @@ public class KmsJsonHandler {
 
     private String listed(Object principal) {
         return listedPrincipals == null ? (String) principal : listedPrincipals.listed((String) principal);
+    }
+
+    /**
+     * The request another service sends AWS KMS for {@code action} on the key {@code keyId}: {@code members}, where
+     * given, with the key under each key identifier member the operation requires.
+     */
+    public static ObjectNode requestForKey(String action, String keyId, JsonNode members) {
+        ObjectNode request = members != null && members.isObject() ? (ObjectNode) members.deepCopy()
+                : JacksonConfig.jsonMapper().createObjectNode();
+        for (String member : KmsRequestShapes.requiredKeyMembers(action)) {
+            request.put(member, keyId);
+        }
+        return request;
     }
 
     /**

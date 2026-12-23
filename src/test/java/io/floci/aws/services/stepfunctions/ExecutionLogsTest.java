@@ -324,7 +324,7 @@ class ExecutionLogsTest {
         private int largestBatch;
 
         @Override
-        public void ensureGroup(String accountId, String logGroup, String region) {
+        public void ensureGroup(String accountId, String logGroup, String kmsKeyArn, String region) {
             throw new AssertionError("Step Functions creates no log group");
         }
 
