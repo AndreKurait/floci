@@ -21,7 +21,9 @@ final class SettledValues {
     }
 
     static boolean unchanged(StackResource resource, JsonNode props, String digest, ProvisionContext ctx) {
-        return !ctx.writes(resource.getResourceType(), props) && digest.equals(resource.getAttributes().get(ATTR));
+        String type = resource.getResourceType();
+        return !ctx.writes(type, props) && !ctx.changes(type, props).requiresReplacement()
+                && digest.equals(resource.getAttributes().get(ATTR));
     }
 
     static void record(StackResource resource, String digest) {

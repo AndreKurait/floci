@@ -123,6 +123,8 @@ import io.floci.aws.services.cloudformation.provisioners.IamManagedPolicyCfnProv
 import io.floci.aws.services.cloudformation.provisioners.IamOidcProviderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamRoleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IamSamlProviderCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IamServerCertificateCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamServiceLinkedRoleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamUserCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamUserToGroupAdditionCfnProvisioner;
@@ -249,6 +251,7 @@ import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.guardduty.GuardDutyService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.SAMLProviderService;
 import io.floci.aws.services.iot.IotAuthorizerService;
 import io.floci.aws.services.iot.IotDomainConfigurationService;
 import io.floci.aws.services.iot.IotService;
@@ -649,6 +652,10 @@ final class CfnProvisionerFixture {
                 discovered.add(new IamOidcProviderCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService),
                         ssoAdminService == null ? mock(SsoAdminService.class) : ssoAdminService));
                 discovered.add(new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamSamlProviderCfnProvisioner(mock(SAMLProviderService.class),
+                        CfnResourceAccesses.unchecked()));
+                discovered.add(new IamServerCertificateCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService),
+                        mock()));
             }
             if (eksService != null) {
                 discovered.add(new EksCfnProvisioner(eksService, mock(CfnOperationCaller.class)));

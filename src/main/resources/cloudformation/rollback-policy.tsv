@@ -188,6 +188,8 @@ AWS::IAM::OIDCProvider	own
 AWS::IAM::Policy	own
 AWS::IAM::Role	own
 AWS::IAM::RolePolicy	own
+AWS::IAM::SAMLProvider	own
+AWS::IAM::ServerCertificate	own
 AWS::IAM::ServiceLinkedRole	own
 AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::UserPolicy	own

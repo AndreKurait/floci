@@ -188,6 +188,8 @@ AWS::IAM::OIDCProvider	IamOidcProviderCfnProvisioner
 AWS::IAM::Policy	IamPolicyCfnProvisioner
 AWS::IAM::Role	IamRoleCfnProvisioner
 AWS::IAM::RolePolicy	IamInlinePolicyCfnProvisioner
+AWS::IAM::SAMLProvider	IamSamlProviderCfnProvisioner
+AWS::IAM::ServerCertificate	IamServerCertificateCfnProvisioner
 AWS::IAM::ServiceLinkedRole	IamServiceLinkedRoleCfnProvisioner
 AWS::IAM::User	IamUserCfnProvisioner
 AWS::IAM::UserPolicy	IamInlinePolicyCfnProvisioner

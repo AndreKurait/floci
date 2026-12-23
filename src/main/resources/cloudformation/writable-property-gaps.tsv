@@ -77,6 +77,11 @@ AWS::ElasticLoadBalancingV2::LoadBalancer	Ipv4IpamPoolId	accepted and ignored
 AWS::ElasticLoadBalancingV2::LoadBalancer	MinimumLoadBalancerCapacity	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryption	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryptionEnabled	accepted and ignored
+AWS::IAM::SAMLProvider	AddPrivateKey	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
+AWS::IAM::SAMLProvider	ContextProvider	Floci's SAML providers have no trusted identity propagation
+AWS::IAM::SAMLProvider	IdentityCenterInstanceArn	Floci's SAML providers have no trusted identity propagation
+AWS::IAM::SAMLProvider	PrivateKeyList	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
+AWS::IAM::SAMLProvider	RemovePrivateKey	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
 AWS::KinesisFirehose::DeliveryStream	AmazonOpenSearchServerlessDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	AmazonopensearchserviceDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	DatabaseSourceConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)

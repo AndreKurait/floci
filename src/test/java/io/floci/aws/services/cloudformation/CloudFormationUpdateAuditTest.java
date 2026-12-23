@@ -87,6 +87,7 @@ class CloudFormationUpdateAuditTest {
             + "settledat|launchtime|attachtime|history|macaddress|privatednsname|resourcerecordsetcount|servicescount|"
             + "taskscount|backingkeys|signingsecret|requesttags|delegationnameservers|route53-records\\[]\\.records|"
             + "certificatebody|privatekey|eks-oidc-keys\\.publickey|acm-certificates\\.serial|resourcerecord|"
+            + "iam-saml-providers\\.uuid|"
             + "availableipaddresscount|"
             + "lastcompleteddeployment|lastsettleddeployment|versionnumber|hostedzoneid|zones\\.id|rootresourceid|"
             + "loggingtime|lastfiredat|lastaccesseddate|apigateway-\\w+\\.id|cachenamespace|runningcount|pendingcount|"

@@ -15,8 +15,10 @@ import tools.jackson.core.type.TypeReference;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -66,6 +68,7 @@ public class SAMLProviderService {
         }
         SAMLProvider provider = new SAMLProvider();
         provider.setArn(arn);
+        provider.setUuid(UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT));
         provider.setEntityId(parsed.entityId());
         provider.setCertificate(parsed.certificateBase64());
         provider.setMetadataDocument(metadata);
@@ -158,6 +161,7 @@ public class SAMLProviderService {
             // or the new one intact, never a mix.
             SAMLProvider updated = new SAMLProvider();
             updated.setArn(existing.getArn());
+            updated.setUuid(existing.getUuid());
             updated.setCreateDate(existing.getCreateDate());
             updated.setTags(existing.getTags());
             updated.setEntityId(parsed.entityId());

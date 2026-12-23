@@ -71,6 +71,7 @@ AWS::IAM::ManagedPolicy	CreateDate	not published: Floci does not surface the pol
 AWS::IAM::ManagedPolicy	IsAttachable	not modeled: Floci does not track policy attachability
 AWS::IAM::ManagedPolicy	PermissionsBoundaryUsageCount	not modeled: Floci does not track permissions-boundary usage
 AWS::IAM::ManagedPolicy	UpdateDate	not published: Floci does not surface the policy update date as an Fn::GetAtt value
+AWS::IAM::SAMLProvider	IdentityStoreArn	AWS gives it for a provider with an IAM Identity Center instance, which Floci's SAML providers do not take
 AWS::Lambda::Function	SnapStartResponse	the dotted SnapStartResponse.ApplyOn and SnapStartResponse.OptimizationStatus are set instead, the form AWS's GetAtt exposes for the nested object
 AWS::CloudFormation::CustomResource	Id	not published: Id is the primary identifier returned by Ref (the physical resource id); Floci does not expose it as a separate Fn::GetAtt attribute
 AWS::VerifiedPermissions::IdentitySource	Details	the dotted Details.ClientIds, .DiscoveryUrl, .OpenIdIssuer and .UserPoolArn are set instead for a user pool, the form AWS's GetAtt exposes for the nested Details object

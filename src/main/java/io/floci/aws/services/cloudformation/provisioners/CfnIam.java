@@ -3,8 +3,10 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.iam.IamRequestShapes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
+import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.ContextProvider;
 import io.floci.aws.services.iam.model.ContextProviderKeyDefinition;
@@ -16,8 +18,11 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.LoginProfile;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.PolicyVersion;
+import io.floci.aws.services.iam.model.ServerCertificate;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -681,6 +686,44 @@ public class CfnIam {
         }
     }
 
+    // Server certificates
+
+    /** Uploads a certificate. No permission depends on its private key, so the check does not see it. */
+    ServerCertificate uploadServerCertificate(String name, String path, String body, String privateKey, String chain,
+                                              Map<String, String> tags) {
+        Map<String, String> form = form("ServerCertificateName", name, "Path", path, "CertificateBody", body,
+                "CertificateChain", chain);
+        putTags(form, tags);
+        access.requireIam("iam:UploadServerCertificate", form);
+        return iam.uploadServerCertificate(name, path, body, privateKey, chain, tags);
+    }
+
+    void moveServerCertificate(String name, String path) {
+        access.requireIam("iam:UpdateServerCertificate", form("ServerCertificateName", name, "NewPath", path));
+        iam.updateServerCertificate(name, null, path);
+    }
+
+    void tagServerCertificate(String name, Map<String, String> tags) {
+        Map<String, String> form = form("ServerCertificateName", name);
+        putTags(form, tags);
+        access.requireIam("iam:TagServerCertificate", form);
+        iam.tagServerCertificate(name, tags);
+    }
+
+    void untagServerCertificate(String name, List<String> keys) {
+        Map<String, String> form = form("ServerCertificateName", name);
+        putTagKeys(form, keys);
+        access.requireIam("iam:UntagServerCertificate", form);
+        iam.untagServerCertificate(name, keys);
+    }
+
+    /** Deletes a certificate no {@code user} still refers to. */
+    void deleteServerCertificate(String name, List<ServerCertificateReferenceProvider> users) {
+        requireHeld(() -> iam.getServerCertificate(name));
+        access.requireIam("iam:DeleteServerCertificate", form("ServerCertificateName", name));
+        iam.deleteServerCertificate(name, users);
+    }
+
     // Instance profiles
 
     /** Creates an instance profile; {@code owned} as in {@link #createRole}. */
@@ -775,6 +818,10 @@ public class CfnIam {
 
     OpenIDConnectProvider getOidcProvider(String arn) {
         return iam.getOpenIDConnectProvider(arn);
+    }
+
+    ServerCertificate getServerCertificate(String name) {
+        return iam.getServerCertificate(name);
     }
 
     InstanceProfile getInstanceProfile(String profileName) {
@@ -872,7 +919,7 @@ public class CfnIam {
         }
     }
 
-    private static Map<String, String> form(String... membersAndValues) {
+    static Map<String, String> form(String... membersAndValues) {
         Map<String, String> form = new LinkedHashMap<>();
         for (int i = 0; i < membersAndValues.length; i += 2) {
             if (membersAndValues[i + 1] != null) {
@@ -882,7 +929,7 @@ public class CfnIam {
         return form;
     }
 
-    private static void putTags(Map<String, String> form, Map<String, String> tags) {
+    static void putTags(Map<String, String> form, Map<String, String> tags) {
         int index = 1;
         for (Map.Entry<String, String> tag : tags.entrySet()) {
             form.put("Tags.member." + index + ".Key", tag.getKey());
@@ -891,7 +938,15 @@ public class CfnIam {
         }
     }
 
-    private static void putTagKeys(Map<String, String> form, List<String> keys) {
+    /** Adds the tags to {@code form} and holds it to what IAM's shape of an {@code operation} request declares. */
+    static void putCheckedTags(String operation, Map<String, String> form, Map<String, String> tags) {
+        putTags(form, tags);
+        MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
+        form.forEach(request::putSingle);
+        IamRequestShapes.check(operation, request);
+    }
+
+    static void putTagKeys(Map<String, String> form, List<String> keys) {
         putMembers(form, "TagKeys", keys);
     }
 

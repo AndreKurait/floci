@@ -918,6 +918,17 @@
     "PolicyName",
     "RoleName"
   ],
+  "AWS::IAM::SAMLProvider": [
+    "AddPrivateKey",
+    "Name",
+    "RemovePrivateKey"
+  ],
+  "AWS::IAM::ServerCertificate": [
+    "CertificateBody",
+    "CertificateChain",
+    "PrivateKey",
+    "ServerCertificateName"
+  ],
   "AWS::IAM::ServiceLinkedRole": [
     "CustomSuffix",
     "AWSServiceName"

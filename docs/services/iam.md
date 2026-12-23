@@ -1131,7 +1131,7 @@ Admin for the calling account, `GetOpenIDConnectProvider` also returns its resol
 | Action | Description |
 |--------|-------------|
 | CreateSAMLProvider | Creates a SAML identity provider from a metadata document, with optional tags echoed back in the response. |
-| GetSAMLProvider | Returns a provider's creation date, tags, and a metadata document rebuilt from its stored entity ID and signing certificate. |
+| GetSAMLProvider | Returns a provider's metadata document, unique ID, creation date and tags. |
 | ListSAMLProviders | Lists the stored SAML providers of the calling account. |
 | UpdateSAMLProvider | Replaces a provider's metadata document. |
 | DeleteSAMLProvider | Deletes a SAML identity provider. |
@@ -1145,9 +1145,9 @@ The name must match `[A-Za-z0-9+=,.@_-]{1,128}`, and creating the same name twic
 create request are validated before anything is stored, so a request carrying more than 50 of them
 fails without leaving a provider behind, as AWS documents.
 
-Floci stores only the entity ID and signing certificate parsed from the metadata, so `GetSAMLProvider`
-returns a minimal rebuilt document rather than the one that was uploaded. `UpdateSAMLProvider` re-parses
-a new `SAMLMetadataDocument` the same way and replaces the stored entity ID and certificate; omitting it
+`GetSAMLProvider` returns the metadata document as it was uploaded and the provider's `SAMLProviderUUID`. A provider
+stored by an earlier version of Floci has no UUID, and may have a minimal document rebuilt from its entity ID and
+signing certificate. `UpdateSAMLProvider` parses a new `SAMLMetadataDocument` and replaces the stored one; omitting it
 leaves the provider unchanged, since it is optional on the request. AWS's current `UpdateSAMLProvider`
 and `GetSAMLProvider` also manage an `AssertionEncryptionMode` and a private-key list for decrypting
 encrypted assertions; Floci's assertion verifier only checks signatures against a single certificate and

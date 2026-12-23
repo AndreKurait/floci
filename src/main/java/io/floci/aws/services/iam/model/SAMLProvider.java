@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -11,6 +12,9 @@ import java.util.concurrent.ConcurrentHashMap;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class SAMLProvider {
     private String arn;
+    /** What GetSAMLProvider calls SAMLProviderUUID; null for providers stored before it was kept. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String uuid;
     private String entityId;
     private String certificate;
     /** The SAMLMetadataDocument exactly as uploaded; null for providers stored before it was kept. */
@@ -22,6 +26,8 @@ public class SAMLProvider {
 
     public String getArn() { return arn; }
     public void setArn(String arn) { this.arn = arn; }
+    public String getUuid() { return uuid; }
+    public void setUuid(String uuid) { this.uuid = uuid; }
     public String getEntityId() { return entityId; }
     public void setEntityId(String entityId) { this.entityId = entityId; }
     public String getCertificate() { return certificate; }

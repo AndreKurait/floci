@@ -233,6 +233,23 @@ thumbprint from the provider's server.
 A failed update puts the settings and tags back. Thumbprints added to a provider that had none stay, as IAM has no
 request that empties the list.
 
+## IAM SAML providers and server certificates
+
+[`AWS::IAM::SAMLProvider`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-samlprovider.html)
+registers a SAML provider. A new `Name` replaces it, `SamlMetadataDocument` and `Tags` update in place, and a template
+without a `Name` gets a generated one. `Ref` and `Fn::GetAtt` `Arn` give the ARN, `SamlProviderUUID` the provider's
+unique ID. Floci does not read encrypted assertions, so `AssertionEncryptionMode: Required` fails the resource;
+`AddPrivateKey`, `RemovePrivateKey`, `PrivateKeyList`, `ContextProvider` and `IdentityCenterInstanceArn` are accepted
+and have no effect, and `IdentityStoreArn` is not provided.
+
+[`AWS::IAM::ServerCertificate`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-servercertificate.html)
+uploads a certificate. `Path` and `Tags` update in place, a dropped `Path` becoming `/`. A new `CertificateBody`,
+`CertificateChain`, `PrivateKey` or `ServerCertificateName` replaces it, which fails for a certificate the template
+names and that keeps its name, as for every custom-named resource. The private key is neither an attribute nor part of a
+message, and a certificate in use is not deleted.
+
+Of the tags of both, only the stack's own are removed, and a failed update puts the settings and tags back.
+
 ## IAM inline policy types
 
 [`AWS::IAM::RolePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-rolepolicy.html),
@@ -418,8 +435,8 @@ With IAM enforcement on, Floci checks this for the `AWS::IAM::*` types, `AWS::EK
 use a cluster, the [resource policy types](#resource-policy-types), [rotation schedules](#secret-rotation-schedules),
 [identity pools](#cognito-identity-pools) and the
 [permission sets and assignments](ssoadmin.md#cloudformation) of IAM Identity Center. Each write of such a resource needs what the
-same request to its service needs, on the ARN of the role, user, group, policy, instance profile, OIDC provider,
-cluster, access entry, secret, queue, topic, stream, layer version, permission set or account and with the condition keys of the request
+same request to its service needs, on the ARN of the role, user, group, policy, instance profile, OIDC or SAML provider,
+server certificate, cluster, access entry, secret, queue, topic, stream, layer version, permission set or account and with the condition keys of the request
 (`iam:PermissionsBoundary`, `iam:PolicyARN`, `eks:policyArn`, `aws:RequestTag/<key>`):
 
 | Type | Create | Update, for what it changes | Delete |
@@ -433,6 +450,8 @@ cluster, access entry, secret, queue, topic, stream, layer version, permission s
 | `AWS::IAM::ManagedPolicy` | `iam:CreatePolicy`, `iam:AttachRolePolicy`, `iam:AttachUserPolicy`, `iam:AttachGroupPolicy` | `iam:CreatePolicyVersion`, `iam:DeletePolicyVersion` (past five versions), the attach and detach actions; a rollback also `iam:SetDefaultPolicyVersion` | `iam:DetachRolePolicy`, `iam:DetachUserPolicy`, `iam:DetachGroupPolicy`, `iam:DeletePolicyVersion`, `iam:DeletePolicy` |
 | `AWS::IAM::InstanceProfile` | `iam:CreateInstanceProfile`, `iam:AddRoleToInstanceProfile` with `iam:PassRole` on the role | `iam:RemoveRoleFromInstanceProfile`, `iam:AddRoleToInstanceProfile` with `iam:PassRole` | `iam:RemoveRoleFromInstanceProfile`, `iam:DeleteInstanceProfile` |
 | `AWS::IAM::OIDCProvider` | `iam:CreateOpenIDConnectProvider`, `iam:TagOpenIDConnectProvider` | `iam:AddClientIDToOpenIDConnectProvider`, `iam:RemoveClientIDFromOpenIDConnectProvider`, `iam:UpdateOpenIDConnectProviderThumbprint`, `iam:UpdateOpenIDConnectProvider`, `iam:TagOpenIDConnectProvider`, `iam:UntagOpenIDConnectProvider` | `iam:DeleteOpenIDConnectProvider` |
+| `AWS::IAM::SAMLProvider` | `iam:CreateSAMLProvider`, `iam:TagSAMLProvider` | `iam:UpdateSAMLProvider`, `iam:TagSAMLProvider`, `iam:UntagSAMLProvider` | `iam:DeleteSAMLProvider` |
+| `AWS::IAM::ServerCertificate` | `iam:UploadServerCertificate`, `iam:TagServerCertificate` | `iam:UpdateServerCertificate`, `iam:TagServerCertificate`, `iam:UntagServerCertificate` | `iam:DeleteServerCertificate` |
 | `AWS::IAM::AccessKey` | `iam:CreateAccessKey`, `iam:UpdateAccessKey` (an inactive key) | `iam:UpdateAccessKey` | `iam:DeleteAccessKey` |
 | `AWS::IAM::ServiceLinkedRole` | `iam:CreateServiceLinkedRole` | `iam:UpdateRole` | `iam:DeleteServiceLinkedRole` |
 | `AWS::EKS::AccessEntry` | `eks:CreateAccessEntry`, with `iam:PassRole` for a node type's role, `eks:TagResource`, `eks:AssociateAccessPolicy` | `eks:UpdateAccessEntry`, `eks:AssociateAccessPolicy`, `eks:DisassociateAccessPolicy`, `eks:TagResource`, `eks:UntagResource` | `eks:DeleteAccessEntry` |
@@ -763,7 +782,7 @@ cross-resource references.
 | DynamoDB | `Table` (`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one; `TimeToLiveSpecification`, `PointInTimeRecoverySpecification` (recovery on or off with its `RecoveryPeriodInDays`, turned off when an update removes the block), `DeletionProtectionEnabled` and `KinesisStreamSpecification` applied on create and update; failed updates restore prior settings; deletion fails while protection is enabled; rename an enabled TTL attribute by disabling it in one update and enabling the new attribute in a later one; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded; `GlobalSecondaryIndexes` (an update creates or deletes one index, as on AWS), `BillingMode`, `SSESpecification`, `TableClass`, `OnDemandThroughput` and `ContributorInsightsSpecification` applied on create and update; changed keys, local secondary indexes or attribute types replace the table; the DynamoDB Local backend keeps no encryption setting; a `StreamSpecification` `ResourcePolicy` applied to the table's stream on create and update, and detached when an update removes it; a stream switched off keeps its policy, as on AWS; `ImportSourceSpecification` creates the table with the items of the S3 objects it names (see [A DynamoDB table imported from S3](#a-dynamodb-table-imported-from-s3)); `VectorIndexes` applied on create and update (see [Vector indexes of a DynamoDB table](#vector-indexes-of-a-dynamodb-table))), `GlobalTable` (`GlobalSecondaryIndexes`, `BillingMode` and `SSESpecification` applied on create and update, the last with the AWS managed key; the throughput settings and the settings of the replica in the stack's Region applied on create and update (see [Settings of a DynamoDB global table](#settings-of-a-dynamodb-global-table)); `MultiRegionConsistency` and `GlobalTableWitnesses` applied on create and update; `VectorIndexes` applied on create and update (see [Vector indexes of a DynamoDB table](#vector-indexes-of-a-dynamodb-table)); an update with changed keys, local secondary indexes or attribute types fails; a replica's own `SSESpecification` is not read; the `ResourcePolicy` of the replica in the stack's Region applied on create and update, and detached when an update removes it, and that replica's `ReplicaStreamSpecification` `ResourcePolicy` applied to the table's stream the same way; another Region's replica policies are not attached, which a stack event says) |
 | Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; mappings to Kafka, Amazon MQ and Amazon DocumentDB are kept but not polled), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `LayerVersionPermission`, `MicrovmImage`, `NetworkConnector`, `ResourcePolicy` (full function, version and alias ARNs only, as Lambda takes them; overwrites the target's existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))), `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
 | Signer | `ProfilePermission`, `SigningProfile` |
-| IAM | `Role`, `User` (a template `LoginProfile` is created, changed and, when a later template drops it, deleted; a login profile created through the API is removed on delete), `Group`, `UserToGroupAddition`, `AccessKey`, `Policy`, `RolePolicy`, `UserPolicy`, `GroupPolicy`, `ManagedPolicy`, `InstanceProfile`, `OIDCProvider`, `ServiceLinkedRole` |
+| IAM | `Role`, `User` (a template `LoginProfile` is created, changed and, when a later template drops it, deleted; a login profile created through the API is removed on delete), `Group`, `UserToGroupAddition`, `AccessKey`, `Policy`, `RolePolicy`, `UserPolicy`, `GroupPolicy`, `ManagedPolicy`, `InstanceProfile`, `OIDCProvider`, `SAMLProvider`, `ServerCertificate`, `ServiceLinkedRole` |
 | Organizations | `Organization`, `OrganizationalUnit`, `Account`, `Policy`, `ResourcePolicy` |
 | IAM Identity Center | `Assignment`, `Instance`, `PermissionSet` |
 | SSM | `Association` (Backing configuration, references, updates, rollback and deletion; State Manager runs it as one `CreateAssociation` makes, see [State Manager associations](ssm.md#state-manager-associations)), `Document` (JSON content, version selection, replacement and rollback; see SSM documents for unsupported properties), `Parameter`, `PatchBaseline` (backed by SSM configuration, tags and patch-group bindings; OperatingSystem changes replace the baseline; DefaultBaseline only registers a default; does not execute patches on managed nodes), `ResourceDataSync` (owns SSM inventory delivery configuration with legacy or nested S3 destinations; destination changes require replacement; checks SSM admission status; does not collect guest inventory) |

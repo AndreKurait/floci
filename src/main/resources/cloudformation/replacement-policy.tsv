@@ -188,6 +188,8 @@ AWS::IAM::OIDCProvider	engine
 AWS::IAM::Policy	unchecked:not read yet
 AWS::IAM::Role	unchecked:not read yet
 AWS::IAM::RolePolicy	engine
+AWS::IAM::SAMLProvider	engine
+AWS::IAM::ServerCertificate	engine
 AWS::IAM::ServiceLinkedRole	engine
 AWS::IAM::User	unchecked:not read yet
 AWS::IAM::UserPolicy	engine

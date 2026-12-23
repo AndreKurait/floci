@@ -100,7 +100,7 @@ type_order:
   AWS::SNS: [Topic, Subscription, TopicPolicy, TopicInlinePolicy]
   AWS::DynamoDB: [Table, GlobalTable]
   AWS::Lambda: [Function, LayerVersion, EventSourceMapping, Version, Alias, Permission]
-  AWS::IAM: [Role, User, Group, UserToGroupAddition, AccessKey, Policy, RolePolicy, UserPolicy, GroupPolicy, ManagedPolicy, InstanceProfile, OIDCProvider]
+  AWS::IAM: [Role, User, Group, UserToGroupAddition, AccessKey, Policy, RolePolicy, UserPolicy, GroupPolicy, ManagedPolicy, InstanceProfile, OIDCProvider, SAMLProvider, ServerCertificate]
   AWS::Organizations: [Organization, OrganizationalUnit, Account, Policy, ResourcePolicy]
   AWS::KMS: [Key, Alias]
   AWS::VerifiedPermissions: [PolicyStore, PolicyTemplate, Policy, IdentitySource]
