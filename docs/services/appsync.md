@@ -642,6 +642,8 @@ Floci provisions these AppSync resource types:
 | `AWS::AppSync::FunctionConfiguration` | the function ARN | `FunctionArn`, `FunctionId`, `Name`, `DataSourceName` |
 | `AWS::AppSync::Resolver` | the resolver ARN | `ResolverArn`, `TypeName`, `FieldName` |
 | `AWS::AppSync::ApiKey` | the key id, `da2-...` (AWS: the key ARN) | `ApiKey`, `ApiKeyId`, `Arn` |
+| `AWS::AppSync::DomainName` | the domain name | `DomainName`, `DomainNameArn`, `AppSyncDomainName`, `HostedZoneId` |
+| `AWS::AppSync::DomainNameApiAssociation` | the domain name | `ApiAssociationIdentifier` |
 
 `GraphQLEndpointArn` returns
 `arn:<partition>:appsync:<region>:<account>:endpoints/graphql-api/<apiId>`. Use it to
@@ -653,7 +655,7 @@ continues to identify `apis/<apiId>` for IAM permissions.
 `Fn::GetAtt ApiKey` is the `da2-` value a client sends. Stacks created before Floci returned the ARN
 move to it on their next update.
 
-One template with all six types (an API with `API_KEY` plus `AWS_IAM` auth, `LogConfig`,
+One template with the first six types (an API with `API_KEY` plus `AWS_IAM` auth, `LogConfig`,
 `XrayEnabled`, an inline schema, an `AWS_LAMBDA` data source, a direct Lambda resolver, an
 `APPSYNC_JS` resolver, a function and an API key) was deployed to AWS and to Floci, and so was a
 `GraphQLApi` with `AMAZON_COGNITO_USER_POOLS` default auth and a `UserPoolConfig`. Every resource
@@ -683,8 +685,14 @@ Floci takes the inline one; the AWS pages do not say which one wins there. With
 IAM enforcement on, the caller of the stack operation
 [needs permission to read the object](cloudformation.md#permissions-for-a-stacks-resources).
 
-`AWS::AppSync::Api`, `ApiCache`, `ChannelNamespace`, `DomainName`, `DomainNameApiAssociation`,
-`SourceApiAssociation` and `Type` are not provisioned. By default such a resource is stubbed: it
+A [`DomainName`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-appsync-domainname.html)
+takes a new `Description` and new `Tags` in place, keeping tags added outside the stack. A changed `CertificateArn`
+replaces it, which fails while `DomainName` stays the same, as the name is taken. A
+[`DomainNameApiAssociation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-appsync-domainnameapiassociation.html)
+moves the domain name to another `ApiId` in place. A failed update puts both back. AWS's page does not say what the
+association's `ApiAssociationIdentifier` looks like; Floci's is the domain name.
+
+`AWS::AppSync::Api`, `ApiCache`, `ChannelNamespace`, `SourceApiAssociation` and `Type` are not provisioned. By default such a resource is stubbed: it
 reaches `CREATE_COMPLETE` and nothing is created for it. Set
 `allow-stub-unsupported-resource-types` to `false` to fail it instead, see
 [CloudFormation](cloudformation.md#supported-resource-types).

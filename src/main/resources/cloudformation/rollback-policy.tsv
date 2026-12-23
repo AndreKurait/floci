@@ -32,6 +32,8 @@ AWS::AppConfig::Environment	own
 AWS::AppConfig::HostedConfigurationVersion	own
 AWS::AppSync::ApiKey	own
 AWS::AppSync::DataSource	own
+AWS::AppSync::DomainName	own
+AWS::AppSync::DomainNameApiAssociation	own
 AWS::AppSync::FunctionConfiguration	own
 AWS::AppSync::GraphQLApi	own
 AWS::AppSync::GraphQLSchema	unchecked:replaying the previous properties is not checked yet

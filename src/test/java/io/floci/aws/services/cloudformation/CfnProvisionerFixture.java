@@ -33,6 +33,7 @@ import io.floci.aws.services.cloudformation.provisioners.AppConfigCfnProvisioner
 import io.floci.aws.services.cloudformation.provisioners.AppConfigDeploymentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigHostedVersionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppSyncCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AppSyncDomainCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApplicationAutoScalingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingLifecycleHookCfnProvisioner;
@@ -661,6 +662,7 @@ final class CfnProvisionerFixture {
             if (appSyncService != null) {
                 discovered.add(new AppSyncCfnProvisioner(appSyncService,
                         CfnResourceAccesses.uncheckedDocuments(s3Service)));
+                discovered.add(new AppSyncDomainCfnProvisioner(appSyncService));
             }
             if (lambdaService != null) {
                 discovered.add(new LambdaAddressingCfnProvisioner(lambdaService));

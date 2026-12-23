@@ -32,6 +32,8 @@ AWS::AppConfig::Environment	AppConfigCfnProvisioner
 AWS::AppConfig::HostedConfigurationVersion	AppConfigHostedVersionCfnProvisioner
 AWS::AppSync::ApiKey	AppSyncCfnProvisioner
 AWS::AppSync::DataSource	AppSyncCfnProvisioner
+AWS::AppSync::DomainName	AppSyncDomainCfnProvisioner
+AWS::AppSync::DomainNameApiAssociation	AppSyncDomainCfnProvisioner
 AWS::AppSync::FunctionConfiguration	AppSyncCfnProvisioner
 AWS::AppSync::GraphQLApi	AppSyncCfnProvisioner
 AWS::AppSync::GraphQLSchema	AppSyncCfnProvisioner

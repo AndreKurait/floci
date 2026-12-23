@@ -60,6 +60,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -859,22 +860,35 @@ public class AppSyncService {
 
     // ──────────────────────────── Tags ────────────────────────────
 
+    /** The tags of the GraphQL API or custom domain name {@code resourceArn} names. */
     public Map<String, String> getTags(String resourceArn) {
-        return taggedApi(resourceArn).getTags();
+        return isDomainName(resourceArn) ? taggedDomainName(resourceArn).getTags() : taggedApi(resourceArn).getTags();
     }
 
     public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
-        GraphqlApi api = taggedApi(resourceArn);
-        Map<String, String> previous = api.getTags();
-        api.setTags(TagCommits.with(previous, tags));
-        TagCommits.put(apiStore, api.getApiId(), api, previous, api::setTags);
+        retag(resourceArn, previous -> TagCommits.with(previous, tags));
     }
 
     public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
-        GraphqlApi api = taggedApi(resourceArn);
-        Map<String, String> previous = api.getTags();
-        api.setTags(TagCommits.without(previous, tagKeys));
-        TagCommits.put(apiStore, api.getApiId(), api, previous, api::setTags);
+        retag(resourceArn, previous -> TagCommits.without(previous, tagKeys));
+    }
+
+    private void retag(String resourceArn, UnaryOperator<Map<String, String>> change) {
+        if (isDomainName(resourceArn)) {
+            DomainName domain = taggedDomainName(resourceArn);
+            Map<String, String> previous = domain.getTags();
+            domain.setTags(change.apply(previous));
+            TagCommits.put(domainStore, domain.getDomainName(), domain, previous, domain::setTags);
+        } else {
+            GraphqlApi api = taggedApi(resourceArn);
+            Map<String, String> previous = api.getTags();
+            api.setTags(change.apply(previous));
+            TagCommits.put(apiStore, api.getApiId(), api, previous, api::setTags);
+        }
+    }
+
+    private static boolean isDomainName(String resourceArn) {
+        return resourceArn != null && resourceArn.contains(":" + AppSyncResourceType.DOMAIN_NAME.segment());
     }
 
     /**
@@ -883,8 +897,7 @@ public class AppSyncService {
      */
     synchronized Map<String, String> storedTags(String resourceArn) {
         try {
-            Map<String, String> tags = resourceArn.contains((":" + AppSyncResourceType.DOMAIN_NAME.segment()))
-                    ? taggedDomainName(resourceArn).getTags() : taggedApi(resourceArn).getTags();
+            Map<String, String> tags = getTags(resourceArn);
             return tags == null ? Map.of() : Map.copyOf(tags);
         } catch (AwsException expected) {
             // The lookups refuse an ARN naming no API or domain name AppSync holds, which has no stored tags.
@@ -1027,6 +1040,14 @@ public class AppSyncService {
         assoc.setAssociationStatus("SUCCESS");
         assoc.setDeploymentDetail("Successfully associated");
         return assoc;
+    }
+
+    /** Points the domain name at {@code apiId} in one step, whichever API it is associated with. */
+    public synchronized void replaceApiAssociation(String domainName, String apiId) {
+        getDomainName(domainName);
+        getGraphqlApi(apiId);
+        associationStore.get(domainName).ifPresent(this::assertSchemaNotBusy);
+        associationStore.put(domainName, apiId);
     }
 
     public ApiAssociation getApiAssociation(String domainName) {

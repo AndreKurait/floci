@@ -137,6 +137,13 @@
     "ApiId",
     "Name"
   ],
+  "AWS::AppSync::DomainName": [
+    "DomainName",
+    "CertificateArn"
+  ],
+  "AWS::AppSync::DomainNameApiAssociation": [
+    "DomainName"
+  ],
   "AWS::AppSync::FunctionConfiguration": [
     "ApiId"
   ],

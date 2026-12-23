@@ -103,6 +103,7 @@ class CloudFormationUpdateAuditTest {
         GENERATED.put(Pattern.compile("(?<=/)a-[0-9a-z]{17}\\b"), "<association id>");
         // Before <hex>, which an id that happens to be all digits would be taken for.
         GENERATED.put(Pattern.compile("\\bdb-[0-9A-F]{24}\\b"), "<id>");
+        GENERATED.put(Pattern.compile("\\bd[0-9a-f]{13}(?=\\.cloudfront\\.net\\b)"), "<distribution>");
         GENERATED.put(Pattern.compile("\\b[0-9a-f]{16,}\\b"), "<hex>");
         GENERATED.put(Pattern.compile("\\b(AROA|AIDA|ANPA|AIPA|AKIA|ASCA)[A-Z0-9]{12,}\\b"), "<iam id>");
         GENERATED.put(Pattern.compile("\\bcar-[a-z0-9]{8}\\b"), "<id>");
