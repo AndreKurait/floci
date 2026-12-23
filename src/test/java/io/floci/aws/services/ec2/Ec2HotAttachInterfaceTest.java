@@ -523,9 +523,15 @@ class Ec2HotAttachInterfaceTest {
         verify(firewall).expectDevice("eni-0primary", "eni-0customer");
         verify(firewall, never()).settleDevices(any(), any());
 
+        doThrow(new AttachedDeviceUnconfirmedException("vpc-net", new IllegalStateException("Read timed out")))
+                .doNothing().when(vpcNetworks)
+                .detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+        manager.unplugNetworkInterface(instance, attached);
+        verify(firewall, never()).settleDevices(any(), any());
+
         manager.unplugNetworkInterface(instance, attached);
         InOrder order = inOrder(firewall, vpcNetworks);
-        order.verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+        order.verify(vpcNetworks, times(2)).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
         order.verify(firewall).settleDevices("eni-0primary", "eni-0customer");
     }
 

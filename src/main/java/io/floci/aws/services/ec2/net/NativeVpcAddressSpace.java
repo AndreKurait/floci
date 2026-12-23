@@ -200,13 +200,26 @@ final class NativeVpcAddressSpace {
         return Optional.of(device);
     }
 
-    /** Removes what {@link #attachAdditional} added: the device's rule, table, filter and endpoint. */
+    /**
+     * Removes what {@link #attachAdditional} added: the device's rule, table, filter and endpoint. Where Docker lists
+     * no endpoint it is asked for the disconnect all the same: it handles one after a connect still under way, which
+     * an attach it didn't answer can have left.
+     *
+     * @throws AttachedDeviceUnconfirmedException when Docker doesn't answer that disconnect either
+     */
     static void detachAdditional(DockerClient docker, String helper, String network, String macAddress,
                                  String address) {
         InspectContainerResponse inspection = docker.inspectContainerCmd(helper).exec();
         Map<String, ContainerNetwork> networks = inspection.getNetworkSettings() == null
                 ? null : inspection.getNetworkSettings().getNetworks();
         if (networks == null || !networks.containsKey(network)) {
+            try {
+                docker.disconnectFromNetworkCmd().withContainerId(helper).withNetworkId(network).withForce(true).exec();
+            } catch (RuntimeException refused) {
+                if (!answered(refused)) {
+                    throw new AttachedDeviceUnconfirmedException(network, refused);
+                }
+            }
             return;
         }
         JsonNode links = links(docker, helper);
