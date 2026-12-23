@@ -4308,10 +4308,13 @@ public class S3Service implements Resettable, ResourceProvider {
                               Bucket bucket, String destinationBucket, String destinationKey, CopyObjectOptions options,
                               S3ObjectEncryption encryption) {
         S3Object object = source.object();
+        boolean needsETag = !SINGLE_PART_ETAG.matcher(stripSurroundingQuotes(object.getETag())).matches();
+        boolean kmsEncrypted = "aws:kms".equals(object.getServerSideEncryption()) || "aws:kms".equals(encryption.algorithm());
         if (source.pinnedFile() == null) {
-            return new CopyBody(new BytesBody(object.getData()), null, effectiveChecksum);
+            return new CopyBody(new BytesBody(object.getData()), needsETag || kmsEncrypted ? null : object.getETag(),
+                    effectiveChecksum);
         }
-        if ("aws:kms".equals(object.getServerSideEncryption()) || "aws:kms".equals(encryption.algorithm())) {
+        if (kmsEncrypted) {
             Path staged = null;
             try (InputStream stored = Files.newInputStream(source.pinnedFile());
                     InputStream plaintext = "aws:kms".equals(object.getServerSideEncryption())
@@ -4338,7 +4341,6 @@ public class S3Service implements Resettable, ResourceProvider {
                 }
             }
         }
-        boolean needsETag = !SINGLE_PART_ETAG.matcher(stripSurroundingQuotes(object.getETag())).matches();
         S3Checksum.Calculator calculator = effectiveChecksum == null ? S3Checksum.calculator(copyChecksumAlgorithm) : null;
         String eTag = object.getETag();
         if (needsETag || calculator != null) {

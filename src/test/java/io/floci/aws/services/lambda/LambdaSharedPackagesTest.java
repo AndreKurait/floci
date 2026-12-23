@@ -1,0 +1,248 @@
+package io.floci.aws.services.lambda;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.zip.CodeStore;
+import io.floci.aws.services.lambda.zip.ZipExtractor;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.InMemoryStorageFactory;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
+
+/** A package several functions name in S3 is unpacked once, and each of them has files of its own. */
+class LambdaSharedPackagesTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
+    private static final String BUCKET = "code";
+    private static final String KEY = "package.zip";
+
+    @TempDir
+    Path directory;
+
+    private final ZipExtractor extractor = spy(new ZipExtractor());
+    private S3Service s3;
+    private LambdaService lambda;
+
+    private void start(String s3Mode) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn(directory.resolve("s3").toString());
+        when(config.storage().services().s3().mode()).thenReturn(Optional.of(s3Mode));
+        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
+        StorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
+        s3 = new S3Service(storage, config, null, null, null, null, null, regions, JacksonConfig.jsonMapper(), null);
+        s3.createBucket(BUCKET, REGION);
+        LambdaFunctionStore functions = new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>());
+        LambdaAliasStore aliases = new LambdaAliasStore(storage);
+        lambda = new LambdaService(functions, null, new LambdaConcurrencyLimiter(), mock(WarmPool.class),
+                new CodeStore(directory.resolve("lambda")), extractor, null, regions, null, aliases,
+                new LambdaTargetResolver(functions, aliases), s3, null, null, null, null, storage, null, null, null, null,
+                JacksonConfig.jsonMapper(), null, null, null, null, null,
+                new LambdaPackageAccess(mock(IamEnforcementFilter.class), null, null, s3, regions));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "persistent"})
+    void eachFunctionHasItsOwnFilesOfAPackageUnpackedOnce(String s3Mode) throws IOException {
+        start(s3Mode);
+        byte[] zip = upload("one");
+
+        LambdaFunction first = create("first");
+        LambdaFunction second = create("second");
+        LambdaFunction version = lambda.publishVersion(REGION, "second", null);
+        LambdaFunction third = create("third");
+
+        assertEquals(1, extractions());
+        for (LambdaFunction function : List.of(first, second, version, third)) {
+            assertEquals("one", code(function));
+            assertEquals("one", Files.readString(Path.of(function.getCodeLocalPath(), "lib", "deep", "part.js")));
+            assertEquals(first.getCodeSha256(), function.getCodeSha256());
+            assertEquals(zip.length, function.getCodeSizeBytes());
+        }
+        for (LambdaFunction function : List.of(first, second, third)) {
+            assertArrayEquals(zip, s3.getObject(LambdaService.tasksBucketName(REGION), LambdaService.codeObjectKey(function))
+                    .getData());
+        }
+        Files.writeString(index(second), "changed on the host");
+        lambda.deleteFunction(REGION, "first");
+        assertEquals(List.of("one", "one"), List.of(code(version), code(third)));
+        assertEquals("one", code(create("fourth")));
+        assertEquals(1, extractions());
+    }
+
+    /** The last function's files are the ones to be copied, so whatever happened to them must not go on to the next. */
+    @ParameterizedTest
+    @ValueSource(strings = {"edited", "added", "removed", "deleted", "redeployed"})
+    void filesThatHaveChangedAreNotCopied(String change) throws IOException {
+        start("persistent");
+        upload("one");
+        LambdaFunction last = create("last");
+        Path part = Path.of(last.getCodeLocalPath(), "lib", "deep", "part.js");
+        switch (change) {
+            case "edited" -> {
+                FileTime before = Files.getLastModifiedTime(part);
+                Files.writeString(part, "two");
+                Files.setLastModifiedTime(part, before);
+            }
+            case "added" -> Files.writeString(part.resolveSibling("more.js"), "more");
+            case "removed" -> Files.delete(part);
+            case "deleted" -> lambda.deleteFunction(REGION, "last");
+            default -> lambda.updateFunctionCode(REGION, "last", Map.of("ZipFile",
+                    Base64.getEncoder().encodeToString(zip("two"))));
+        }
+
+        LambdaFunction next = create("next");
+
+        assertEquals("one", code(next));
+        assertEquals("one", Files.readString(Path.of(next.getCodeLocalPath(), "lib", "deep", "part.js")));
+        assertFalse(Files.exists(Path.of(next.getCodeLocalPath(), "lib", "deep", "more.js")));
+        assertEquals("redeployed".equals(change) ? 3 : 2, extractions());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "persistent"})
+    void aNewUploadIsAnotherPackage(String s3Mode) throws IOException {
+        start(s3Mode);
+        upload("one");
+        create("before");
+        upload("two");
+
+        assertEquals("two", code(create("after")));
+        assertEquals("two", code(create("later")));
+        assertEquals("two", code(lambda.updateFunctionCode(REGION, "before", Map.of("S3Bucket", BUCKET, "S3Key", KEY))));
+        assertEquals(2, extractions());
+    }
+
+    /** An update deploys the package anew also to the function whose files are the ones to be copied. */
+    @Test
+    void anUpdateWithTheSamePackageRestoresTheFunctionsFiles() throws IOException {
+        start("persistent");
+        upload("one");
+        LambdaFunction function = create("only");
+        Map<String, Object> same = Map.of("S3Bucket", BUCKET, "S3Key", KEY);
+
+        lambda.updateFunctionCode(REGION, "only", same);
+        assertEquals("one", code(function));
+        assertEquals(1, extractions());
+
+        Files.writeString(index(function), "changed on the host");
+        lambda.updateFunctionCode(REGION, "only", same);
+        assertEquals("one", code(function));
+        assertEquals("one", code(create("next")));
+        assertEquals(2, extractions());
+    }
+
+    @Test
+    void functionsCreatedAtTheSameTimeWaitForTheFirst() throws Exception {
+        start("persistent");
+        upload("one");
+        int functions = 8;
+        CyclicBarrier together = new CyclicBarrier(functions);
+        try (ExecutorService requests = Executors.newFixedThreadPool(functions)) {
+            List<Future<LambdaFunction>> created = IntStream.range(0, functions).mapToObj(number -> requests.submit(() -> {
+                together.await(10, TimeUnit.SECONDS);
+                return create("function-" + number);
+            })).toList();
+            for (Future<LambdaFunction> function : created) {
+                assertEquals("one", code(function.get(30, TimeUnit.SECONDS)));
+            }
+        }
+        assertEquals(1, extractions());
+    }
+
+    /** The first request gives its turn to the next one also when it fails. */
+    @Test
+    void aPackageThatCannotBeUnpackedFailsEachFunction() throws Exception {
+        start("persistent");
+        s3.putObject(BUCKET, KEY, "no archive".getBytes(StandardCharsets.UTF_8), "application/zip", Map.of());
+        List<String> failures = new ArrayList<>();
+        for (String name : List.of("first", "second")) {
+            // On a thread of its own, as a lock lets the thread that holds it in again.
+            try (ExecutorService request = Executors.newSingleThreadExecutor()) {
+                failures.add(request.submit(() -> assertThrows(AwsException.class, () -> create(name)).getErrorCode())
+                        .get(30, TimeUnit.SECONDS));
+            }
+        }
+        assertEquals(List.of("InvalidParameterValueException", "InvalidParameterValueException"), failures);
+
+        upload("one");
+        assertEquals("one", code(create("third")));
+    }
+
+    private byte[] upload(String content) throws IOException {
+        byte[] zip = zip(content);
+        s3.putObject(BUCKET, KEY, zip, "application/zip", Map.of());
+        return zip;
+    }
+
+    private static byte[] zip(String content) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            for (String name : List.of("index.js", "lib/deep/part.js")) {
+                zip.putNextEntry(new ZipEntry(name));
+                zip.write(content.getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    private LambdaFunction create(String name) {
+        return lambda.createFunction(REGION, new HashMap<>(Map.of("FunctionName", name, "Runtime", "nodejs22.x",
+                "Role", "arn:aws:iam::" + ACCOUNT + ":role/any", "Handler", "index.handler",
+                "Code", Map.of("S3Bucket", BUCKET, "S3Key", KEY))));
+    }
+
+    private static Path index(LambdaFunction function) {
+        return Path.of(function.getCodeLocalPath(), "index.js");
+    }
+
+    private static String code(LambdaFunction function) throws IOException {
+        return Files.readString(index(function));
+    }
+
+    /** How often a ZIP was unpacked, from memory or from disk. */
+    private long extractions() {
+        return mockingDetails(extractor).getInvocations().stream()
+                .filter(call -> call.getMethod().getName().equals("extractTo") && call.getArguments().length == 4).count();
+    }
+}
