@@ -1264,7 +1264,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 if (awsApi.transport() != null && endpoint.publicAddress != null
                         && internet(apiAddress, routes, vpc, topology)) {
                     NativePublicAddress address = endpoint.publicAddress;
-                    VpcAwsApiBridge.NetworkEndpoint api = awsApi.onNetwork(address.apiNetwork());
+                    VpcAwsApiBridge.NetworkEndpoint api = reads.awsApi(address.apiNetwork());
                     hops.add(new VpcRoutingCommands.Hop(apiAddress, api.address(), address.apiDevice(), false));
                 } else if (awsApi.transport() != null) {
                     addDestination(endpoint, topology, routes, null, apiAddress, awsApi.transport(), hops);
@@ -1298,7 +1298,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         VpcRoutingCommands.NativeApi directApi = null;
         if (nativeAddress != null && awsApi.enabled()
                 && internet(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS, routes, vpc, topology)) {
-            directApi = nativePublicApi(endpoint);
+            directApi = nativePublicApi(nativeAddress, reads);
         }
         List<VpcFrontendIngress> frontends = new ArrayList<>();
         if (own != null) {
@@ -1438,7 +1438,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
-    private VpcRoutingCommands.NativeApi nativePublicApi(Endpoint endpoint) {
+    private VpcRoutingCommands.NativeApi nativePublicApi(NativePublicAddress own, PassReads reads) {
         EmulatorConfig.VpcRoutingConfig routing = config.network().vpcRouting();
         String upstream = routing.publicAwsApiUpstreamHost().orElse(null);
         if (routing.publicAwsApiNativeHttps() || upstream == null) {
@@ -1448,15 +1448,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (networkName == null) {
             return null;
         }
-        String publicAddress = endpoint.publicAddress.address();
-        List<ContainerNetwork> attachments = docker.inspectContainerCmd(endpoint.helper).exec()
-                .getNetworkSettings().getNetworks().values().stream()
-                .filter(network -> publicAddress.equals(network.getIpAddress())).toList();
-        if (attachments.size() != 1) {
-            throw new InvalidPublicInterfaceException();
-        }
-        Network network = docker.inspectNetworkCmd().withNetworkId(networkName).exec();
-        if (!"bridge".equals(network.getDriver()) || !network.getId().equals(attachments.getFirst().getNetworkID())) {
+        Network network = reads.network(networkName);
+        if (!"bridge".equals(network.getDriver()) || !network.getId().equals(own.addressNetwork())) {
             return null;
         }
         Map<String, Network.ContainerNetworkConfig> members = network.getContainers();
@@ -1469,11 +1462,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (matches == 0) {
             return null;
         }
-        if (matches != 1 || address.equals(publicAddress)) {
+        if (matches != 1 || address.equals(own.address())) {
             throw new IllegalStateException("Native public API upstream must identify one distinct bridge endpoint");
         }
         return new VpcRoutingCommands.NativeApi(address, routing.publicAwsApiUpstreamHttpPort(),
-                routing.publicAwsApiUpstreamHttpsPort(), deviceFor(endpoint.helper, publicAddress));
+                routing.publicAwsApiUpstreamHttpsPort(), own.nativeDevice());
     }
 
     private void addDestination(Endpoint endpoint, Topology topology, List<VpcRouteSelection.Entry> routes,
@@ -1534,7 +1527,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                     if (internet(destination,
                             routes(identity.region(), identity.vpcId(), endpoint.subnet, topology),
                             identity.vpcId(), topology)) {
-                        VpcAwsApiBridge.NetworkEndpoint api = awsApi.onNetwork(address.apiNetwork());
+                        VpcAwsApiBridge.NetworkEndpoint api = reads.awsApi(address.apiNetwork());
                         String returnGateway = address.apiNetwork().equals(address.network())
                                 ? address.transport() : address.address();
                         callers.add(new VpcRoutingCommands.Hop(address.address(), returnGateway,
@@ -1968,6 +1961,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         private final Map<String, Topology> topologies = new HashMap<>();
         private final Map<String, List<String>> ipv6Routes = new HashMap<>();
         private final Map<String, Map<String, Network.ContainerNetworkConfig>> members = new HashMap<>();
+        private final Map<String, Network> networks = new HashMap<>();
+        private final Map<String, VpcAwsApiBridge.NetworkEndpoint> awsApis = new HashMap<>();
 
         /** The caller runs as {@code account} in {@code region}. */
         Topology topology(String account, String region) {
@@ -1979,6 +1974,16 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         List<String> localIpv6Routes(String account, String region, String vpc) {
             return ipv6Routes.computeIfAbsent(key(account, region, vpc),
                     ignored -> VpcRoutingManager.this.localIpv6Routes(region, vpc));
+        }
+
+        /** The network of this name, which every instance with a public address asks for. */
+        Network network(String name) {
+            return networks.computeIfAbsent(name, ignored -> docker.inspectNetworkCmd().withNetworkId(name).exec());
+        }
+
+        /** Where the public API bridge is on this network; the instances with a public address mostly share one. */
+        VpcAwsApiBridge.NetworkEndpoint awsApi(String network) {
+            return awsApis.computeIfAbsent(network, awsApi::onNetwork);
         }
 
         /** Null for a network that is gone, which leaves the namespaces that were on it, and no others, unrouted. */
