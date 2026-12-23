@@ -1283,6 +1283,17 @@ its own as usual.
 An environment that starts this early runs its initialization code before resources that are created later exist.
 If that code reads one of them, leave the function out. With `ephemeral: true` the setting has no effect.
 
+### Calls while every environment is busy
+
+A call that finds no idle environment starts one. If another environment of the function becomes free before the new
+one is ready, the call runs there, and the new one waits for later calls. Several short calls at once are then not
+held up by a runtime that starts slowly. Hot-reloaded functions and `ephemeral: true` are the exception: there every
+call runs in the environment it started.
+
+The answers are the same either way, but which environment gives them is Floci's own choice. AWS says only what
+happens when none is available: "Lambda creates a new execution environment instance to process the request"
+([Lambda function scaling](https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html)).
+
 ### Bounding warm containers
 
 !!! note

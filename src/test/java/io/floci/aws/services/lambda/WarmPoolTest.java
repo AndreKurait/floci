@@ -11,9 +11,11 @@ import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.TimelineDeadlineWaits;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -26,22 +28,29 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -53,6 +62,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -1279,6 +1289,7 @@ class WarmPoolTest {
         when(containerLauncher.launch(fnA)).thenReturn(a1, a2);
         ContainerHandle leasedA1 = pool.acquire(fnA);
         ContainerHandle leasedA2 = pool.acquire(fnA);
+        pool.keepOwn(leasedA2);
         pool.release(leasedA1);
         nextMillisecond();
         pool.release(leasedA2);
@@ -1325,6 +1336,7 @@ class WarmPoolTest {
         ContainerHandle leasedA1 = pool.acquire(fnA);
         ContainerHandle leasedB1 = pool.acquire(fnB);
         ContainerHandle leasedA2 = pool.acquire(fnA);
+        pool.keepOwn(leasedA2);
         pool.release(leasedA1);
         nextMillisecond();
         pool.release(leasedB1);
@@ -1824,5 +1836,329 @@ class WarmPoolTest {
         return fn;
     }
 
+    /** A pool whose first container serves a call, while each further start waits for the latch. */
+    private ContainerHandle busyWhileOthersStart(WarmPool pool, LambdaFunction fn, CountDownLatch finishStart,
+                                                 ContainerHandle... started) {
+        pool.init();
+        ContainerHandle busy = new ContainerHandle("cid-busy", fn.getFunctionName(), null, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(busy);
+        assertSame(busy, pool.acquire(fn));
+        AtomicInteger next = new AtomicInteger();
+        when(containerLauncher.launch(any())).thenAnswer(invocation -> {
+            int number = next.getAndIncrement();
+            assertTrue(finishStart.await(10, TimeUnit.SECONDS));
+            return started[number];
+        });
+        lenient().when(containerLauncher.isAlive(any())).thenReturn(true);
+        return busy;
+    }
 
+    private static ContainerHandle initializing(String id, CountDownLatch initialized) throws Exception {
+        RuntimeApiServer runtime = mock(RuntimeApiServer.class);
+        lenient().doAnswer(invocation -> {
+            assertTrue(initialized.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(runtime).awaitInitialization(anyLong());
+        return new ContainerHandle(id, "burst-fn", runtime, ContainerState.WARM);
+    }
+
+    @Test
+    void aCallTakesTheEnvironmentThatBecomesFreeWhileItsOwnStarts() throws Exception {
+        WarmPool pool = buildPool();
+        LambdaFunction fn = function("burst-fn");
+        CountDownLatch finishStart = new CountDownLatch(1);
+        CountDownLatch initialized = new CountDownLatch(1);
+        ContainerHandle own = initializing("cid-own", initialized);
+        ContainerHandle busy = busyWhileOthersStart(pool, fn, finishStart, own);
+        try (ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<ContainerHandle> call = calls.submit(() -> pool.acquire(fn));
+            verify(containerLauncher, timeout(5000).times(2)).launch(any());
+            assertThrows(TimeoutException.class, () -> call.get(100, TimeUnit.MILLISECONDS));
+
+            pool.release(busy);
+
+            assertSame(busy, call.get(5, TimeUnit.SECONDS));
+            assertEquals(ContainerState.BUSY, busy.getState());
+            assertNull(pool.freedBefore(busy));
+            finishStart.countDown();
+            initialized.countDown();
+            await().atMost(Duration.ofSeconds(5)).until(() -> own.getState() == ContainerState.WARM);
+            assertSame(own, pool.acquire(fn));
+            verify(containerLauncher, times(2)).launch(any());
+            verify(containerLauncher, never()).stop(any());
+        } finally {
+            finishStart.countDown();
+            initialized.countDown();
+            pool.shutdown();
+        }
+    }
+
+    /** The call has its own container then, and may leave it until the runtime has taken its invocation. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCallWhoseEnvironmentInitializesHearsOfOneThatBecomesFree(boolean moves) throws Exception {
+        WarmPool pool = buildPool();
+        LambdaFunction fn = function("burst-fn");
+        CountDownLatch initialized = new CountDownLatch(1);
+        ContainerHandle own = initializing("cid-own", initialized);
+        ContainerHandle busy = busyWhileOthersStart(pool, fn, new CountDownLatch(0), own);
+        try {
+            assertSame(own, pool.acquire(fn));
+            CompletableFuture<ContainerHandle> freed = pool.freedBefore(own);
+            assertFalse(freed.isDone());
+
+            pool.release(busy);
+
+            assertSame(busy, freed.get(5, TimeUnit.SECONDS));
+            if (moves) {
+                pool.leaveOwn(fn, own);
+                assertEquals(ContainerState.BUSY, own.getState());
+                initialized.countDown();
+                await().atMost(Duration.ofSeconds(5)).until(() -> own.getState() == ContainerState.WARM);
+                assertSame(own, pool.acquire(fn));
+            } else {
+                // Its runtime was quicker, so the other one goes into the pool after all.
+                pool.keepOwn(own);
+                assertEquals(ContainerState.WARM, busy.getState());
+                assertSame(busy, pool.acquire(fn));
+            }
+            verify(containerLauncher, times(2)).launch(any());
+        } finally {
+            initialized.countDown();
+            pool.shutdown();
+        }
+    }
+
+    /** However the call ended: a container handed to it now would never come back. */
+    @ParameterizedTest
+    @ValueSource(strings = {"keepOwn", "release", "destroyHandle"})
+    void aCallThatHasEndedGetsNoFreedEnvironment(String end) throws Exception {
+        WarmPool pool = buildPool();
+        LambdaFunction fn = function("burst-fn");
+        ContainerHandle own = initializing("cid-own", new CountDownLatch(0));
+        ContainerHandle busy = busyWhileOthersStart(pool, fn, new CountDownLatch(0), own);
+        assertSame(own, pool.acquire(fn));
+        CompletableFuture<ContainerHandle> freed = pool.freedBefore(own);
+        switch (end) {
+            case "keepOwn" -> pool.keepOwn(own);
+            case "release" -> pool.release(own);
+            default -> pool.destroyHandle(own);
+        }
+
+        pool.release(busy);
+
+        assertFalse(freed.isDone());
+        assertEquals(ContainerState.WARM, busy.getState());
+        assertSame(busy, pool.acquire(fn));
+        pool.shutdown();
+    }
+
+    @Test
+    void theCallThatWaitsLongestGetsTheFirstFreedEnvironment() throws Exception {
+        WarmPool pool = buildPool();
+        LambdaFunction fn = function("burst-fn");
+        CountDownLatch finishStart = new CountDownLatch(1);
+        CountDownLatch initialized = new CountDownLatch(1);
+        ContainerHandle busy = busyWhileOthersStart(pool, fn, finishStart, initializing("cid-1", initialized),
+                initializing("cid-2", initialized));
+        try (ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<ContainerHandle> first = calls.submit(() -> pool.acquire(fn));
+            verify(containerLauncher, timeout(5000).times(2)).launch(any());
+            Future<ContainerHandle> second = calls.submit(() -> pool.acquire(fn));
+            verify(containerLauncher, timeout(5000).times(3)).launch(any());
+
+            pool.release(busy);
+            assertSame(busy, first.get(5, TimeUnit.SECONDS));
+            assertFalse(second.isDone());
+            pool.release(busy);
+            assertSame(busy, second.get(5, TimeUnit.SECONDS));
+        } finally {
+            finishStart.countDown();
+            initialized.countDown();
+            pool.shutdown();
+        }
+    }
+
+    /** New code or another version: neither may serve the call. */
+    @ParameterizedTest
+    @ValueSource(strings = {"drained", "another version"})
+    void aFreedEnvironmentWithOtherCodeIsNotHandedOver(String other) throws Exception {
+        WarmPool pool = buildPool();
+        LambdaFunction fn = function("burst-fn");
+        LambdaFunction called = "drained".equals(other) ? fn : function("burst-fn");
+        if (called != fn) {
+            when(called.getVersion()).thenReturn("1");
+        }
+        CountDownLatch finishStart = new CountDownLatch(1);
+        ContainerHandle own = initializing("cid-own", new CountDownLatch(0));
+        ContainerHandle busy = busyWhileOthersStart(pool, fn, finishStart, own);
+        try (ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor()) {
+            if ("drained".equals(other)) {
+                pool.drainEnvironment(fn);
+            }
+            Future<ContainerHandle> call = calls.submit(() -> pool.acquire(called));
+            verify(containerLauncher, timeout(5000).times(2)).launch(any());
+
+            pool.release(busy);
+
+            assertThrows(TimeoutException.class, () -> call.get(100, TimeUnit.MILLISECONDS));
+            finishStart.countDown();
+            assertSame(own, call.get(5, TimeUnit.SECONDS));
+        } finally {
+            finishStart.countDown();
+            pool.shutdown();
+        }
+    }
+
+    /** The call stays with the code it was started for, like one that an update finds running. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCallFromBeforeADrainGetsNoEnvironmentFromAfterIt(boolean wholeFunction) throws Exception {
+        WarmPool pool = buildPool();
+        LambdaFunction fn = function("burst-fn");
+        CountDownLatch initialized = new CountDownLatch(0);
+        ContainerHandle own = initializing("cid-own", initialized);
+        ContainerHandle updated = initializing("cid-updated", initialized);
+        busyWhileOthersStart(pool, fn, new CountDownLatch(0), own, updated);
+        assertSame(own, pool.acquire(fn));
+
+        if (wholeFunction) {
+            pool.drainFunction(fn);
+        } else {
+            pool.drainEnvironment(fn);
+        }
+        assertSame(updated, pool.acquire(fn));
+        pool.release(updated);
+
+        assertFalse(pool.freedBefore(own).isDone());
+        assertSame(updated, pool.acquire(fn));
+        pool.shutdown();
+    }
+
+    /** Starts, initializations and calls of random length, so that environments become free at every step of a call. */
+    @Test
+    @Timeout(60)
+    void amongManyCallsAnEnvironmentServesOneAtATimeAndNoneIsLost() throws Exception {
+        WarmPool pool = buildPool(Optional.of(10_000), 0);
+        pool.init();
+        LambdaFunction fn = function("burst-fn");
+        RuntimeApiServer runtime = mock(RuntimeApiServer.class);
+        doAnswer(invocation -> pause()).when(runtime).awaitInitialization(anyLong());
+        Set<ContainerHandle> started = ConcurrentHashMap.newKeySet();
+        Set<ContainerHandle> serving = ConcurrentHashMap.newKeySet();
+        when(containerLauncher.launch(any())).thenAnswer(invocation -> {
+            pause();
+            ContainerHandle handle = new ContainerHandle("cid-" + UUID.randomUUID(), "burst-fn", runtime, ContainerState.WARM);
+            started.add(handle);
+            return handle;
+        });
+        when(containerLauncher.isAlive(any())).thenReturn(true);
+        AtomicInteger moved = new AtomicInteger();
+        List<Future<?>> calls = new ArrayList<>();
+        try (ExecutorService callers = Executors.newFixedThreadPool(32)) {
+            for (int i = 0; i < 4_000; i++) {
+                calls.add(callers.submit(() -> {
+                    ContainerHandle handle = pool.acquire(fn);
+                    CompletableFuture<ContainerHandle> freed = pool.freedBefore(handle);
+                    if (freed != null) {
+                        try {
+                            ContainerHandle other = freed.get(random(), TimeUnit.MICROSECONDS);
+                            pool.leaveOwn(fn, handle);
+                            handle = other;
+                            moved.incrementAndGet();
+                        } catch (TimeoutException initialized) {
+                            pool.keepOwn(handle);
+                        }
+                    }
+                    assertTrue(serving.add(handle));
+                    pause();
+                    serving.remove(handle);
+                    // Now and then a call leaves nothing to reuse, so that later ones have to start one again.
+                    if (random() < 300) {
+                        started.remove(handle);
+                        pool.destroyHandle(handle);
+                    } else {
+                        pool.release(handle);
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> call : calls) {
+                call.get();
+            }
+            await().until(() -> started.stream().allMatch(handle -> handle.getState() == ContainerState.WARM));
+            assertTrue(moved.get() > 0);
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    private static int random() {
+        return ThreadLocalRandom.current().nextInt(1_000);
+    }
+
+    private static Object pause() throws InterruptedException {
+        TimeUnit.MICROSECONDS.sleep(random());
+        return null;
+    }
+
+    @Test
+    void aStartThatFailsFailsItsCall() {
+        WarmPool pool = buildPool();
+        pool.init();
+        LambdaFunction fn = function("burst-fn");
+        IllegalStateException failure = new IllegalStateException("no image");
+        when(containerLauncher.launch(any())).thenThrow(failure);
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> pool.acquire(fn)));
+        pool.shutdown();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCallWhoseStartFailsWaitsForTheEnvironmentAtWork(boolean becomesFree) throws Exception {
+        WarmPool pool = buildPool();
+        LambdaFunction fn = function("burst-fn");
+        pool.init();
+        ContainerHandle busy = new ContainerHandle("cid-busy", "burst-fn", null, ContainerState.WARM);
+        IllegalStateException failure = new IllegalStateException("Docker is busy");
+        when(containerLauncher.launch(any())).thenReturn(busy).thenThrow(failure);
+        assertSame(busy, pool.acquire(fn));
+        try (ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<ContainerHandle> call = calls.submit(() -> pool.acquire(fn));
+            assertThrows(TimeoutException.class, () -> call.get(100, TimeUnit.MILLISECONDS));
+
+            if (becomesFree) {
+                pool.release(busy);
+                assertSame(busy, call.get(5, TimeUnit.SECONDS));
+            } else {
+                pool.destroyHandle(busy);
+                assertSame(failure, assertThrows(ExecutionException.class, () -> call.get(5, TimeUnit.SECONDS)).getCause());
+            }
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    private static Stream<RuntimeException> errorsOfTheApi() {
+        return Stream.of(new DockerCapacityExceededException("lambda", 1),
+                new AwsException("KMSDisabledException", "The key is disabled", 400));
+    }
+
+    @ParameterizedTest
+    @MethodSource("errorsOfTheApi")
+    void aCallThatLambdaRefusesDoesNotWaitForTheEnvironmentAtWork(RuntimeException refusal) {
+        WarmPool pool = buildPool();
+        LambdaFunction fn = function("burst-fn");
+        pool.init();
+        ContainerHandle busy = new ContainerHandle("cid-busy", "burst-fn", null, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(busy).thenThrow(refusal);
+        assertSame(busy, pool.acquire(fn));
+
+        assertSame(refusal, assertThrows(RuntimeException.class, () -> pool.acquire(fn)));
+
+        pool.release(busy);
+        assertEquals(ContainerState.WARM, busy.getState());
+        pool.shutdown();
+    }
 }

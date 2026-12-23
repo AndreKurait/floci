@@ -991,6 +991,17 @@ public class RuntimeApiServer {
         }
     }
 
+    /**
+     * Takes back an invocation that {@link #enqueue} has queued, for another environment to run.
+     *
+     * @return false when the runtime has it already, or when it was answered
+     */
+    public boolean withdraw(PendingInvocation invocation) {
+        synchronized (lock) {
+            return pendingQueue.remove(invocation);
+        }
+    }
+
     public CompletableFuture<InvokeResult> enqueue(PendingInvocation invocation) {
         boolean rejected;
         byte[] rejectionPayload = null;
