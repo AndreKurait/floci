@@ -842,6 +842,22 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
                 .statusCode(404).body(containsString("NoSuchKey"));
     }
 
+    /**
+     * A read of a missing object is checked as a listing under the object's own key, so a grant to list one prefix tells
+     * the keys below it apart. Terraform documents such a policy for "only a single state object", and reads that
+     * object before it has written it.
+     */
+    @Test
+    void aGrantToListUnderTheKeyOfAMissingObjectTellsItApart() {
+        Fixture f = new Fixture("missing-prefix", false);
+        f.policy(f.allow("s3:GetObject") + ",{\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::"
+                + f.bucket + "\",\"Condition\":{\"StringLike\":{\"s3:prefix\":[\"a/state\",\"a/domain/*\"]}}}");
+
+        f.user().when().get(f.path("a/state")).then().statusCode(404).body(containsString("NoSuchKey"));
+        f.user().when().head(f.path("a/domain/index")).then().statusCode(404);
+        f.user().when().get(f.path("a/other")).then().statusCode(403).body(containsString("AccessDenied"));
+    }
+
     @Test
     void anObjectCreatedWithObjectLockSettingsNeedsTheirActions() {
         // The permissions table: s3:PutObjectRetention and s3:PutObjectLegalHold are conditionally
