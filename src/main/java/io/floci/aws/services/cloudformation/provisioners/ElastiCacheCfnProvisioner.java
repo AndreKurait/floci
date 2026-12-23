@@ -58,8 +58,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> UNSUPPORTED_CLUSTER_PROPERTIES = List.of("CacheSecurityGroupNames",
             "SnapshotArns", "SnapshotName");
     private static final List<String> UNSUPPORTED_REPLICATION_GROUP_PROPERTIES = List.of("CacheSecurityGroupNames",
-            "SnapshotArns", "GlobalReplicationGroupId", "NodeGroupConfiguration", "PrimaryClusterId",
-            "SnapshottingClusterId");
+            "GlobalReplicationGroupId", "PrimaryClusterId", "SnapshottingClusterId");
     private static final List<String> REPLICATION_GROUP_ENDPOINT_ATTRIBUTES = List.of(
             "PrimaryEndPoint.Address", "PrimaryEndPoint.Port", "ReaderEndPoint.Address", "ReaderEndPoint.Port",
             "ReadEndPoint.Addresses", "ReadEndPoint.Addresses.List", "ReadEndPoint.Ports", "ReadEndPoint.Ports.List",
@@ -599,11 +598,46 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 securityGroupIds.isEmpty() ? null : securityGroupIds,
                 logDelivery == null ? List.of() : logDelivery,
                 ctx.resolveOptionalBoolean(props, "DataTieringEnabled"),
-                ctx.resolveStringList(props, "PreferredCacheClusterAZs"));
+                ctx.resolveStringList(props, "PreferredCacheClusterAZs"),
+                nodeGroupConfiguration(props, ctx));
         String snapshotName = ctx.resolveOptional(props, "SnapshotName");
-        return snapshotName != null && !snapshotName.isBlank()
-                ? elastiCacheService.createReplicationGroupFromSnapshot(request, snapshotName)
-                : elastiCacheService.createReplicationGroup(request);
+        if (snapshotName != null && !snapshotName.isBlank()) {
+            return elastiCacheService.createReplicationGroupFromSnapshot(request, snapshotName);
+        }
+        List<String> snapshotArns = ctx.resolveStringList(props, "SnapshotArns");
+        return snapshotArns.isEmpty()
+                ? elastiCacheService.createReplicationGroup(request)
+                : elastiCacheService.createReplicationGroupFromSnapshotArns(request, snapshotArns);
+    }
+
+    /**
+     * The CloudFormation NodeGroupConfiguration list as the service takes it, each entry still unsettled;
+     * empty when the template does not carry one, as when a condition drops it. A ReplicaCount that is not
+     * a number reaches the service as -1, which its range check refuses.
+     */
+    private static List<ElastiCacheService.NodeGroupConfiguration> nodeGroupConfiguration(JsonNode props,
+                                                                                         ProvisionContext ctx) {
+        if (!props.hasNonNull("NodeGroupConfiguration")) {
+            return List.of();
+        }
+        JsonNode entries = ctx.engine().resolveNode(props.get("NodeGroupConfiguration"));
+        if (entries == null || !entries.isArray()) {
+            return List.of();
+        }
+        List<ElastiCacheService.NodeGroupConfiguration> nodeGroups = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            List<String> replicaZones = new ArrayList<>();
+            for (JsonNode zone : entry.path("ReplicaAvailabilityZones")) {
+                replicaZones.add(JsonNodes.asText(zone));
+            }
+            nodeGroups.add(new ElastiCacheService.NodeGroupConfiguration(
+                    text(entry, "NodeGroupId"),
+                    text(entry, "Slots"),
+                    entry.hasNonNull("ReplicaCount") ? JsonNodes.asInt(entry.get("ReplicaCount"), -1) : null,
+                    text(entry, "PrimaryAvailabilityZone"),
+                    replicaZones));
+        }
+        return nodeGroups;
     }
 
     /**

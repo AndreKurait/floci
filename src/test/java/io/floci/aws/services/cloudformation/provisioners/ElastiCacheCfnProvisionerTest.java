@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -550,6 +551,64 @@ class ElastiCacheCfnProvisionerTest {
         verify(cache).createReplicationGroupFromSnapshot(any(ElastiCacheService.CreateReplicationGroupRequest.class),
                 eq("nightly"));
         verify(cache, never()).createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class));
+    }
+
+    @Test
+    void replicationGroupWithSnapshotArnsRestoresFromTheNamedRdbFiles() throws Exception {
+        ReplicationGroup created = replicationGroup("app-redis", 1);
+        when(cache.createReplicationGroupFromSnapshotArns(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                anyList())).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ElastiCache::ReplicationGroup", "Redis"), props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d",
+                 "SnapshotArns":["arn:aws:s3:::seed-bucket/dump.rdb"]}
+                """), ctx(null));
+
+        verify(cache).createReplicationGroupFromSnapshotArns(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                eq(List.of("arn:aws:s3:::seed-bucket/dump.rdb")));
+        verify(cache, never()).createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class));
+    }
+
+    @Test
+    void replicationGroupWithBothASnapshotNameAndSnapshotArnsRestoresFromTheName() throws Exception {
+        ReplicationGroup created = replicationGroup("app-redis", 1);
+        when(cache.createReplicationGroupFromSnapshot(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                any())).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ElastiCache::ReplicationGroup", "Redis"), props("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","SnapshotName":"nightly",
+                 "SnapshotArns":["arn:aws:s3:::seed-bucket/dump.rdb"]}
+                """), ctx(null));
+
+        verify(cache).createReplicationGroupFromSnapshot(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                eq("nightly"));
+        verify(cache, never()).createReplicationGroupFromSnapshotArns(any(), anyList());
+    }
+
+    @Test
+    void replicationGroupMapsNodeGroupConfigurationToTheService() throws Exception {
+        ElastiCacheService.CreateReplicationGroupRequest sent = provisionedReplicationGroupRequest("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","NumNodeGroups":2,
+                 "NodeGroupConfiguration":[
+                   {"NodeGroupId":"0001","Slots":"0-8191","ReplicaCount":2,"PrimaryAvailabilityZone":"us-east-1a",
+                    "ReplicaAvailabilityZones":["us-east-1b","us-east-1c"]},
+                   {"Slots":"8192-16383","ReplicaCount":"0"}]}
+                """);
+
+        assertEquals(List.of(
+                new ElastiCacheService.NodeGroupConfiguration("0001", "0-8191", 2, "us-east-1a",
+                        List.of("us-east-1b", "us-east-1c")),
+                new ElastiCacheService.NodeGroupConfiguration(null, "8192-16383", 0, null, List.of())),
+                sent.nodeGroupConfiguration());
+    }
+
+    @Test
+    void replicationGroupWithoutNodeGroupConfigurationSendsNoShardLayout() throws Exception {
+        ElastiCacheService.CreateReplicationGroupRequest sent = provisionedReplicationGroupRequest("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d"}
+                """);
+
+        assertEquals(List.of(), sent.nodeGroupConfiguration());
     }
 
     @Test

@@ -92,9 +92,7 @@ AWS::ElastiCache::CacheCluster	SnapshotArns	accepted and ignored, a warning is l
 AWS::ElastiCache::CacheCluster	SnapshotName	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	Durability	accepted and ignored
 AWS::ElastiCache::ReplicationGroup	GlobalReplicationGroupId	accepted and ignored, a warning is logged
-AWS::ElastiCache::ReplicationGroup	NodeGroupConfiguration	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	PrimaryClusterId	accepted and ignored, a warning is logged
-AWS::ElastiCache::ReplicationGroup	SnapshotArns	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	SnapshottingClusterId	accepted and ignored, a warning is logged
 AWS::ElastiCache::ServerlessCache	FinalSnapshotName	accepted and ignored
 AWS::ElasticLoadBalancingV2::Listener	MutualAuthentication	accepted and ignored

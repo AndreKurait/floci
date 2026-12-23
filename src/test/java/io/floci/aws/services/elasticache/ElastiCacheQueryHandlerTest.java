@@ -377,6 +377,126 @@ class ElastiCacheQueryHandlerTest {
     }
 
     @Test
+    void createReplicationGroup_passesTheNodeGroupConfigurationToService() {
+        when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("NumNodeGroups", "2");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.2.NodeGroupId", "0007");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.2.ReplicaCount", "0");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.1.Slots", "0-8191");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.1.ReplicaCount", "2");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.1.PrimaryAvailabilityZone", "us-east-1a");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.1.ReplicaAvailabilityZones.AvailabilityZone.2",
+                "us-east-1c");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.1.ReplicaAvailabilityZones.AvailabilityZone.1",
+                "us-east-1b");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(service).createReplicationGroup(captor.capture());
+        assertEquals(List.of(
+                new ElastiCacheService.NodeGroupConfiguration(null, "0-8191", 2, "us-east-1a",
+                        List.of("us-east-1b", "us-east-1c")),
+                new ElastiCacheService.NodeGroupConfiguration("0007", null, 0, null, List.of())),
+                captor.getValue().nodeGroupConfiguration());
+    }
+
+    @Test
+    void createReplicationGroup_leavesTheNodeGroupConfigurationEmptyWhenAbsent() {
+        when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(service).createReplicationGroup(captor.capture());
+        assertTrue(captor.getValue().nodeGroupConfiguration().isEmpty());
+        verify(service, never()).createReplicationGroupFromSnapshotArns(any(), anyList());
+    }
+
+    @Test
+    void createReplicationGroup_seedsTheGroupFromTheSnapshotArns() {
+        when(service.createReplicationGroupFromSnapshotArns(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                anyList())).thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("SnapshotArns.SnapshotArn.1", "arn:aws:s3:::seed-bucket/dump.rdb");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        verify(service).createReplicationGroupFromSnapshotArns(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                eq(List.of("arn:aws:s3:::seed-bucket/dump.rdb")));
+        verify(service, never()).createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class));
+    }
+
+    @Test
+    void createReplicationGroup_prefersTheSnapshotNameOverTheSnapshotArns() {
+        when(service.createReplicationGroupFromSnapshot(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                anyString())).thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("SnapshotName", "snap-1");
+        p.add("SnapshotArns.SnapshotArn.1", "arn:aws:s3:::seed-bucket/dump.rdb");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        verify(service).createReplicationGroupFromSnapshot(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                eq("snap-1"));
+        verify(service, never()).createReplicationGroupFromSnapshotArns(any(), anyList());
+    }
+
+    @Test
+    void createReplicationGroup_reportsASnapshotArnTheServiceRefuses() {
+        when(service.createReplicationGroupFromSnapshotArns(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                anyList())).thenThrow(new AwsException("InvalidARN", "The ARN is not valid", 400));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("SnapshotArns.SnapshotArn.1", "arn:aws:s3:::missing/dump.rdb");
+
+        Response response = handler.handle("CreateReplicationGroup", p, "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("<Code>InvalidARN</Code>"), (String) response.getEntity());
+    }
+
+    @Test
+    void describeReplicationGroups_reportsTheZoneOfAClusterModeMember() {
+        ReplicationGroup group = new ReplicationGroup("grp", "d", ReplicationGroupStatus.AVAILABLE,
+                AuthMode.NO_AUTH, new Endpoint("localhost", 6379), Instant.now(), 6379);
+        group.setClusterEnabled(true);
+        group.setEngine("valkey");
+        ClusterNode placed = new ClusterNode("grp-0001-001", "0001", true, 6379, "0-16383");
+        placed.setAvailabilityZone("us-east-1b");
+        ClusterNode unplaced = new ClusterNode("grp-0001-002", "0001", false, 6380, "0-16383");
+        group.setClusterNodes(List.of(placed, unplaced));
+        when(service.listReplicationGroups("grp")).thenReturn(List.of(group));
+        when(service.memberCacheClusters(group)).thenReturn(List.of(
+                new ElastiCacheService.MemberCacheCluster(group, "grp-0001-001", 6379, true),
+                new ElastiCacheService.MemberCacheCluster(group, "grp-0001-002", 6380, false)));
+        MultivaluedMap<String, String> p = params();
+        p.putSingle("ReplicationGroupId", "grp");
+
+        String body = (String) handler.handle("DescribeReplicationGroups", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<CacheClusterId>grp-0001-001</CacheClusterId><CacheNodeId>0001</CacheNodeId>"
+                + "<PreferredAvailabilityZone>us-east-1b</PreferredAvailabilityZone>"), body);
+        assertEquals(1, body.split("<PreferredAvailabilityZone>", -1).length - 1,
+                "A member the create placed in no zone reports none");
+    }
+
+    @Test
     void describeReplicationGroups_reportsDataTieringAndTheMemberZones() {
         ReplicationGroup g = group("tiered");
         g.setDataTiering(true);

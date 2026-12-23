@@ -50,6 +50,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
+import io.floci.aws.services.s3.S3Service;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
@@ -65,6 +66,7 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -81,6 +83,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -117,6 +120,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     /** The VPCs of the caches, for their listeners; set by CDI. */
     @Inject
     VpcResources vpcResources;
+    /** The RDB files SnapshotArns name; set by CDI. */
+    @Inject
+    S3Service s3Service;
     private final AccountAwareStorageBackend<ElastiCacheSnapshot> snapshots;
     /** RDB archives, base64 encoded, keyed like the snapshot records they belong to. */
     private final AccountAwareStorageBackend<String> snapshotArchives;
@@ -259,11 +265,31 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             List<String> securityGroupIds,
             List<LogDeliveryConfiguration> logDeliveryConfigurations,
             Boolean dataTieringEnabled,
-            List<String> preferredCacheClusterAzs) {
+            List<String> preferredCacheClusterAzs,
+            List<NodeGroupConfiguration> nodeGroupConfiguration) {
 
         public CreateReplicationGroupRequest {
             preferredCacheClusterAzs = preferredCacheClusterAzs == null
                     ? List.of() : List.copyOf(preferredCacheClusterAzs);
+            nodeGroupConfiguration = nodeGroupConfiguration == null
+                    ? List.of() : List.copyOf(nodeGroupConfiguration);
+        }
+
+        public CreateReplicationGroupRequest(String replicationGroupId, String description, AuthMode authMode,
+                                             String authToken, String region, String engine, String engineVersion,
+                                             String cacheNodeType, String cacheParameterGroupName,
+                                             String cacheSubnetGroupName, String clusterMode, Integer numNodeGroups,
+                                             Integer replicasPerNodeGroup, Integer numCacheClusters,
+                                             Boolean automaticFailoverEnabled, Boolean multiAzEnabled, Integer port,
+                                             ReplicationGroupSettings settings, Map<String, String> tags,
+                                             List<String> userGroupIds, List<String> securityGroupIds,
+                                             List<LogDeliveryConfiguration> logDeliveryConfigurations,
+                                             Boolean dataTieringEnabled, List<String> preferredCacheClusterAzs) {
+            this(replicationGroupId, description, authMode, authToken, region, engine, engineVersion, cacheNodeType,
+                    cacheParameterGroupName, cacheSubnetGroupName, clusterMode, numNodeGroups, replicasPerNodeGroup,
+                    numCacheClusters, automaticFailoverEnabled, multiAzEnabled, port, settings, tags, userGroupIds,
+                    securityGroupIds, logDeliveryConfigurations, dataTieringEnabled, preferredCacheClusterAzs,
+                    List.of());
         }
 
         public CreateReplicationGroupRequest(String replicationGroupId, String description, AuthMode authMode,
@@ -293,6 +319,26 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                     cacheParameterGroupName, cacheSubnetGroupName, clusterMode, numNodeGroups, replicasPerNodeGroup,
                     numCacheClusters, automaticFailoverEnabled, multiAzEnabled, port, settings, tags, userGroupIds,
                     securityGroupIds, List.of());
+        }
+    }
+
+    /**
+     * One NodeGroupConfiguration entry of a CreateReplicationGroup request: how one node group (shard) is laid out.
+     * Every member may be absent: the id is then assigned, the slots are an equal share of the key space and the
+     * replica count is ReplicasPerNodeGroup.
+     *
+     * @param nodeGroupId             the id of the node group, up to four digits
+     * @param slots                   the slot range as {@code start-end}
+     * @param replicaCount            the number of read replicas, 0 to 5
+     * @param primaryAvailabilityZone the zone of the node group's primary
+     * @param replicaAvailabilityZones the zones of the replicas, as many as the replica count when given
+     */
+    public record NodeGroupConfiguration(String nodeGroupId, String slots, Integer replicaCount,
+                                         String primaryAvailabilityZone, List<String> replicaAvailabilityZones) {
+
+        public NodeGroupConfiguration {
+            replicaAvailabilityZones = replicaAvailabilityZones == null
+                    ? List.of() : List.copyOf(replicaAvailabilityZones);
         }
     }
 
@@ -328,6 +374,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         settings.validate();
         request.logDeliveryConfigurations().forEach(LogDeliveryConfiguration::validate);
         requireDataTieringAndZones(request);
+        requireNodeGroupConfiguration(request);
         // In AWS ElastiCache, auth tokens require in-transit encryption.
         // Issue #4502: Reject upfront before provisioning rather than creating plaintext cache.
         requireTransitEncryptionWithAuthToken(request.authMode(), request.authToken(),
@@ -379,6 +426,157 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             throw new AwsException("InvalidParameterCombination", "The number of Availability Zones listed ("
                     + zones.size() + ") must equal the value of NumCacheClusters (" + nodes + ").", 400);
         }
+    }
+
+    private static final int TOTAL_SLOTS = 16384;
+    private static final Pattern NODE_GROUP_ID_PATTERN = Pattern.compile("\\d{1,4}");
+    private static final Pattern SLOTS_PATTERN = Pattern.compile("(\\d{1,5})-(\\d{1,5})");
+
+    /**
+     * A node group as the create lays it out: its id, its slot range as {@code start-end}, its replica count and
+     * the zones of its nodes, the primary's first.
+     */
+    private record NodeGroupLayout(String nodeGroupId, String slots, int replicaCount, List<String> zones) {
+
+        String zoneOfNode(int node) {
+            return node < zones.size() ? zones.get(node) : null;
+        }
+    }
+
+    /**
+     * The node groups a NodeGroupConfiguration lays out, checked: as many as NumNodeGroups when that is given, each
+     * with a unique numeric id of up to four digits (assigned where missing), 0 to 5 replicas (ReplicasPerNodeGroup
+     * where missing), as many replica zones as replicas when any are given, and slot ranges that, when given, are
+     * given for every node group and cover 0 to 16383 once. Empty when the request has no NodeGroupConfiguration.
+     */
+    private List<NodeGroupLayout> resolveNodeGroupConfiguration(CreateReplicationGroupRequest request) {
+        List<NodeGroupConfiguration> configured = request.nodeGroupConfiguration();
+        if (configured.isEmpty()) {
+            return List.of();
+        }
+        int count = validateNumNodeGroups(configured.size());
+        if (request.numNodeGroups() != null && request.numNodeGroups() != count) {
+            throw new AwsException("InvalidParameterCombination", "NumNodeGroups (" + request.numNodeGroups()
+                    + ") must equal the number of NodeGroupConfiguration entries (" + count + ").", 400);
+        }
+        int defaultReplicas = request.replicasPerNodeGroup() != null
+                ? validateRange("ReplicasPerNodeGroup", request.replicasPerNodeGroup(), 0, 5) : 0;
+        List<String> ids = nodeGroupIds(configured);
+        List<String> slots = nodeGroupSlots(configured);
+        List<NodeGroupLayout> layout = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            NodeGroupConfiguration entry = configured.get(i);
+            int replicas = entry.replicaCount() != null
+                    ? validateRange("ReplicaCount", entry.replicaCount(), 0, 5) : defaultReplicas;
+            List<String> replicaZones = entry.replicaAvailabilityZones();
+            if (!replicaZones.isEmpty() && replicaZones.size() != replicas) {
+                throw new AwsException("InvalidParameterCombination",
+                        "The number of replica Availability Zones listed (" + replicaZones.size() + ") for node group "
+                        + ids.get(i) + " must equal its ReplicaCount (" + replicas + ").", 400);
+            }
+            List<String> zones = new ArrayList<>();
+            if (entry.primaryAvailabilityZone() != null && !entry.primaryAvailabilityZone().isBlank()) {
+                zones.add(entry.primaryAvailabilityZone());
+                zones.addAll(replicaZones);
+            }
+            layout.add(new NodeGroupLayout(ids.get(i), slots.get(i), replicas, zones));
+        }
+        return layout;
+    }
+
+    /**
+     * Checks a request's NodeGroupConfiguration before anything is provisioned. A single entry on a cluster-mode
+     * disabled group lays out its one node group: its replicas are the group's other nodes, so NumCacheClusters, when
+     * given, must be one more than its replica count.
+     */
+    private void requireNodeGroupConfiguration(CreateReplicationGroupRequest request) {
+        List<NodeGroupLayout> nodeGroups = resolveNodeGroupConfiguration(request);
+        if (nodeGroups.size() == 1 && !resolveClusterEnabled(request) && request.numCacheClusters() != null
+                && request.numCacheClusters() != nodeGroups.getFirst().replicaCount() + 1) {
+            throw new AwsException("InvalidParameterCombination", "NumCacheClusters (" + request.numCacheClusters()
+                    + ") must be one more than the ReplicaCount of the node group ("
+                    + nodeGroups.getFirst().replicaCount() + ").", 400);
+        }
+    }
+
+    /** The node group ids of a NodeGroupConfiguration: the given ones, and the lowest unused numbers for the rest. */
+    private static List<String> nodeGroupIds(List<NodeGroupConfiguration> configured) {
+        Set<Integer> taken = new HashSet<>();
+        for (NodeGroupConfiguration entry : configured) {
+            String id = entry.nodeGroupId();
+            if (id == null || id.isBlank()) {
+                continue;
+            }
+            if (!NODE_GROUP_ID_PATTERN.matcher(id).matches()) {
+                throw new AwsException("InvalidParameterValue", "NodeGroupId " + id
+                        + " must be a number of up to four digits.", 400);
+            }
+            if (!taken.add(Integer.parseInt(id))) {
+                throw new AwsException("InvalidParameterValue", "NodeGroupId " + id + " is listed twice.", 400);
+            }
+        }
+        List<String> ids = new ArrayList<>(configured.size());
+        int next = 1;
+        for (NodeGroupConfiguration entry : configured) {
+            if (entry.nodeGroupId() != null && !entry.nodeGroupId().isBlank()) {
+                ids.add(entry.nodeGroupId());
+                continue;
+            }
+            while (taken.contains(next)) {
+                next++;
+            }
+            taken.add(next);
+            ids.add(String.format("%04d", next));
+        }
+        return ids;
+    }
+
+    /**
+     * The slot range of each node group of a NodeGroupConfiguration, as {@code start-end}: an equal share of the key
+     * space each when none names its slots, and otherwise the ones named, which must be all of them and tile 0 to
+     * 16383 with no gap and no overlap, because a cluster serves queries only once every slot has an owner.
+     */
+    private static List<String> nodeGroupSlots(List<NodeGroupConfiguration> configured) {
+        int count = configured.size();
+        long named = configured.stream().filter(entry -> entry.slots() != null && !entry.slots().isBlank()).count();
+        List<String> slots = new ArrayList<>(count);
+        if (named == 0) {
+            for (int i = 0; i < count; i++) {
+                int[] range = ValkeyClusterFormation.slotRange(i, count);
+                slots.add(range[0] + "-" + range[1]);
+            }
+            return slots;
+        }
+        if (named != count) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Slots must be given for every node group or for none.", 400);
+        }
+        List<int[]> ranges = new ArrayList<>(count);
+        for (NodeGroupConfiguration entry : configured) {
+            Matcher matcher = SLOTS_PATTERN.matcher(entry.slots().trim());
+            if (!matcher.matches() || Integer.parseInt(matcher.group(1)) > Integer.parseInt(matcher.group(2))
+                    || Integer.parseInt(matcher.group(2)) >= TOTAL_SLOTS) {
+                throw new AwsException("InvalidParameterValue", "Slots " + entry.slots()
+                        + " must be a range startkey-endkey within 0-" + (TOTAL_SLOTS - 1) + ".", 400);
+            }
+            int[] range = {Integer.parseInt(matcher.group(1)), Integer.parseInt(matcher.group(2))};
+            ranges.add(range);
+            slots.add(range[0] + "-" + range[1]);
+        }
+        ranges.sort(Comparator.comparingInt(range -> range[0]));
+        int expectedStart = 0;
+        for (int[] range : ranges) {
+            if (range[0] != expectedStart) {
+                throw new AwsException("InvalidParameterValue", "The Slots of the node groups must cover 0-"
+                        + (TOTAL_SLOTS - 1) + " exactly once, with no gap and no overlap.", 400);
+            }
+            expectedStart = range[1] + 1;
+        }
+        if (expectedStart != TOTAL_SLOTS) {
+            throw new AwsException("InvalidParameterValue", "The Slots of the node groups must cover 0-"
+                    + (TOTAL_SLOTS - 1) + " exactly once, with no gap and no overlap.", 400);
+        }
+        return slots;
     }
 
     static boolean isEngineVersionAtLeast(String version, String required) {
@@ -566,10 +764,15 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             group.setArn(regionResolver.buildArn("elasticache", request.region(),
                     ElastiCacheResourceType.REPLICATION_GROUP.resource(groupId)));
             group.setRegion(request.region());
+            // A single NodeGroupConfiguration entry lays out the one node group: its replicas and zones stand in
+            // for NumCacheClusters and PreferredCacheClusterAZs, which win where they are given.
+            List<NodeGroupLayout> nodeGroups = resolveNodeGroupConfiguration(request);
+            int configuredNodes = nodeGroups.isEmpty() ? 1 : nodeGroups.getFirst().replicaCount() + 1;
             group.setNumCacheClusters(request.numCacheClusters() != null
                     ? validateRange("NumCacheClusters", request.numCacheClusters(), 1, 6)
-                    : 1);
-            group.setPreferredCacheClusterAzs(request.preferredCacheClusterAzs());
+                    : configuredNodes);
+            group.setPreferredCacheClusterAzs(request.preferredCacheClusterAzs().isEmpty() && !nodeGroups.isEmpty()
+                    ? nodeGroups.getFirst().zones() : request.preferredCacheClusterAzs());
             applyCommonAttributes(group, request, resolvedSettings);
 
             if (handle != null) {
@@ -611,21 +814,43 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         }
     }
 
-    private ReplicationGroup provisionClusterModeGroup(CreateReplicationGroupRequest request,
-                                                       ReplicationGroupSettings resolvedSettings) {
-        String groupId = request.replicationGroupId();
-        AuthMode authMode = request.authMode();
+    /**
+     * The node groups of a cluster-mode group: the NodeGroupConfiguration's where the request has one, and otherwise
+     * NumNodeGroups of them (one when not given) with ReplicasPerNodeGroup replicas (none when not given) and an equal
+     * share of the key space each, numbered from 0001.
+     */
+    private List<NodeGroupLayout> clusterModeNodeGroups(CreateReplicationGroupRequest request) {
+        List<NodeGroupLayout> configured = resolveNodeGroupConfiguration(request);
+        if (!configured.isEmpty()) {
+            return configured;
+        }
         int numNodeGroups = request.numNodeGroups() != null
                 ? validateNumNodeGroups(request.numNodeGroups())
                 : 1;
         int replicasPerNodeGroup = request.replicasPerNodeGroup() != null
                 ? validateRange("ReplicasPerNodeGroup", request.replicasPerNodeGroup(), 0, 5)
                 : 0;
+        List<NodeGroupLayout> layout = new ArrayList<>(numNodeGroups);
+        for (int shard = 0; shard < numNodeGroups; shard++) {
+            int[] slots = ValkeyClusterFormation.slotRange(shard, numNodeGroups);
+            layout.add(new NodeGroupLayout(String.format("%04d", shard + 1), slots[0] + "-" + slots[1],
+                    replicasPerNodeGroup, List.of()));
+        }
+        return layout;
+    }
+
+    private ReplicationGroup provisionClusterModeGroup(CreateReplicationGroupRequest request,
+                                                       ReplicationGroupSettings resolvedSettings) {
+        String groupId = request.replicationGroupId();
+        AuthMode authMode = request.authMode();
+        List<NodeGroupLayout> nodeGroups = clusterModeNodeGroups(request);
+        int numNodeGroups = nodeGroups.size();
+        int replicasPerNodeGroup = nodeGroups.getFirst().replicaCount();
         String image = config.services().elasticache().defaultImage();
         String endpointHost = resolveClusterAnnounceHost();
         String announceIp = resolveAnnounceIp(endpointHost);
 
-        LOG.infov("Creating cluster-mode replication group {0} with {1} node group(s), {2} replica(s) each",
+        LOG.infov("Creating cluster-mode replication group {0} with {1} node group(s), {2} replica(s) in the first",
                 groupId, String.valueOf(numNodeGroups), String.valueOf(replicasPerNodeGroup));
 
         List<ClusterNode> nodes = new ArrayList<>();
@@ -633,16 +858,16 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         List<String> startedProxyKeys = new ArrayList<>();
         String inFlightMemberId = null;
         try {
-            for (int shard = 0; shard < numNodeGroups; shard++) {
-                String nodeGroupId = String.format("%04d", shard + 1);
-                int[] slots = ValkeyClusterFormation.slotRange(shard, numNodeGroups);
-                for (int member = 0; member <= replicasPerNodeGroup; member++) {
-                    String memberId = groupId + "-" + nodeGroupId + "-" + String.format("%03d", member + 1);
+            for (NodeGroupLayout nodeGroup : nodeGroups) {
+                for (int member = 0; member <= nodeGroup.replicaCount(); member++) {
+                    String memberId = groupId + "-" + nodeGroup.nodeGroupId() + "-" + String.format("%03d", member + 1);
                     // The group's Port is reported from the first node's proxy port, so only that
                     // node can honor a requested port; the rest take whatever is free.
                     Integer requestedPort = nodes.isEmpty() ? request.port() : null;
-                    nodes.add(new ClusterNode(memberId, nodeGroupId, member == 0,
-                            allocateProxyPort(requestedPort), slots[0] + "-" + slots[1]));
+                    ClusterNode node = new ClusterNode(memberId, nodeGroup.nodeGroupId(), member == 0,
+                            allocateProxyPort(requestedPort), nodeGroup.slots());
+                    node.setAvailabilityZone(nodeGroup.zoneOfNode(member));
+                    nodes.add(node);
                 }
             }
 
@@ -660,7 +885,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 String networkIp = handle.getNetworkIp() != null ? handle.getNetworkIp() : handle.getHost();
                 formationNodes.add(new ValkeyClusterFormation.Node(
                         handle.getHost(), handle.getPort(), networkIp,
-                        Integer.parseInt(node.getNodeGroupId()) - 1, node.isPrimary()));
+                        Integer.parseInt(node.getNodeGroupId()) - 1, node.isPrimary(), node.getSlots()));
             }
 
             clusterFormation.form(groupId, formationNodes, numNodeGroups);
@@ -809,7 +1034,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 return true;
             }
         }
-        return request.numNodeGroups() != null && request.numNodeGroups() > 1;
+        return request.numNodeGroups() != null && request.numNodeGroups() > 1
+                || request.nodeGroupConfiguration().size() > 1;
     }
 
     /**
@@ -1356,7 +1582,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 String networkIp = handle.getNetworkIp() != null ? handle.getNetworkIp() : handle.getHost();
                 formationNodes.add(new ValkeyClusterFormation.Node(
                         handle.getHost(), handle.getPort(), networkIp,
-                        Integer.parseInt(node.getNodeGroupId()) - 1, node.isPrimary()));
+                        Integer.parseInt(node.getNodeGroupId()) - 1, node.isPrimary(), node.getSlots()));
             }
 
             clusterFormation.form(groupId, formationNodes, group.getNumNodeGroups());
@@ -1699,6 +1925,55 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                     + " group " + request.replicationGroupId() + ".", 400);
         }
         return createReplicationGroup(request, new SnapshotSeed(snapshotName, archive));
+    }
+
+    /**
+     * CreateReplicationGroup with SnapshotArns: a new cluster-mode-disabled group holding the data of
+     * the RDB file the ARN names in S3. The file is read and checked before the group exists, so an ARN
+     * that names nothing is refused rather than restored as an empty group, and a file the engine cannot
+     * load rolls the group back like any failed create. One RDB file seeds one primary, so a second ARN
+     * is refused, as is a cluster-mode-enabled group.
+     */
+    public ReplicationGroup createReplicationGroupFromSnapshotArns(CreateReplicationGroupRequest request,
+                                                                   List<String> snapshotArns) {
+        if (resolveClusterEnabled(request)) {
+            throw new AwsException("InvalidParameterCombination", "SnapshotArns cannot seed the cluster-mode-enabled"
+                    + " group " + request.replicationGroupId() + ".", 400);
+        }
+        if (snapshotArns.size() > 1) {
+            throw new AwsException("InvalidParameterValue", "SnapshotArns of the cluster-mode-disabled group "
+                    + request.replicationGroupId() + " must name one RDB file, not " + snapshotArns.size() + ".", 400);
+        }
+        String snapshotArn = snapshotArns.getFirst();
+        return createReplicationGroup(request, new SnapshotSeed(snapshotArn, readRdbFromS3(snapshotArn)));
+    }
+
+    /**
+     * The RDB file an S3 object ARN names, base64 encoded like the archives of floci's own snapshots.
+     * An ARN that is not an S3 object ARN, a bucket or a key that does not exist and an empty file are all
+     * refused before anything is created.
+     */
+    private String readRdbFromS3(String snapshotArn) {
+        AwsArnUtils.S3ObjectRef object = AwsArnUtils.parseS3ObjectArn(snapshotArn);
+        if (object == null || object.key().contains(",")) {
+            throw new AwsException("InvalidARN", "The ARN " + snapshotArn + " is not a valid S3 object ARN.", 400);
+        }
+        byte[] data;
+        try {
+            data = s3Service.getObject(object.bucket(), object.key()).getData();
+        } catch (AwsException e) {
+            if ("NoSuchBucket".equals(e.getErrorCode()) || "NoSuchKey".equals(e.getErrorCode())) {
+                throw new AwsException("InvalidARN", "The ARN " + snapshotArn
+                        + " does not refer to an existing resource.", 400);
+            }
+            throw new AwsException("InvalidSnapshotState", "The RDB file " + snapshotArn + " cannot be read: "
+                    + e.getMessage(), 400);
+        }
+        if (data == null || data.length == 0) {
+            throw new AwsException("InvalidSnapshotState", "The RDB file " + snapshotArn
+                    + " has no data to restore.", 400);
+        }
+        return Base64.getEncoder().encodeToString(data);
     }
 
     // ── Cache Clusters (single-node Redis/Valkey) ─────────────────────────────
@@ -2402,7 +2677,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         if (group.isClusterEnabled() && !group.getClusterNodes().isEmpty()) {
             for (ClusterNode node : group.getClusterNodes()) {
                 members.add(new MemberCacheCluster(group, node.getMemberClusterId(),
-                        node.getProxyPort(), node.isPrimary()));
+                        node.getProxyPort(), node.isPrimary(), node.getAvailabilityZone()));
             }
             return members;
         }

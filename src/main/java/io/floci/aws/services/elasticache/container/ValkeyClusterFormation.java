@@ -49,9 +49,15 @@ public class ValkeyClusterFormation {
      * @param networkIp    the node's Docker-network IP, dialled by its peers
      * @param nodeGroup    zero-based shard index
      * @param primary      whether this node holds the shard's slots
+     * @param slots        the shard's slot range as {@code start-end}, or null for an equal share of the key space
      */
     public record Node(String endpointHost, int endpointPort, String networkIp,
-                       int nodeGroup, boolean primary) {}
+                       int nodeGroup, boolean primary, String slots) {
+
+        public Node(String endpointHost, int endpointPort, String networkIp, int nodeGroup, boolean primary) {
+            this(endpointHost, endpointPort, networkIp, nodeGroup, primary, null);
+        }
+    }
 
     public void form(String groupId, List<Node> nodes, int numNodeGroups) {
         long deadline = System.currentTimeMillis() + FORMATION_DEADLINE_MS;
@@ -83,7 +89,8 @@ public class ValkeyClusterFormation {
             for (int i = 0; i < nodes.size(); i++) {
                 Node node = nodes.get(i);
                 if (node.primary()) {
-                    int[] range = slotRange(node.nodeGroup(), numNodeGroups);
+                    int[] range = node.slots() != null
+                            ? parseSlotRange(node.slots()) : slotRange(node.nodeGroup(), numNodeGroups);
                     clients.get(i).callString("CLUSTER", "ADDSLOTSRANGE",
                             String.valueOf(range[0]), String.valueOf(range[1]));
                 }
@@ -149,6 +156,12 @@ public class ValkeyClusterFormation {
         int start = nodeGroup * TOTAL_SLOTS / numNodeGroups;
         int end = (nodeGroup + 1) * TOTAL_SLOTS / numNodeGroups - 1;
         return new int[] {start, end};
+    }
+
+    /** The bounds of a {@code start-end} slot range, as a shard's {@link Node#slots()} spells it. */
+    public static int[] parseSlotRange(String slots) {
+        int dash = slots.indexOf('-');
+        return new int[] {Integer.parseInt(slots.substring(0, dash)), Integer.parseInt(slots.substring(dash + 1))};
     }
 
     private static int primaryIndex(List<Node> nodes, int nodeGroup) {

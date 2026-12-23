@@ -14,6 +14,7 @@ public class ClusterNode {
     private boolean primary;
     private int proxyPort;
     private String slots;
+    private String availabilityZone;
 
     // Transient fields — not persisted, restored on container restart
     private transient String containerId;
@@ -45,6 +46,10 @@ public class ClusterNode {
 
     public String getSlots() { return slots; }
     public void setSlots(String slots) { this.slots = slots; }
+
+    /** The zone the create placed this node in, or null when it placed none. */
+    public String getAvailabilityZone() { return availabilityZone; }
+    public void setAvailabilityZone(String availabilityZone) { this.availabilityZone = availabilityZone; }
 
     public String getContainerId() { return containerId; }
     public void setContainerId(String containerId) { this.containerId = containerId; }

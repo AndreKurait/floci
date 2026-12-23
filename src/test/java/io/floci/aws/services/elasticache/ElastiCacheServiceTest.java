@@ -1128,6 +1128,138 @@ class ElastiCacheServiceTest {
         assertTrue(group.getPreferredCacheClusterAzs().isEmpty());
     }
 
+    private static ElastiCacheService.NodeGroupConfiguration shard(String id, String slots, Integer replicas) {
+        return new ElastiCacheService.NodeGroupConfiguration(id, slots, replicas, null, List.of());
+    }
+
+    private static ElastiCacheService.CreateReplicationGroupRequest nodeGroupRequest(
+            String groupId, Integer numNodeGroups, Integer numCacheClusters,
+            ElastiCacheService.NodeGroupConfiguration... nodeGroups) {
+        return new ElastiCacheService.CreateReplicationGroupRequest(groupId, "test",
+                AuthMode.NO_AUTH, null, "us-east-1", "valkey", "8.2", "cache.t4g.micro", null, null, null,
+                numNodeGroups, null, numCacheClusters, null, null, null, ReplicationGroupSettings.defaults(),
+                Map.of(), null, null, List.of(), null, List.of(), List.of(nodeGroups));
+    }
+
+    @Test
+    void nodeGroupConfigurationSetsTheReplicasAndSlotsOfEachShard() {
+        stubPerNodeContainers();
+
+        ReplicationGroup group = service.createReplicationGroup(nodeGroupRequest("grp", null, null,
+                shard("0001", "0-4999", 1), shard("0002", "5000-16383", 0)));
+
+        assertTrue(group.isClusterEnabled());
+        assertEquals(2, group.getNumNodeGroups());
+        List<ClusterNode> nodes = group.getClusterNodes();
+        assertEquals(List.of("grp-0001-001", "grp-0001-002", "grp-0002-001"),
+                nodes.stream().map(ClusterNode::getMemberClusterId).toList());
+        assertEquals(List.of("0-4999", "0-4999", "5000-16383"), nodes.stream().map(ClusterNode::getSlots).toList());
+        assertEquals(List.of(true, false, true), nodes.stream().map(ClusterNode::isPrimary).toList());
+        verify(clusterFormation).form(eq("grp"), argThat(formed -> List.of("0-4999", "0-4999", "5000-16383")
+                .equals(formed.stream().map(ValkeyClusterFormation.Node::slots).toList())), eq(2));
+        verify(containerManager, times(3)).start(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void nodeGroupConfigurationAssignsTheIdsAndSlotsItLeavesOut() {
+        stubPerNodeContainers();
+
+        ReplicationGroup group = service.createReplicationGroup(nodeGroupRequest("grp", 3, null,
+                shard("0002", null, 0), shard(null, null, 0), shard(null, null, 1)));
+
+        assertEquals(List.of("0002", "0001", "0003"),
+                group.getClusterNodes().stream().map(ClusterNode::getNodeGroupId).distinct().toList());
+        assertEquals(List.of("0-5460", "5461-10921", "10922-16383"),
+                group.getClusterNodes().stream().map(ClusterNode::getSlots).distinct().toList());
+        assertEquals(4, group.getClusterNodes().size());
+    }
+
+    @Test
+    void nodeGroupConfigurationZonesPlaceTheNodesOfEachShard() {
+        stubPerNodeContainers();
+
+        ReplicationGroup group = service.createReplicationGroup(nodeGroupRequest("grp", null, null,
+                new ElastiCacheService.NodeGroupConfiguration("0001", null, 1, "us-east-1a", List.of("us-east-1b")),
+                new ElastiCacheService.NodeGroupConfiguration("0002", null, 0, "us-east-1c", List.of())));
+
+        List<String> zones = group.getClusterNodes().stream().map(ClusterNode::getAvailabilityZone).toList();
+        assertEquals(List.of("us-east-1a", "us-east-1b", "us-east-1c"), zones);
+        assertEquals(zones, service.memberCacheClusters(group).stream()
+                .map(ElastiCacheService.MemberCacheCluster::availabilityZone).toList());
+    }
+
+    @Test
+    void aSingleNodeGroupConfigurationSizesAClusterModeDisabledGroup() {
+        ReplicationGroup group = service.createReplicationGroup(nodeGroupRequest("grp", null, null,
+                new ElastiCacheService.NodeGroupConfiguration(null, null, 2, "us-east-1b",
+                        List.of("us-east-1a", "us-east-1c"))));
+
+        assertFalse(group.isClusterEnabled());
+        assertEquals(3, group.getNumCacheClusters());
+        assertEquals(List.of("us-east-1b", "us-east-1a", "us-east-1c"), group.getPreferredCacheClusterAzs());
+    }
+
+    @Test
+    void aNodeGroupConfigurationThatDoesNotTileTheSlotsIsRejectedBeforeAnythingStarts() {
+        for (ElastiCacheService.NodeGroupConfiguration[] shards : List.of(
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "0-100", 0), shard(null, "200-16383", 0)},
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "0-9000", 0), shard(null, "8000-16383", 0)},
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "0-100", 0), shard(null, "101-16000", 0)},
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "0-8191", 0), shard(null, "8192-16384", 0)},
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "9-3", 0), shard(null, "4-16383", 0)},
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "abc", 0), shard(null, "0-16383", 0)})) {
+            AwsException thrown = assertThrows(AwsException.class,
+                    () -> service.createReplicationGroup(nodeGroupRequest("grp", null, null, shards)));
+
+            assertEquals("InvalidParameterValue", thrown.getErrorCode());
+            assertEquals(400, thrown.getHttpStatus());
+        }
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("grp"));
+        verify(containerManager, never()).start(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void aNodeGroupConfigurationNamingSlotsForOnlySomeShardsIsRejected() {
+        AwsException thrown = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("grp", null, null, shard(null, "0-8191", 0), shard(null, null, 0))));
+
+        assertEquals("InvalidParameterCombination", thrown.getErrorCode());
+    }
+
+    @Test
+    void nodeGroupIdsMustBeUniqueNumbersOfUpToFourDigits() {
+        AwsException twice = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("grp", null, null, shard("1", null, 0), shard("0001", null, 0))));
+        AwsException letters = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("grp", null, null, shard("shard-a", null, 0), shard(null, null, 0))));
+        AwsException tooLong = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("grp", null, null, shard("00001", null, 0), shard(null, null, 0))));
+
+        assertEquals("InvalidParameterValue", twice.getErrorCode());
+        assertEquals("InvalidParameterValue", letters.getErrorCode());
+        assertEquals("InvalidParameterValue", tooLong.getErrorCode());
+    }
+
+    @Test
+    void nodeGroupConfigurationMustAgreeWithTheRestOfTheRequest() {
+        AwsException count = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("count", 3, null, shard(null, null, 0), shard(null, null, 0))));
+        AwsException replicas = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("replicas", null, null, shard(null, null, 6), shard(null, null, 0))));
+        AwsException zones = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("zones", null, null,
+                        new ElastiCacheService.NodeGroupConfiguration(null, null, 2, "us-east-1a",
+                                List.of("us-east-1b")))));
+        AwsException members = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("members", null, 5, shard(null, null, 1))));
+
+        assertEquals("InvalidParameterCombination", count.getErrorCode());
+        assertEquals("InvalidParameterValue", replicas.getErrorCode());
+        assertEquals("InvalidParameterCombination", zones.getErrorCode());
+        assertEquals("InvalidParameterCombination", members.getErrorCode());
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("members"));
+    }
+
     // botocore models Port as an optional input on CreateReplicationGroup ("the port number on
     // which each member of the replication group accepts connections"). Ignoring it made every
     // caller that pins a port read back a different one, which Terraform treats as

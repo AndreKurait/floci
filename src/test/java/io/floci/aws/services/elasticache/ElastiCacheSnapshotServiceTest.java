@@ -7,10 +7,14 @@ import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.ElastiCacheSnapshot;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -27,6 +31,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -43,6 +48,7 @@ class ElastiCacheSnapshotServiceTest {
     private ElastiCacheService service;
     private ElastiCacheContainerManager containerManager;
     private ElastiCacheProxyManager proxyManager;
+    private S3Service s3Service;
     private Map<String, AccountAwareStorageBackend<?>> backendsByFile;
 
     @BeforeEach
@@ -52,6 +58,8 @@ class ElastiCacheSnapshotServiceTest {
         containerManager = fixture.containerManager;
         proxyManager = fixture.proxyManager;
         backendsByFile = fixture.backendsByFile;
+        s3Service = mock(S3Service.class);
+        service.s3Service = s3Service;
         // Every group gets a container named after it, except "headless", which gets none.
         doAnswer(inv -> "headless".equals(inv.getArgument(0)) ? null
                 : ElastiCacheServiceFixture.containerHandle(inv.getArgument(0)))
@@ -242,6 +250,82 @@ class ElastiCacheSnapshotServiceTest {
                 fault(() -> service.createReplicationGroupFromSnapshot(request("sharded", "enabled"), "snap")));
         verify(containerManager, never()).tryStart(eq("sharded"), anyString(), any());
         verify(containerManager, never()).tryStart(eq("sharded"), anyString(), anyString(), any());
+    }
+
+    @Test
+    void theRdbFileOfAnS3ArnSeedsAGroupCreatedFromIt() {
+        byte[] file = "REDIS0011 example".getBytes(StandardCharsets.UTF_8);
+        when(s3Service.getObject("seeds", "dumps/data.rdb"))
+                .thenReturn(new S3Object("seeds", "dumps/data.rdb", file, "application/octet-stream"));
+
+        service.createReplicationGroupFromSnapshotArns(request("restored", null),
+                List.of("arn:aws:s3:::seeds/dumps/data.rdb"));
+
+        verify(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1",
+                Base64.getEncoder().encodeToString(file));
+        assertEquals("restored", service.getReplicationGroup("restored").getReplicationGroupId());
+    }
+
+    @Test
+    void anS3ArnThatNamesNothingIsRefusedBeforeAnyGroupExists() {
+        when(s3Service.getObject("seeds", "gone.rdb"))
+                .thenThrow(new AwsException("NoSuchKey", "The specified key does not exist.", 404));
+        when(s3Service.getObject("no-bucket", "data.rdb"))
+                .thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
+
+        assertEquals("InvalidARN", fault(() -> service.createReplicationGroupFromSnapshotArns(
+                request("restored", null), List.of("arn:aws:s3:::seeds/gone.rdb"))));
+        assertEquals("InvalidARN", fault(() -> service.createReplicationGroupFromSnapshotArns(
+                request("restored", null), List.of("arn:aws:s3:::no-bucket/data.rdb"))));
+        assertEquals("ReplicationGroupNotFoundFault", fault(() -> service.getReplicationGroup("restored")));
+        verify(containerManager, never()).tryStart(eq("restored"), anyString(), any());
+        verify(containerManager, never()).tryStart(eq("restored"), anyString(), anyString(), any());
+    }
+
+    @Test
+    void aSnapshotArnThatIsNotAnS3ObjectArnIsRefused() {
+        for (String arn : List.of("not-an-arn", "arn:aws:s3:::seeds", "arn:aws:sns:us-east-1:000000000000:topic",
+                "arn:aws:s3:::seeds/a,b.rdb")) {
+            assertEquals("InvalidARN", fault(() -> service.createReplicationGroupFromSnapshotArns(
+                    request("restored", null), List.of(arn))), arn);
+        }
+        verify(s3Service, never()).getObject(anyString(), anyString());
+    }
+
+    @Test
+    void anEmptyRdbFileIsRefusedBeforeAnyGroupExists() {
+        when(s3Service.getObject("seeds", "empty.rdb"))
+                .thenReturn(new S3Object("seeds", "empty.rdb", new byte[0], "application/octet-stream"));
+
+        assertEquals("InvalidSnapshotState", fault(() -> service.createReplicationGroupFromSnapshotArns(
+                request("restored", null), List.of("arn:aws:s3:::seeds/empty.rdb"))));
+        assertEquals("ReplicationGroupNotFoundFault", fault(() -> service.getReplicationGroup("restored")));
+    }
+
+    @Test
+    void moreThanOneRdbFileOrAClusterModeGroupCannotBeSeededFromArns() {
+        assertEquals("InvalidParameterValue", fault(() -> service.createReplicationGroupFromSnapshotArns(
+                request("two", null), List.of("arn:aws:s3:::seeds/a.rdb", "arn:aws:s3:::seeds/b.rdb"))));
+        assertEquals("InvalidParameterCombination", fault(() -> service.createReplicationGroupFromSnapshotArns(
+                request("sharded", "enabled"), List.of("arn:aws:s3:::seeds/a.rdb"))));
+        verify(s3Service, never()).getObject(anyString(), anyString());
+        verify(containerManager, never()).tryStart(eq("sharded"), anyString(), anyString(), any());
+    }
+
+    @Test
+    void anRdbFileTheServerCannotLoadRemovesTheGroup() {
+        byte[] file = "not an rdb".getBytes(StandardCharsets.UTF_8);
+        when(s3Service.getObject("seeds", "bad.rdb"))
+                .thenReturn(new S3Object("seeds", "bad.rdb", file, "application/octet-stream"));
+        doThrow(new ElastiCacheContainerManager.SnapshotRestoreException("the server could not load it"))
+                .when(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1",
+                        Base64.getEncoder().encodeToString(file));
+
+        assertEquals("InvalidSnapshotState", fault(() -> service.createReplicationGroupFromSnapshotArns(
+                request("restored", null), List.of("arn:aws:s3:::seeds/bad.rdb"))));
+        assertEquals("ReplicationGroupNotFoundFault", fault(() -> service.getReplicationGroup("restored")));
+        verify(proxyManager, never()).startProxy(eq("restored"), any(), anyInt(), anyString(), anyInt(), any());
+        verify(containerManager).stopByGroupId("restored");
     }
 
     @Test

@@ -162,15 +162,38 @@ public class ElastiCacheQueryHandler {
                             parseSecurityGroupIds(params),
                             parseLogDeliveryConfigurations(params),
                             boolParam(params, "DataTieringEnabled"),
-                            AwsQueryLists.values(params, "PreferredCacheClusterAZs", "AvailabilityZone"));
-            ReplicationGroup group = snapshotName != null && !snapshotName.isBlank()
-                    ? service.createReplicationGroupFromSnapshot(request, snapshotName)
-                    : service.createReplicationGroup(request);
+                            AwsQueryLists.values(params, "PreferredCacheClusterAZs", "AvailabilityZone"),
+                            parseNodeGroupConfiguration(params));
+            List<String> snapshotArns = AwsQueryLists.values(params, "SnapshotArns", "SnapshotArn");
+            ReplicationGroup group;
+            if (snapshotName != null && !snapshotName.isBlank()) {
+                group = service.createReplicationGroupFromSnapshot(request, snapshotName);
+            } else if (!snapshotArns.isEmpty()) {
+                group = service.createReplicationGroupFromSnapshotArns(request, snapshotArns);
+            } else {
+                group = service.createReplicationGroup(request);
+            }
             String result = replicationGroupXml(group);
             return Response.ok(AwsQueryResponse.envelope("CreateReplicationGroup", AwsNamespaces.EC, result)).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
         }
+    }
+
+    private static List<ElastiCacheService.NodeGroupConfiguration> parseNodeGroupConfiguration(
+            MultivaluedMap<String, String> params) {
+        List<ElastiCacheService.NodeGroupConfiguration> nodeGroups = new ArrayList<>();
+        for (AwsQueryLists.IndexedMember entry
+                : AwsQueryLists.members(params, "NodeGroupConfiguration", "NodeGroupConfiguration")) {
+            String member = entry.prefix() + ".";
+            nodeGroups.add(new ElastiCacheService.NodeGroupConfiguration(
+                    params.getFirst(member + "NodeGroupId"),
+                    params.getFirst(member + "Slots"),
+                    intParam(params, member + "ReplicaCount"),
+                    params.getFirst(member + "PrimaryAvailabilityZone"),
+                    AwsQueryLists.values(params, member + "ReplicaAvailabilityZones", "AvailabilityZone")));
+        }
+        return nodeGroups;
     }
 
     private static ReplicationGroupSettings replicationGroupSettings(MultivaluedMap<String, String> params) {
@@ -1517,8 +1540,11 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             for (ClusterNode node : nodes) {
                 xml.start("NodeGroupMember")
                         .elem("CacheClusterId", node.getMemberClusterId())
-                        .elem("CacheNodeId", "0001")
-                        .end("NodeGroupMember");
+                        .elem("CacheNodeId", "0001");
+                if (node.getAvailabilityZone() != null) {
+                    xml.elem("PreferredAvailabilityZone", node.getAvailabilityZone());
+                }
+                xml.end("NodeGroupMember");
             }
             xml.end("NodeGroupMembers").end("NodeGroup");
         });

@@ -43,6 +43,32 @@ class ValkeyClusterFormationTest {
     }
 
     @Test
+    void aShardWithNamedSlotsServesThoseSlots() {
+        FakeRespServer first = node("first-id", false);
+        FakeRespServer second = node("second-id", false);
+
+        new ValkeyClusterFormation().form("grp", List.of(
+                new ValkeyClusterFormation.Node("localhost", first.port(), "127.0.0.1", 0, true, "0-99"),
+                new ValkeyClusterFormation.Node("localhost", second.port(), "127.0.0.1", 1, true, "100-16383")), 2);
+
+        assertEquals(List.of("CLUSTER", "ADDSLOTSRANGE", "0", "99"), command(first, "CLUSTER", "ADDSLOTSRANGE"));
+        assertEquals(List.of("CLUSTER", "ADDSLOTSRANGE", "100", "16383"),
+                command(second, "CLUSTER", "ADDSLOTSRANGE"));
+    }
+
+    @Test
+    void shardsWithoutNamedSlotsShareTheKeySpaceEqually() {
+        FakeRespServer first = node("first-id", false);
+        FakeRespServer second = node("second-id", false);
+
+        new ValkeyClusterFormation().form("grp", List.of(member(first, true), secondShard(second)), 2);
+
+        assertEquals(List.of("CLUSTER", "ADDSLOTSRANGE", "0", "8191"), command(first, "CLUSTER", "ADDSLOTSRANGE"));
+        assertEquals(List.of("CLUSTER", "ADDSLOTSRANGE", "8192", "16383"),
+                command(second, "CLUSTER", "ADDSLOTSRANGE"));
+    }
+
+    @Test
     void everyNodeAcceptsTheReplicationUserAndSignsInWithIt() {
         FakeRespServer primary = node("primary-id", false);
         FakeRespServer replica = node("replica-id", false);
@@ -97,6 +123,10 @@ class ValkeyClusterFormationTest {
 
     private static ValkeyClusterFormation.Node member(FakeRespServer node, boolean primary) {
         return new ValkeyClusterFormation.Node("localhost", node.port(), "127.0.0.1", 0, primary);
+    }
+
+    private static ValkeyClusterFormation.Node secondShard(FakeRespServer node) {
+        return new ValkeyClusterFormation.Node("localhost", node.port(), "127.0.0.1", 1, true);
     }
 
     private static Endpoint endpoint(FakeRespServer node) {

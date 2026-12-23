@@ -336,6 +336,73 @@ class ElastiCacheCfnIntegrationTest {
     }
 
     @Test
+    void replicationGroupNodeGroupConfigurationSizesAndPlacesTheNodes() {
+        String stack = "elasticache-cfn-nodegroup-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Shaped": {"Type": "AWS::ElastiCache::ReplicationGroup",
+                           "Properties": {"ReplicationGroupId": "cfn-it-shaped",
+                                          "ReplicationGroupDescription": "cache", "Engine": "redis",
+                                          "CacheNodeType": "cache.t3.micro",
+                                          "NodeGroupConfiguration": [
+                                            {"ReplicaCount": 2, "PrimaryAvailabilityZone": "us-east-1a",
+                                             "ReplicaAvailabilityZones": ["us-east-1c", "us-east-1b"]}]}}
+              }
+            }
+            """);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            ReplicationGroup group = client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-shaped"))
+                    .replicationGroups().getFirst();
+            assertEquals(3, group.memberClusters().size());
+            assertEquals(List.of("us-east-1a", "us-east-1c", "us-east-1b"),
+                    group.nodeGroups().getFirst().nodeGroupMembers().stream()
+                            .map(member -> member.preferredAvailabilityZone()).toList());
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    @Test
+    void clusterModeReplicationGroupServesTheSlotsOfEachNodeGroupConfiguration() throws Exception {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
+        String stack = "elasticache-cfn-shards-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Sharded": {"Type": "AWS::ElastiCache::ReplicationGroup",
+                            "Properties": {"ReplicationGroupId": "cfn-it-sharded",
+                                           "ReplicationGroupDescription": "cache", "Engine": "redis",
+                                           "CacheNodeType": "cache.t3.micro", "NumNodeGroups": 2,
+                                           "NodeGroupConfiguration": [
+                                             {"NodeGroupId": "0001", "Slots": "0-4095", "ReplicaCount": 0},
+                                             {"NodeGroupId": "0002", "Slots": "4096-16383", "ReplicaCount": 1,
+                                              "PrimaryAvailabilityZone": "us-east-1a",
+                                              "ReplicaAvailabilityZones": ["us-east-1b"]}]}}
+              }
+            }
+            """);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            ReplicationGroup group = client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-sharded"))
+                    .replicationGroups().getFirst();
+            assertEquals(List.of("0001", "0002"), group.nodeGroups().stream().map(ng -> ng.nodeGroupId()).toList());
+            assertEquals(List.of("0-4095", "4096-16383"), group.nodeGroups().stream().map(ng -> ng.slots()).toList());
+            assertEquals(List.of(1, 2),
+                    group.nodeGroups().stream().map(ng -> ng.nodeGroupMembers().size()).toList());
+            assertEquals(List.of("us-east-1a", "us-east-1b"), group.nodeGroups().get(1).nodeGroupMembers().stream()
+                    .map(member -> member.preferredAvailabilityZone()).toList());
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    @Test
     void replicationGroupWithBuiltInDefaultUserExposesEndpoints() throws Exception {
         Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
         String stack = "elasticache-cfn-replication-group-it";
