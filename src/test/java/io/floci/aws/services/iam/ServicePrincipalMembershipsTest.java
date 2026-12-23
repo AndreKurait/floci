@@ -414,6 +414,105 @@ class ServicePrincipalMembershipsTest {
         assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, onBucket(evaluator, deny, user, bucket));
     }
 
+    /**
+     * A caller the membership names is judged with the keys it brings alone: a Deny that its condition spares with them
+     * does not apply. A caller the membership does not name, one it is narrowed away from, is not the service: a Deny
+     * names the account's membership by name for it, and counts where its condition holds with the keys or without them.
+     */
+    @Test
+    void aDenyOnAKeyTheMembershipBringsCountsWithoutTheKeyOnlyForACallerTheMembershipDoesNotName() throws Exception {
+        String key = "\"credentials.example.com:region\"";
+        String deny = """
+                {"Statement":{"Effect":"Deny","Principal":{"Service":"credentials.example.com"},
+                "Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*","Condition":%s}}
+                """;
+        RequestPrincipal session = RequestPrincipal.roleSession(SESSION, ROLE);
+        RequestPrincipal root = RequestPrincipal.iam("arn:aws:iam::" + ACCOUNT + ":root");
+        String bucket = "arn:aws:s3:::bucket/key";
+        List<String> holdsWithTheKey = List.of("{\"StringEquals\":{" + key + ":\"eu-west-1\"}}",
+                "{\"StringNotEquals\":{" + key + ":\"us-east-1\"}}",
+                "{\"Null\":{" + key + ":\"false\"}}");
+        List<String> holdsWithoutTheKey = List.of("{\"StringNotEquals\":{" + key + ":\"eu-west-1\"}}",
+                "{\"StringNotEquals\":{" + key + ":[\"eu-west-1\",\"us-east-1\"]}}",
+                "{\"Null\":{" + key + ":\"true\"}}");
+        String holdsNeither = "{\"StringEquals\":{" + key + ":\"us-east-1\"}}";
+        // KEYED_FIXTURE has no callers, so it names every caller of the account. NARROWED names the root alone.
+        IamPolicyEvaluator everyone = new IamPolicyEvaluator(JacksonConfig.jsonMapper(), load(KEYED_FIXTURE));
+        IamPolicyEvaluator narrowed = new IamPolicyEvaluator(JacksonConfig.jsonMapper(), load(NARROWED));
+        for (IamPolicyEvaluator evaluator : List.of(everyone, narrowed)) {
+            for (RequestPrincipal named : evaluator == everyone ? List.of(session, root) : List.of(root)) {
+                for (String condition : holdsWithTheKey) {
+                    assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                            onBucket(evaluator, deny.formatted(condition), named, bucket), condition);
+                }
+                for (String condition : holdsWithoutTheKey) {
+                    assertEquals(ResourcePolicyDecision.NEUTRAL,
+                            onBucket(evaluator, deny.formatted(condition), named, bucket), "named: " + condition);
+                }
+                assertEquals(ResourcePolicyDecision.NEUTRAL,
+                        onBucket(evaluator, deny.formatted(holdsNeither), named, bucket), holdsNeither);
+            }
+        }
+        for (String condition : holdsWithTheKey) {
+            assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                    onBucket(narrowed, deny.formatted(condition), session, bucket), condition);
+        }
+        for (String condition : holdsWithoutTheKey) {
+            assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                    onBucket(narrowed, deny.formatted(condition), session, bucket), "not named: " + condition);
+        }
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                onBucket(narrowed, deny.formatted(holdsNeither), session, bucket), "holds neither way: " + holdsNeither);
+        // An Allow always rests on the keys the service sends: a negated comparison does not grant what they refuse.
+        for (IamPolicyEvaluator evaluator : List.of(everyone, narrowed)) {
+            for (RequestPrincipal caller : List.of(session, root)) {
+                for (String condition : holdsWithoutTheKey) {
+                    assertEquals(ResourcePolicyDecision.NEUTRAL, onBucket(evaluator,
+                            deny.replace("Deny", "Allow").formatted(condition), caller, bucket), condition);
+                }
+            }
+        }
+    }
+
+    @Test
+    void aTrustDenyOnAKeyTheMembershipBringsCountsWithoutTheKeyOnlyForACallerTheMembershipDoesNotName() throws Exception {
+        String key = "\"credentials.example.com:region\"";
+        String trust = """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"sts:AssumeRole","Principal":{"AWS":"arn:aws:iam::246813579012:root"}},
+                {"Effect":"Deny","Action":"sts:AssumeRole","Principal":{"Service":"credentials.example.com"},
+                 "Condition":%s}]}
+                """;
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        IamService.CallerArns caller = new IamService.CallerArns(SESSION, ROLE);
+        List<String> holdsWithoutTheKey = List.of("{\"StringNotEquals\":{" + key + ":\"eu-west-1\"}}",
+                "{\"Null\":{" + key + ":\"true\"}}");
+        String holdsWithTheKey = "{\"StringEquals\":{" + key + ":\"eu-west-1\"}}";
+        String holdsNeither = "{\"StringEquals\":{" + key + ":\"us-east-1\"}}";
+        // KEYED_FIXTURE names the caller, NARROWED does not: its keyed membership is for the root alone.
+        for (String fixture : List.of(KEYED_FIXTURE, NARROWED)) {
+            boolean named = fixture.equals(KEYED_FIXTURE);
+            IamPolicyEvaluator policies = new IamPolicyEvaluator(mapper, load(fixture));
+            AssumeRolePolicyEvaluator trusts = new AssumeRolePolicyEvaluator(mapper, policies);
+            for (String condition : holdsWithoutTheKey) {
+                IamRole role = role("arn:aws:iam::135792468013:role/target", trust.formatted(condition));
+                assertEquals(named ? AssumeRolePolicyEvaluator.TrustDecision.ALLOW_ACCOUNT
+                                : AssumeRolePolicyEvaluator.TrustDecision.EXPLICIT_DENY,
+                        trusts.decideAssumeRole(role, caller, ACCOUNT, Map.of()), fixture + condition);
+                assertEquals(named ? ResourcePolicyDecision.ALLOW_ACCOUNT : ResourcePolicyDecision.EXPLICIT_DENY,
+                        trustDecisionOn(policies, trust.formatted(condition), role.getArn()), fixture + condition);
+            }
+            IamRole withTheKey = role("arn:aws:iam::135792468013:role/target", trust.formatted(holdsWithTheKey));
+            assertEquals(AssumeRolePolicyEvaluator.TrustDecision.EXPLICIT_DENY,
+                    trusts.decideAssumeRole(withTheKey, caller, ACCOUNT, Map.of()), fixture);
+            assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                    trustDecisionOn(policies, trust.formatted(holdsWithTheKey), withTheKey.getArn()), fixture);
+            IamRole neither = role("arn:aws:iam::135792468013:role/target", trust.formatted(holdsNeither));
+            assertEquals(AssumeRolePolicyEvaluator.TrustDecision.ALLOW_ACCOUNT,
+                    trusts.decideAssumeRole(neither, caller, ACCOUNT, Map.of()), "holds neither way: " + fixture);
+        }
+    }
+
     private static ResourcePolicyDecision onBucket(IamPolicyEvaluator evaluator, String policy, RequestPrincipal caller,
                                                    String resource) {
         return evaluator.evaluateResourcePolicyFor(List.of(policy), caller, "s3:GetObject", resource, Map.of());

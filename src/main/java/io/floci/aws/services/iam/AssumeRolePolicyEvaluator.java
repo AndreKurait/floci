@@ -477,19 +477,24 @@ public class AssumeRolePolicyEvaluator {
      * Whether the statement names a service principal that the caller's account is a local member of, and its conditions
      * hold for the caller's request with the keys that membership brings: those the service itself would send. A
      * membership narrowed to callers or roles is for them only in an Allow; a Deny names the account's membership by
-     * name, so that narrowing never lifts a refusal.
+     * name, so that narrowing never lifts a refusal. A caller the membership does not name is not the service, so a Deny
+     * does not rest on the keys it brings: it applies where its condition holds without them too. A caller it names is
+     * judged with the keys alone.
      */
     private boolean appliesToMember(JsonNode stmt, String roleArn, String callerArn, Map<String, List<String>> context,
                                     String policyVersion) {
         JsonNode principal = stmt.get("Principal");
-        boolean narrowed = effectOf(stmt) == Match.ALLOW;
+        Match effect = effectOf(stmt);
+        boolean narrowed = effect == Match.ALLOW;
         return principal != null && principal.isObject() && anyEntry(principal.get("Service"), service -> {
             if (!policyEvaluator.matchesServicePrincipalMembership(callerArn, service, roleArn, narrowed)) {
                 return false;
             }
             Map<String, List<String>> asService = new HashMap<>(context);
             asService.putAll(policyEvaluator.servicePrincipalMembershipKeys(callerArn, service, roleArn, narrowed));
-            return policyEvaluator.conditionMatches(stmt, asService, policyVersion);
+            return policyEvaluator.conditionMatches(stmt, asService, policyVersion)
+                    || effect == Match.DENY && !policyEvaluator.matchesServicePrincipalMembership(callerArn, service, roleArn, true)
+                            && policyEvaluator.conditionMatches(stmt, context, policyVersion);
         });
     }
 

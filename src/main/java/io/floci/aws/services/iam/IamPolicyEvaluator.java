@@ -1795,6 +1795,14 @@ public class IamPolicyEvaluator {
                 return PrincipalMatch.ACCOUNT;
             }
         }
+        // A Deny names the account's membership by name, so a caller the membership does not name (it is narrowed to
+        // other callers or roles) is not the service and does not rest on the keys it brings: the Deny counts where its
+        // condition holds without them too. A caller it names is judged with the keys alone.
+        if (stmt.isDeny() && services.keySet().stream()
+                        .anyMatch(service -> !matchesServicePrincipalMembership(principal.arn(), service, resource, true))
+                && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), true)) {
+            return PrincipalMatch.ACCOUNT;
+        }
         return PrincipalMatch.NONE;
     }
 
