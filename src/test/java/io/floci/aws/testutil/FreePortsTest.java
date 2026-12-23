@@ -64,6 +64,55 @@ class FreePortsTest {
     }
 
     @Test
+    void startOnApplicationPortChoosesAgainWhenAnotherProcessTakesThePortFirst() throws Exception {
+        int[] candidates = FreePorts.anyInterfacePorts(2);
+        AtomicInteger next = new AtomicInteger();
+        AtomicInteger starts = new AtomicInteger();
+
+        ServerSocket started = FreePorts.startOnApplicationPort(() -> candidates[next.getAndIncrement() % 2], port -> {
+            if (starts.getAndIncrement() == 0) {
+                // Another process binds the chosen port after its choice and before the server's own bind.
+                try (ServerSocket thief = FreePorts.reservePort(new InetSocketAddress(port))) {
+                    return FreePorts.reservePort(new InetSocketAddress(port));
+                }
+            }
+            return FreePorts.reservePort(new InetSocketAddress(port));
+        });
+
+        try (started) {
+            assertEquals(candidates[1], started.getLocalPort());
+            assertEquals(2, starts.get());
+        }
+    }
+
+    @Test
+    void startOnApplicationPortThrowsTheFirstFailureWithTheOthersAttached() {
+        AtomicInteger starts = new AtomicInteger();
+
+        BindException failure = assertThrows(BindException.class,
+                () -> FreePorts.<Object>startOnApplicationPort(port -> {
+                    throw new BindException("start " + starts.incrementAndGet());
+                }));
+
+        assertEquals("start 1", failure.getMessage());
+        assertEquals(FreePorts.START_ATTEMPTS, starts.get());
+        assertEquals(FreePorts.START_ATTEMPTS - 1, failure.getSuppressed().length);
+    }
+
+    @Test
+    void startOnApplicationPortStopsAtOnceWhenInterrupted() {
+        AtomicInteger starts = new AtomicInteger();
+
+        assertThrows(InterruptedException.class, () -> FreePorts.<Object>startOnApplicationPort(port -> {
+            starts.incrementAndGet();
+            throw new InterruptedException("stopped");
+        }));
+
+        assertTrue(Thread.interrupted(), "the interrupt was swallowed");
+        assertEquals(1, starts.get());
+    }
+
+    @Test
     void anyInterfacePorts_returnsDistinctPorts() throws Exception {
         int[] ports = FreePorts.anyInterfacePorts(32);
 

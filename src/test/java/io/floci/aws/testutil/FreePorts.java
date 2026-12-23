@@ -18,6 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /** Helpers for choosing ports and checking listener addresses in tests that bind their own servers. */
 public final class FreePorts {
 
+    static final int START_ATTEMPTS = 5;
+
     private FreePorts() {
     }
 
@@ -46,6 +48,42 @@ public final class FreePorts {
             }
         }
         throw new BindException("No free test application port after 100 candidates");
+    }
+
+    /** Starts something on a port it binds for itself. */
+    @FunctionalInterface
+    public interface PortStarter<T> {
+        T start(int port) throws Exception;
+    }
+
+    /**
+     * Starts a server that binds its own port, on a port chosen by {@link #applicationPort()}, and chooses again when
+     * the start fails. The port cannot be held for the server: its own bind would then fail, so it is free only until
+     * another process takes it, as a second test JVM on this machine can between the choice and the bind. The ports
+     * of other JVMs' sockets come from the ranges above this one. After five failed starts the first failure is thrown,
+     * with the others attached to it.
+     */
+    public static <T> T startOnApplicationPort(PortStarter<T> starter) throws Exception {
+        return startOnApplicationPort(() -> ThreadLocalRandom.current().nextInt(20000, 30000), starter);
+    }
+
+    static <T> T startOnApplicationPort(IntSupplier candidates, PortStarter<T> starter) throws Exception {
+        Exception failure = null;
+        for (int attempt = 0; attempt < START_ATTEMPTS; attempt++) {
+            try {
+                return starter.start(applicationPort(candidates));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            } catch (Exception failed) {
+                if (failure == null) {
+                    failure = failed;
+                } else {
+                    failure.addSuppressed(failed);
+                }
+            }
+        }
+        throw failure;
     }
 
     /**

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -190,16 +191,16 @@ class BoltIamRelayTest {
         }
     }
 
-    private void start(String engine) throws IOException {
+    private void start(String engine) throws Exception {
         server = new FakeBoltServer();
-        try (ServerSocket free = new ServerSocket(0)) {
-            port = free.getLocalPort();
-        }
-        NeptuneAccess access = new NeptuneAccess(true, "000000000000", "us-east-1", "cluster-ABC", engine,
-                Set.of("localhost"), port);
-        proxy = new NeptuneGremlinProxy("cluster", "127.0.0.1", server.port(), false, () -> access,
-                new NeptuneDataAccess(iamService, enforcement));
-        proxy.start(port);
+        port = FreePorts.startOnApplicationPort(chosen -> {
+            NeptuneAccess access = new NeptuneAccess(true, "000000000000", "us-east-1", "cluster-ABC", engine,
+                    Set.of("localhost"), chosen);
+            proxy = new NeptuneGremlinProxy("cluster", "127.0.0.1", server.port(), false, () -> access,
+                    new NeptuneDataAccess(iamService, enforcement));
+            proxy.start(chosen);
+            return chosen;
+        });
     }
 
     /** A basic token whose credentials are the headers of a {@code GET} of {@code path}, signed as Neptune's are. */
