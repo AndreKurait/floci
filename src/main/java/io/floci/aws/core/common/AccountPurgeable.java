@@ -1,5 +1,8 @@
 package io.floci.aws.core.common;
 
+import java.util.Collection;
+import java.util.function.Consumer;
+
 /**
  * A service that keeps something of an account outside its storage: state in memory, a file, a scheduled task, a
  * running container. {@link AccountPurge} calls it when Organizations permanently closes the account.
@@ -15,4 +18,26 @@ public interface AccountPurgeable {
      * purge is tried again.
      */
     void purgeAccount(String accountId);
+
+    /**
+     * Runs {@code purge} for each of {@code owned}. One that fails does not keep the others from being purged, and is
+     * thrown at the end with the failures after it suppressed.
+     */
+    static <T> void purgeEach(Collection<T> owned, Consumer<? super T> purge) {
+        RuntimeException failure = null;
+        for (T one : owned) {
+            try {
+                purge.accept(one);
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else if (failure != e) {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
 }

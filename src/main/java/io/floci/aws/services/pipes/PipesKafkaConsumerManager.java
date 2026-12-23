@@ -163,7 +163,8 @@ public class PipesKafkaConsumerManager {
         String groupId = resolveConsumerGroupId(pipe);
         String offsetReset = resolveOffsetReset(kafkaParameters(pipe));
 
-        URI restBaseUri = mskBroker(pipe, topicName, groupId).map(karapaceManager::ensureStartedForMsk)
+        URI restBaseUri = mskBroker(pipe, topicName, groupId)
+                .map(broker -> karapaceManager.ensureStartedForMsk(pipe.getSource(), broker))
                 .orElseGet(() -> karapaceManager.ensureStarted(bootstrapServers));
         KafkaConsumerHandle consumer = restClient.createConsumer(restBaseUri, groupId, offsetReset);
         try {

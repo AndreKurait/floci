@@ -379,7 +379,8 @@ public class MskStreamingViews {
                     + " has no running broker (state " + cluster.getState() + ")");
         }
         try {
-            return msk.internalBootstrap(cluster).map(karapace::ensureStartedForMsk)
+            return msk.internalBootstrap(cluster)
+                    .map(broker -> karapace.ensureStartedForMsk(schema.clusterArn(), broker))
                     .orElseGet(() -> karapace.ensureStarted(bootstrapBrokers));
         } catch (RuntimeException e) {
             throw new SpectrumSqlException(BROKER_UNAVAILABLE, "The Kafka REST bridge for MSK cluster "

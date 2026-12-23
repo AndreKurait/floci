@@ -189,7 +189,8 @@ class PipesKafkaConsumerManagerTest {
         when(mskService.describeCluster(pipe.getSource())).thenReturn(cluster);
         when(mskService.internalBootstrap(cluster)).thenReturn(Optional.of("floci-aws-msk-abc123:9092"));
         URI restBaseUri = URI.create("http://localhost:8082/");
-        when(karapaceManager.ensureStartedForMsk("floci-aws-msk-abc123:9092")).thenReturn(restBaseUri);
+        when(karapaceManager.ensureStartedForMsk(pipe.getSource(), "floci-aws-msk-abc123:9092"))
+                .thenReturn(restBaseUri);
 
         manager.poll(pipe);
 

@@ -94,7 +94,7 @@ class MskBackendNetworkDockerNightlyIntegrationTest {
         Cluster neighbour = checks.cluster(NEIGHBOUR, "10.188");
         String backend = backendNetworks.networkName(RedpandaManager.SERVICE);
         InspectContainerResponse broker = checks.broker(cluster);
-        URI rest = karapaceManager.ensureStartedForMsk(broker.getName().substring(1) + ":"
+        URI rest = karapaceManager.ensureStartedForMsk(cluster.arn(), broker.getName().substring(1) + ":"
                 + RedpandaManager.KAFKA_PORT);
         InspectContainerResponse bridge = checks.component("pipes-kafka-rest-bridge");
 

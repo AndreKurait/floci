@@ -106,7 +106,7 @@ class MskScramDockerNightlyIntegrationTest {
         checks.assertConnects(false, "host", null, MskNetworkChecks.uncheckedListeners(broker, backend));
         checks.assertConnects(true, "host", null, List.of(MskNetworkChecks.internalListener(broker, backend)));
 
-        URI rest = karapaceManager.ensureStartedForMsk(broker.getName().substring(1) + ":"
+        URI rest = karapaceManager.ensureStartedForMsk(cluster.arn(), broker.getName().substring(1) + ":"
                 + RedpandaManager.KAFKA_PORT);
         assertTrue(topics(rest).contains("\"orders\""), "the bridge, called by Floci, answers from the broker");
         checks.assertDeliveredByAPipe(cluster, secretArn, "orders", "paid");
