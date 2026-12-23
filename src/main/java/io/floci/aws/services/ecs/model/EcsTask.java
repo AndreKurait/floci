@@ -54,6 +54,9 @@ public class EcsTask {
      */
     @JsonIgnore
     private String iamInstanceProfileArn;
+    /** Whether its containers run in that instance's own network namespace, as a {@code host} task's do. */
+    @JsonIgnore
+    private boolean onInstanceNetwork;
     private boolean protectionEnabled;
     private Instant protectedUntil;
     private volatile Map<String, String> tags = new HashMap<>();
@@ -317,6 +320,12 @@ public class EcsTask {
 
     @JsonIgnore
     public void setEc2InstanceId(String ec2InstanceId) { this.ec2InstanceId = ec2InstanceId; }
+
+    @JsonIgnore
+    public boolean isOnInstanceNetwork() { return onInstanceNetwork; }
+
+    @JsonIgnore
+    public void setOnInstanceNetwork(boolean onInstanceNetwork) { this.onInstanceNetwork = onInstanceNetwork; }
 
     @JsonIgnore
     public String getIamInstanceProfileArn() { return iamInstanceProfileArn; }

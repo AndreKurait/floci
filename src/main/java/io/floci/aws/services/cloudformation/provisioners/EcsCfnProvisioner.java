@@ -274,7 +274,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 linuxParameters.withArrayProperty("tmpfs");
             }
         }
-        TaskDefinition td = ecsService.registerTaskDefinition(ecsJsonHandler.parseTaskDefinition(request), ctx.region());
+        TaskDefinition td = ecsService.registerTaskDefinition(ecsJsonHandler.parseTaskDefinition(request, ctx.region()), ctx.region());
 
         r.setPhysicalId(td.getTaskDefinitionArn());
         r.getAttributes().put("TaskDefinitionArn", td.getTaskDefinitionArn());

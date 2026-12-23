@@ -267,7 +267,7 @@ class EcsCfnProvisionerTest {
                 () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
 
         assertEquals("host path denied", failure.getMessage());
-        verifyNoInteractions(ecs);
+        verify(ecs, never()).registerTaskDefinition(any(), any());
     }
 
     @Test

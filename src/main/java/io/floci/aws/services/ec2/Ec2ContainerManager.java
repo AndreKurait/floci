@@ -2069,6 +2069,35 @@ public class Ec2ContainerManager {
         return hosts.stream().map(host -> host == null ? "" : host).toList();
     }
 
+    /** As {@link Ec2Service#networkNamespaceOf}: the network helper's, or the guest's own where it has none. */
+    Optional<SecurityGroupFirewallManager.Namespace> networkNamespaceOf(Instance instance) {
+        String containerId = instance.getDockerContainerId();
+        if (containerId == null || isGuestVmContainer(containerId)) {
+            return Optional.empty();
+        }
+        InspectContainerResponse holder = dockerClient.inspectContainerCmd(containerId).exec();
+        String helperId = namespaceOwnerId(holder);
+        if (helperId != null) {
+            holder = dockerClient.inspectContainerCmd(helperId).exec();
+        }
+        String[] resolvers = holder.getHostConfig() == null ? null : holder.getHostConfig().getDns();
+        return Optional.of(new SecurityGroupFirewallManager.Namespace(helperId != null ? helperId : containerId,
+                instance.getContainerBridgeIp(), null, resolvers == null || resolvers.length == 0 ? null : resolvers[0]));
+    }
+
+    /** As {@link Ec2Service#provideGuestFile}. */
+    void provideGuestFile(Instance instance, String path, String content) {
+        String containerId = instance.getDockerContainerId();
+        if (containerId == null || isGuestVmContainer(containerId)) {
+            return;
+        }
+        ContainerExec.Result written = execInContainerForResult(containerId, new String[]{"sh", "-c",
+                "[ -s \"$1\" ] || { mkdir -p \"${1%/*}\" && printf '%s' \"$2\" > \"$1\"; }", "sh", path, content}, 30);
+        if (written.exitCode() != 0) {
+            LOG.warnv("Could not write {0} in EC2 instance {1}: {2}", path, instance.getInstanceId(), written.summary());
+        }
+    }
+
     /**
      * Runs {@code script} in {@code instance}'s network namespace (its firewall helper's, when security groups are
      * enforced), through {@link SecurityGroupFirewallManager#runInNamespace}.
