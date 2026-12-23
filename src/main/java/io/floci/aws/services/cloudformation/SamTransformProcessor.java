@@ -70,6 +70,8 @@ class SamTransformProcessor {
 
     /** What SAM accepts as a logical id. */
     private static final Pattern ALPHANUMERIC = Pattern.compile("[A-Za-z0-9]+");
+    /** What SAM takes for the name of an alias: letters, digits, hyphens and underscores, but no number. */
+    private static final Pattern ALIAS_NAME = Pattern.compile("(?!^[0-9]+$)([a-zA-Z0-9\\-_]+)");
 
     private final ObjectMapper objectMapper;
 
@@ -95,7 +97,7 @@ class SamTransformProcessor {
     /**
      * Expands the template with no parameter values: a parameter reference SAM resolves falls back
      * to the parameter's {@code Default}. Every stack operation passes its values to
-     * {@link #expandSamTemplate(JsonNode, Map)} instead.
+     * {@link #expandSamTemplate(JsonNode, Map, Set)} instead.
      */
     JsonNode expandSamTemplate(JsonNode template) {
         return expandSamTemplate(template, Map.of());
@@ -106,6 +108,11 @@ class SamTransformProcessor {
      * parameter references against (falling back to each parameter's {@code Default}).
      */
     JsonNode expandSamTemplate(JsonNode template, Map<String, String> parameterValues) {
+        return expandSamTemplate(template, parameterValues, Set.of());
+    }
+
+    /** As above, for a stack that has the aliases with the logical ids {@code deployedAliasIds}. */
+    JsonNode expandSamTemplate(JsonNode template, Map<String, String> parameterValues, Set<String> deployedAliasIds) {
         if (!hasSamTransform(template)) {
             return template;
         }
@@ -166,6 +173,7 @@ class SamTransformProcessor {
             samLogicalIds.add(SamImplicitHttpApi.ID);
         }
         Map<String, String> generatedReferences = new LinkedHashMap<>();
+        DeployedAliases deployedAliases = new DeployedAliases(deployedAliasIds, new LinkedHashMap<>());
         SamDeploymentPreferences deployments = new SamDeploymentPreferences(objectMapper, expanded);
         Map<String, List<String>> apiStageDependencies = new LinkedHashMap<>();
         SamHttpApiDomains httpApiDomains = new SamHttpApiDomains(objectMapper, expandedResources, parameters,
@@ -185,7 +193,7 @@ class SamTransformProcessor {
                 case "AWS::Serverless::Function" -> {
                     JsonNode functionProperties = mergeGlobals(globals, "Function", properties);
                     String aliasId = expandServerlessFunction(logicalId, functionProperties,
-                            resDef, expanded, expandedResources, parameterValues);
+                            resDef, expanded, expandedResources, parameterValues, deployedAliases);
                     deployments.add(logicalId, aliasId, resDef, functionProperties,
                             value -> resolveParameterRefs(value, expanded, parameterValues));
                     if (aliasId != null) {
@@ -251,7 +259,26 @@ class SamTransformProcessor {
             rewriteResourceDependencies(expandedResources, id -> resolveApiStageDependency(id, apiStageDependencies));
         }
         rewriteGeneratedReferences(expanded, generatedReferences);
+        if (!deployedAliases.kept().isEmpty()) {
+            rewriteReferences(expanded, deployedAliases.kept());
+            rewriteResourceDependencies(expandedResources, deployedAliases.kept()::get);
+        }
         return expanded;
+    }
+
+    /**
+     * The aliases a stack has when it is updated, by logical id. Floci wrote the alias's name with a capital letter in it
+     * before it did as SAM. Such an alias keeps its id, because an update would create the same alias once more under the
+     * other one. {@code kept} leads from SAM's id to that one, for what the template says of the alias.
+     */
+    private record DeployedAliases(Set<String> ids, Map<String, String> kept) {
+        String idOf(String logicalId, String earlier) {
+            if (!ids.contains(earlier) || ids.contains(logicalId)) {
+                return logicalId;
+            }
+            kept.put(logicalId, earlier);
+            return earlier;
+        }
     }
 
     private void rewriteGeneratedReferences(JsonNode node, Map<String, String> generatedReferences) {
@@ -318,8 +345,8 @@ class SamTransformProcessor {
             layerIds.put(id, generatedId);
         }
         if (!layerIds.isEmpty()) {
-            rewriteLayerReferences(template, layerIds);
-            rewriteLayerReferences(globals, layerIds);
+            rewriteReferences(template, layerIds);
+            rewriteReferences(globals, layerIds);
             rewriteResourceDependencies(resources, layerIds::get);
         }
     }
@@ -357,7 +384,7 @@ class SamTransformProcessor {
         return location;
     }
 
-    private void rewriteLayerReferences(JsonNode node, Map<String, String> ids) {
+    private void rewriteReferences(JsonNode node, Map<String, String> ids) {
         if (node instanceof ObjectNode object) {
             if (object.path("Ref").isString() && ids.containsKey(JsonNodes.asText(object.path("Ref")))) {
                 object.put("Ref", ids.get(JsonNodes.asText(object.path("Ref"))));
@@ -366,17 +393,17 @@ class SamTransformProcessor {
             if (getAtt instanceof ArrayNode array && !array.isEmpty() && ids.containsKey(JsonNodes.asText(array.get(0)))) {
                 array.set(0, StringNode.valueOf(ids.get(JsonNodes.asText(array.get(0)))));
             } else if (getAtt.isString()) {
-                object.put("Fn::GetAtt", rewriteLayerName(JsonNodes.asText(getAtt), ids));
+                object.put("Fn::GetAtt", rewriteName(JsonNodes.asText(getAtt), ids));
             }
             JsonNode sub = object.path("Fn::Sub");
             if (sub.isString()) {
-                object.put("Fn::Sub", rewriteLayerSub(JsonNodes.asText(sub), ids, objectMapper.createObjectNode()));
+                object.put("Fn::Sub", rewriteSub(JsonNodes.asText(sub), ids, objectMapper.createObjectNode()));
             } else if (sub instanceof ArrayNode array && array.size() == 2 && array.get(0).isString()) {
-                array.set(0, StringNode.valueOf(rewriteLayerSub(JsonNodes.asText(array.get(0)), ids, array.get(1))));
+                array.set(0, StringNode.valueOf(rewriteSub(JsonNodes.asText(array.get(0)), ids, array.get(1))));
                 // Only the map's values are intrinsic contexts; its keys are local variable names
                 // that may themselves be spelled Ref, so walk the values, never the map container.
                 if (array.get(1) instanceof ObjectNode variables) {
-                    variables.values().iterator().forEachRemaining(value -> rewriteLayerReferences(value, ids));
+                    variables.values().iterator().forEachRemaining(value -> rewriteReferences(value, ids));
                 }
             }
             // The Fn::Sub node is fully handled above, so skip it here; recursing into its variables
@@ -385,11 +412,11 @@ class SamTransformProcessor {
             object.propertyNames().iterator().forEachRemaining(keys::add);
             for (String key : keys) {
                 if (!"Fn::Sub".equals(key)) {
-                    rewriteLayerReferences(object.get(key), ids);
+                    rewriteReferences(object.get(key), ids);
                 }
             }
         } else if (node.isArray()) {
-            node.forEach(child -> rewriteLayerReferences(child, ids));
+            node.forEach(child -> rewriteReferences(child, ids));
         }
     }
 
@@ -429,18 +456,18 @@ class SamTransformProcessor {
         }
     }
 
-    private static String rewriteLayerName(String name, Map<String, String> ids) {
+    private static String rewriteName(String name, Map<String, String> ids) {
         int dot = name.indexOf('.');
         String id = dot < 0 ? name : name.substring(0, dot);
         return ids.getOrDefault(id, id) + (dot < 0 ? "" : name.substring(dot));
     }
 
-    private static String rewriteLayerSub(String text, Map<String, String> ids, JsonNode variables) {
+    private static String rewriteSub(String text, Map<String, String> ids, JsonNode variables) {
         Matcher matcher = SUB_REFERENCE.matcher(text);
         StringBuilder result = new StringBuilder();
         while (matcher.find()) {
             String name = matcher.group(1);
-            String replacement = variables.has(name) ? name : rewriteLayerName(name, ids);
+            String replacement = variables.has(name) ? name : rewriteName(name, ids);
             matcher.appendReplacement(result, Matcher.quoteReplacement("${" + replacement + "}"));
         }
         matcher.appendTail(result);
@@ -1309,7 +1336,7 @@ class SamTransformProcessor {
 
     private String expandServerlessFunction(String logicalId, JsonNode properties, JsonNode source,
                                           ObjectNode template, ObjectNode resources,
-                                          Map<String, String> parameterValues) {
+                                          Map<String, String> parameterValues, DeployedAliases deployedAliases) {
         resources.remove(logicalId);
         ObjectNode passthrough = passthroughAttributes(source);
 
@@ -1322,7 +1349,8 @@ class SamTransformProcessor {
         resources.set(logicalId, lambdaResource);
 
         String aliasLogicalId = expandAutoPublishAlias(logicalId, properties,
-                (ObjectNode) lambdaResource.path("Properties"), passthrough, template, parameterValues, resources);
+                (ObjectNode) lambdaResource.path("Properties"), passthrough, template, parameterValues, deployedAliases,
+                resources);
         List<ObjectNode> eventInvokePolicies = expandEventInvokeConfig(
                 logicalId, properties, aliasLogicalId, passthrough, template, resources, parameterValues);
 
@@ -1350,10 +1378,10 @@ class SamTransformProcessor {
      * Without this the property is silently dropped and the deploy still reports
      * CREATE_COMPLETE, so the failure only surfaces later, at invoke time.
      *
-     * <p>The alias name is normally a literal, but SAM also allows an intrinsic (e.g.
-     * {@code !Ref StageName}). The node is passed through to {@code Name} either way so the
-     * template engine resolves it at provision time; only the generated logical id needs a
-     * literal, and it drops the suffix when the value isn't textual.
+     * <p>The alias name is a literal or a reference to a parameter (e.g. {@code !Ref StageName}),
+     * and SAM refuses any other intrinsic function. The logical id is {@code <function>Alias<name>}, with
+     * the name as it is written and {@code D} and {@code U} for the hyphens and underscores that a logical
+     * id cannot have.
      *
      * <p>The function reference and version attribute establish function → version → alias
      * dependencies, so the alias selects the immutable version published by this stack. The
@@ -1364,9 +1392,11 @@ class SamTransformProcessor {
      */
     private String expandAutoPublishAlias(String functionLogicalId, JsonNode properties, ObjectNode functionProperties,
                                           ObjectNode passthrough, JsonNode template,
-                                          Map<String, String> parameterValues, ObjectNode resources) {
+                                          Map<String, String> parameterValues, DeployedAliases deployedAliases,
+                                          ObjectNode resources) {
         validateVersionProperties(functionLogicalId, properties);
-        JsonNode aliasName = properties.path("AutoPublishAlias");
+        JsonNode written = properties.path("AutoPublishAlias");
+        JsonNode aliasName = resolveParameterRefs(written, template, parameterValues);
         if (aliasName.isMissingNode() || aliasName.isNull()
                 || (aliasName.isString() && JsonNodes.asText(aliasName).isBlank())) {
             if (isTruthy(properties.path("ProvisionedConcurrencyConfig"))) {
@@ -1375,6 +1405,10 @@ class SamTransformProcessor {
             }
             return null;
         }
+        String name = aliasName(functionLogicalId, aliasName);
+        String aliasId = uniqueId(deployedAliases.idOf(
+                functionLogicalId + "Alias" + name.replace("-", "D").replace("_", "U"),
+                functionLogicalId + "Alias" + (written.isString() ? sanitize(name) : "")), resources);
 
         appendCodeSha256ToDescription(functionLogicalId, properties, functionProperties, template, parameterValues);
         String versionId = uniqueId(
@@ -1394,11 +1428,6 @@ class SamTransformProcessor {
         }
         resources.set(versionId, versionDef);
 
-        // Alias names may legally contain '-' and '_', neither of which is valid in a
-        // CloudFormation logical id, so the suffix goes through the same sanitize() every other
-        // derived id in this file uses.
-        String aliasSuffix = aliasName.isString() ? sanitize(JsonNodes.asText(aliasName)) : "";
-        String aliasId = uniqueId(functionLogicalId + "Alias" + aliasSuffix, resources);
         ObjectNode aliasDef = objectMapper.createObjectNode();
         aliasDef.put("Type", "AWS::Lambda::Alias");
         ObjectNode aliasProps = objectMapper.createObjectNode();
@@ -1413,6 +1442,20 @@ class SamTransformProcessor {
         aliasDef.setAll(passthrough.deepCopy());
         resources.set(aliasId, aliasDef);
         return aliasId;
+    }
+
+    /** The name of an {@code AutoPublishAlias} whose parameters are resolved, checked as SAM checks it. */
+    private String aliasName(String functionLogicalId, JsonNode aliasName) {
+        if (!aliasName.isString()) {
+            throw invalidResource(functionLogicalId,
+                    "'AutoPublishAlias' must be a string or a Ref to a template parameter");
+        }
+        String name = JsonNodes.asText(aliasName);
+        if (!ALIAS_NAME.matcher(name).matches()) {
+            throw invalidResource(functionLogicalId, "AutoPublishAlias name ('" + name + "') must contain only alphanumeric "
+                    + "characters, hyphens, or underscores matching (?!^[0-9]+$)([a-zA-Z0-9-_]+) pattern.");
+        }
+        return name;
     }
 
     /**

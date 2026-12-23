@@ -56,7 +56,7 @@ class SamDeploymentPreferencesTest {
         assertTrue(group.at("/AutoRollbackConfiguration/Enabled").asBoolean());
         assertEquals(3, group.at("/AutoRollbackConfiguration/Events").size());
         assertEquals("Alarm", group.at("/AlarmConfiguration/Alarms/0/Name/Ref").asText());
-        JsonNode policy = resources.at("/FunctionAliasLive/UpdatePolicy/CodeDeployLambdaAliasUpdate");
+        JsonNode policy = resources.at("/FunctionAliaslive/UpdatePolicy/CodeDeployLambdaAliasUpdate");
         assertEquals("FunctionDeploymentGroup", policy.at("/DeploymentGroupName/Ref").asText());
         assertEquals("before", policy.path("BeforeAllowTrafficHook").asText());
         assertEquals("after", policy.path("AfterAllowTrafficHook").asText());
