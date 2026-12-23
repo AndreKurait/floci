@@ -50,6 +50,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -153,6 +154,7 @@ class EcsContainerManagerTaskAddressTest {
         dnsAttachments("web-id", "172.17.0.6", "2001:db8::6");
         EcsTaskHandle handle = manager.startTask(taskWithEni(), taskDefinition(NetworkMode.awsvpc,
                 container("sidecar", List.of()), container("web", List.of())), List.of(), REGION);
+        handle.recordDependents(Map.of("web", Set.of("sidecar")));
         ClientVpc expected = new ClientVpc("000000000000", REGION, "vpc-1");
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -312,6 +314,7 @@ class EcsContainerManagerTaskAddressTest {
         dnsAttachments("replacement-id", "172.17.0.5", "2001:db8::5");
         EcsTaskHandle handle = manager.startTask(taskWithEni(), taskDefinition(NetworkMode.awsvpc,
                 container("sidecar", List.of()), container("web", List.of())), List.of(), REGION);
+        handle.recordDependents(Map.of("web", Set.of("sidecar")));
         when(lifecycleManager.createAndStartEphemeral(any(), any()))
                 .thenReturn(new ContainerInfo("replacement-id", Map.of()));
         ClientVpc replacementVpc = new ClientVpc("222222222222", REGION, "vpc-1");

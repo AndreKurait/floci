@@ -4020,6 +4020,18 @@ public interface EmulatorConfig extends FlociCoreConfig {
         long maxHealthCheckStartIntervalMillis();
 
         /**
+         * Longest grace period, in seconds, between SIGTERM and SIGKILL for a task container when
+         * Floci itself ends or its state is reset. A container whose {@code stopTimeout} is longer, or
+         * unset and so 30 seconds, gets this one then. StopTask, deployments and scaling in keep the
+         * container's own. For a Floci that has to end soon although containers of its tasks ignore
+         * SIGTERM. Zero, the default, leaves every container its own grace period.
+         *
+         * Env var: FLOCI_SERVICES_ECS_MAX_SHUTDOWN_STOP_TIMEOUT_SECONDS
+         */
+        @WithDefault("0")
+        int maxShutdownStopTimeoutSeconds();
+
+        /**
          * How a task's container images are pulled when the task starts, with the values and
          * semantics of the ECS agent's {@code ECS_IMAGE_PULL_BEHAVIOR}. The default pulls on every
          * launch, so a tag moved in its registry (a rebuilt {@code :latest}) is what the next task

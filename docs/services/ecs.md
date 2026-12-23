@@ -146,7 +146,15 @@ to 5 seconds later. The version 4 task metadata reports the container's `Restart
 A container's `cpu` becomes its CPU shares, its `memory` its hard limit, and a container without a
 `memory` of its own is capped at the task's; the task's `cpu` becomes a CPU quota. `stopTimeout` is
 the grace period the container gets on teardown, 30 seconds by default as on AWS. A container still
-running when its grace period is up is killed, so its exit code is always reported.
+running when its grace period is up is killed, so its exit code is always reported. The containers of
+a task stop side by side, but, as on ECS, one that others depend on stops only after they have ended:
+those that name it in `dependsOn` or `volumesFrom` and, for a FireLens log router, those that log through
+it, so the router still gets their last lines.
+
+Floci waits for these grace periods too when it ends itself or its state is reset, up to 120 seconds for
+a container that ignores SIGTERM. `FLOCI_SERVICES_ECS_MAX_SHUTDOWN_STOP_TIMEOUT_SECONDS`
+(`floci.services.ecs.max-shutdown-stop-timeout-seconds`), for example `5`, limits each of them then.
+`StopTask`, deployments and scaling in keep the container's own.
 
 A container's `healthCheck` is its Docker health check, with ECS's defaults for the members it leaves
 out (`interval` 30, `timeout` 5, `retries` 3), and it is what `healthStatus` and a `HEALTHY`
@@ -1233,6 +1241,7 @@ VPC peers reach the task at the private address reported by `DescribeTasks`.
 | `FLOCI_SERVICES_ECS_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | On startup, in Docker mode, remove the ECS containers a previous run of this Floci left on the daemon before the scheduler starts replacement tasks (see [Restarts](#restarts)) |
 | `FLOCI_SERVICES_ECS_MIN_HEALTH_CHECK_GRACE_PERIOD_SECONDS` | `0` | Shortest health check grace period: a service whose `healthCheckGracePeriodSeconds` is shorter or unset waits this long after a task started before it replaces the task for failing load balancer health checks. The API still reports the service's own value |
 | `FLOCI_SERVICES_ECS_MAX_HEALTH_CHECK_START_INTERVAL_MILLIS` | `0` | Longest time between two health checks of a task container until it is healthy for the first time, so a container that depends on it starts sooner. `0` keeps the definition's `interval` from the start. Needs Docker 25 |
+| `FLOCI_SERVICES_ECS_MAX_SHUTDOWN_STOP_TIMEOUT_SECONDS` | `0` | Longest grace period between SIGTERM and SIGKILL for a task container when Floci itself ends or its state is reset. `0` keeps each container's `stopTimeout` |
 | `FLOCI_SERVICES_ECS_IMAGE_PULL_BEHAVIOR` | `default` | How task images are pulled at launch, as the ECS agent's `ECS_IMAGE_PULL_BEHAVIOR`: `default`, `always`, `once` or `prefer-cached` (see [Image pulls](#image-pulls)) |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED` | `false` | Vend real task IAM role credentials to task containers |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS` | `21600` | Lifetime of the vended credentials |

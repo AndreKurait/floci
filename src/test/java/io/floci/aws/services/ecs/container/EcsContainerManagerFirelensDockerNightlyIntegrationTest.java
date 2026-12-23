@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecs.container;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import com.github.dockerjava.core.command.ExecStartResultCallback;
@@ -72,26 +73,7 @@ class EcsContainerManagerFirelensDockerNightlyIntegrationTest {
     @Test
     void applicationRecordReachesTheRouterThroughTheGeneratedConfig() throws Exception {
         String marker = "firelens-marker-" + UUID.randomUUID();
-
-        ContainerDefinition app = new ContainerDefinition();
-        app.setName("app");
-        app.setImage(IMAGE);
-        app.setCommand(List.of("sh", "-c", "while true; do echo " + marker + "; sleep 1; done"));
-        app.setLogConfiguration(new LogConfiguration("awsfirelens", Map.of("Name", "stdout"), null));
-
-        ContainerDefinition router = new ContainerDefinition();
-        router.setName("router");
-        router.setImage(ROUTER_IMAGE);
-        router.setFirelensConfiguration(new FirelensConfiguration("fluentbit", Map.of()));
-
-        TaskDefinition taskDefinition = new TaskDefinition();
-        taskDefinition.setFamily("firelens-integration");
-        taskDefinition.setContainerDefinitions(List.of(app, router));
-
-        EcsTask task = new EcsTask();
-        task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/firelens/" + UUID.randomUUID());
-
-        taskHandle = containerManager.startTask(task, taskDefinition, List.of(), "us-east-1");
+        startTask("while true; do echo " + marker + "; sleep 1; done");
 
         assertEquals(List.of("router", "app"), taskHandle.getContainerIds().keySet().stream().toList());
         String appId = taskHandle.getContainerIds().get("app");
@@ -117,6 +99,57 @@ class EcsContainerManagerFirelensDockerNightlyIntegrationTest {
                         + routerLogs);
         assertTrue(routerLogs.contains("ecs_task_arn"),
                 "The generated config's ECS metadata filter did not run: " + routerLogs);
+    }
+
+    @Test
+    void theRouterStillGetsWhatTheApplicationLogsWhileItStops() throws Exception {
+        String marker = "firelens-last-line-" + UUID.randomUUID();
+        startTask("trap 'echo " + marker + "; exit 0' TERM; echo application-is-up; while true; do sleep 1; done");
+        String routerId = taskHandle.getContainerIds().get("router");
+        assertTrue(awaitRouterLogs(routerId, "application-is-up").contains("application-is-up"));
+        ContainerOutput routerOutput = dockerClient.logContainerCmd(routerId).withStdOut(true).withStdErr(true)
+                .withFollowStream(true).exec(new ContainerOutput());
+
+        containerManager.stopTask(taskHandle);
+
+        assertTrue(routerOutput.awaitCompletion(10, TimeUnit.SECONDS), "the router is still running");
+        assertTrue(routerOutput.text().contains(marker), routerOutput::text);
+    }
+
+    private static class ContainerOutput extends ResultCallback.Adapter<Frame> {
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+
+        @Override
+        public void onNext(Frame frame) {
+            bytes.writeBytes(frame.getPayload());
+        }
+
+        String text() {
+            return bytes.toString(StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Starts a task whose application runs {@code script} and logs through the router to the router's output. */
+    private void startTask(String script) {
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("app");
+        app.setImage(IMAGE);
+        app.setCommand(List.of("sh", "-c", script));
+        app.setLogConfiguration(new LogConfiguration("awsfirelens", Map.of("Name", "stdout"), null));
+
+        ContainerDefinition router = new ContainerDefinition();
+        router.setName("router");
+        router.setImage(ROUTER_IMAGE);
+        router.setFirelensConfiguration(new FirelensConfiguration("fluentbit", Map.of()));
+
+        TaskDefinition taskDefinition = new TaskDefinition();
+        taskDefinition.setFamily("firelens-integration");
+        taskDefinition.setContainerDefinitions(List.of(app, router));
+
+        EcsTask task = new EcsTask();
+        task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/firelens/" + UUID.randomUUID());
+
+        taskHandle = containerManager.startTask(task, taskDefinition, List.of(), "us-east-1");
     }
 
     private String firelensVolumeMountpoint() throws Exception {

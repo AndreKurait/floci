@@ -51,6 +51,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -261,6 +262,83 @@ class EcsServiceTeardownTest {
         assertEquals("DELETED", task.getAttachmentStatus());
         service.reconcile();
         assertEquals(3, attempts.get(), "successful cleanup retires the pending handle");
+    }
+
+    @Test
+    void aShutdownLimitShortensTheGracePeriodsOfRunningTasks() {
+        EcsContainerManager manager = mock(EcsContainerManager.class);
+        EcsTaskHandle handle = new EcsTaskHandle("task-arn", Map.of("app", "docker-id"), Map.of(),
+                null, null, REGION, Map.of("app", 120));
+        AtomicInteger gracePeriod = new AtomicInteger();
+        doAnswer(ignored -> {
+            gracePeriod.set(handle.stopTimeoutFor("app"));
+            return null;
+        }).when(manager).stopTask(handle);
+        EcsService service = serviceWithShutdownLimit(manager, handle, 7);
+        runTask(service);
+
+        service.stopManagedContainers();
+
+        assertEquals(7, gracePeriod.get());
+    }
+
+    @Test
+    void aShutdownLimitEndsAStopThatHasALongerGracePeriodAlready() throws Exception {
+        EcsContainerManager manager = mock(EcsContainerManager.class);
+        EcsTaskHandle handle = spy(new EcsTaskHandle("task-arn", Map.of("app", "docker-id"), Map.of()));
+        when(handle.getStopping()).thenReturn(Set.of("docker-id"));
+        CountDownLatch begun = new CountDownLatch(1);
+        CountDownLatch killed = new CountDownLatch(1);
+        when(manager.stopTaskAndCollectExitCodes(handle)).thenAnswer(ignored -> {
+            begun.countDown();
+            assertTrue(killed.await(20, TimeUnit.SECONDS), "the container was left to its own grace period");
+            handle.recordContainerRemoved("app");
+            return Map.of("app", 137);
+        });
+        doAnswer(ignored -> {
+            killed.countDown();
+            return null;
+        }).when(manager).killIfStillRunning("docker-id");
+        EcsService service = serviceWithShutdownLimit(manager, handle, 1);
+        EcsTask task = runTask(service);
+        service.stopTask(null, task.getTaskArn(), null, REGION);
+        assertTrue(begun.await(5, TimeUnit.SECONDS));
+
+        service.stopManagedContainers();
+
+        assertEquals("STOPPED", task.getLastStatus());
+        assertEquals(137, task.getContainers().getFirst().getExitCode());
+    }
+
+    /** A service with one task definition, whose tasks get {@code handle}. */
+    private static EcsService serviceWithShutdownLimit(EcsContainerManager manager, EcsTaskHandle handle,
+                                                       int seconds) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().mock()).thenReturn(false);
+        when(config.services().ecs().maxShutdownStopTimeoutSeconds()).thenReturn(seconds);
+        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        when(manager.startTask(any(), any(), any(), anyString())).thenAnswer(invocation -> {
+            Container container = new Container();
+            container.setName("app");
+            invocation.<EcsTask>getArgument(0).setContainers(List.of(container));
+            return handle;
+        });
+        EcsService service = new EcsService(new RegionResolver(REGION, "000000000000"), manager, config,
+                mock(EcsLoadBalancerRegistrar.class), new SingleUseStorageFactory(), null);
+        service.initializeStorage();
+        ContainerDefinition definition = new ContainerDefinition();
+        definition.setName("app");
+        definition.setImage("app:latest");
+        service.registerTaskDefinition("shutdown-limit", List.of(definition), null, null, null,
+                null, null, List.of(), REGION);
+        return service;
+    }
+
+    private static EcsTask runTask(EcsService service) {
+        String taskArn = service.runTask(null, "shutdown-limit", 1, LaunchType.FARGATE, null, null,
+                List.of(), null, REGION).getFirst().getTaskArn();
+        return awaitLastStatus(() -> service.describeTasks(null, List.of(taskArn), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING");
     }
 
     @Test

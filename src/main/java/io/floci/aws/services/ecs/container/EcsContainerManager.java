@@ -105,6 +105,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -117,6 +118,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -999,6 +1004,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             EcsTaskHandle partial = new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
                     firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
             partial.recordServiceConnectHelper(routesBridgeServiceConnect(task, taskDef));
+            partial.recordDependents(dependents(taskDef));
             cleanupStoppedTask(partial);
             if (protectedNetwork != null) {
                 releaseTaskNetwork(task, region);
@@ -1042,6 +1048,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         EcsTaskHandle handle = new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
                 firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
         handle.recordServiceConnectHelper(bridgeProxy != null);
+        handle.recordDependents(dependents(taskDef));
         restarts.forEach(handle::recordRestart);
         return handle;
     }
@@ -1390,11 +1397,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     private List<ContainerDefinition> orderForDependencies(List<ContainerDefinition> definitions,
                                                           ContainerDefinition firelensRouter) {
-        Map<String, ContainerDefinition> definitionsByName = new LinkedHashMap<>();
-        for (ContainerDefinition definition : definitions) {
-            definitionsByName.put(definition.getName(), definition);
-        }
-
+        Map<String, ContainerDefinition> definitionsByName = byName(definitions);
         List<ContainerDefinition> ordered = new ArrayList<>();
         Set<ContainerDefinition> visiting = new HashSet<>();
         Set<ContainerDefinition> visited = new HashSet<>();
@@ -1417,8 +1420,32 @@ public class EcsContainerManager implements DnsClientVpcSource {
             throw new IllegalArgumentException("ECS container dependencies contain a cycle at container "
                     + definition.getName());
         }
+        for (ContainerDefinition dependency : dependencies(definition, definitionsByName, firelensRouter)) {
+            addAfterDependencies(dependency, definitionsByName, firelensRouter, visiting, visited, ordered);
+        }
+        visiting.remove(definition);
+        visited.add(definition);
+        ordered.add(definition);
+    }
+
+    private static Map<String, ContainerDefinition> byName(List<ContainerDefinition> definitions) {
+        Map<String, ContainerDefinition> definitionsByName = new LinkedHashMap<>();
+        for (ContainerDefinition definition : definitions) {
+            definitionsByName.put(definition.getName(), definition);
+        }
+        return definitionsByName;
+    }
+
+    /**
+     * The containers that {@code definition} starts after and stops before, as the ECS agent orders them: the log router
+     * it logs through, those it takes volumes from, and those of its {@code dependsOn}.
+     */
+    private static List<ContainerDefinition> dependencies(ContainerDefinition definition,
+                                                          Map<String, ContainerDefinition> definitionsByName,
+                                                          ContainerDefinition firelensRouter) {
+        List<ContainerDefinition> dependencies = new ArrayList<>();
         if (waitsForRouter(definition, firelensRouter)) {
-            addAfterDependencies(firelensRouter, definitionsByName, firelensRouter, visiting, visited, ordered);
+            dependencies.add(firelensRouter);
         }
         if (definition.getVolumesFrom() != null) {
             for (VolumeFrom volumeFrom : definition.getVolumesFrom()) {
@@ -1427,7 +1454,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     throw new IllegalArgumentException("ECS volumesFrom references unknown source container "
                             + volumeFrom.sourceContainer());
                 }
-                addAfterDependencies(source, definitionsByName, firelensRouter, visiting, visited, ordered);
+                dependencies.add(source);
             }
         }
         if (definition.getDependsOn() != null) {
@@ -1437,12 +1464,24 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     throw new IllegalArgumentException("ECS dependsOn references unknown container "
                             + dependency.containerName());
                 }
-                addAfterDependencies(source, definitionsByName, firelensRouter, visiting, visited, ordered);
+                dependencies.add(source);
             }
         }
-        visiting.remove(definition);
-        visited.add(definition);
-        ordered.add(definition);
+        return dependencies;
+    }
+
+    /** By the name of a container of the task, those that depend on it and therefore stop before it does. */
+    public Map<String, Set<String>> dependents(TaskDefinition taskDef) {
+        List<ContainerDefinition> definitions = taskDef.getContainerDefinitions();
+        Map<String, ContainerDefinition> definitionsByName = byName(definitions);
+        ContainerDefinition firelensRouter = findFirelensRouter(definitions);
+        Map<String, Set<String>> dependents = new HashMap<>();
+        for (ContainerDefinition definition : definitions) {
+            for (ContainerDefinition dependency : dependencies(definition, definitionsByName, firelensRouter)) {
+                dependents.computeIfAbsent(dependency.getName(), name -> new HashSet<>()).add(definition.getName());
+            }
+        }
+        return dependents;
     }
 
     /**
@@ -2269,30 +2308,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
         // Phase 1: stop all containers (no-op for those already exited), each given the grace
         // period its container definition asked for.
-        Set<String> terminatedContainerIds = new HashSet<>();
-        for (Map.Entry<String, String> entry : handle.getContainerIds().entrySet()) {
-            if (handle.isContainerRemoved(entry.getKey())) {
-                continue;
-            }
-            String dockerId = entry.getValue();
-            try {
-                lifecycleManager.getDockerClient().stopContainerCmd(dockerId)
-                        .withTimeout(handle.stopTimeoutFor(entry.getKey())).exec();
-                terminatedContainerIds.add(dockerId);
-            } catch (NotFoundException | NotModifiedException ignored) {
-                terminatedContainerIds.add(dockerId);
-            } catch (Exception e) {
-                LOG.warnv("Error stopping ECS container {0}: {1}", dockerId, e.getMessage());
-            }
-            boolean stopConfirmed = terminatedContainerIds.contains(dockerId);
-            if (stopConfirmed) {
-                unregisterContainerDns(handle.getTaskArn(), dockerId);
-            }
-            killIfStillRunning(dockerId);
-            if (!stopConfirmed && getExitCodeIfStopped(dockerId) != null) {
-                unregisterContainerDns(handle.getTaskArn(), dockerId);
-            }
-        }
+        Set<String> terminatedContainerIds = stopContainers(handle);
 
         // Phase 2: inspect exit codes, then remove.
         for (Map.Entry<String, String> entry : handle.getContainerIds().entrySet()) {
@@ -2348,6 +2364,78 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /**
+     * Stops the containers of a task side by side, but each one only after those that depend on it have ended, as the
+     * ECS agent does. So a log router or a proxy outlives the application that uses it, and the grace periods of
+     * containers that ignore SIGTERM do not add up.
+     *
+     * @return the Docker ids of those whose end Docker confirmed
+     */
+    private Set<String> stopContainers(EcsTaskHandle handle) {
+        Set<String> confirmed = ConcurrentHashMap.newKeySet();
+        Map<String, CountDownLatch> ended = new HashMap<>();
+        handle.getContainerIds().keySet().forEach(name -> ended.put(name, new CountDownLatch(1)));
+        List<Future<?>> stops = new ArrayList<>();
+        // Leaving the block waits for every stop. An interrupt meanwhile reaches the stops.
+        try (ExecutorService executor = Executors.newThreadPerTaskExecutor(
+                Thread.ofVirtual().name("ecs-container-stop-", 0).factory())) {
+            handle.getContainerIds().forEach((name, dockerId) -> stops.add(executor.submit(() -> {
+                try {
+                    for (String dependent : handle.dependentsOf(name)) {
+                        ended.get(dependent).await();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                try {
+                    if (!handle.isContainerRemoved(name) && stopContainer(handle, name, dockerId)) {
+                        confirmed.add(dockerId);
+                    }
+                } finally {
+                    ended.get(name).countDown();
+                }
+            })));
+        }
+        for (Future<?> stop : stops) {
+            if (stop.state() == Future.State.FAILED) {
+                throw new IllegalStateException("Could not stop every container of ECS task " + handle.getTaskArn(),
+                        stop.exceptionNow());
+            }
+        }
+        return confirmed;
+    }
+
+    /**
+     * Stops one container, which gets its grace period for that.
+     *
+     * @return whether Docker confirmed its end
+     */
+    private boolean stopContainer(EcsTaskHandle handle, String name, String dockerId) {
+        boolean confirmed = false;
+        // Recorded before its grace period is read: whoever sets a limit meanwhile then finds it recorded, or the
+        // limit is in what is read here.
+        handle.recordStopping(dockerId, true);
+        try {
+            lifecycleManager.getDockerClient().stopContainerCmd(dockerId)
+                    .withTimeout(handle.stopTimeoutFor(name)).exec();
+            confirmed = true;
+        } catch (NotFoundException | NotModifiedException ignored) {
+            confirmed = true;
+        } catch (Exception e) {
+            LOG.warnv("Error stopping ECS container {0}: {1}", dockerId, e.getMessage());
+        } finally {
+            handle.recordStopping(dockerId, false);
+        }
+        if (confirmed) {
+            unregisterContainerDns(handle.getTaskArn(), dockerId);
+        }
+        killIfStillRunning(dockerId);
+        if (!confirmed && getExitCodeIfStopped(dockerId) != null) {
+            unregisterContainerDns(handle.getTaskArn(), dockerId);
+        }
+        return confirmed;
+    }
+
+    /**
      * Makes sure a container really is stopped before its exit code is read.
      *
      * <p>A container that ignores SIGTERM only dies when its {@code stopTimeout} elapses, and the
@@ -2355,7 +2443,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * container would still be running when the exit code is collected, and the task would report
      * no exit code at all, so it is killed here.
      */
-    private void killIfStillRunning(String dockerId) {
+    public void killIfStillRunning(String dockerId) {
         if (getExitCodeIfStopped(dockerId) != null) {
             return;
         }
