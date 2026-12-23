@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssmmessages;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JsonNodes;
@@ -42,7 +43,7 @@ import java.util.function.Function;
 
 /** The in-memory control connections and paired Session Manager data channels. */
 @ApplicationScoped
-public class SsmMessageGateway implements Resettable {
+public class SsmMessageGateway implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SsmMessageGateway.class);
     private static final Duration GRANT_TTL = Duration.ofMinutes(5);
@@ -682,6 +683,38 @@ public class SsmMessageGateway implements Resettable {
         controlGrants.clear();
         sessions.clear();
         for (Connection connection : disconnect) {
+            vertx.cancelTimer(connection.timer);
+            connection.socket.close();
+        }
+    }
+
+    /** Ends the account's control channels and sessions without telling the session owners: the account is gone. */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        Set<Connection> disconnect = new HashSet<>();
+        controls.entrySet().removeIf(entry -> {
+            boolean owned = entry.getKey().accountId().equals(accountId);
+            if (owned) {
+                disconnect.add(entry.getValue());
+            }
+            return owned;
+        });
+        externalControls.keySet().removeIf(node -> node.accountId().equals(accountId));
+        controlGrants.keySet().removeIf(node -> node.accountId().equals(accountId));
+        for (Session session : List.copyOf(sessions.values())) {
+            if (session.target.node().accountId().equals(accountId) && sessions.remove(session.id, session)) {
+                session.finished = true;
+                for (Peer peer : List.of(session.agent, session.client)) {
+                    peer.queue.clear();
+                    peer.queuedBytes = 0;
+                    if (peer.connection != null) {
+                        disconnect.add(peer.connection);
+                    }
+                }
+            }
+        }
+        for (Connection connection : disconnect) {
+            connections.remove(connection);
             vertx.cancelTimer(connection.timer);
             connection.socket.close();
         }

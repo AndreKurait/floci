@@ -1,6 +1,7 @@
 package io.floci.aws.services.ssm;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -47,7 +48,7 @@ import java.util.function.Consumer;
  * - GetMessages / AcknowledgeMessage / SendReply / FailMessage / DeleteMessage (ec2messages, agent side)
  */
 @ApplicationScoped
-public class SsmCommandService implements Resettable {
+public class SsmCommandService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SsmCommandService.class);
     private static final int MIN_TIMEOUT_SECONDS = 30;
@@ -127,6 +128,15 @@ public class SsmCommandService implements Resettable {
         messageIndex.clear();
         synchronized (messageGatewayConnections) {
             messageGatewayConnections.clear();
+        }
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        messageQueues.keySet().removeIf(owner -> owner.accountId().equals(accountId));
+        messageIndex.values().removeIf(correlation -> correlation.owner().accountId().equals(accountId));
+        synchronized (messageGatewayConnections) {
+            messageGatewayConnections.keySet().removeIf(owner -> owner.accountId().equals(accountId));
         }
     }
 
