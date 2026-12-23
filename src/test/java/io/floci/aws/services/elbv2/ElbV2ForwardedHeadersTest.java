@@ -3,8 +3,10 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.vertx.core.MultiMap;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.SocketAddress;
 import org.junit.jupiter.api.Test;
 
@@ -194,6 +196,22 @@ class ElbV2ForwardedHeadersTest {
 
         assertEquals(List.of("12.34.56.78:8080"), outbound.getAll("X-Forwarded-For"));
         assertEquals(List.of("443"), outbound.getAll("X-Forwarded-Port"));
+        assertEquals(List.of("https"), outbound.getAll("X-Forwarded-Proto"));
+    }
+
+    @Test
+    void theProtocolIsTheOneATrustedTlsProxyForwards() {
+        HttpConnection connection = mock(HttpConnection.class);
+        when(connection.isSsl()).thenReturn(false);
+        HttpServerRequest request = mock(HttpServerRequest.class);
+        when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
+        when(request.connection()).thenReturn(connection);
+        when(request.isSSL()).thenReturn(true);
+        MultiMap outbound = MultiMap.caseInsensitiveMultiMap();
+
+        ElbV2ForwardedHeaders.of(request, CLIENT_V4, 443, "append", false)
+                .applyTo(MultiMap.caseInsensitiveMultiMap(), outbound);
+
         assertEquals(List.of("https"), outbound.getAll("X-Forwarded-Proto"));
     }
 }

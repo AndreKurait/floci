@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testutil.PlainHttp2;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -142,6 +143,18 @@ class CloudFrontViewerProtocolIntegrationTest {
     void forwardedProtoHeaderDoesNotTurnPlainHttpIntoHttps() {
         viewer(distribution("https-only")).header("X-Forwarded-Proto", "https")
                 .get("/object").then().statusCode(403);
+        assertEquals(0, originRequests.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"https-only,403", "redirect-to-https,301"})
+    void protocolPolicyAppliesToAPlainHttp2RequestWhateverSchemeItNames(String policy, int expectedStatus)
+            throws Exception {
+        String host = distribution(policy).getDomainName();
+        for (PlainHttp2.Start start : List.of(PlainHttp2.Start.PRIOR_KNOWLEDGE, PlainHttp2.Start.AFTER_UPGRADE)) {
+            assertEquals(expectedStatus, PlainHttp2.get("127.0.0.1", RestAssured.port, start, "https", host,
+                    "/object", Map.of()).status(), start.name());
+        }
         assertEquals(0, originRequests.get());
     }
 

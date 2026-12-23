@@ -6,6 +6,7 @@ import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.aws.testutil.PlainHttp2;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
@@ -28,6 +29,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Duration;
 import java.util.List;
@@ -235,6 +238,17 @@ class ElbV2ForwardedHeadersIntegrationTest {
 
         assertEquals("http", response.getHeader("X-Seen-Proto"));
         assertEquals(String.valueOf(listenerPort), response.getHeader("X-Seen-Port"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = PlainHttp2.Start.class, names = {"PRIOR_KNOWLEDGE", "AFTER_UPGRADE"})
+    void protoIsTheConnectionsWhateverSchemeAnHttp2RequestNames(PlainHttp2.Start start) throws Exception {
+        startHttpListener();
+
+        PlainHttp2.Answer answer = PlainHttp2.get(listenerPort, start, "https", "/headers", Map.of());
+
+        assertEquals(200, answer.status());
+        assertEquals("http", answer.headers().get("X-Seen-Proto"));
     }
 
     @Test

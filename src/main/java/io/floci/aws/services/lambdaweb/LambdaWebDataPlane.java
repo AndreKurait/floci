@@ -2,6 +2,7 @@ package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestSourceAddress;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.lambdaweb.LambdaWebEnvironmentManager.Environment;
 import io.floci.aws.services.lambdaweb.LambdaWebEnvironmentManager.StartFailure;
@@ -590,8 +591,9 @@ public class LambdaWebDataPlane {
         headers.set("Host", host);
         String client = RequestSourceAddress.of(request);
         headers.add("X-Forwarded-For", client == null ? "" : client);
-        headers.set("x-forwarded-proto", request.scheme());
-        headers.set("x-forwarded-port", String.valueOf(port(host, request.scheme())));
+        String scheme = RequestTransport.scheme(request);
+        headers.set("x-forwarded-proto", scheme);
+        headers.set("x-forwarded-port", String.valueOf(port(host, scheme)));
         headers.set(REQUEST_ID_HEADER, requestId);
         headers.set("lambda-web-endpoint-name", endpointName);
         headers.set("Connection", "close");
