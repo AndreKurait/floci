@@ -34,6 +34,10 @@ tables like other services' requests. A request is checked on the table, index, 
 import or global table it names, by name or ARN. A table ARN is checked as given and as the caller's own
 table of that name, the one DynamoDB acts on.
 
+- A `Query`, `Scan`, `SearchVectors`, `DescribeContributorInsights` or `UpdateContributorInsights` naming an `IndexName`
+  is checked on that index, `table/<name>/index/<index>`, and not on its table, as the developer guide's
+  [policy for queries on a secondary index](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html#FGAC_DDB.Examples.QueryProjectedAttributes)
+  grants it. A grant on the table alone does not allow it, and one on the index alone does not allow reading the table.
 - `BatchGetItem` and `BatchWriteItem` are checked on every table their `RequestItems` keys.
 - Each item of a `TransactWriteItems` or `TransactGetItems` is checked on its own table as the action the
   developer guide's [transactions page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)
