@@ -190,9 +190,9 @@ class HttpApiAuthorizerPolicyTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"https, 200", "http, 403"})
-    void secureTransportConditionUsesRequestScheme(String scheme, int expectedStatus) {
-        when(uri.getRequestUri()).thenReturn(URI.create(scheme + "://localhost/execute-api/api/test/items"));
+    @CsvSource({"true, 200", "false, 403"})
+    void secureTransportConditionUsesTheConnection(boolean secure, int expectedStatus) {
+        when(request.isSSL()).thenReturn(secure);
         String statements = """
                 [{"Effect":"Allow","Action":"*","Resource":"*",
                   "Condition":{"Bool":{"aws:SecureTransport":"true"}}}]

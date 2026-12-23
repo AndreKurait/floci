@@ -1694,7 +1694,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 serviceContext, resourceArn, region, accountId, resourceOwnerAccountId, action);
         RoutingContext routingContext = currentVertxRequest.getCurrent();
         if (routingContext != null && routingContext.request() != null) {
-            context.put("aws:SecureTransport", List.of(Boolean.toString(routingContext.request().isSSL())));
+            context.put("aws:SecureTransport",
+                    List.of(Boolean.toString(RequestTransport.isSecure(routingContext.request()))));
         }
         return context;
     }

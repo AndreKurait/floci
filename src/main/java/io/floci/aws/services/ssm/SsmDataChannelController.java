@@ -2,6 +2,7 @@ package io.floci.aws.services.ssm;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ssm.SsmChannelAuthentication.Caller;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -69,7 +70,7 @@ public class SsmDataChannelController {
             HttpServerRequest request = requests.getCurrent().request();
             Caller caller = authentication.authenticate(request.method().name(), URI.create(request.absoluteURI()),
                     request::getHeader, request::getParam, bytes, "CreateDataChannel",
-                    request.remoteAddress().hostAddress(), request.isSSL());
+                    request.remoteAddress().hostAddress(), RequestTransport.isSecure(request));
             String token = sessions.createDataChannel(caller, sessionId, mapper.readTree(bytes));
             return Response.status(201).entity(new XmlBuilder().start("CreateDataChannelResponse")
                     .elem("MessageSchemaVersion", "1.0").elem("TokenValue", token)
@@ -117,7 +118,7 @@ public class SsmDataChannelController {
                     || request.getParam("X-Amz-Signature") != null;
             Caller caller = signed ? authentication.verify(request.method().name(),
                     URI.create(request.absoluteURI()), request::getHeader, request::getParam, new byte[0],
-                    request.remoteAddress().hostAddress(), request.isSSL()) : null;
+                    request.remoteAddress().hostAddress(), RequestTransport.isSecure(request)) : null;
             request.toWebSocket().onSuccess(socket -> sessions.openDataChannel(caller, sessionId, socket))
                     .onFailure(error -> LOG.debugv(error, "SSM data-channel upgrade failed"));
         } catch (AwsException rejected) {

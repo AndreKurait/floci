@@ -23,6 +23,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestSigning;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.RequestTagChecks;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.StreamingResponses;
@@ -6022,7 +6023,8 @@ public class S3Controller {
         if (routingContext != null && routingContext.request() != null) {
             authorization = new S3Service.RequestAuthorization(authorization.signed(), authorization.accessKeyId(),
                     authorization.sessionToken(), authorization.internal(), authorization.connection(),
-                    authorization.requestKeys(), routingContext.request().isSSL(), authorization.signatureVersion());
+                    authorization.requestKeys(), RequestTransport.isSecure(routingContext.request()),
+                    authorization.signatureVersion());
         }
         return authorization.over(RequestConnection.ofCurrent(currentVertxRequest),
                 S3RequestKeysFilter.of(ResteasyRequests.current()));
