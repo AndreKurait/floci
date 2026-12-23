@@ -58,6 +58,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     private static final String METADATA_OPTIONS =
             CfnPropertyTypes.propertyShape(LAUNCH_CONFIGURATION, "MetadataOptions");
 
+    private static final String TAGGED_RESOURCE_TYPE = "auto-scaling-group";
+
     private final AutoScalingService autoScalingService;
 
     @Inject
@@ -165,6 +167,14 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     if (snapshot.enabledMetrics() != null) {
                         reconcileMetricsCollection(snapshot.region(), snapshot.name(), snapshot.enabledMetrics());
                     }
+                    if (snapshot.tags() != null) { // null in a snapshot from before it held them
+                        AutoScalingGroup group = requireAutoScalingGroup(snapshot.region(), snapshot.name());
+                        reconcileAttachments(snapshot.region(), snapshot.name(), List.copyOf(group.getTargetGroupARNs()),
+                                snapshot.targetGroupArns(), List.copyOf(group.getLoadBalancerNames()),
+                                snapshot.loadBalancerNames());
+                        reconcileGroupTags(snapshot.region(), snapshot.name(), Set.copyOf(group.getTags().keySet()),
+                                snapshot.tags(), snapshot.tagPropagateAtLaunch());
+                    }
                     return true;
                 } catch (Exception e) {
                     LOG.errorv("Could not restore Auto Scaling group update snapshot for {0}: {1}",
@@ -208,7 +218,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             InstanceMaintenancePolicy instanceMaintenancePolicy,
             AvailabilityZoneDistribution availabilityZoneDistribution,
             CapacityReservationSpecification capacityReservationSpecification,
-            List<String> enabledMetrics
+            List<String> enabledMetrics,
+            List<String> targetGroupArns,
+            List<String> loadBalancerNames,
+            Map<String, String> tags,
+            Map<String, Boolean> tagPropagateAtLaunch
     ) {}
 
     private static IllegalStateException unsupported(String resourceType) {
@@ -423,8 +437,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
 
         // provision() re-runs on every UpdateStack, so a same-named group already on file must be
         // reconciled via UpdateAutoScalingGroup instead of re-created (createAutoScalingGroup throws
-        // AlreadyExists). TargetGroupARNs/LoadBalancerNames/Tags aren't reconciled here: they need
-        // their own attach/detach and tagging APIs that updateAutoScalingGroup doesn't cover.
+        // AlreadyExists). TargetGroupARNs, LoadBalancerNames and Tags follow through their own
+        // attach, detach and tagging calls.
         AutoScalingGroup prior = existingEntity(ctx, ctx.priorPhysicalId(), n -> requireAutoScalingGroup(region, n));
         AutoScalingGroup existing = ctx.reusesPriorEntity(name) ? prior : null;
         AutoScalingGroup asg;
@@ -454,7 +468,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     existing.getInstanceMaintenancePolicy(),
                     existing.getAvailabilityZoneDistribution(),
                     existing.getCapacityReservationSpecification(),
-                    existing.getEnabledMetrics() != null ? List.copyOf(existing.getEnabledMetrics()) : List.of()
+                    existing.getEnabledMetrics() != null ? List.copyOf(existing.getEnabledMetrics()) : List.of(),
+                    List.copyOf(existing.getTargetGroupARNs()),
+                    List.copyOf(existing.getLoadBalancerNames()),
+                    new LinkedHashMap<>(existing.getTags()),
+                    new LinkedHashMap<>(existing.getTagPropagateAtLaunch())
             );
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
@@ -472,6 +490,13 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             if (metricsCollection != null) {
                 reconcileMetricsCollection(region, name, metricsCollection);
             }
+            // What the previous template declared and this one does not goes; what was added outside the stack stays.
+            JsonNode priorProps = ctx.priorProperties();
+            reconcileAttachments(region, name, priorList(priorProps, "TargetGroupARNs", ctx),
+                    ctx.resolveStringList(props, "TargetGroupARNs"), priorList(priorProps, "LoadBalancerNames", ctx),
+                    ctx.resolveStringList(props, "LoadBalancerNames"));
+            reconcileGroupTags(region, name, resolveAsgTags(priorProps, ctx.priorEngine()).keySet(),
+                    resolveAsgTags(props, engine), resolveAsgTagPropagation(props, engine));
             asg = requireAutoScalingGroup(region, name);
         } else {
             asg = autoScalingService.createAutoScalingGroup(region, name,
@@ -499,6 +524,42 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("AutoScalingGroupARN", asg.getAutoScalingGroupArn());
         r.getAttributes().put("Arn", asg.getAutoScalingGroupArn());
         ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && !ctx.reusesPriorEntity(name));
+    }
+
+    private static List<String> priorList(JsonNode priorProps, String name, ProvisionContext ctx) {
+        return priorProps == null || !priorProps.hasNonNull(name) ? List.of()
+                : ctx.priorEngine().resolveStringList(priorProps.get(name));
+    }
+
+    /** Attaches the desired target groups and load balancers, and detaches the ones that only the prior lists name. */
+    private void reconcileAttachments(String region, String name, List<String> priorTargetGroups,
+                                      List<String> targetGroups, List<String> priorLoadBalancers,
+                                      List<String> loadBalancers) {
+        List<String> leftTargetGroups = priorTargetGroups.stream().filter(arn -> !targetGroups.contains(arn)).toList();
+        if (!leftTargetGroups.isEmpty()) {
+            autoScalingService.detachLoadBalancerTargetGroups(region, name, leftTargetGroups);
+        }
+        if (!targetGroups.isEmpty()) {
+            autoScalingService.attachLoadBalancerTargetGroups(region, name, targetGroups);
+        }
+        List<String> leftLoadBalancers = priorLoadBalancers.stream().filter(lb -> !loadBalancers.contains(lb)).toList();
+        if (!leftLoadBalancers.isEmpty()) {
+            autoScalingService.detachLoadBalancers(region, name, leftLoadBalancers);
+        }
+        if (!loadBalancers.isEmpty()) {
+            autoScalingService.attachLoadBalancers(region, name, loadBalancers);
+        }
+    }
+
+    private void reconcileGroupTags(String region, String name, Set<String> priorKeys, Map<String, String> tags,
+                                    Map<String, Boolean> propagateAtLaunch) {
+        List<String> dropped = priorKeys.stream().filter(key -> !tags.containsKey(key)).toList();
+        if (!dropped.isEmpty()) {
+            autoScalingService.deleteTags(region, name, TAGGED_RESOURCE_TYPE, dropped);
+        }
+        if (!tags.isEmpty()) {
+            autoScalingService.createOrUpdateTags(region, name, TAGGED_RESOURCE_TYPE, tags, propagateAtLaunch);
+        }
     }
 
     private void clearUnsetSnapshotMembers(AsgSnapshot snapshot) {

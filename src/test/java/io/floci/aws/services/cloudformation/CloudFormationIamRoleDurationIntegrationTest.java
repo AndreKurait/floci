@@ -144,6 +144,42 @@ class CloudFormationIamRoleDurationIntegrationTest {
         assertThrows(NoSuchEntityException.class, () -> iam.getRole(request -> request.roleName(name + "-invalid")));
     }
 
+    @Test
+    void anUpdateThatOnlyChangesTheDescriptionReachesTheRole() throws Exception {
+        create(7200);
+        String roleId = role().roleId();
+        assertNull(role().description());
+
+        describe("written by the update", null);
+        CfnStackWaits.awaitStatus(cfn, name, "UPDATE_COMPLETE");
+        assertEquals("written by the update", role().description());
+        assertEquals(7200, role().maxSessionDuration());
+
+        describe("written by a failing update", name + "-invalid");
+        CfnStackWaits.awaitStatus(cfn, name, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("written by the update", role().description());
+
+        describe(null, null);
+        CfnStackWaits.awaitStatus(cfn, name, "UPDATE_COMPLETE");
+        assertEquals("", role().description(), "UpdateRole empties a description, it cannot take it away");
+        assertEquals(roleId, role().roleId());
+    }
+
+    /** Updates the stack to a role with this description, and to a second role that IAM refuses where it has a name. */
+    private void describe(String description, String invalidRole) throws Exception {
+        ObjectNode template = (ObjectNode) mapper.readTree(template(7200, false));
+        ObjectNode resources = (ObjectNode) template.get("Resources");
+        if (description != null) {
+            ((ObjectNode) resources.get("Role").get("Properties")).put("Description", description);
+        }
+        if (invalidRole != null) {
+            resources.putObject("Failure").put("Type", "AWS::IAM::Role").put("DependsOn", "Role")
+                    .putObject("Properties").put("RoleName", invalidRole).put("MaxSessionDuration", 1);
+        }
+        cfn.updateStack(request -> request.stackName(name).templateBody(template.toString())
+                .capabilitiesWithStrings("CAPABILITY_NAMED_IAM"));
+    }
+
     private void create(int duration) {
         cfn.createStack(request -> request.stackName(name).templateBody(template(duration, false))
                 .capabilitiesWithStrings("CAPABILITY_NAMED_IAM"));

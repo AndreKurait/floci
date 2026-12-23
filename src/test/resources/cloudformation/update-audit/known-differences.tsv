@@ -1,0 +1,58 @@
+Bucket	ba	s3-buckets.accelerateStatus	acceleration can be suspended, not removed
+Bucket	ba	s3-buckets.encryptionConfiguration	gap: a dropped BucketEncryption stays
+Bucket	ba	s3-buckets.lifecycleConfiguration	gap: a dropped LifecycleConfiguration stays
+Bucket	ba	s3-buckets.notificationConfiguration	an empty configuration is no notification
+Bucket	ba	s3-buckets.ownershipControlsConfiguration	gap: dropped OwnershipControls leave the bucket without any
+Bucket	ba	s3-buckets.transitionDefaultMinimumObjectSize	gap: part of the LifecycleConfiguration that stays
+Bucket	ba	s3-buckets.versioning	gap: a dropped VersioningConfiguration stays; AWS suspends the versioning
+Cluster	ba	ecs-clusters.settings	gap: dropped ClusterSettings stay
+Deployment	both	apigateway-deployment	a deployment cannot be changed, so the update makes another one
+EventInvoke	ba	lambda-event-invoke-configs	gap: a dropped MaximumEventAgeInSeconds or DestinationConfig stays
+EventSource	ba	lambda-esm	gap: a dropped BatchSize, Enabled or FunctionResponseTypes stays
+EventSourceQueue	ba	lambda-esm	gap: a dropped BatchSize or Enabled stays
+FileSystem	ba	efs-lifecycle	an empty configuration is no lifecycle policy
+Firehose	ba	streams.Destinations	gap: a dropped Prefix, BufferingHints or CompressionFormat stays
+GlobalTable	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of its attribute
+Group	ba	autoscaling-groups	gap: a dropped CapacityRebalance, Cooldown, DefaultInstanceWarmup, HealthCheckType, InstanceMaintenancePolicy, MaxInstanceLifetime or MetricsCollection stays
+Hook	ba	autoscaling-lifecycle-hooks	gap: a dropped DefaultResult, HeartbeatTimeout, NotificationMetadata, NotificationTargetARN or RoleARN stays
+LaunchTemplate	both	ec2-launch-templates.versions	an update makes a new version
+LoadBalancer	ba	elbv2-load-balancers.<R>.attributes	gap: a dropped attribute stays
+ManagedPolicy	both	iam-policies.versions	an update makes a new version
+Model	ba	apigateway-models.description	gap: a dropped Description stays
+Pipe	ba	pipes	gap: a dropped Description, or a member of SourceParameters or TargetParameters, stays
+PrefixList	both	ec2-managed-prefix-lists	an update makes new versions
+PrefixListSize	both	ec2-managed-prefix-lists.state	the state names the last change
+Queue	ba	sqs-queues.attributes	the queue has the default without storing it
+QueueFifo	ab	sqs-queues.attributes	the queue has the default without storing it
+QueueFifo	ba	sqs-queues.attributes.DeduplicationScope	gap: a dropped DeduplicationScope stays
+QueueFifo	ba	sqs-queues.attributes.DelaySeconds	the queue has the default without storing it
+QueueFifo	ba	sqs-queues.attributes.FifoThroughputLimit	gap: a dropped FifoThroughputLimit stays
+QueueFifo	ba	sqs-queues.attributes.MaximumMessageSize	the queue has the default without storing it
+QueueFifo	ba	sqs-queues.attributes.ReceiveMessageWaitTimeSeconds	the queue has the default without storing it
+QueueFifo	ba	sqs-queues.attributes.VisibilityTimeout	the queue has the default without storing it
+QueueSse	both	sqs-queues.attributes	the queue has the default without storing it
+Repository	ab	cwlogs-groups	the log group of the registry comes with the account's first repository
+Repository	ba	repositories.scanOnPush	gap: a dropped ImageScanningConfiguration stays
+RestApi	ba	apigateway-apis.policy	gap: a dropped Policy stays
+Role	ba	iam-roles.description	UpdateRole can empty a description, not remove it
+ScalableTarget	ab	iam-roles	the service-linked role comes with the account's first target
+ScalableTarget	ba	application-autoscaling-targets.suspendedState	gap: a dropped SuspendedState stays
+Secret	ba	secretsmanager-secrets.kmsKeyId	gap: a dropped KmsKeyId stays
+Secret	both	secretsmanager-secrets.versions	the previous version stays
+SecurityGroup	ba	ec2-security-group	AWS gives a group no default egress rule after its rules are removed
+Service	ba	ecs-services.loadBalancers	AWS removes load balancers only through an empty list
+Stream	ba	kinesis-streams.retentionPeriodHours	gap: a dropped RetentionPeriodHours stays
+Stream	both	kinesis-streams.shards	the shards that were split or merged stay until their records expire
+StreamMode	ab	kinesis-streams.shards	a stream keeps its shards when it becomes on demand
+Subscription	ba	sns-subscriptions.Attributes	an empty or default value is written instead of none
+Table	ab	dynamodb-tables.warm	warm throughput does not go down
+Table	ba	dynamodb-tables.kinesisStreamingDestinations	a disabled destination stays listed
+Table	ba	dynamodb-tables.stream	a stream that is switched off keeps its ARN
+Table	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of its attribute
+TargetGroup	ba	elbv2-target-groups.<R>	gap: a dropped attribute or health check setting stays
+TaskDefinition	both	ecs-task-definitions	an update makes a new revision
+Trail	ba	cloudtrail-trails	gap: a dropped EventSelectors, IncludeGlobalServiceEvents, EnableLogFileValidation or SnsTopicName stays
+Url	ba	lambda-functions.urlConfig.InvokeMode	gap: a dropped InvokeMode stays
+UsagePlan	ba	apigateway-usageplans.description	a dropped description is empty instead of absent
+UserPool	ba	cognito-pools	gap: a dropped AdminCreateUserConfig, AutoVerifiedAttributes, LambdaConfig, Policies or UserPoolTags stays
+UserPoolClient	ba	cognito-clients.supportedIdentityProviders	gap: dropped SupportedIdentityProviders leave none instead of COGNITO

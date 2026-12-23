@@ -43,6 +43,7 @@ class InlineZipCfnResponseModuleTest {
         assertTrue(entries.containsKey("node_modules/cfn-response/package.json"));
         String module = entries.get("node_modules/cfn-response/cfn-response.js");
         assertTrue(module.contains("exports.send"));
+        assertEquals(module, entries.get("cfn-response.js"), "require('./cfn-response') finds it beside the code");
         // Floci's ResponseURL is plain http on the emulator port, so the module must
         // pick the transport and port from the URL instead of hardcoding https:443.
         assertTrue(module.contains("require(\"http\")"));

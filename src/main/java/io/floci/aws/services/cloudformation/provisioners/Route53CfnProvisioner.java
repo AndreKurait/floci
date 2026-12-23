@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Provisions {@code AWS::Route53::HostedZone}, {@code AWS::Route53::RecordSet},
@@ -1064,9 +1065,11 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             resource.setPhysicalId(id);
         } else {
             id = resource.getPhysicalId();
-            for (VpcAssociation vpc : vpcs) {
-                route53Service.associateVpcWithHostedZone(id, vpc, comment);
-            }
+        }
+        JsonNode prior = createdHere || ctx.priorProperties() == null ? MAPPER.createObjectNode()
+                : ctx.priorEngine().resolveNode(ctx.priorProperties());
+        if (!createdHere) {
+            updateZone(id, comment, vpcs, prior);
         }
 
         CfnRollback.guarded(resource, ctx, createdHere, () -> {
@@ -1089,11 +1092,34 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                     String.join(",", route53Service.getAssignedNameServers(id)));
 
             List<Map<String, String>> tags = parseTags(resolved.path("HostedZoneTags"));
-            if (!tags.isEmpty()) {
-                route53Service.changeTagsForResource(Route53ResourceType.HOSTED_ZONE.stem(), id, tags, List.of());
+            Set<String> keys = tags.stream().map(tag -> tag.get("Key")).collect(Collectors.toSet());
+            List<String> dropped = parseTags(prior.path("HostedZoneTags")).stream().map(tag -> tag.get("Key"))
+                    .filter(key -> !keys.contains(key)).toList();
+            if (!tags.isEmpty() || !dropped.isEmpty()) {
+                route53Service.changeTagsForResource(Route53ResourceType.HOSTED_ZONE.stem(), id, tags, dropped);
             }
         });
         ReplacementCleanup.record(resource, ctx, attributesBefore, replacing);
+    }
+
+    /**
+     * Gives a zone that stays the template's comment and networks. A comment or a network that no template of the stack
+     * declared is left alone. The new networks come first, since a private zone must keep one.
+     */
+    private void updateZone(String id, String comment, List<VpcAssociation> vpcs, JsonNode prior) {
+        if (!Objects.equals(comment, JsonNodes.asText(prior.path("HostedZoneConfig").path("Comment"), null))) {
+            route53Service.updateHostedZoneComment(id, comment);
+        }
+        for (VpcAssociation vpc : vpcs) {
+            route53Service.associateVpcWithHostedZone(id, vpc, comment);
+        }
+        for (VpcAssociation vpc : parseVpcs(prior.path("VPCs"))) {
+            if (vpcs.stream().noneMatch(kept -> kept.getVpcId().equals(vpc.getVpcId())
+                    && kept.getVpcRegion().equals(vpc.getVpcRegion()))) {
+                CfnDeletes.safeDelete("network of hosted zone " + id, vpc.getVpcId(),
+                        () -> route53Service.disassociateVpcFromHostedZone(id, vpc, comment), "VPCAssociationNotFound");
+            }
+        }
     }
 
     /** Puts back the attributes the new zone overwrote, so the resource describes the prior zone again. */
