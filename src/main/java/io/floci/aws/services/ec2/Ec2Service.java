@@ -661,6 +661,39 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 listener -> listener.onInstanceLaunched(accountId, region, instance));
     }
 
+    private void notifyInstanceBooted(Instance instance) {
+        notifyEach(listenersOf(instanceLaunchListeners, instanceLaunchListenersInstance), "boot", instance,
+                listener -> listener.onInstanceBooted(accountOrDefault(instance.getOwnerId()), instance.getRegion(), instance));
+    }
+
+    /** Whether {@code instance} is still being launched: {@link Ec2InstanceLaunchListener#onInstanceBooted} follows. */
+    public boolean isLaunching(Instance instance) {
+        return containerManager != null && containerManager.isLaunching(instance);
+    }
+
+    private void notifyInstanceTerminating(String accountId, String region, Instance instance) {
+        notifyEach(listenersOf(instanceLaunchListeners, instanceLaunchListenersInstance), "termination", instance,
+                listener -> listener.onInstanceTerminating(accountId, region, instance));
+    }
+
+    /**
+     * The network namespace {@code instance} runs in, for containers that are to run as processes of it. Empty for an
+     * instance that runs in no container, and for a guest VM, whose network its emulator keeps to itself.
+     */
+    public Optional<SecurityGroupFirewallManager.Namespace> networkNamespaceOf(Instance instance) {
+        return containerManager == null ? Optional.empty() : containerManager.networkNamespaceOf(instance);
+    }
+
+    /**
+     * Writes {@code content} to {@code path} in the guest of {@code instance}, unless it has a file with content there
+     * already. Does nothing for an instance without a container or in a guest VM.
+     */
+    public void provideGuestFile(Instance instance, String path, String content) {
+        if (containerManager != null) {
+            containerManager.provideGuestFile(instance, path, content);
+        }
+    }
+
     /*
      * The VPC helpers other services call take the account owning the VPC and run as it: an account's VPC network
      * is its own, two accounts' default VPCs sharing one id, and a caller may run outside the owner's request
@@ -1972,6 +2005,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 @Override
                 public void namespaceRestarting(Instance instance) {
                     instanceRoutes.namespaceRestarting(instance);
+                    notifyEach(listenersOf(instanceNetworkListeners, instanceNetworkListenersInstance), "network",
+                            instance, listener -> listener.instanceNetworkRestarting(instance));
+                }
+
+                @Override
+                public void booted(Instance instance) {
+                    notifyInstanceBooted(instance);
                 }
             });
             addRouteTableListener(instanceRoutes);
@@ -9307,6 +9347,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 InstanceState prev = inst.getState();
                 CompletableFuture<Void> nativeComplete = new CompletableFuture<>();
                 observeTermination(onTerminated, inst, prev, nativeComplete, requestComplete);
+                if (prev == null || !"terminated".equals(prev.getName()) && !"shutting-down".equals(prev.getName())) {
+                    notifyInstanceTerminating(owner, region, inst);
+                }
                 reconcileCapacity = true;
                 if (config.services().ec2().mock()) {
                     // Under the instance's lock, so a concurrent Elastic IP write sees the new state.
@@ -9580,6 +9623,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             }
                         }
                     }
+                    notifyInstanceNetworkGone(inst);
                 } else if (!"terminated".equals(prev.getName()) && !"shutting-down".equals(prev.getName())) {
                     // As in mock mode, a terminated or terminating instance stays so.
                     containerManager.stop(inst);
@@ -9686,6 +9730,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             if (config.services().ec2().mock()) {
                 completeMockLaunch(region, inst, true);
+                notifyInstanceNetworkReady(inst);
             } else {
                 if ("stopped".equals(prev.getName())) {
                     // Whatever stopped it, StopInstances or Floci's own shutdown, an automatic

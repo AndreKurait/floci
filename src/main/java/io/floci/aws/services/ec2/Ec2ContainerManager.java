@@ -1003,6 +1003,7 @@ public class Ec2ContainerManager {
                         launchAdmission.notifyAll();
                     }
                 }
+                launched(instance, image);
             }
         };
         try {
@@ -1012,6 +1013,52 @@ public class Ec2ContainerManager {
             launchCompleted.run();
             throw failure;
         }
+    }
+
+    /** Whether the instance is being launched, which takes as long as the user data Floci runs in it. */
+    boolean isLaunching(Instance instance) {
+        return activeLaunches.keySet().stream()
+                .anyMatch(launching -> Objects.equals(launching.getInstanceId(), instance.getInstanceId()));
+    }
+
+    /**
+     * The launch is over. If the instance runs, tells that it has booted. A guest whose own init runs the user data is
+     * waited for first, beside the launch.
+     */
+    private void launched(Instance instance, ResolvedAmiImage image) {
+        String containerId = instance.getDockerContainerId();
+        if (namespaceListener == null || containerId == null || image.guestVm() || !runsUserDataItself(image)) {
+            booted(instance);
+            return;
+        }
+        Thread.ofVirtual().name("floci-ec2-boot-" + instance.getInstanceId()).start(() -> {
+            try {
+                ContainerExec.run(dockerClient, lifecycleManager.getStreamingDockerClient(), containerId,
+                        new String[]{"cloud-init", "status", "--wait"}, List.of(),
+                        Math.toIntExact(userDataExecutionTimeout.toSeconds()));
+            } catch (RuntimeException e) {
+                LOG.debugv("Could not wait for cloud-init in EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+            }
+            booted(instance);
+        });
+    }
+
+    private void booted(Instance instance) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null || instance.getState() == null
+                || !InstanceState.running().getName().equals(instance.getState().getName())) {
+            return;
+        }
+        try {
+            listener.booted(instance);
+        } catch (Exception e) {
+            LOG.warnv("Error after the boot of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+        }
+    }
+
+    /** Whether the guest's init consumes metadata, provisions SSH and runs user data itself. */
+    private static boolean runsUserDataItself(ResolvedAmiImage image) {
+        return image.cloudInit() && (image.systemd() || image.imageRuntime());
     }
 
     private void launchTracked(Instance instance, ResolvedAmiImage image, String publicKey, String region,
@@ -1134,9 +1181,8 @@ public class Ec2ContainerManager {
                     portForwardManager.reconcile(instance, appPorts);
                 }
 
-                // The guest's init consumes metadata, provisions SSH and runs user data.
                 // Running the compatibility bootstrap as well would execute scripts twice.
-                if (image.guestVm() || (image.cloudInit() && (image.systemd() || image.imageRuntime()))) {
+                if (image.guestVm() || runsUserDataItself(image)) {
                     return;
                 }
 
@@ -1966,7 +2012,7 @@ public class Ec2ContainerManager {
         this.persister = persister;
     }
 
-    /** Told when an instance's network namespace comes up and when it goes. */
+    /** Told when an instance's network namespace comes up and when it goes, and when a new instance has booted. */
     interface NamespaceListener {
 
         /**
@@ -1982,6 +2028,10 @@ public class Ec2ContainerManager {
 
         /** The instance's container is about to restart (a reboot): its namespace goes, and a new one comes up. */
         default void namespaceRestarting(Instance instance) {
+        }
+
+        /** A new instance runs, and its user data has run. */
+        default void booted(Instance instance) {
         }
     }
 
@@ -2067,6 +2117,35 @@ public class Ec2ContainerManager {
         }
         hosts.add(flociHostFor(instance));
         return hosts.stream().map(host -> host == null ? "" : host).toList();
+    }
+
+    /** As {@link Ec2Service#networkNamespaceOf}: the network helper's, or the guest's own where it has none. */
+    Optional<SecurityGroupFirewallManager.Namespace> networkNamespaceOf(Instance instance) {
+        String containerId = instance.getDockerContainerId();
+        if (containerId == null || isGuestVmContainer(containerId)) {
+            return Optional.empty();
+        }
+        InspectContainerResponse holder = dockerClient.inspectContainerCmd(containerId).exec();
+        String helperId = namespaceOwnerId(holder);
+        if (helperId != null) {
+            holder = dockerClient.inspectContainerCmd(helperId).exec();
+        }
+        String[] resolvers = holder.getHostConfig() == null ? null : holder.getHostConfig().getDns();
+        return Optional.of(new SecurityGroupFirewallManager.Namespace(helperId != null ? helperId : containerId,
+                instance.getContainerBridgeIp(), null, resolvers == null || resolvers.length == 0 ? null : resolvers[0]));
+    }
+
+    /** As {@link Ec2Service#provideGuestFile}. */
+    void provideGuestFile(Instance instance, String path, String content) {
+        String containerId = instance.getDockerContainerId();
+        if (containerId == null || isGuestVmContainer(containerId)) {
+            return;
+        }
+        ContainerExec.Result written = execInContainerForResult(containerId, new String[]{"sh", "-c",
+                "[ -s \"$1\" ] || { mkdir -p \"${1%/*}\" && printf '%s' \"$2\" > \"$1\"; }", "sh", path, content}, 30);
+        if (written.exitCode() != 0) {
+            LOG.warnv("Could not write {0} in EC2 instance {1}: {2}", path, instance.getInstanceId(), written.summary());
+        }
     }
 
     /**
@@ -4797,8 +4876,7 @@ public class Ec2ContainerManager {
             return;
         }
         installInstanceConnectTrustAnchor(containerId, instanceId);
-        // The guest's init consumes metadata, provisions SSH and runs user data itself.
-        if (image.cloudInit() && (image.systemd() || image.imageRuntime())) {
+        if (runsUserDataItself(image)) {
             return;
         }
         if (publicKey != null && !publicKey.isBlank()) {

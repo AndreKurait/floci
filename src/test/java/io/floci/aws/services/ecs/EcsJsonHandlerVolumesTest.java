@@ -95,6 +95,23 @@ class EcsJsonHandlerVolumesTest {
         handler = new EcsJsonHandler(service, objectMapper, new HostVolumePolicy(config));
     }
 
+    /** The directory can be that of an EC2 instance, also one that is yet to come, so the launch decides about it. */
+    @Test
+    void aHostVolumeIsRegisteredWhereTasksCanRunOnInstances() throws Exception {
+        when(service.canRunTasksOnInstances()).thenReturn(true);
+        String directory = registerRequestWithHostVolume("/etc/ecs/");
+
+        assertEquals(200, handler.handle("RegisterTaskDefinition", objectMapper.readTree(directory), "us-east-1").getStatus());
+
+        ObjectNode fargate = (ObjectNode) objectMapper.readTree(directory);
+        fargate.putArray("requiresCompatibilities").add("FARGATE");
+        assertThrows(AwsException.class, () -> handler.handle("RegisterTaskDefinition", fargate, "us-east-1"));
+        for (String refused : List.of("/proc", "etc/ecs", "/etc/../root", "/", "/var/run/docker.sock")) {
+            JsonNode request = objectMapper.readTree(registerRequestWithHostVolume(refused));
+            assertThrows(AwsException.class, () -> handler.handle("RegisterTaskDefinition", request, "us-east-1"), refused);
+        }
+    }
+
     private static String registerRequestWithHostVolume(String sourcePath) {
         return """
                 {
