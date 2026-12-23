@@ -43,6 +43,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -50,7 +51,9 @@ import java.util.stream.Collectors;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.entriesInEveryAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.moveLegacyFollowers;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.registerLegacyOwner;
 
 @ApplicationScoped
 public class GlueSchemaRegistryService {
@@ -130,6 +133,7 @@ public class GlueSchemaRegistryService {
 
     @PostConstruct
     void afterCdiInit() {
+        registerLegacyOwners();
         migrateLegacyKeys();
         rebuildVersionIndexes();
     }
@@ -1177,6 +1181,22 @@ public class GlueSchemaRegistryService {
         if (arn != null && !arn.isBlank() && !region.equals(regionResolver.regionOf(arn))) {
             throw notFound.get();
         }
+    }
+
+    /**
+     * Gives what was saved before stores kept accounts apart to the account its ARN names, a version to its schema's
+     * and a version's metadata to the version's.
+     */
+    private void registerLegacyOwners() {
+        registerLegacyOwner(registryStore, registry -> accountOf(registry.getRegistryArn()));
+        registerLegacyOwner(schemaStore, schema -> accountOf(schema.getSchemaArn()));
+        Function<SchemaVersion, String> ownerOfVersion = version -> accountOf(version.getSchemaArn());
+        moveLegacyFollowers(versionStore, ownerOfVersion, metadataStore, (versionId, version) -> versionId);
+        registerLegacyOwner(versionStore, ownerOfVersion);
+    }
+
+    private static String accountOf(String arn) {
+        return AwsArnUtils.accountOrDefault(arn, null);
     }
 
     /**
