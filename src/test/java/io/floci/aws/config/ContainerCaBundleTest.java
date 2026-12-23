@@ -28,6 +28,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
@@ -233,6 +234,26 @@ class ContainerCaBundleTest {
 
         assertTrue(handshakes(context, flociCa), "Floci's CA, from the bundle");
         assertTrue(handshakes(context, privateCa), "the extra CA");
+    }
+
+    /** A machine that installs the workload's extra CAs in its own store gets each alone, without its public roots. */
+    @Test
+    void theExtraAnchorsAreTheCertificatesOfTheExtraFileThatAreNoPublicRoot() throws Exception {
+        FlociCertificateAuthority privateCa = privateCa();
+        Path tlsDir = tempDir.resolve("tls");
+        String file = ContainerCaBundle.write(tlsDir, privateCa.certificatePath()).toString();
+        EmulatorConfig config = config(true, Optional.empty());
+        when(config.tls().extraCaCerts()).thenReturn(Optional.of(file));
+
+        List<String> anchors = ContainerCaBundle.extraAnchors(config);
+
+        assertEquals(1, anchors.size());
+        assertEquals(List.of(privateCa.certificate()), parseAll(anchors.getFirst().getBytes(StandardCharsets.UTF_8)));
+        when(config.tls().extraCaCerts()).thenReturn(Optional.of(" "));
+        assertEquals(List.of(), ContainerCaBundle.extraAnchors(config));
+        when(config.tls().extraCaCerts()).thenReturn(Optional.of(file));
+        when(config.tls().enabled()).thenReturn(false);
+        assertEquals(List.of(), ContainerCaBundle.extraAnchors(config), "no container gets the bundle with TLS off");
     }
 
     /** A damaged bundle costs Floci's CA, not the extra CAs: the JVM's roots stand in for the bundle. */

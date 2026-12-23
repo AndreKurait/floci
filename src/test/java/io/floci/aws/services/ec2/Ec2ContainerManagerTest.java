@@ -41,7 +41,9 @@ import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.StreamType;
 import com.github.dockerjava.api.model.WaitResponse;
+import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -78,6 +80,8 @@ import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import io.smallrye.config.EnvConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -3400,12 +3404,57 @@ class Ec2ContainerManagerTest {
             });
             when(harness.dockerClient().copyArchiveToContainerCmd(TEST_CONTAINER_ID)).thenReturn(copy);
 
-            harness.manager().installInstanceConnectTrustAnchor(TEST_CONTAINER_ID, "i-red-hat");
+            harness.manager().installTrustAnchors(TEST_CONTAINER_ID, "i-red-hat");
 
             assertEquals(List.of("/etc/pki/ca-trust/source/anchors/Floci_Local_CA.pem",
                     "/etc/pki/tls/certs/Floci_Local_CA.pem"), copies);
             assertEquals(List.of(String.join(" ", Ec2ContainerManager.TrustStore.DEBIAN.probe()),
                     String.join(" ", Ec2ContainerManager.TrustStore.RED_HAT.probe()), "update-ca-trust extract"), commands);
+        }
+    }
+
+    /**
+     * What the guest's init or an agent on it starts has none of the variables that name the CA bundle, so the CAs of
+     * floci.tls.extra-ca-certs go in the guest's own trust store too, each in a file of its own.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theExtraCasGoToTheGuestsOwnTrustStore(boolean withInstanceConnect, @TempDir Path directory) throws Exception {
+        FlociCertificateAuthority extra = FlociCertificateAuthority.loadOrCreate(directory);
+        try (LaunchHarness harness = launchHarness()) {
+            InstanceConnectKeys keys = mock(InstanceConnectKeys.class);
+            when(keys.trustAnchorPem()).thenReturn("PEM");
+            when(keys.trustAnchorFileStem()).thenReturn("Floci_Local_CA");
+            when(harness.metadataServer().instanceConnect())
+                    .thenReturn(withInstanceConnect ? Optional.of(keys) : Optional.empty());
+            when(harness.config().tls().enabled()).thenReturn(true);
+            when(harness.config().tls().extraCaCerts()).thenReturn(Optional.of(extra.certificatePath().toString()));
+            List<String> commands = new CopyOnWriteArrayList<>();
+            stubExecsExitingWith(harness.dockerClient(), commands, command -> 0L);
+            Map<String, String> copied = new ConcurrentHashMap<>();
+            AtomicReference<String> remotePath = new AtomicReference<>();
+            CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
+            when(copy.withRemotePath(anyString())).thenAnswer(invocation -> {
+                remotePath.set(invocation.getArgument(0));
+                return copy;
+            });
+            when(copy.withTarInputStream(any(InputStream.class))).thenAnswer(invocation -> {
+                TarArchiveInputStream tar = new TarArchiveInputStream(invocation.<InputStream>getArgument(0));
+                for (TarArchiveEntry entry = tar.getNextEntry(); entry != null; entry = tar.getNextEntry()) {
+                    copied.put(remotePath.get() + "/" + entry.getName(), new String(tar.readAllBytes(), StandardCharsets.UTF_8));
+                }
+                return copy;
+            });
+            when(harness.dockerClient().copyArchiveToContainerCmd(TEST_CONTAINER_ID)).thenReturn(copy);
+
+            harness.manager().installTrustAnchors(TEST_CONTAINER_ID, "i-debian");
+
+            String pem = ContainerCaBundle.certificatePem(Files.readString(extra.certificatePath()));
+            assertEquals(withInstanceConnect
+                    ? Map.of("/usr/local/share/ca-certificates/Floci_Local_CA.crt", "PEM",
+                            "/usr/local/share/ca-certificates/Floci_Extra_CA_1.crt", pem)
+                    : Map.of("/usr/local/share/ca-certificates/Floci_Extra_CA_1.crt", pem), copied);
+            assertEquals("update-ca-certificates", commands.getLast());
         }
     }
 
@@ -5849,6 +5898,7 @@ class Ec2ContainerManagerTest {
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.services()).thenReturn(services);
         lenient().when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
+        lenient().when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
         when(services.ec2()).thenReturn(ec2);
         when(ec2.sshPortRangeStart()).thenReturn(2200);
         when(ec2.sshPortRangeEnd()).thenReturn(2299);
