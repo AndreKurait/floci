@@ -1169,6 +1169,30 @@ class LambdaWebServiceTest {
         assertFalse(Files.exists(code.file(ACCOUNT_ID, REGION, "app", second)));
     }
 
+    // Catches: an endpoint of a closed account that still answers, its code staying on disk, and another account's
+    // code going with it.
+    @Test
+    void aPurgedAccountLeavesNoEndpointAndNoCode() throws IOException {
+        S3Service s3 = mock(S3Service.class);
+        LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
+        LambdaWebCode code = new LambdaWebCode(storageDir.resolve("code"));
+        when(s3.openObject("code", "app.zip", null)).thenReturn(object(LambdaCodeFixtures.nodeJsZip("v1")));
+        String revision = service.createFunction(REGION, createRequest("app")).revisions.keySet().iterator().next();
+        String domain = service.getEndpoint(REGION, "app", "dev").domainName;
+        code.store("222222222222", REGION, "app", "1", new ByteArrayInputStream(new byte[] {1}));
+
+        service.purgeAccount("222222222222");
+        assertFalse(Files.exists(code.file("222222222222", REGION, "app", "1")));
+        assertTrue(Files.exists(code.file(ACCOUNT_ID, REGION, "app", revision)));
+        assertTrue(service.locate(domain).isPresent());
+
+        service.purgeAccount(ACCOUNT_ID);
+        assertFalse(Files.exists(code.file(ACCOUNT_ID, REGION, "app", revision)));
+        assertTrue(service.locate(domain).isEmpty());
+        assertTrue(service.endpointDomain(domain.substring(0, domain.lastIndexOf(':'))).isEmpty());
+        assertEquals("app", service.getFunction(REGION, "app").functionName, "the records are deleted later");
+    }
+
     @Test
     void aStartKeepsOnlyTheCopiesOfStoredRevisions() throws IOException {
         S3Service s3 = mock(S3Service.class);

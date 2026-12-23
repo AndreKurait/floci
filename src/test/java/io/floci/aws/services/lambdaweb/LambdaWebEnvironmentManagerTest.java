@@ -28,6 +28,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -41,8 +46,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -184,18 +191,63 @@ class LambdaWebEnvironmentManagerTest {
                 eq("000000000000"), eq(LaunchedContainerAwsEnv.Launch.of("Lambda")));
     }
 
+    // Catches: a container of a closed account that keeps running, one that Docker keeps and nobody tries again, and
+    // another account's container that goes with them.
+    @Test
+    void aPurgeRemovesTheAccountsContainersAndTriesOneThatStayedAgain() throws Exception {
+        when(credentials.forRole(any(), any(), any()))
+                .thenReturn(Optional.of(new SessionCreds("ASIAEXAMPLE", "secret", "token")));
+        when(metadata.register(any())).thenReturn("metadata-token");
+        when(containerBuilder.newContainer(any())).thenReturn(mock(ContainerBuilder.Builder.class, RETURNS_SELF));
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        when(lifecycleManager.create(any())).thenReturn("web-1");
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch stopped = new CountDownLatch(1);
+        when(lifecycleManager.startCreated(any(), any())).thenAnswer(invocation -> {
+            starting.countDown();
+            assertTrue(stopped.await(10, TimeUnit.SECONDS));
+            throw new IllegalStateException("the container is gone");
+        });
+        doThrow(new IllegalStateException("Docker is busy")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict("web-1", null);
+        LambdaWebEnvironmentManager manager = manager();
+        try (ExecutorService requests = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> request = requests.submit(() -> acquire(manager));
+            assertTrue(starting.await(10, TimeUnit.SECONDS));
+
+            manager.purgeAccount("222222222222");
+            assertEquals(1, manager.environmentCount("endpoint"));
+            assertThrows(IllegalStateException.class, () -> manager.purgeAccount("000000000000"));
+            manager.purgeAccount("000000000000");
+            manager.purgeAccount("000000000000");
+
+            assertEquals(0, manager.environmentCount("endpoint"));
+            verify(lifecycleManager, times(2)).stopAndRemoveStrict("web-1", null);
+            stopped.countDown();
+            assertThrows(ExecutionException.class, () -> request.get(10, TimeUnit.SECONDS));
+        } finally {
+            stopped.countDown();
+            manager.shutdown();
+        }
+    }
+
     private void acquire() {
-        LambdaWebEnvironmentManager manager = new LambdaWebEnvironmentManager(
-                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), containerBuilder,
-                lifecycleManager, mock(DockerClient.class), mock(ImageResolver.class),
-                mock(EcrRegistryManager.class), mock(LambdaWebCode.class), mock(ZipExtractor.class),
-                awsEnv, credentials, executionRole, metadata,
-                mock(LambdaWebLogs.class), mock(LambdaWebMetrics.class));
+        LambdaWebEnvironmentManager manager = manager();
         try {
             acquire(manager);
         } finally {
             manager.shutdown();
         }
+    }
+
+    private LambdaWebEnvironmentManager manager() {
+        return new LambdaWebEnvironmentManager(
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), containerBuilder,
+                lifecycleManager, mock(DockerClient.class), mock(ImageResolver.class),
+                mock(EcrRegistryManager.class), mock(LambdaWebCode.class), mock(ZipExtractor.class),
+                awsEnv, credentials, executionRole, metadata,
+                mock(LambdaWebLogs.class), mock(LambdaWebMetrics.class));
     }
 
     private void acquire(LambdaWebEnvironmentManager manager) {
