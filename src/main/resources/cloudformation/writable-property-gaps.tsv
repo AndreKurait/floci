@@ -264,6 +264,7 @@ AWS::Redshift::Cluster	RotateEncryptionKey	accepted and ignored
 AWS::Redshift::ClusterSecurityGroup	Description	accepted and ignored
 AWS::Redshift::ClusterSecurityGroup	Tags	accepted and ignored
 AWS::RedshiftServerless::Namespace	RedshiftIdcApplicationArn	accepted and ignored
+AWS::RedshiftServerless::Namespace	SystemTableIntegration	accepted and ignored
 AWS::RedshiftServerless::Workgroup	RecoveryPointId	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
 AWS::RedshiftServerless::Workgroup	Workgroup	accepted and ignored
 AWS::Route53::HostedZone	HostedZoneFeatures	accepted and ignored
