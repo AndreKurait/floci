@@ -15,6 +15,7 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
+import io.floci.aws.services.transfer.model.PosixProfile;
 import io.floci.aws.services.transfer.model.Server;
 import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
@@ -37,6 +38,9 @@ import java.util.UUID;
 public class TransferService {
 
     private static final String CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+    private static final int MAX_USER_POLICY_LENGTH = 2048;
+    private static final int MAX_SECONDARY_GIDS = 16;
+    private static final long MAX_POSIX_ID = 4294967295L;
 
     private final AccountAwareStorageBackend<Server> serverStore;
     private final AccountAwareStorageBackend<User> userStore;
@@ -410,8 +414,9 @@ public class TransferService {
     public User createUser(String serverId, String region, String userName, String role,
                            String homeDirectory, String homeDirectoryType,
                            List<HomeDirectoryMapping> homeDirectoryMappings,
-                           Map<String, String> tags) {
+                           Map<String, String> tags, String policy, PosixProfile posixProfile) {
         getServer(serverId);
+        requireUserSettings(policy, posixProfile);
         String key = userKey(serverId, userName);
         if (findUser(serverId, userName).isPresent()) {
             throw new AwsException("ResourceExistsException",
@@ -429,6 +434,8 @@ public class TransferService {
         user.setHomeDirectoryMappings(homeDirectoryMappings != null ? homeDirectoryMappings : List.of());
         user.setSshPublicKeys(new ArrayList<>());
         user.setTags(tags != null ? tags : new HashMap<>());
+        user.setPolicy(policy != null && !policy.isEmpty() ? policy : null);
+        user.setPosixProfile(posixProfile);
 
         putUser(user);
 
@@ -462,14 +469,68 @@ public class TransferService {
 
     public User updateUser(String serverId, String userName, String role,
                            String homeDirectory, String homeDirectoryType,
-                           List<HomeDirectoryMapping> homeDirectoryMappings) {
+                           List<HomeDirectoryMapping> homeDirectoryMappings,
+                           String policy, PosixProfile posixProfile) {
         User user = getUser(serverId, userName);
+        requireUserSettings(policy, posixProfile);
         if (role != null) user.setRole(role);
         if (homeDirectory != null) user.setHomeDirectory(homeDirectory);
         if (homeDirectoryType != null) user.setHomeDirectoryType(homeDirectoryType);
         if (homeDirectoryMappings != null) user.setHomeDirectoryMappings(homeDirectoryMappings);
+        if (policy != null) user.setPolicy(policy.isEmpty() ? null : policy);
+        if (posixProfile != null) user.setPosixProfile(posixProfile);
         putUser(user);
         return user;
+    }
+
+    /**
+     * Puts the session policy and POSIX profile back exactly as they were, including none at all, so a
+     * CloudFormation rollback does not leave a setting an update added.
+     */
+    public void restoreUserSettings(String serverId, String userName, String policy, PosixProfile posixProfile) {
+        User user = getUser(serverId, userName);
+        user.setPolicy(policy);
+        user.setPosixProfile(posixProfile);
+        putUser(user);
+    }
+
+    private static void requireUserSettings(String policy, PosixProfile posixProfile) {
+        if (policy != null) {
+            if (policy.length() > MAX_USER_POLICY_LENGTH) {
+                throw new AwsException("InvalidRequestException",
+                        "Policy must be at most " + MAX_USER_POLICY_LENGTH + " characters.", 400);
+            }
+            if (!policy.chars().allMatch(c -> c == '\t' || c == '\n' || c == '\r' || (c >= 0x20 && c <= 0xFF))) {
+                throw new AwsException("InvalidRequestException",
+                        "Policy contains a character the session policy pattern does not allow.", 400);
+            }
+        }
+        if (posixProfile == null) {
+            return;
+        }
+        requirePosixId("PosixProfile.Uid", posixProfile.uid(), true);
+        requirePosixId("PosixProfile.Gid", posixProfile.gid(), true);
+        List<Long> secondaryGids = posixProfile.secondaryGids() != null ? posixProfile.secondaryGids() : List.of();
+        if (secondaryGids.size() > MAX_SECONDARY_GIDS) {
+            throw new AwsException("InvalidRequestException",
+                    "PosixProfile.SecondaryGids must have at most " + MAX_SECONDARY_GIDS + " entries.", 400);
+        }
+        for (Long gid : secondaryGids) {
+            requirePosixId("PosixProfile.SecondaryGids", gid, false);
+        }
+    }
+
+    private static void requirePosixId(String name, Long value, boolean required) {
+        if (value == null) {
+            if (required) {
+                throw new AwsException("InvalidRequestException", name + " is required.", 400);
+            }
+            throw new AwsException("InvalidRequestException", name + " must hold numbers.", 400);
+        }
+        if (value < 0 || value > MAX_POSIX_ID) {
+            throw new AwsException("InvalidRequestException",
+                    name + " must be between 0 and " + MAX_POSIX_ID + ".", 400);
+        }
     }
 
     // ── SSH Keys ──────────────────────────────────────────────────────────────

@@ -16,6 +16,8 @@ public class User {
     private String role;
     private List<SshPublicKey> sshPublicKeys;
     private Map<String, String> tags;
+    private String policy;
+    private PosixProfile posixProfile;
 
     public User() {}
 
@@ -42,4 +44,10 @@ public class User {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }
+
+    public String getPolicy() { return policy; }
+    public void setPolicy(String policy) { this.policy = policy; }
+
+    public PosixProfile getPosixProfile() { return posixProfile; }
+    public void setPosixProfile(PosixProfile posixProfile) { this.posixProfile = posixProfile; }
 }

@@ -83,7 +83,7 @@ class TransferServiceTest {
         Server server = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
         ObjectNode serverRequest = mapper.createObjectNode().put("MaxResults", 1);
@@ -108,9 +108,9 @@ class TransferServiceTest {
         service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "bob", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
@@ -154,7 +154,7 @@ class TransferServiceTest {
         Server server = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
@@ -179,9 +179,9 @@ class TransferServiceTest {
         Server secondServer = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "bob", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
@@ -211,7 +211,7 @@ class TransferServiceTest {
                 null, null, null, null, null);
         for (String name : List.of("alice", "bob", "carol")) {
             service.createUser(server.getServerId(), "us-east-1", name, "role", null,
-                    null, null, null);
+                    null, null, null, null, null);
         }
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
@@ -244,14 +244,14 @@ class TransferServiceTest {
         Server first = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         User firstUser = service.createUser(first.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
 
         requestContext.setAccountId("222222222222");
         requestContext.setRegion("eu-west-1");
         Server second = service.createServer("eu-west-1", null, null, null, null,
                 null, null, null, null, null);
         User secondUser = service.createUser(second.getServerId(), "eu-west-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
 
         assertEquals(List.of(second.getServerId()), service.listServers(null, 100).items().stream()
                 .map(Server::getServerId).toList());
@@ -269,7 +269,7 @@ class TransferServiceTest {
         Server first = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(first.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         service.importSshPublicKey(first.getServerId(), "alice", "ssh-rsa AAAA");
 
         requestContext.setAccountId("222222222222");
@@ -277,7 +277,7 @@ class TransferServiceTest {
         Server second = service.createServer("eu-west-1", null, null, null, null,
                 null, null, null, null, null);
         service.createUser(second.getServerId(), "eu-west-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
 
         service.deleteServer(second.getServerId());
         requestContext.setAccountId("111111111111");
@@ -470,7 +470,7 @@ class TransferServiceTest {
         Server server = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, new HashMap<>(Map.of("team", "blue")));
         User user = service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, new HashMap<>(Map.of("team", "red")));
+                null, null, new HashMap<>(Map.of("team", "red")), null, null);
         Server legacy = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, new HashMap<>(Map.of("team", "old")));
         serverStore.deleteForAccount("111111111111", "us-east-1/" + legacy.getServerId());
@@ -506,7 +506,7 @@ class TransferServiceTest {
         Server server = service.createServer("us-east-1", null, null, null, null,
                 null, null, null, null, new HashMap<>());
         User user = service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
-                null, null, null);
+                null, null, null, null, null);
         TransferStoredResourceArns arns = new TransferStoredResourceArns(service);
 
         assertEquals(Map.of(), arns.storedTags(user.getArn()));
