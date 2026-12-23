@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -2361,6 +2362,42 @@ class WarmPoolTest {
                 assertSame(failure, assertThrows(ExecutionException.class, () -> call.get(5, TimeUnit.SECONDS)).getCause());
             }
         } finally {
+            pool.shutdown();
+        }
+    }
+
+    /** The calls look for the environment while its release is under way, when it is neither in use nor theirs yet. */
+    @Test
+    void callsWhoseStartFailsGetAnEnvironmentThatIsBeingReleased() throws Exception {
+        WarmPool pool = buildPool();
+        LambdaFunction fn = function("burst-fn");
+        pool.init();
+        List<CompletableFuture<ContainerHandle>> waiting = new CopyOnWriteArrayList<>();
+        ContainerHandle busy = new ContainerHandle("cid-busy", "burst-fn", null, ContainerState.WARM) {
+            /** A release asks this first, so it goes on only when every call has looked several times. */
+            @Override
+            public boolean isFaulted() {
+                if (!waiting.isEmpty()) {
+                    await().during(Duration.ofMillis(200)).until(() -> waiting.stream().noneMatch(Future::isDone));
+                }
+                return false;
+            }
+        };
+        when(containerLauncher.launch(any())).thenReturn(busy).thenThrow(new IllegalStateException("Docker is busy"));
+        assertSame(busy, pool.acquire(fn));
+        try (ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor()) {
+            waiting.add(CompletableFuture.supplyAsync(() -> pool.acquire(fn), calls));
+            waiting.add(CompletableFuture.supplyAsync(() -> pool.acquire(fn), calls));
+            verify(containerLauncher, timeout(5_000).times(3)).launch(any());
+
+            pool.release(busy);
+            assertSame(busy, CompletableFuture.anyOf(waiting.get(0), waiting.get(1)).get(5, TimeUnit.SECONDS));
+            waiting.removeIf(Future::isDone);
+            assertEquals(1, waiting.size(), "one environment serves one call at a time");
+            pool.release(busy);
+            assertSame(busy, waiting.getFirst().get(5, TimeUnit.SECONDS));
+        } finally {
+            waiting.clear();
             pool.shutdown();
         }
     }
