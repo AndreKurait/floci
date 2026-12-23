@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -59,6 +60,7 @@ class KinesisStreamingViewsTest {
     private KinesisViewRegistry registry;
     private KinesisService kinesis;
     private ServiceRoleAuthorizer authorizer;
+    private KinesisKeyAuthorizer streamKeys;
     private BackendSql backend;
     private KinesisStreamingViews views;
 
@@ -68,9 +70,11 @@ class KinesisStreamingViewsTest {
         kinesis = mock(KinesisService.class);
         authorizer = mock(ServiceRoleAuthorizer.class);
         when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList())).thenReturn(Optional.empty());
+        streamKeys = mock(KinesisKeyAuthorizer.class);
+        when(streamKeys.roleRefusal(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
         backend = mock(BackendSql.class);
-        views = new KinesisStreamingViews(registry, kinesis, authorizer, new RegionResolver("us-east-1", ACCOUNT),
-                Clock.fixed(Instant.parse("2026-11-18T10:00:00Z"), ZoneOffset.UTC));
+        views = new KinesisStreamingViews(registry, kinesis, authorizer, streamKeys,
+                new RegionResolver("us-east-1", ACCOUNT), Clock.fixed(Instant.parse("2026-11-18T10:00:00Z"), ZoneOffset.UTC));
         KinesisStream stream = new KinesisStream("events", "arn:aws:kinesis:us-west-2:" + ACCOUNT + ":stream/events");
         stream.setShards(List.of(new KinesisShard(SHARD, "0", "9", "1")));
         when(kinesis.describeStreamForAccount(ACCOUNT, "events", "us-west-2")).thenReturn(stream);
@@ -200,6 +204,36 @@ class KinesisStreamingViewsTest {
 
         assertThat(error.sqlState(), equalTo("42501"));
         verify(kinesis, never()).getRecordsForAccount(anyString(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void aRoleThatMayNotDecryptTheStreamsKeyStopsTheRefreshBeforeAnyRecordIsRead() {
+        KinesisViewBinding view = createView();
+        String stream = "arn:aws:kinesis:us-west-2:" + ACCOUNT + ":stream/events";
+        when(streamKeys.roleRefusal(ROLE, "GetRecords", stream))
+                .thenReturn(Optional.of("The role " + ROLE + " is not allowed kms:Decrypt on the stream's key."));
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> views.refresh(view, SCHEMA, null, backend));
+
+        assertThat(error.sqlState(), equalTo("42501"));
+        assertThat(error.getMessage(), containsString("kms:Decrypt"));
+        verify(kinesis, never()).getRecordsForAccount(anyString(), anyString(), anyInt(), anyString());
+        verify(backend, times(1)).execute(anyString());
+    }
+
+    @Test
+    void aRoleThatMayDecryptTheStreamsKeyLoadsTheRecords() {
+        KinesisViewBinding view = createView();
+        when(kinesis.getShardIteratorForAccount(ACCOUNT, "events", SHARD, "TRIM_HORIZON", null, "us-west-2"))
+                .thenReturn("it-1");
+        page("it-1", List.of(record("1", "a")), "it-2");
+        page("it-2", List.of(), "it-3");
+
+        long loaded = views.refresh(view, SCHEMA, null, backend);
+
+        assertThat(loaded, equalTo(1L));
+        verify(streamKeys).roleRefusal(ROLE, "GetRecords", "arn:aws:kinesis:us-west-2:" + ACCOUNT + ":stream/events");
     }
 
     @Test

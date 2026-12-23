@@ -443,6 +443,10 @@ SQS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sqs-kms-permissions.json"
 # data key is reused, and the errors the publish pages give: tools/aws/fetch_sns_kms_permissions.py copies
 # them.
 SNS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sns-kms-permissions.json"
+# The Amazon Kinesis Data Streams developer guide's sentences on what a producer and a consumer of a
+# stream encrypted with a customer managed key need of AWS KMS, the encryption context it names, and the
+# errors the API pages give: tools/aws/fetch_kinesis_kms_permissions.py copies them.
+KINESIS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/kinesis-kms-permissions.json"
 # What the AWS KMS developer guide says each KMS condition key holds: tools/aws/fetch_kms_conditions.py copies it.
 KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # The Lambda developer guide's AWS KMS permissions a caller needs for a function whose environment variables are
@@ -1530,6 +1534,14 @@ def load_lambda_kms_permissions(source: Path = LAMBDA_KMS_PERMISSIONS) -> dict:
     """The vendored Lambda and AWS KMS pages' sentences on the AWS KMS permissions a caller needs for a function whose
     environment variables are encrypted with a customer managed key (`fetch_lambda_kms_permissions`). The file is
     required: without it a read of such a function would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_kinesis_kms_permissions(source: Path = KINESIS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Kinesis Data Streams pages' sentences on the AWS KMS permissions a producer and a
+    consumer of a stream encrypted with a customer managed key need (`fetch_kinesis_kms_permissions`).
+    The file is required: without it a put to or a read of such a stream would need nothing beside its
+    operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -4276,6 +4288,78 @@ def lambda_forwarded(documents: list[dict], source: dict, model: dict | None = N
     return {"lambda": found} if found else {}
 
 
+# What each Amazon Kinesis Data Streams operation has the service ask AWS KMS for as the caller, by the operation, checked
+# against the vendored pages (`kinesis_forwarded`): a producer's kms:GenerateDataKey for the records it puts and a
+# consumer's kms:Decrypt for the records it reads.
+KINESIS_KMS_USES = {
+    "PutRecord": ("kms:GenerateDataKey",),
+    "PutRecords": ("kms:GenerateDataKey",),
+    "GetRecords": ("kms:Decrypt",),
+    "SubscribeToShard": ("kms:Decrypt",),
+}
+KINESIS_VIA_SERVICE_NAME = "Amazon Kinesis"
+# The principal `aws:CalledVia` names Amazon Kinesis Data Streams by in a request it makes for its caller, as the IAM user
+# guide's "Forward access sessions" page names the services that make them.
+KINESIS_CALLED_VIA = "kinesis.amazonaws.com"
+
+
+def kinesis_forwarded(documents: list[dict], source: dict, via_services: dict[str, str],
+                      uses: dict[str, tuple[str, ...]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon Kinesis Data Streams operation has the service make as the caller, on the customer
+    managed key its stream is encrypted with, from the vendored pages (`source`, `load_kinesis_kms_permissions`), for
+    the operations and actions `uses` gives (`KINESIS_KMS_USES` unless given).
+
+    The developer guide says a producer "must have the kms:GenerateDataKey permission" and a consumer "must have the
+    kms:Decrypt permission": a producing operation (the ones the guide's producer policy gives beside it) must ask for
+    exactly the first and a consuming one exactly the second, so a page naming another action fails rather than dropping
+    a check. The API pages must give each operation the AWS KMS errors of an encrypted stream.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the AWS KMS guide gives the value `kinesis.<Region>.amazonaws.com` (`via_services`,
+    `load_via_services`), naming Amazon Kinesis Data Streams's endpoint, its principal in `aws:CalledVia`
+    (`KINESIS_CALLED_VIA`), and the one-pair encryption context the guide gives (`aws:kinesis:arn`), holding the stream's
+    ARN. An operation the reference does not list is left out; an action it does not give a key alone fails."""
+    by_name = {document.get("Name"): document for document in documents}
+    kinesis = by_name.get("kinesis")
+    if kinesis is None or "kms" not in by_name:
+        return {}
+    uses = KINESIS_KMS_USES if uses is None else uses
+    listed_operations = {operation.get("Name") for operation in kinesis.get("Operations") or []}
+    via = via_services.get(KINESIS_VIA_SERVICE_NAME)
+    if via != "kinesis.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS guide gives {KINESIS_VIA_SERVICE_NAME} the ViaService value {via}, not Amazon "
+                         f"Kinesis Data Streams's endpoint")
+    context = source["encryptionContext"]
+    if context["conditionKey"] != f"kms:EncryptionContext:{context['key']}":
+        raise ValueError("the Amazon Kinesis developer guide's condition key does not match its encryption context key")
+    producing = {"kinesis:" + name for name in ("PutRecord", "PutRecords")}
+    consuming = {"kinesis:GetRecords"}
+    if not producing <= set(source["producer"]["example"]["alsoAllows"]) or not consuming <= set(
+            source["consumer"]["example"]["alsoAllows"]):
+        raise ValueError("the Amazon Kinesis developer guide's producer and consumer policies no longer give "
+                         "PutRecord, PutRecords and GetRecords")
+    needs = {"PutRecord": source["producer"]["needed"], "PutRecords": source["producer"]["needed"],
+             "GetRecords": source["consumer"]["needed"], "SubscribeToShard": source["consumer"]["needed"]}
+    found: dict[str, list[dict]] = {}
+    for name, actions in sorted(uses.items()):
+        if name not in listed_operations:
+            continue
+        if name not in source["errors"]:
+            raise ValueError(f"the Amazon Kinesis API pages do not give {name} the AWS KMS errors of an encrypted stream")
+        if list(actions) != needs.get(name):
+            raise ValueError(f"{name} asks AWS KMS for {list(actions)}, which the Amazon Kinesis developer guide does "
+                             f"not say its caller needs ({needs.get(name)})")
+        for action in actions:
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Amazon Kinesis Data Streams needs {action}, which the Service Reference does not "
+                                 f"give a key alone")
+            found.setdefault(name, []).append(
+                {**_forwarded_use(action, listed, kinds[0], "kinesis"), "calledVia": KINESIS_CALLED_VIA,
+                 "context": {"member": "EncryptionContext", "key": context["key"], "arn": "resource"}})
+    return {"kinesis": found} if found else {}
+
+
 def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                   ) -> dict[str, dict[str, list[dict]]]:
@@ -5790,7 +5874,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **dynamodb_forwarded(documents, load_dynamodb_kms_permissions()),
                       **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services()),
                       **sns_forwarded(documents, load_sns_kms_permissions(), load_via_services()),
-                      **lambda_forwarded(documents, load_lambda_kms_permissions())},
+                      **lambda_forwarded(documents, load_lambda_kms_permissions()),
+                      **kinesis_forwarded(documents, load_kinesis_kms_permissions(), load_via_services())},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
@@ -6916,6 +7001,12 @@ def main(argv: list[str] | None = None) -> int:
                           f"pages do (run tools/aws/fetch_lambda_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_kinesis_kms_permissions
+                if fetch_kinesis_kms_permissions.stale(load_kinesis_kms_permissions(), *fetch_kinesis_kms_permissions.fetch_all()):
+                    print(f"error: {KINESIS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon Kinesis Data Streams "
+                          f"pages do (run tools/aws/fetch_kinesis_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_elbv2_access_log_delivery
                 if fetch_elbv2_access_log_delivery.stale(
                         load_elbv2_access_log_delivery(),
@@ -7129,7 +7220,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **dynamodb_forwarded(documents, load_dynamodb_kms_permissions()),
                                   **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services()),
                                   **sns_forwarded(documents, load_sns_kms_permissions(), load_via_services()),
-                                  **lambda_forwarded(documents, load_lambda_kms_permissions())},
+                                  **lambda_forwarded(documents, load_lambda_kms_permissions()),
+                                  **kinesis_forwarded(documents, load_kinesis_kms_permissions(), load_via_services())},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),

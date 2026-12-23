@@ -3,6 +3,8 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -57,6 +59,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
@@ -104,6 +107,7 @@ class KinesisEventSourcePollerTest {
     private SqsService sqsService;
     private SnsService snsService;
     private S3Service s3Service;
+    private KinesisKeyAuthorizer keyAuthorizer;
     private EmulatorConfig config;
     private final PollExecutor polls = PollExecutor.onThreads();
     private final AtomicLong clock = new AtomicLong();
@@ -131,11 +135,12 @@ class KinesisEventSourcePollerTest {
         sqsService = mock(SqsService.class);
         snsService = mock(SnsService.class);
         s3Service = mock(S3Service.class);
+        keyAuthorizer = mock(KinesisKeyAuthorizer.class);
 
         poller = new KinesisEventSourcePoller(mock(Vertx.class), kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
                 new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
-                clock::get, polls);
+                keyAuthorizer, clock::get, polls);
     }
 
     @AfterEach
@@ -220,6 +225,43 @@ class KinesisEventSourcePollerTest {
                 .thenReturn("iter-0");
         when(kinesisService.getRecordsForAccount(eq(ACCOUNT), eq("iter-0"), anyInt(), eq(REGION)))
                 .thenReturn(Map.of("Records", records));
+    }
+
+    @Test
+    void theFunctionsRoleIsCheckedAsTheConsumerOfTheStreamsKey() {
+        LambdaFunction fn = stubFunctionWithRole("arn:aws:iam::000000000000:role/reader");
+        stubStreamWith(List.of(record("s1", "pk", "{}")));
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult());
+
+        pollOnce(esm());
+
+        verify(keyAuthorizer).require(Caller.role(fn.getRole()), "GetRecords", STREAM_ARN);
+        verify(executorService).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void aRoleThatMayNotUseTheStreamsKeyReadsNothingAndLeavesTheCheckpointWhereItWas() {
+        stubFunctionWithRole("arn:aws:iam::000000000000:role/reader");
+        stubStreamWith(List.of(record("s1", "pk", "{}")));
+        doThrow(new AwsException("KMSAccessDeniedException", "not allowed to kms:Decrypt", 400))
+                .when(keyAuthorizer).require(any(Caller.class), eq("GetRecords"), eq(STREAM_ARN));
+        EventSourceMapping mapping = esm();
+
+        pollOnce(mapping);
+
+        verify(kinesisService, never()).getRecordsForAccount(anyString(), anyString(), anyInt(), anyString());
+        verify(executorService, never()).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+        assertTrue(mapping.getShardSequenceNumbers().isEmpty(), "nothing was read, so nothing is checkpointed");
+        verify(esmStore, never()).saveForAccount(anyString(), any());
+    }
+
+    private LambdaFunction stubFunctionWithRole(String roleArn) {
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("fn");
+        fn.setRole(roleArn);
+        when(functionStore.getForAccount(ACCOUNT, REGION, "fn")).thenReturn(Optional.of(fn));
+        return fn;
     }
 
     private void stubFunction() {
@@ -1088,7 +1130,7 @@ class KinesisEventSourcePollerTest {
         KinesisEventSourcePoller persisted = new KinesisEventSourcePoller(vertx, kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
                 new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
-                clock::get, polls);
+                keyAuthorizer, clock::get, polls);
 
         persisted.startPersistedPollers();
 
@@ -1132,7 +1174,7 @@ class KinesisEventSourcePollerTest {
         return new KinesisEventSourcePoller(TimelineVertx.timersOn(time), kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
                 new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
-                time::currentTimeMillis, PollExecutor.inline());
+                keyAuthorizer, time::currentTimeMillis, PollExecutor.inline());
     }
 
     private int fetches() {
@@ -1292,7 +1334,8 @@ class KinesisEventSourcePollerTest {
         Vertx vertx = Vertx.vertx();
         KinesisEventSourcePoller real = new KinesisEventSourcePoller(vertx, kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
-                new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config));
+                new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
+                keyAuthorizer);
         try {
             real.startPolling(esm);
 

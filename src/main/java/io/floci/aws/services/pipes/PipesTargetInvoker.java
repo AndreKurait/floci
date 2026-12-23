@@ -9,6 +9,7 @@ import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
@@ -37,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -65,6 +67,7 @@ public class PipesTargetInvoker {
     private final RedshiftTargetAuthorizer redshiftTargetAuthorizer;
     private final SqsKeyAuthorizer sqsKeyAuthorizer;
     private final SnsKeyAuthorizer snsKeyAuthorizer;
+    private final KinesisKeyAuthorizer kinesisKeyAuthorizer;
     private final ServiceRegistry serviceRegistry;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
@@ -80,6 +83,7 @@ public class PipesTargetInvoker {
                               RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                               SqsKeyAuthorizer sqsKeyAuthorizer,
                               SnsKeyAuthorizer snsKeyAuthorizer,
+                              KinesisKeyAuthorizer kinesisKeyAuthorizer,
                               ServiceRegistry serviceRegistry,
                               ObjectMapper objectMapper,
                               EmulatorConfig config) {
@@ -93,6 +97,7 @@ public class PipesTargetInvoker {
         this.redshiftTargetAuthorizer = redshiftTargetAuthorizer;
         this.sqsKeyAuthorizer = sqsKeyAuthorizer;
         this.snsKeyAuthorizer = snsKeyAuthorizer;
+        this.kinesisKeyAuthorizer = Objects.requireNonNull(kinesisKeyAuthorizer, "kinesisKeyAuthorizer");
         this.serviceRegistry = serviceRegistry;
         this.objectMapper = objectMapper;
         this.baseUrl = config.effectiveBaseUrl();
@@ -129,6 +134,7 @@ public class PipesTargetInvoker {
             requireKeyAllowed(pipe, targetArn);
             invokeSns(targetArn, payload, region);
         } else if (AwsArnUtils.isArnFor(targetArn, "kinesis")) {
+            requireKeyAllowed(pipe, targetArn);
             invokeKinesis(targetArn, payload, region, tp, event);
         } else if (AwsArnUtils.isArnFor(targetArn, "events")) {
             invokeEventBridge(targetArn, payload, region, tp, event);
@@ -140,10 +146,10 @@ public class PipesTargetInvoker {
     }
 
     /**
-     * Why the pipe's execution role may not send to the queue or topic {@code arn} names under its KMS key: the
-     * key's policy, or the role's, does not allow the actions of a send. Empty when the queue or topic has no key
-     * to check, the role may or IAM enforcement is off. A pipe sends as its role, so the role is checked as any
-     * sender is; this is inferred, not read from a page on Pipes.
+     * Why the pipe's execution role may not send to the queue, topic or stream {@code arn} names under its KMS key:
+     * the key's policy, or the role's, does not allow the actions of a send. Empty when the queue, topic or stream
+     * has no key to check, the role may or IAM enforcement is off. A pipe sends as its role, so the role is checked
+     * as any sender is; this is inferred, not read from a page on Pipes.
      */
     Optional<String> keyRefusal(Pipe pipe, String arn) {
         if (AwsArnUtils.isArnFor(arn, "sqs")) {
@@ -152,7 +158,21 @@ public class PipesTargetInvoker {
         if (AwsArnUtils.isArnFor(arn, "sns")) {
             return snsKeyAuthorizer.roleProducerRefusal(pipe.getRoleArn(), arn);
         }
+        if (AwsArnUtils.isArnFor(arn, "kinesis")) {
+            return kinesisKeyAuthorizer.roleRefusal(pipe.getRoleArn(), "PutRecord", arn);
+        }
         return Optional.empty();
+    }
+
+    /**
+     * Why the pipe's execution role may not read the stream {@code streamArn} names, which the pipe takes its records
+     * from: the stream's key, which Kinesis decrypts a record with, is one the key's policy or the role's does not
+     * allow {@code kms:Decrypt} on. Empty when the stream has no key to check, the role may or IAM enforcement is off.
+     * The Kinesis guide asks the consumers of a stream for it and the Pipes pages name the pipe's role as the one it
+     * reads as.
+     */
+    Optional<String> streamSourceKeyRefusal(Pipe pipe, String streamArn) {
+        return kinesisKeyAuthorizer.roleRefusal(pipe.getRoleArn(), "GetRecords", streamArn);
     }
 
     /**

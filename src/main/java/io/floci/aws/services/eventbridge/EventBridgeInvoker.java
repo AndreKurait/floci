@@ -424,6 +424,7 @@ public class EventBridgeInvoker {
                 putRecord.put("Data", Base64.getEncoder().encodeToString(payload.getBytes(StandardCharsets.UTF_8)));
                 targetAccess.requireAllowed(ruleArn, ruleAccount, arn, target.getRoleArn(), "kinesis:PutRecord",
                         putRecord, streamArn.region());
+                targetAccess.requireStreamKey(ruleArn, ruleAccount, arn, target.getRoleArn());
                 kinesisService.putRecordForAccount(streamArn.accountId(), streamName,
                         payload.getBytes(StandardCharsets.UTF_8), partitionKey, streamArn.region());
                 LOG.debugv("EventBridge delivered to Kinesis: {0}", arn);

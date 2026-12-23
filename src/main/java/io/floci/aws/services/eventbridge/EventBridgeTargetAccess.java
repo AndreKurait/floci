@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -61,7 +62,7 @@ public class EventBridgeTargetAccess {
     }
 
     /**
-     * Why a delivery to the queue or topic {@code targetArn} may not use the key it is encrypted with, through
+     * Why a delivery to the queue, topic or stream {@code targetArn} may not use the key it is encrypted with, through
      * {@code roleArn}, or as EventBridge itself when null, or nothing when it may or the target has no key.
      */
     @FunctionalInterface
@@ -78,11 +79,12 @@ public class EventBridgeTargetAccess {
     public EventBridgeTargetAccess(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
                                    RoleResourceAccessAuthorizer roleAccess, ServiceRoleCallAuthorizer roleSessions,
                                    ServiceCallAuthorizer serviceCalls, SqsKeyAuthorizer queueKeys,
-                                   SnsKeyAuthorizer topicKeys) {
+                                   SnsKeyAuthorizer topicKeys, KinesisKeyAuthorizer streamKeys) {
         this(config, iamDecision(Objects.requireNonNull(serviceRoles), Objects.requireNonNull(roleAccess),
                 Objects.requireNonNull(roleSessions)),
                 policyDecision(Objects.requireNonNull(serviceCalls)),
-                targetKeyDecision(Objects.requireNonNull(queueKeys), Objects.requireNonNull(topicKeys)));
+                targetKeyDecision(Objects.requireNonNull(queueKeys), Objects.requireNonNull(topicKeys),
+                        Objects.requireNonNull(streamKeys)));
     }
 
     private EventBridgeTargetAccess(EmulatorConfig config, RoleDecision decision, PolicyDecision policyDecision,
@@ -141,12 +143,27 @@ public class EventBridgeTargetAccess {
     /**
      * Refuses a delivery to a queue or topic encrypted with a KMS key that the role, or EventBridge without one, may
      * not use: the SQS and Amazon SNS developer guides' "Key management" ask the key's policy to allow
-     * {@code events.amazonaws.com} the actions a service that sends to an encrypted queue or topic needs.
+     * {@code events.amazonaws.com} the actions a service that sends to an encrypted queue or topic needs. A Kinesis
+     * stream's key is the role's to use: the Kinesis Data Streams developer guide has the producer's role allow
+     * {@code kms:GenerateDataKey} on it.
      */
     private void requireTargetKey(String ruleArn, String ruleAccount, String targetArn, String roleArn) {
-        if (AwsArnUtils.isArnFor(targetArn, "sqs") || AwsArnUtils.isArnFor(targetArn, "sns")) {
+        if (AwsArnUtils.isArnFor(targetArn, "sqs") || AwsArnUtils.isArnFor(targetArn, "sns")
+                || AwsArnUtils.isArnFor(targetArn, "kinesis")) {
             targetKeyDecision.refusal(ruleArn, ruleAccount, targetArn, roleArn)
                     .ifPresent(reason -> refuse(ruleArn, targetArn, reason));
+        }
+    }
+
+    /**
+     * Refuses, under IAM enforcement, a delivery to the Kinesis stream {@code streamArn} through {@code roleArn} when
+     * the stream is encrypted with a KMS key the role may not use for {@code kms:GenerateDataKey}.
+     *
+     * @throws AwsException {@code AccessDeniedException} when the role may not use the stream's key
+     */
+    public void requireStreamKey(String ruleArn, String ruleAccount, String streamArn, String roleArn) {
+        if (enforced()) {
+            requireTargetKey(ruleArn, ruleAccount, streamArn, roleArn);
         }
     }
 
@@ -288,8 +305,14 @@ public class EventBridgeTargetAccess {
      * policy for EventBridge to an encrypted topic; a queue's key is decided for the rule, as the SQS guide lists
      * CloudWatch Events among the services that send {@code aws:SourceArn}.
      */
-    private static TargetKeyDecision targetKeyDecision(SqsKeyAuthorizer queueKeys, SnsKeyAuthorizer topicKeys) {
+    private static TargetKeyDecision targetKeyDecision(SqsKeyAuthorizer queueKeys, SnsKeyAuthorizer topicKeys,
+                                                       KinesisKeyAuthorizer streamKeys) {
         return (ruleArn, ruleAccount, targetArn, roleArn) -> {
+            if (AwsArnUtils.isArnFor(targetArn, "kinesis")) {
+                return roleArn == null
+                        ? Optional.of("The target " + targetArn + " has no RoleArn to use its key with.")
+                        : streamKeys.roleRefusal(roleArn, "PutRecord", targetArn);
+            }
             if (AwsArnUtils.isArnFor(targetArn, "sns")) {
                 return roleArn == null
                         ? topicKeys.serviceRefusal("events", targetArn, null, null)

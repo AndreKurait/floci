@@ -239,6 +239,65 @@ aws kinesis get-records \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
+## The stream's KMS key
+
+With `floci.services.iam.enforcement-enabled` on, a put to or a read of a stream encrypted with a customer managed KMS
+key also needs the permissions the
+[developer guide](https://docs.aws.amazon.com/streams/latest/dev/permissions-user-key-KMS.html) gives for it: producers
+"must have the `kms:GenerateDataKey` permission" and consumers "must have the `kms:Decrypt` permission". The stream's
+key is the one `StartStreamEncryption` (or `CreateStream`) named: a key ID, an alias name or an ARN of a key or alias.
+
+| Operation | KMS permission | On the key |
+|-----------|----------------|------------|
+| `PutRecord`, `PutRecords` | `kms:GenerateDataKey` | the stream's key |
+| `GetRecords`, `SubscribeToShard` | `kms:Decrypt` | the stream's key |
+
+- Each request is checked against the caller's policies and the key's, with `kms:ViaService` naming
+  `kinesis.<Region>.amazonaws.com` and `aws:CalledVia` naming `kinesis.amazonaws.com`. A `PutRecords` batch is checked
+  once. The request carries the encryption context `aws:kinesis:arn`, the stream's ARN, which the guide gives as the key
+  policy condition `kms:EncryptionContext:aws:kinesis:arn`.
+- A refusal is answered as `KMSAccessDeniedException`, the code the `PutRecord`, `PutRecords` and `GetRecords` pages
+  give, with HTTP status 400, naming the action and the key. A key that KMS no longer uses, disabled or pending
+  deletion, refuses a request as `KMSDisabledException` or `KMSInvalidStateException`, with IAM enforcement on or off,
+  except for an EventBridge rule target, which is checked only with IAM enforcement on. With IAM enforcement on, a key
+  that KMS holds nothing under is refused as `KMSNotFoundException`; with it off, a stream named after a key that does
+  not exist still works.
+- The AWS managed key `alias/aws/kinesis` needs no permission of a caller in the stream's account, as the guide says of
+  the default service key; an explicit Deny on the managed key still refuses the caller.
+- A stream encrypted with a key of another account is checked on the key's policy as for any cross-account use of a key:
+  the caller's policies and the key's policy both have to allow it.
+- Only the stream's current key is asked. Records put before a stream was encrypted, or under a key it has been moved
+  off, are read under the current key's permissions, and with no check at all once encryption has been stopped.
+  Every operation other than the four above asks nothing of the key.
+  The AWS pages say that `StartStreamEncryption`, `StopStreamEncryption` and the key administration need KMS
+  permissions of their own; Floci does not check those.
+- The guide does not say whether a request answered from a data key Kinesis holds skips the caller's permissions, so
+  every request is checked and a permission removed takes effect on the next one.
+
+Callers that put records to, or read records from, an encrypted stream as a role are checked as that role, on the key's
+policy and the role's own, as the guide's consumers (Amazon Managed Service for Apache Flink, AWS Lambda) are given
+`kms:Decrypt` through their role. Each is listed with the AWS page that covers it:
+
+| Caller | Checked as | AWS page |
+|--------|------------|----------|
+| API clients over JSON and CBOR | the signer | the guide's [user-generated KMS keys](https://docs.aws.amazon.com/streams/latest/dev/permissions-user-key-KMS.html) |
+| API Gateway AWS integration | the integration's caller | the API Gateway AWS service integration page, which says nothing about KMS, so the caller is checked as it is on a direct call |
+| Lambda event source mappings | the function's execution role (`kms:Decrypt`, once per poll) | the same guide page: "add the `kms:Decrypt` permission to the roles that these consumers use" |
+| EventBridge Pipes, as source and as target | the pipe's role | the [Pipes permissions page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html) says nothing about KMS for Kinesis, so this is inferred from the guide above |
+| Redshift streaming ingestion | the external schema's `IamRole` (`kms:Decrypt`, once per refresh, after the role's Kinesis actions) | [Getting started with streaming ingestion](https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html): the policy it gives for an encrypted stream allows `kms:Decrypt` on the key |
+| EventBridge rule targets | the target's `RoleArn` | the [EventBridge identity-based policies page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-identity-based.html) says nothing about KMS for Kinesis, so this is inferred from the guide above |
+
+Not checked, because the AWS page for the caller does not say what it needs of the key, or the caller writes as the
+service:
+
+| Caller | Page |
+|--------|------|
+| CloudWatch Logs subscription filters and destinations | [Subscription filters](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html): the role policy it gives has no KMS statement |
+| Firehose reading a stream | [Firehose encryption](https://docs.aws.amazon.com/firehose/latest/dev/encryption.html): "Kinesis Data Streams first decrypts the data and then sends it to Amazon Data Firehose", with no permission named for the delivery stream's role |
+| DynamoDB Kinesis streaming destinations | [Streaming to Kinesis](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds.html): writes as the service, and the page says only that the stream data is encrypted at rest |
+| IoT rule `kinesis` action | [Kinesis rule action](https://docs.aws.amazon.com/iot/latest/developerguide/kinesis-rule-action.html): "the service must have permission to use the AWS KMS key on the caller's behalf", with no KMS action named |
+| `ReceiveQueueRecords`, `ReceiveDeadLetterQueueRecords` | the guide lists them for Kinesis queues, which Floci does not implement |
+
 ## Resource policy configuration
 
 `PutResourcePolicy`, `GetResourcePolicy`, and `DeleteResourcePolicy` store resource policy

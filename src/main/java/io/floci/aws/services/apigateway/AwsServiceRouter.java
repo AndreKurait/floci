@@ -152,8 +152,8 @@ public class AwsServiceRouter {
      *                    managed key of the data it reads or writes, Parameter Store on the key a SecureString value
      *                    it decrypts is encrypted under and the secret a reference names, Secrets Manager on the
      *                    key a secret's value is encrypted with and each secret of a batch, CloudWatch Logs on the
-     *                    key of a log group, DynamoDB on the key of a table, SQS on the key of a queue and SNS on
-     *                    the key of a topic
+     *                    key of a log group, DynamoDB on the key of a table, SQS on the key of a queue, SNS on
+     *                    the key of a topic and Kinesis on the key of a stream
      * @return the service response
      */
     public Response invoke(String service, String action, JsonNode requestBody, String region,
@@ -176,7 +176,7 @@ public class AwsServiceRouter {
                 case "ssm" -> caller.roleArn() == null
                         ? ssmHandler.handle(action, requestBody, region, caller.authorization(), null)
                         : ssmHandler.handleAsRole(action, requestBody, region, caller.roleArn());
-                case "kinesis" -> kinesisHandler.handle(action, requestBody, region);
+                case "kinesis" -> kinesisHandler.handle(action, requestBody, region, caller.caller());
                 case "logs" -> logsHandler.handle(action, requestBody, region, caller.caller());
                 case "monitoring" -> metricsHandler.handle(action, requestBody, region);
                 case "secretsmanager" -> secretsManagerHandler.handle(action, requestBody, region, caller.caller());

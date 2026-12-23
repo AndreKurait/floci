@@ -5814,3 +5814,60 @@ def test_what_the_lambda_pages_give_other_than_lambdas_endpoint_key_and_actions_
     without_grant[1]["Actions"] = [action for action in without_grant[1]["Actions"] if action["Name"] != "CreateGrant"]
     with pytest.raises(ValueError, match="kms:CreateGrant, which the Service Reference does not give a key alone"):
         r.lambda_forwarded(without_grant, source, lambda_model())
+
+
+def kinesis_documents() -> list[dict]:
+    """The Service Reference's Amazon Kinesis Data Streams operations and the AWS KMS actions they ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    names = ("PutRecord", "PutRecords", "GetRecords", "SubscribeToShard", "DescribeStream")
+    return [{"Name": "kinesis", "Operations": [{"Name": name} for name in names]},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in ("Decrypt", "GenerateDataKey")]}]
+
+
+def test_a_kinesis_put_asks_kms_for_a_data_key_and_a_read_to_decrypt_via_kinesis() -> None:
+    found = r.kinesis_forwarded(kinesis_documents(), r.load_kinesis_kms_permissions(), r.load_via_services())
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "kinesis", "calledVia": "kinesis.amazonaws.com",
+           "context": {"member": "EncryptionContext", "key": "aws:kinesis:arn", "arn": "resource"}}
+    put = [{"action": "kms:GenerateDataKey", **use}]
+    read = [{"action": "kms:Decrypt", **use}]
+    assert found == {"kinesis": {"GetRecords": read, "PutRecord": put, "PutRecords": put, "SubscribeToShard": read}}
+    assert r.kinesis_forwarded([document for document in kinesis_documents() if document["Name"] != "kinesis"],
+                               r.load_kinesis_kms_permissions(), r.load_via_services()) == {}
+
+
+def test_kinesis_kms_uses_the_pages_do_not_give_are_refused() -> None:
+    source = r.load_kinesis_kms_permissions()
+    via = r.load_via_services()
+    # A producer asking for an action the page does not say it needs, or a consumer for the producer's, is refused.
+    with pytest.raises(ValueError, match="does not say its caller needs"):
+        r.kinesis_forwarded(kinesis_documents(), source, via, {"PutRecord": ("kms:GenerateDataKey", "kms:Encrypt")})
+    with pytest.raises(ValueError, match="does not say its caller needs"):
+        r.kinesis_forwarded(kinesis_documents(), source, via, {"GetRecords": ("kms:GenerateDataKey",)})
+    # An operation the API pages give no AWS KMS errors is refused, an unlisted one is left out.
+    with pytest.raises(ValueError, match="do not give DescribeStream"):
+        r.kinesis_forwarded(kinesis_documents(), source, via, {"DescribeStream": ("kms:Decrypt",)})
+    assert r.kinesis_forwarded(kinesis_documents(), source, via, {"ListShards": ("kms:Decrypt",)}) == {}
+
+
+def test_a_kinesis_endpoint_the_kms_guide_names_otherwise_or_an_action_without_a_key_is_refused() -> None:
+    source = r.load_kinesis_kms_permissions()
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.kinesis_forwarded(kinesis_documents(), source,
+                            {r.KINESIS_VIA_SERVICE_NAME: "streams.AWS_region.amazonaws.com"})
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.kinesis_forwarded(kinesis_documents(), source, {})
+    documents = kinesis_documents()
+    documents[1]["Actions"][0]["Resources"] = [{"Name": "key"}, {"Name": "alias"}]
+    with pytest.raises(ValueError, match="does not give a key alone"):
+        r.kinesis_forwarded(documents, source, r.load_via_services())
+
+
+def test_a_kinesis_guide_whose_condition_key_or_policies_changed_is_refused() -> None:
+    source = r.load_kinesis_kms_permissions()
+    via = r.load_via_services()
+    moved = {**source, "encryptionContext": {**source["encryptionContext"], "conditionKey": "kms:ViaService"}}
+    with pytest.raises(ValueError, match="condition key does not match"):
+        r.kinesis_forwarded(kinesis_documents(), moved, via)
+    producer = {**source["producer"], "example": {**source["producer"]["example"], "alsoAllows": ["kinesis:PutRecord"]}}
+    with pytest.raises(ValueError, match="no longer give"):
+        r.kinesis_forwarded(kinesis_documents(), {**source, "producer": producer}, via)

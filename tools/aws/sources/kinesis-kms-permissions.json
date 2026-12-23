@@ -1,0 +1,177 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/streams/latest/dev/permissions-user-key-KMS.html",
+      "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecord.html",
+      "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html",
+      "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_GetRecords.html",
+      "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_SubscribeToShard.html",
+      "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_StartStreamEncryption.html"
+    ],
+    "fetcher": "kms-messaging-tmp/kinesis-draft/fetch_kinesis_kms_permissions.py",
+    "retrieved": "2026-12-22",
+    "note": "What the pages say a producer to and a consumer of an Amazon Kinesis data stream encrypted with a customer managed key need of AWS KMS, as they stand: what each needs, the encryption context, the key Kinesis Data Streams owns and the errors a refused request gets."
+  },
+  "producer": {
+    "sentence": "Your Kinesis stream producers must have the kms:GenerateDataKey permission.",
+    "needed": [
+      "kms:GenerateDataKey"
+    ],
+    "example": {
+      "actions": [
+        "kms:GenerateDataKey"
+      ],
+      "alsoAllows": [
+        "kinesis:PutRecord",
+        "kinesis:PutRecords"
+      ]
+    }
+  },
+  "consumer": {
+    "sentence": "Your Kinesis stream consumers must have the kms:Decrypt permission.",
+    "needed": [
+      "kms:Decrypt"
+    ],
+    "example": {
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "alsoAllows": [
+        "kinesis:GetRecords",
+        "kinesis:DescribeStream"
+      ]
+    },
+    "roles": {
+      "sentence": "Amazon Managed Service for Apache Flink and AWS Lambda use roles to consume Kinesis streams. Make sure to add the kms:Decrypt permission to the roles that these consumers use.",
+      "consumers": [
+        "Amazon Managed Service for Apache Flink",
+        "AWS Lambda"
+      ]
+    }
+  },
+  "encryptionContext": {
+    "sentence": "Kinesis Data Streams uses the stream ARN as the encryption context in all AWS KMS calls.",
+    "key": "aws:kinesis:arn",
+    "conditionKey": "kms:EncryptionContext:aws:kinesis:arn"
+  },
+  "defaultKey": {
+    "sentence": "The use of the default service key for encryption does not require application of custom IAM permissions.",
+    "alias": "alias/aws/kinesis"
+  },
+  "errors": {
+    "PutRecord": {
+      "KMSAccessDenied": {
+        "description": "The ciphertext references a key that doesn't exist or that you don't have access to.",
+        "httpStatus": 400
+      },
+      "KMSDisabled": {
+        "description": "The request was rejected because the specified KMS key isn't enabled.",
+        "httpStatus": 400
+      },
+      "KMSInvalidState": {
+        "description": "The request was rejected because the state of the specified resource isn't valid for this request. For more information, see How Key State Affects Use of a Customer Master Key in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      },
+      "KMSNotFound": {
+        "description": "The request was rejected because the specified entity or resource can't be found.",
+        "httpStatus": 400
+      },
+      "KMSOptInRequired": {
+        "description": "The AWS access key ID needs a subscription for the service.",
+        "httpStatus": 400
+      },
+      "KMSThrottling": {
+        "description": "The request was denied due to request throttling. For more information about throttling, see Limits in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      }
+    },
+    "PutRecords": {
+      "KMSAccessDenied": {
+        "description": "The ciphertext references a key that doesn't exist or that you don't have access to.",
+        "httpStatus": 400
+      },
+      "KMSDisabled": {
+        "description": "The request was rejected because the specified KMS key isn't enabled.",
+        "httpStatus": 400
+      },
+      "KMSInvalidState": {
+        "description": "The request was rejected because the state of the specified resource isn't valid for this request. For more information, see How Key State Affects Use of a Customer Master Key in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      },
+      "KMSNotFound": {
+        "description": "The request was rejected because the specified entity or resource can't be found.",
+        "httpStatus": 400
+      },
+      "KMSOptInRequired": {
+        "description": "The AWS access key ID needs a subscription for the service.",
+        "httpStatus": 400
+      },
+      "KMSThrottling": {
+        "description": "The request was denied due to request throttling. For more information about throttling, see Limits in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      }
+    },
+    "GetRecords": {
+      "KMSAccessDenied": {
+        "description": "The ciphertext references a key that doesn't exist or that you don't have access to.",
+        "httpStatus": 400
+      },
+      "KMSDisabled": {
+        "description": "The request was rejected because the specified KMS key isn't enabled.",
+        "httpStatus": 400
+      },
+      "KMSInvalidState": {
+        "description": "The request was rejected because the state of the specified resource isn't valid for this request. For more information, see How Key State Affects Use of a Customer Master Key in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      },
+      "KMSNotFound": {
+        "description": "The request was rejected because the specified entity or resource can't be found.",
+        "httpStatus": 400
+      },
+      "KMSOptInRequired": {
+        "description": "The AWS access key ID needs a subscription for the service.",
+        "httpStatus": 400
+      },
+      "KMSThrottling": {
+        "description": "The request was denied due to request throttling. For more information about throttling, see Limits in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      }
+    },
+    "StartStreamEncryption": {
+      "KMSAccessDenied": {
+        "description": "The ciphertext references a key that doesn't exist or that you don't have access to.",
+        "httpStatus": 400
+      },
+      "KMSDisabled": {
+        "description": "The request was rejected because the specified KMS key isn't enabled.",
+        "httpStatus": 400
+      },
+      "KMSInvalidState": {
+        "description": "The request was rejected because the state of the specified resource isn't valid for this request. For more information, see How Key State Affects Use of a Customer Master Key in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      },
+      "KMSNotFound": {
+        "description": "The request was rejected because the specified entity or resource can't be found.",
+        "httpStatus": 400
+      },
+      "KMSOptInRequired": {
+        "description": "The AWS access key ID needs a subscription for the service.",
+        "httpStatus": 400
+      },
+      "KMSThrottling": {
+        "description": "The request was denied due to request throttling. For more information about throttling, see Limits in the AWS Key Management Service Developer Guide.",
+        "httpStatus": 400
+      }
+    },
+    "SubscribeToShard": {
+      "eventStream": [
+        "KMSAccessDenied",
+        "KMSDisabled",
+        "KMSInvalidState",
+        "KMSNotFound",
+        "KMSOptInRequired",
+        "KMSThrottling"
+      ]
+    }
+  }
+}

@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 class KinesisListStreamsTest {
 
@@ -26,7 +27,8 @@ class KinesisListStreamsTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final KinesisService service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
             new RegionResolver(REGION, "000000000000"));
-    private final KinesisJsonHandler handler = new KinesisJsonHandler(service, mapper, 300_000);
+    private final KinesisJsonHandler handler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class),
+            mapper, 300_000);
 
     @Test
     void pagesSortedNamesUsingAnExclusiveStartName() throws Exception {

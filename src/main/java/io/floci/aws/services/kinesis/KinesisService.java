@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -338,6 +339,36 @@ public class KinesisService implements ResourceProvider {
             throw new AwsException("ResourceNotFoundException", "Stream " + streamName + " not found", 400);
         }
         return stream;
+    }
+
+    /**
+     * The key the stream an ARN names is encrypted under, read in the account and Region the ARN names rather than the
+     * caller's: the key id, alias name or key or alias ARN {@code StartStreamEncryption} or {@code CreateStream} was
+     * given. Empty when there is no such stream or it is not encrypted with a KMS key.
+     */
+    public Optional<String> findStreamKey(String streamArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(streamArn);
+        String key = regionKey(arn.region(), arn.resourceId());
+        Optional<KinesisStream> stream = store instanceof AccountAwareStorageBackend<KinesisStream> aware
+                ? aware.getForAccountMigratingLegacy(arn.accountId(), key,
+                        stored -> streamArn.equals(stored.getStreamArn()))
+                : store.get(key);
+        return stream.filter(stored -> streamArn.equals(stored.getStreamArn()))
+                .filter(stored -> "KMS".equals(stored.getEncryptionType()))
+                .map(KinesisStream::getKeyId)
+                .filter(keyId -> keyId != null && !keyId.isBlank());
+    }
+
+    /**
+     * The ARN of the stream a shard iterator reads, in the caller's account and {@code region}, for a check of the
+     * caller on the stream before the records are read.
+     */
+    public String streamArnOfIterator(String shardIterator, String region) {
+        String[] parts = decodeShardIterator(shardIterator);
+        // An invalid iterator is refused as one before its stream is looked up, as GetRecords does.
+        parseIteratorIndex(parts[4]);
+        parseIteratorTimestamp(parts);
+        return resolveStream(parts[0], region).getStreamArn();
     }
 
     public String getResourcePolicy(String resourceArn, String region) {
@@ -1392,6 +1423,18 @@ public class KinesisService implements ResourceProvider {
         }
     }
 
+    /** The timestamp an iterator carries in its sixth part; null when it has none. */
+    private static Long parseIteratorTimestamp(String[] parts) {
+        if (parts.length < 6 || parts[5].isEmpty()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(parts[5]);
+        } catch (NumberFormatException e) {
+            throw new AwsException("InvalidArgumentException", "Invalid timestamp in shard iterator", 400);
+        }
+    }
+
     public Map<String, Object> getRecords(String shardIterator, Integer limit, String region) {
         String[] parts = decodeShardIterator(shardIterator);
 
@@ -1400,14 +1443,7 @@ public class KinesisService implements ResourceProvider {
         String type = parts[2];
         String startSeq = parts[3];
         int lastIndex = parseIteratorIndex(parts[4]);
-        Long timestampMillis = null;
-        if (parts.length >= 6 && !parts[5].isEmpty()) {
-            try {
-                timestampMillis = Long.parseLong(parts[5]);
-            } catch (NumberFormatException e) {
-                throw new AwsException("InvalidArgumentException", "Invalid timestamp in shard iterator", 400);
-            }
-        }
+        Long timestampMillis = parseIteratorTimestamp(parts);
 
         ShardReadSnapshot read = snapshotShard(null, streamName, shardId, region);
         KinesisShard.RecordsSnapshot snapshot = read.records();
@@ -1690,14 +1726,7 @@ public class KinesisService implements ResourceProvider {
         String type = parts[2];
         String startSeq = parts[3];
         int lastIndex = parseIteratorIndex(parts[4]);
-        Long timestampMillis = null;
-        if (parts.length >= 6 && !parts[5].isEmpty()) {
-            try {
-                timestampMillis = Long.parseLong(parts[5]);
-            } catch (NumberFormatException e) {
-                throw new AwsException("InvalidArgumentException", "Invalid timestamp in shard iterator", 400);
-            }
-        }
+        Long timestampMillis = parseIteratorTimestamp(parts);
 
         ShardReadSnapshot read = snapshotShard(accountId, streamName, shardId, region);
         KinesisShard.RecordsSnapshot snapshot = read.records();

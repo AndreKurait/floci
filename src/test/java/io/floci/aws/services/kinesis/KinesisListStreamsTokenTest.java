@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 class KinesisListStreamsTokenTest {
 
@@ -31,7 +32,8 @@ class KinesisListStreamsTokenTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final KinesisService service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
             new RegionResolver(REGION, "000000000000"));
-    private final KinesisJsonHandler handler = new KinesisJsonHandler(service, mapper, 300_000);
+    private final KinesisJsonHandler handler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class),
+            mapper, 300_000);
 
     @Test
     void collectsAllOneHundredFiftyStreamsUsingOnlyNextToken() {
@@ -121,7 +123,8 @@ class KinesisListStreamsTokenTest {
     void usesConfiguredExpiryForBothListOperations(String operation) {
         service.createStream("a", 3, REGION);
         service.createStream("b", 1, REGION);
-        KinesisJsonHandler expiringHandler = new KinesisJsonHandler(service, mapper, 0);
+        KinesisJsonHandler expiringHandler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class),
+                mapper, 0);
         Map<String, ?> firstRequest = "ListStreams".equals(operation)
                 ? Map.of("Limit", 1) : Map.of("StreamName", "a", "MaxResults", 1);
         String token;
@@ -187,7 +190,8 @@ class KinesisListStreamsTokenTest {
         service.createStream("a", 3, REGION);
         service.createStream("b", 1, REGION);
         ManualClock clock = new ManualClock(Instant.parse("2026-01-01T00:00:00Z"));
-        KinesisJsonHandler timedHandler = new KinesisJsonHandler(service, mapper, 300_000, clock);
+        KinesisJsonHandler timedHandler = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class),
+                mapper, 300_000, clock);
         Map<String, ?> firstRequest = "ListStreams".equals(operation)
                 ? Map.of("Limit", 1) : Map.of("StreamName", "a", "MaxResults", 1);
         String token;
@@ -212,9 +216,10 @@ class KinesisListStreamsTokenTest {
         service.createStream("a", 3, REGION);
         service.createStream("b", 1, REGION);
         Instant start = Instant.parse("2026-01-01T00:00:00Z");
-        KinesisJsonHandler issuer = new KinesisJsonHandler(service, mapper, 300_000,
+        KinesisJsonHandler issuer = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class), mapper, 300_000,
                 new ManualClock(start.plusMillis(1)));
-        KinesisJsonHandler reader = new KinesisJsonHandler(service, mapper, 300_000, new ManualClock(start));
+        KinesisJsonHandler reader = new KinesisJsonHandler(service, mock(KinesisKeyAuthorizer.class),
+                mapper, 300_000, new ManualClock(start));
         Map<String, ?> firstRequest = "ListStreams".equals(operation)
                 ? Map.of("Limit", 1) : Map.of("StreamName", "a", "MaxResults", 1);
         String token;

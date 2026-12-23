@@ -5932,6 +5932,64 @@
           }
         }
       ]
+    },
+    "kinesis": {
+      "GetRecords": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "calledVia": "kinesis.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:kinesis:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PutRecord": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "calledVia": "kinesis.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:kinesis:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PutRecords": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "calledVia": "kinesis.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:kinesis:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "SubscribeToShard": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "calledVia": "kinesis.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:kinesis:arn",
+            "arn": "resource"
+          }
+        }
+      ]
     }
   },
   "forwardedKeys": {

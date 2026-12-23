@@ -363,7 +363,7 @@ public class AwsJson11Controller {
             case "logs" -> cloudWatchLogsHandler.handle(action, request, region, Caller.signer(authorization));
             case "secretsmanager" -> secretsManagerJsonHandler.handle(action, request, region,
                     Caller.signer(authorization));
-            case "kinesis" -> kinesisJsonHandler.handle(action, request, region);
+            case "kinesis" -> kinesisJsonHandler.handle(action, request, region, Caller.signer(authorization));
             case "kinesisanalytics" -> kinesisAnalyticsV2JsonHandler.handle(action, request, region);
             case "apigatewayv2" -> apigwV2JsonHandler.handle(action, request, region);
             case "kms" -> kmsJsonHandler.handle(action, request, region);

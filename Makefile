@@ -1079,6 +1079,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_sns_kms_permissions.py \
 	tools/aws/sources/lambda-kms-permissions.json tools/aws/fetch_lambda_kms_permissions.py \
 	tools/aws/test_fetch_lambda_kms_permissions.py \
+	tools/aws/sources/kinesis-kms-permissions.json tools/aws/fetch_kinesis_kms_permissions.py \
+	tools/aws/test_fetch_kinesis_kms_permissions.py \
 	tools/aws/sources/lambda-response-permissions.json tools/aws/fetch_lambda_response_permissions.py \
 	tools/aws/test_fetch_lambda_response_permissions.py \
 	tools/aws/sources/bedrock-runtime-required-actions.json tools/aws/fetch_bedrock_runtime_required_actions.py \

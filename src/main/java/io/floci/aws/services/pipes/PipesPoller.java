@@ -249,8 +249,9 @@ public class PipesPoller implements Resettable {
     }
 
     /**
-     * Logs why the pipe's role may not read its source queue, once: a pipe polls every second, so the same reason
-     * is not logged again until a poll finds the queue readable or empty, the reason changes or the pipe stops.
+     * Logs why the pipe's role may not read its source queue or stream, once: a pipe polls every second, so the same
+     * reason is not logged again until a poll finds the source readable or empty, the reason changes or the pipe
+     * stops.
      *
      * @return whether the reason was logged
      */
@@ -258,7 +259,7 @@ public class PipesPoller implements Resettable {
         if (reason.equals(sourceRefusals.put(pipeKey(pipe), reason))) {
             return false;
         }
-        LOG.warnv("Pipe {0}: its role may not read queue {1}: {2}", pipe.getName(), pipe.getSource(), reason);
+        LOG.warnv("Pipe {0}: its role may not read {1}: {2}", pipe.getName(), pipe.getSource(), reason);
         return true;
     }
 
@@ -386,6 +387,14 @@ public class PipesPoller implements Resettable {
                 current != null && Objects.equals(current.streamCreated(), streamCreated)
                         ? current
                         : new KinesisProgress(streamCreated, new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet()));
+        // The pipe's role decrypts what the stream's key encrypted, as the Kinesis guide asks of a consumer of a stream
+        // that uses a customer managed key: kms:Decrypt. A role that may not reads nothing, and the iterators stay.
+        Optional<String> unreadable = targetInvoker.streamSourceKeyRefusal(pipe, stream.getStreamArn());
+        if (unreadable.isPresent()) {
+            warnSourceRefusal(pipe, unreadable.get());
+            return;
+        }
+        sourceRefusals.remove(pipeKey(pipe));
         Set<String> listed = new HashSet<>();
         stream.getShards().forEach(shard -> listed.add(shard.getShardId()));
         for (KinesisShard shard : stream.getShards()) {

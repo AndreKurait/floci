@@ -7,6 +7,8 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
@@ -36,6 +38,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -59,6 +62,7 @@ public class KinesisEventSourcePoller implements Resettable {
     private final ObjectMapper objectMapper;
     private final PipesFilterMatcher filterMatcher;
     private final StreamBatchFailures batchFailures;
+    private final KinesisKeyAuthorizer keyAuthorizer;
     private final LongSupplier clock;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
     final ConcurrentHashMap<String, Boolean> activePolls = new ConcurrentHashMap<>();
@@ -80,9 +84,10 @@ public class KinesisEventSourcePoller implements Resettable {
                                      EsmStore esmStore, EmulatorConfig config,
                                      ObjectMapper objectMapper,
                                      PipesFilterMatcher filterMatcher,
-                                     StreamBatchFailures batchFailures) {
+                                     StreamBatchFailures batchFailures,
+                                     KinesisKeyAuthorizer keyAuthorizer) {
         this(vertx, kinesisService, executorService, targetResolver, esmStore, config, objectMapper,
-                filterMatcher, batchFailures, System::currentTimeMillis);
+                filterMatcher, batchFailures, keyAuthorizer, System::currentTimeMillis);
     }
 
     KinesisEventSourcePoller(Vertx vertx, KinesisService kinesisService,
@@ -92,9 +97,10 @@ public class KinesisEventSourcePoller implements Resettable {
                              ObjectMapper objectMapper,
                              PipesFilterMatcher filterMatcher,
                              StreamBatchFailures batchFailures,
+                             KinesisKeyAuthorizer keyAuthorizer,
                              LongSupplier clock) {
         this(vertx, kinesisService, executorService, targetResolver, esmStore, config, objectMapper,
-                filterMatcher, batchFailures, clock, newPollExecutor());
+                filterMatcher, batchFailures, keyAuthorizer, clock, newPollExecutor());
     }
 
     /** Test seam: {@code pollExecutor} runs the polls, so a test can wait for them or run them inline. */
@@ -105,6 +111,7 @@ public class KinesisEventSourcePoller implements Resettable {
                              ObjectMapper objectMapper,
                              PipesFilterMatcher filterMatcher,
                              StreamBatchFailures batchFailures,
+                             KinesisKeyAuthorizer keyAuthorizer,
                              LongSupplier clock,
                              ExecutorService pollExecutor) {
         this.vertx = vertx;
@@ -116,6 +123,7 @@ public class KinesisEventSourcePoller implements Resettable {
         this.objectMapper = objectMapper;
         this.filterMatcher = filterMatcher;
         this.batchFailures = batchFailures;
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer, "keyAuthorizer");
         this.clock = clock;
         this.pollExecutor = pollExecutor;
     }
@@ -207,6 +215,17 @@ public class KinesisEventSourcePoller implements Resettable {
                 String streamName = streamNameFromArn(esm.getEventSourceArn());
                 KinesisStream stream = kinesisService.describeStreamForAccount(
                         esm.getAccountId(), streamName, esm.getRegion());
+
+                // The execution role decrypts what the stream's key encrypted, as the Kinesis developer guide asks of
+                // a consumer of a stream that uses a customer managed key: kms:Decrypt on its role. A role that may
+                // not reads nothing, and the checkpoints stay where they were.
+                try {
+                    keyAuthorizer.require(Caller.role(fn.getRole()), "GetRecords", stream.getStreamArn());
+                } catch (AwsException e) {
+                    LOG.warnv("Kinesis ESM {0}: the role of function {1} may not read stream {2}: {3}",
+                            esm.getUuid(), fn.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
+                    return;
+                }
 
                 for (KinesisShard shard : stream.getShards()) {
                     pollShard(esm, fn, streamName, shard.getShardId());

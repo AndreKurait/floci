@@ -9,6 +9,7 @@ import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -32,6 +33,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -47,22 +49,27 @@ public class KinesisJsonHandler {
             "ExplicitHashKey must be a string.";
 
     private final KinesisService service;
+    private final KinesisKeyAuthorizer keyAuthorizer;
     private final ObjectMapper objectMapper;
     private final long nextTokenTtlMillis;
     private final Clock clock;
 
     @Inject
-    public KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, EmulatorConfig config) {
-        this(service, objectMapper, config.services().kinesis().listShardsNextTokenTtlMillis());
+    public KinesisJsonHandler(KinesisService service, KinesisKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper,
+                              EmulatorConfig config) {
+        this(service, keyAuthorizer, objectMapper, config.services().kinesis().listShardsNextTokenTtlMillis());
     }
 
-    KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, long nextTokenTtlMillis) {
-        this(service, objectMapper, nextTokenTtlMillis, Clock.systemUTC());
+    KinesisJsonHandler(KinesisService service, KinesisKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper,
+                       long nextTokenTtlMillis) {
+        this(service, keyAuthorizer, objectMapper, nextTokenTtlMillis, Clock.systemUTC());
     }
 
     /** As above, with the clock a NextToken is issued on and its age is measured on. */
-    KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, long nextTokenTtlMillis, Clock clock) {
+    KinesisJsonHandler(KinesisService service, KinesisKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper,
+                       long nextTokenTtlMillis, Clock clock) {
         this.service = service;
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer, "keyAuthorizer");
         this.objectMapper = objectMapper;
         this.nextTokenTtlMillis = nextTokenTtlMillis;
         this.clock = clock;
@@ -76,7 +83,19 @@ public class KinesisJsonHandler {
     private static final Set<String> DRY_RUN_OPERATIONS =
             Set.of("PutRecord", "PutRecords", "GetShardIterator", "GetRecords", "SubscribeToShard");
 
-    public Response handle(String action, JsonNode request, String region) {
+    /**
+     * Handles a request that carries no credentials of its own, for a test: with IAM enforcement on, the key check of
+     * an encrypted stream refuses it, as it does any request that names no caller.
+     */
+    Response handle(String action, JsonNode request, String region) {
+        return handle(action, request, region, Caller.signer(null));
+    }
+
+    /**
+     * @param caller who the request is made as, which Kinesis checks on the customer managed KMS key of the stream
+     *               {@code PutRecord}, {@code PutRecords}, {@code GetRecords} and {@code SubscribeToShard} use
+     */
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
         boolean dryRun = DRY_RUN_OPERATIONS.contains(action) && JsonBooleanCoercion.fromJson(request.path("DryRun"),
                 "NUMBER_VALUE can not be converted to a Boolean");
         Supplier<Response> operation = switch (action) {
@@ -92,7 +111,7 @@ public class KinesisJsonHandler {
             case "DeregisterStreamConsumer" -> () -> handleDeregisterStreamConsumer(request, region);
             case "DescribeStreamConsumer" -> () -> handleDescribeStreamConsumer(request, region);
             case "ListStreamConsumers" -> () -> handleListStreamConsumers(request, region);
-            case "SubscribeToShard" -> () -> handleSubscribeToShard(request, region, dryRun);
+            case "SubscribeToShard" -> () -> handleSubscribeToShard(request, region, dryRun, caller);
             case "AddTagsToStream" -> () -> handleAddTagsToStream(request, region);
             case "RemoveTagsFromStream" -> () -> handleRemoveTagsFromStream(request, region);
             case "ListTagsForStream" -> () -> handleListTagsForStream(request, region);
@@ -103,10 +122,10 @@ public class KinesisJsonHandler {
             case "StopStreamEncryption" -> () -> handleStopStreamEncryption(request, region);
             case "SplitShard" -> () -> handleSplitShard(request, region);
             case "MergeShards" -> () -> handleMergeShards(request, region);
-            case "PutRecord" -> () -> handlePutRecord(request, region, dryRun);
-            case "PutRecords" -> () -> handlePutRecords(request, region, dryRun);
+            case "PutRecord" -> () -> handlePutRecord(request, region, dryRun, caller);
+            case "PutRecords" -> () -> handlePutRecords(request, region, dryRun, caller);
             case "GetShardIterator" -> () -> handleGetShardIterator(request, region, dryRun);
-            case "GetRecords" -> () -> handleGetRecords(request, region, dryRun);
+            case "GetRecords" -> () -> handleGetRecords(request, region, dryRun, caller);
             case "ListShards" -> () -> handleListShards(request, region);
             case "IncreaseStreamRetentionPeriod" -> () -> handleIncreaseStreamRetentionPeriod(request, region);
             case "DecreaseStreamRetentionPeriod" -> () -> handleDecreaseStreamRetentionPeriod(request, region);
@@ -438,7 +457,7 @@ public class KinesisJsonHandler {
     }
 
     @SuppressWarnings("unchecked")
-    private Response handleSubscribeToShard(JsonNode request, String region, boolean dryRun) {
+    private Response handleSubscribeToShard(JsonNode request, String region, boolean dryRun, Caller caller) {
         String consumerArn = JsonNodes.asText(request.path("ConsumerARN"), null);
         String shardId = JsonNodes.asText(request.path("ShardId"), null);
         JsonNode startPos = request.path("StartingPosition");
@@ -448,6 +467,7 @@ public class KinesisJsonHandler {
                 ? Math.round(JsonNodes.asDouble(startPos.path("Timestamp"), 0.0) * 1000) : null;
 
         KinesisConsumer consumer = service.describeStreamConsumer(null, null, consumerArn, region);
+        keyAuthorizer.require(caller, "SubscribeToShard", consumer.getStreamArn());
         if (dryRun) {
             throw KinesisService.dryRunOperation("SubscribeToShard");
         }
@@ -657,7 +677,7 @@ public class KinesisJsonHandler {
         return checked;
     }
 
-    private Response handlePutRecord(JsonNode request, String region, boolean dryRun) {
+    private Response handlePutRecord(JsonNode request, String region, boolean dryRun, Caller caller) {
         String streamName = resolveStreamName(request);
         JsonNode dataNode = request.path("Data");
         // The CBOR transports (the AWS SDK for Java's default for Kinesis) decode Data
@@ -673,6 +693,7 @@ public class KinesisJsonHandler {
         }
         String partitionKey = JsonNodes.asText(request.path("PartitionKey"));
         String explicitHashKey = readExplicitHashKey(request);
+        keyAuthorizer.require(caller, "PutRecord", service.describeStream(streamName, region).getStreamArn());
         if (dryRun) {
             service.checkPutRecord(streamName, data, partitionKey, explicitHashKey, region);
             throw KinesisService.dryRunOperation("PutRecord");
@@ -687,7 +708,7 @@ public class KinesisJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handlePutRecords(JsonNode request, String region, boolean dryRun) {
+    private Response handlePutRecords(JsonNode request, String region, boolean dryRun, Caller caller) {
         String streamName = resolveStreamName(request);
         KinesisStream stream = service.describeStream(streamName, region);
         JsonNode recordsNode = request.path("Records");
@@ -731,6 +752,7 @@ public class KinesisJsonHandler {
             service.validateRequestSize(totalBytes);
             entries.add(new Entry(node, data, explicitHashKey));
         }
+        keyAuthorizer.require(caller, "PutRecords", stream.getStreamArn());
         if (dryRun) {
             throw KinesisService.dryRunOperation("PutRecords");
         }
@@ -801,10 +823,11 @@ public class KinesisJsonHandler {
     }
 
     @SuppressWarnings("unchecked")
-    private Response handleGetRecords(JsonNode request, String region, boolean dryRun) {
+    private Response handleGetRecords(JsonNode request, String region, boolean dryRun, Caller caller) {
         String iterator = JsonNodes.asText(request.path("ShardIterator"));
         Integer limit = request.has("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : null;
 
+        keyAuthorizer.require(caller, "GetRecords", service.streamArnOfIterator(iterator, region));
         // Reading changes nothing, so a dry run reads, refusing an invalid iterator as the call does, and answers
         // in place of the records.
         Map<String, Object> result = service.getRecords(iterator, limit, region);
