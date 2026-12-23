@@ -209,6 +209,8 @@ class SamTransformProcessor {
                             value -> resolveParameterRefs(value, expanded, parameterValues));
                     if (aliasId != null) {
                         generatedReferences.put(logicalId + ".Alias", aliasId);
+                        generatedReferences.put(logicalId + ".Version", JsonNodes.asText(expandedResources.path(aliasId)
+                                .path("Properties").path("FunctionVersion").path("Fn::GetAtt").path(0)));
                     }
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
@@ -274,7 +276,7 @@ class SamTransformProcessor {
         if (!apiStageDependencies.isEmpty()) {
             rewriteResourceDependencies(expandedResources, id -> resolveApiStageDependency(id, apiStageDependencies));
         }
-        rewriteGeneratedReferences(expanded, generatedReferences);
+        rewriteReferences(expanded, generatedReferences);
         if (!deployedAliases.kept().isEmpty()) {
             rewriteReferences(expanded, deployedAliases.kept());
             rewriteResourceDependencies(expandedResources, deployedAliases.kept()::get);
@@ -294,24 +296,6 @@ class SamTransformProcessor {
             }
             kept.put(logicalId, earlier);
             return earlier;
-        }
-    }
-
-    private void rewriteGeneratedReferences(JsonNode node, Map<String, String> generatedReferences) {
-        if (node.isObject()) {
-            ObjectNode object = (ObjectNode) node;
-            if (object.size() == 1 && object.path("Ref").isString()) {
-                String generatedId = generatedReferences.get(JsonNodes.asText(object.path("Ref")));
-                if (generatedId != null) {
-                    object.put("Ref", generatedId);
-                }
-                return;
-            }
-            object.values().iterator().forEachRemaining(child -> rewriteGeneratedReferences(child, generatedReferences));
-        } else if (node.isArray()) {
-            for (JsonNode child : node) {
-                rewriteGeneratedReferences(child, generatedReferences);
-            }
         }
     }
 
@@ -400,16 +384,20 @@ class SamTransformProcessor {
         return location;
     }
 
+    /**
+     * Replaces the names in {@code ids} where an intrinsic function refers to them. A name is the logical ID of a
+     * resource, or what SAM calls one that it generates for it, such as {@code Api.Stage}.
+     */
     private void rewriteReferences(JsonNode node, Map<String, String> ids) {
         if (node instanceof ObjectNode object) {
             if (object.path("Ref").isString() && ids.containsKey(JsonNodes.asText(object.path("Ref")))) {
                 object.put("Ref", ids.get(JsonNodes.asText(object.path("Ref"))));
             }
             JsonNode getAtt = object.path("Fn::GetAtt");
-            if (getAtt instanceof ArrayNode array && !array.isEmpty() && ids.containsKey(JsonNodes.asText(array.get(0)))) {
-                array.set(0, StringNode.valueOf(ids.get(JsonNodes.asText(array.get(0)))));
+            if (getAtt instanceof ArrayNode array) {
+                rewriteGetAtt(array, ids);
             } else if (getAtt.isString()) {
-                object.put("Fn::GetAtt", rewriteName(JsonNodes.asText(getAtt), ids));
+                object.put("Fn::GetAtt", rewriteAttribute(JsonNodes.asText(getAtt), ids));
             }
             JsonNode sub = object.path("Fn::Sub");
             if (sub.isString()) {
@@ -472,10 +460,41 @@ class SamTransformProcessor {
         }
     }
 
+    /** The name may be split at any dot: {@code [Api, Stage.Name]} is the same as {@code [Api.Stage, Name]}. */
+    private static void rewriteGetAtt(ArrayNode getAtt, Map<String, String> ids) {
+        List<String> parts = getAtt.valueStream().filter(JsonNode::isString).map(JsonNodes::asText).toList();
+        String name = String.join(".", parts);
+        if (parts.size() < getAtt.size()) {
+            // Only the name of the attribute can be an intrinsic function.
+            String id = ids.get(JsonNodes.asText(getAtt.path(0), ""));
+            if (id != null) {
+                getAtt.set(0, StringNode.valueOf(id));
+            }
+            return;
+        }
+        String renamed = rewriteAttribute(name, ids);
+        if (!renamed.equals(name)) {
+            int dot = renamed.indexOf('.');
+            getAtt.removeAll();
+            getAtt.add(renamed.substring(0, dot)).add(renamed.substring(dot + 1));
+        }
+    }
+
+    /** A name that leaves no attribute, such as {@code Api.Stage} alone, stays as it is. */
+    private static String rewriteAttribute(String name, Map<String, String> ids) {
+        String renamed = rewriteName(name, ids);
+        return renamed.indexOf('.') < 0 ? name : renamed;
+    }
+
+    /** Replaces the longest of the names in {@code ids} that {@code name} is or, before a dot, starts with. */
     private static String rewriteName(String name, Map<String, String> ids) {
-        int dot = name.indexOf('.');
-        String id = dot < 0 ? name : name.substring(0, dot);
-        return ids.getOrDefault(id, id) + (dot < 0 ? "" : name.substring(dot));
+        for (int end = name.length(); end > 0; end = name.lastIndexOf('.', end - 1)) {
+            String id = ids.get(name.substring(0, end));
+            if (id != null) {
+                return id + name.substring(end);
+            }
+        }
+        return name;
     }
 
     private static String rewriteSub(String text, Map<String, String> ids, JsonNode variables) {
