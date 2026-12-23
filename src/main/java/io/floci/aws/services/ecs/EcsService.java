@@ -164,6 +164,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private final boolean dockerMode;
     private final boolean publishAwsvpcPortsToHost;
     private final boolean dynamicAwsvpcHostPorts;
+    private final int minHealthCheckGracePeriodSeconds;
     private final boolean sweepLeftoverContainers;
     private final String baseUrl;
     // Replaced by afterReset() after a state reset, whose container teardown shuts this scheduler down.
@@ -348,6 +349,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         this.dockerMode = !config.services().ecs().mock();
         this.publishAwsvpcPortsToHost = config.services().ecs().publishAwsvpcPortsToHost();
         this.dynamicAwsvpcHostPorts = config.services().ecs().dynamicAwsvpcHostPorts();
+        this.minHealthCheckGracePeriodSeconds = config.services().ecs().minHealthCheckGracePeriodSeconds();
         this.sweepLeftoverContainers = dockerMode && config.services().ecs().reconcileContainersOnStartup();
         this.leftoverTaskVolumesRemoved = !sweepLeftoverContainers;
         this.baseUrl = config.effectiveBaseUrl();
@@ -3372,7 +3374,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         Instant now = clock.instant();
         for (EcsTask task : currentTasks) {
-            if (!pastHealthCheckGracePeriod(task, svc, now) || !lbRegistrar.anyTargetUnhealthy(task)) {
+            if (!pastHealthCheckGracePeriod(task, svc, minHealthCheckGracePeriodSeconds, now)
+                    || !lbRegistrar.anyTargetUnhealthy(task)) {
                 continue;
             }
             String reason = "Task failed ELB health checks";
@@ -3388,14 +3391,17 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Whether {@code now} is at or past the end of the health check grace period the task's service gives. */
-    static boolean pastHealthCheckGracePeriod(EcsTask task, EcsServiceModel svc, Instant now) {
+    /**
+     * Whether {@code now} is at or past the end of the health check grace period of the task: the one its service
+     * gives, or {@code minimumSeconds} if that is longer.
+     */
+    static boolean pastHealthCheckGracePeriod(EcsTask task, EcsServiceModel svc, int minimumSeconds, Instant now) {
         Instant started = task.getStartedAt();
         if (started == null) {
             return false;
         }
         Integer grace = svc.getHealthCheckGracePeriodSeconds();
-        return !now.isBefore(started.plusSeconds(grace != null ? grace : 0));
+        return !now.isBefore(started.plusSeconds(Math.max(minimumSeconds, grace != null ? grace : 0)));
     }
 
     /**

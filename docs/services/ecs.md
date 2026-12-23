@@ -793,7 +793,9 @@ Known differences from AWS:
   passed since the task started. The reconciler then starts its replacement, as AWS's scheduler does. During
   the grace period, and while a target is `initial`, `draining` or `unused`, the task is left alone. Faster
   local probes ([`FLOCI_SERVICES_ELBV2_MAX_HEALTH_CHECK_INTERVAL_MILLIS`](elb.md)) do not shorten that time, so
-  they never replace a task that is only slow to start. This runs in Docker mode only,
+  they never replace a task that is only slow to start. On a host where containers start much more slowly than
+  on AWS, `FLOCI_SERVICES_ECS_MIN_HEALTH_CHECK_GRACE_PERIOD_SECONDS` gives every service at least that grace
+  period. This runs in Docker mode only,
   where the target groups run their health checks. `serviceRegistries` and placement constraints and
   strategies are stored and reported but are not enforced; task placement does not evaluate constraints.
 - `StopServiceDeployment` is not implemented.
@@ -1210,6 +1212,7 @@ VPC peers reach the task at the private address reported by `DescribeTasks`.
 | `FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES` | `false` | Allow any host path, bypassing the `HOST_VOLUME_ROOTS` allowlist; traversal, the bare root, and the Docker socket are still always rejected |
 | `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow EC2 task containers requesting `privileged: true`, or adding a capability outside Docker's default set and `SYS_PTRACE`, to run on the host |
 | `FLOCI_SERVICES_ECS_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | On startup, in Docker mode, remove the ECS containers a previous run of this Floci left on the daemon before the scheduler starts replacement tasks (see [Restarts](#restarts)) |
+| `FLOCI_SERVICES_ECS_MIN_HEALTH_CHECK_GRACE_PERIOD_SECONDS` | `0` | Shortest health check grace period: a service whose `healthCheckGracePeriodSeconds` is shorter or unset waits this long after a task started before it replaces the task for failing load balancer health checks. The API still reports the service's own value |
 | `FLOCI_SERVICES_ECS_IMAGE_PULL_BEHAVIOR` | `default` | How task images are pulled at launch, as the ECS agent's `ECS_IMAGE_PULL_BEHAVIOR`: `default`, `always`, `once` or `prefer-cached` (see [Image pulls](#image-pulls)) |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED` | `false` | Vend real task IAM role credentials to task containers |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS` | `21600` | Lifetime of the vended credentials |
