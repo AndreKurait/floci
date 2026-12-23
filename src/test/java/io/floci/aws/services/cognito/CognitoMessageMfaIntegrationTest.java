@@ -211,8 +211,8 @@ class CognitoMessageMfaIntegrationTest {
                  "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
                 """.formatted(poolId, clientId, authFlow, user.username(), PASSWORD);
         cognitoAction(operation, signIn).then().statusCode(400)
-                .body("__type", equalTo("NotAuthorizedException"))
-                .body("$", not(hasKey("AuthenticationResult")));
+                .body("__type", equalTo("MFAMethodNotFoundException"))
+                .body("message", equalTo("No MFA mechanism registered in the account."));
 
         cognitoJson("AdminUpdateUserAttributes", """
                 {"UserPoolId":"%s","Username":"%s","UserAttributes":[{"Name":"phone_number","Value":"%s"}]}

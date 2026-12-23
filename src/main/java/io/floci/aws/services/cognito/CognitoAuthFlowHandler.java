@@ -2658,8 +2658,8 @@ final class CognitoAuthFlowHandler {
                 return totpChallenge(pool, client, user, TotpPhase.SETUP, triggerSource, metadata, authEventId);
             }
             if ("ON".equals(mode)) {
-                // AWS refuses this user too. Its guide names neither the error code nor the message.
-                throw new AwsException("NotAuthorizedException", "No usable second factor", 400);
+                throw new AwsException("MFAMethodNotFoundException",
+                        "No MFA mechanism registered in the account.", 400);
             }
             return authenticationResult(pool, client, user, triggerSource, clientMetadata, authEventId, false);
         }

@@ -556,8 +556,8 @@ factor:
   email address for email, a registered authenticator for software tokens), since AWS lets users
   of such a pool choose only the preferred one. A user with no such factor gets `MFA_SETUP` when
   the pool offers software-token MFA. Otherwise the user can't sign in, as on AWS, until they have
-  one: the sign-in fails with `NotAuthorizedException` (`No usable second factor`). AWS's guide
-  doesn't name its error.
+  one: the sign-in fails with `MFAMethodNotFoundException` (`No MFA mechanism registered in the
+  account.`).
 - The preferred factor's challenge follows; with one factor, that one's; with several and no
   preference, `SELECT_MFA_TYPE`, whose `MFAS_CAN_CHOOSE` lists them (for example
   `["SMS_MFA","SOFTWARE_TOKEN_MFA","EMAIL_OTP"]`). Answer it with `ANSWER` set to one of them.
