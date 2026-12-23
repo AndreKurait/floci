@@ -77,6 +77,8 @@ class Ec2OwnVpcNetworkDockerNightlyIntegrationTest {
                 headers={"X-aws-ec2-metadata-token": token}), timeout=2).read().decode())
             print("api " + str(opener.open(os.environ["AWS_ENDPOINT_URL"] + "/_floci/health", timeout=5).status))
             print("dns " + socket.gethostbyname("probe.localhost.floci.io"))
+            print("own names", *(sorted({found[4][0] for found in socket.getaddrinfo(name, 80, socket.AF_INET)})
+                for name in (socket.gethostname(), os.environ["PRIVATE_DNS_NAME"])))
             """;
 
     @TestHTTPResource("/")
@@ -151,13 +153,16 @@ class Ec2OwnVpcNetworkDockerNightlyIntegrationTest {
 
             AtomicReference<ContainerExec.Result> guest = new AtomicReference<>();
             await().atMost(Duration.ofSeconds(90)).pollInterval(Duration.ofSeconds(2)).until(() -> {
-                guest.set(ContainerExec.runMerged(docker, containerId, new String[]{"python", "-c", GUEST_CLIENT}, 15));
+                guest.set(ContainerExec.runMerged(docker, containerId, new String[]{"env",
+                        "PRIVATE_DNS_NAME=" + instance.getPrivateDnsName(), "python", "-c", GUEST_CLIENT}, 15));
                 return guest.get().exitCode() == 0;
             });
             String output = guest.get().stdout();
             assertTrue(output.contains("instance " + instance.getInstanceId()), guest.get().summary());
             assertTrue(output.contains("api 200"), guest.get().summary());
             assertTrue(output.contains("dns "), guest.get().summary());
+            assertTrue(output.contains("own names ['%1$s'] ['%1$s']".formatted(instance.getPrivateIpAddress())),
+                    guest.get().summary());
         } finally {
             ec2.terminateInstances(REGION, List.of(instance.getInstanceId()));
             await().atMost(Duration.ofSeconds(60)).until(() -> "terminated".equals(instance.getState().getName()));
