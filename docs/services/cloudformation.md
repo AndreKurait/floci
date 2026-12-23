@@ -2053,6 +2053,25 @@ Preserving a policy does not enforce it: API Gateway's documented IAM identity-p
 resource-policy evaluation limitation still applies. This support does not establish
 `execute-api:Invoke` authorization-policy fidelity.
 
+## SAM HTTP APIs
+
+`AWS::Serverless::HttpApi` expands into an `AWS::ApiGatewayV2::Api` with its stage. An `HttpApi` event of a
+function that names the API in `ApiId` becomes a route, or is merged into the operation of the `DefinitionBody`
+with the same path and method.
+
+An event's route asks for the authorizer its
+[`Auth`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-httpapifunctionauth.html)
+names, or else for the API's `DefaultAuthorizer`:
+
+- `Auth.Authorizers` takes OAuth 2.0 (JWT) and Lambda authorizers. With `EnableIamAuthorizer: true`, `AWS_IAM` asks for a
+  signed request. `NONE` leaves the default authorizer out.
+- `AuthorizationScopes` of the event replace those of the authorizer.
+- The default also applies to every operation of the `DefinitionBody` that has an integration and no `security` of its
+  own. As in SAM, it does not apply to `OPTIONS`.
+- An authorizer that is not defined, `AWS_IAM` without `EnableIamAuthorizer`, and an `Auth` on an API with a
+  `DefinitionUri` fail the template, as in SAM.
+- A Lambda authorizer needs a permission on its function. `EnableFunctionDefaultPermissions: true` adds it.
+
 ## Conditions
 
 Template `Conditions` are evaluated before provisioning. A resource whose `Condition` evaluates to
