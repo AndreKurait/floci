@@ -807,7 +807,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 if (def.getWorkingDirectory() != null) {
                     specBuilder.withWorkingDir(def.getWorkingDirectory());
                 }
-                specBuilder.withHealthCheck(EcsHealthCheck.toDocker(def.getHealthCheck()));
+                specBuilder.withHealthCheck(EcsHealthCheck.toDocker(def.getHealthCheck(),
+                        config.services().ecs().maxHealthCheckStartIntervalMillis()));
                 if (Boolean.TRUE.equals(def.getReadonlyRootFilesystem())) {
                     specBuilder.withReadonlyRootfs();
                     taskVolumeNames.add(ContainerLifecycleManager.trustVolumeName(containerName));

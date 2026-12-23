@@ -24,6 +24,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -34,6 +35,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A task's health is what its definition's {@code healthCheck} says, whatever HEALTHCHECK the image
@@ -138,6 +140,26 @@ class EcsHealthCheckDockerNightlyIntegrationTest {
                 {"name": "app", "image": "%s", "memory": 64, "command": ["sleep", "120"], "startTimeout": 30,
                  "dependsOn": [{"containerName": "db", "condition": "HEALTHY"}]}
                 """.formatted(image, PASSING_CHECK, image));
+    }
+
+    /** {@link EcsHealthCheckStartIntervalDockerNightlyIntegrationTest} has the same task with faster first checks. */
+    @Test
+    void aDependentContainerWaitsForTheFirstCheckAfterOneInterval() {
+        EcsTask task = run("""
+                {"name": "db", "image": "%s", "memory": 64, "command": ["sleep", "120"],
+                 "healthCheck": {"command": ["CMD-SHELL", "true"], "interval": 30}},
+                {"name": "app", "image": "%s", "memory": 64, "command": ["sleep", "120"],
+                 "dependsOn": [{"containerName": "db", "condition": "HEALTHY"}]}
+                """.formatted(image, image));
+
+        Duration behind = Duration.between(startedAt(task, "db"), startedAt(task, "app"));
+        assertTrue(behind.compareTo(Duration.ofSeconds(30)) >= 0, "the app started " + behind + " behind the database");
+    }
+
+    private Instant startedAt(EcsTask task, String containerName) {
+        String id = task.getContainers().stream().filter(container -> containerName.equals(container.getName()))
+                .findFirst().orElseThrow().getRuntimeId();
+        return Instant.parse(dockerClient.inspectContainerCmd(id).exec().getState().getStartedAt());
     }
 
     private EcsTask run(String containerDefinitions) {

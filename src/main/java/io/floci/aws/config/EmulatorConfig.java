@@ -3989,6 +3989,20 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int minHealthCheckGracePeriodSeconds();
 
         /**
+         * Longest time, in milliseconds, between two health checks of a task container until it is
+         * healthy for the first time. As on ECS, Docker runs the first check only after one
+         * {@code interval} of the container's {@code healthCheck}, 30 seconds by default, and a
+         * container that depends on a {@code HEALTHY} one waits that long. The API still reports the
+         * definition's own values, which hold from the first success or the end of the start period
+         * on. Needs Docker 25 (API 1.44); older engines ignore it. Zero, the default, leaves every
+         * container its own interval from the start.
+         *
+         * Env var: FLOCI_SERVICES_ECS_MAX_HEALTH_CHECK_START_INTERVAL_MILLIS
+         */
+        @WithDefault("0")
+        long maxHealthCheckStartIntervalMillis();
+
+        /**
          * How a task's container images are pulled when the task starts, with the values and
          * semantics of the ECS agent's {@code ECS_IMAGE_PULL_BEHAVIOR}. The default pulls on every
          * launch, so a tag moved in its registry (a rebuilt {@code :latest}) is what the next task

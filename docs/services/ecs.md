@@ -155,6 +155,15 @@ dependency go by. As on ECS, a `HEALTHCHECK` in the image is not used: a contain
 never met. A definition without a `startPeriod`, or with `0`, keeps the one an image's `HEALTHCHECK`
 declares, because Docker reads zero as unset.
 
+As on ECS, the first check runs after one `interval`, so a container that waits for a `HEALTHY` one with
+the default interval starts 30 seconds behind it, however fast that one is ready. For a faster local start,
+set `FLOCI_SERVICES_ECS_MAX_HEALTH_CHECK_START_INTERVAL_MILLIS`
+(`floci.services.ecs.max-health-check-start-interval-millis`), for example `5000`. A container is then
+checked at least that often until it is healthy for the first time, but no longer than its `startPeriod`
+or one `interval`, whichever is longer. After that its own `interval` holds, and failures count towards its
+`retries` as they do without the setting. The API reports the definition's values unchanged. Docker supports
+this since version 25 (API 1.44); an older engine checks as without the setting.
+
 A container's `linuxParameters` reach Docker as ECS documents them. `initProcessEnabled` runs an
 init process as PID 1 (`docker run --init`) that forwards signals and reaps orphaned processes;
 `capabilities` are added and dropped (`--cap-add`, `--cap-drop`); each of `devices` is exposed
@@ -1223,6 +1232,7 @@ VPC peers reach the task at the private address reported by `DescribeTasks`.
 | `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow EC2 task containers requesting `privileged: true`, or adding a capability outside Docker's default set and `SYS_PTRACE`, to run on the host |
 | `FLOCI_SERVICES_ECS_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | On startup, in Docker mode, remove the ECS containers a previous run of this Floci left on the daemon before the scheduler starts replacement tasks (see [Restarts](#restarts)) |
 | `FLOCI_SERVICES_ECS_MIN_HEALTH_CHECK_GRACE_PERIOD_SECONDS` | `0` | Shortest health check grace period: a service whose `healthCheckGracePeriodSeconds` is shorter or unset waits this long after a task started before it replaces the task for failing load balancer health checks. The API still reports the service's own value |
+| `FLOCI_SERVICES_ECS_MAX_HEALTH_CHECK_START_INTERVAL_MILLIS` | `0` | Longest time between two health checks of a task container until it is healthy for the first time, so a container that depends on it starts sooner. `0` keeps the definition's `interval` from the start. Needs Docker 25 |
 | `FLOCI_SERVICES_ECS_IMAGE_PULL_BEHAVIOR` | `default` | How task images are pulled at launch, as the ECS agent's `ECS_IMAGE_PULL_BEHAVIOR`: `default`, `always`, `once` or `prefer-cached` (see [Image pulls](#image-pulls)) |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED` | `false` | Vend real task IAM role credentials to task containers |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS` | `21600` | Lifetime of the vended credentials |
