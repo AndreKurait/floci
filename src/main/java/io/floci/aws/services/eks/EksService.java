@@ -1677,7 +1677,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         AutoMode nextAutoMode = request.changesAutoMode() ? requireAutoModeChange(cluster, request) : null;
         if (nextAutoMode != null) {
             // What the update leaves: a role the request omits is the stored one.
-            requireClusterAccountNodeRole(AwsArnUtils.parse(cluster.getArn()).accountId(), nextAutoMode.compute());
+            requireClusterAccountNodeRole(AwsArnUtils.accountOrDefault(cluster.getArn(), regionResolver.getAccountId()),
+                    nextAutoMode.compute());
         }
         ZonalShiftConfig zonalShift = named(request.zonalShiftConfig());
         ControlPlaneScalingConfig scaling = requireTier(request.controlPlaneScalingConfig());

@@ -1215,7 +1215,7 @@ class IamPassRoleEnforcementIntegrationTest {
                 + passRole("arn:aws:iam::" + ACCOUNT + ":role/passrole-cluster", "eks.amazonaws.com") + ","
                 + passRole(otherPath, "ec2.amazonaws.com") + "," + passRole(otherAccount, "ec2.amazonaws.com"));
 
-        for (String text : List.of(nodeName, otherPath, otherAccount)) {
+        for (String text : List.of(nodeName, otherPath)) {
             String create = "{\"name\":\"passrole-node-" + suffix() + "\",\"roleArn\":\"arn:aws:iam::" + ACCOUNT
                     + ":role/passrole-cluster\"," + autoMode.formatted(text);
             user.rest("eks").body(create).post("/clusters").then().statusCode(400)
@@ -1225,6 +1225,9 @@ class IamPassRoleEnforcementIntegrationTest {
                     .body("message", containsString("nodeRoleArn must be the ARN of an IAM role"));
         }
 
+        // iam:PassRole never allows another account's role, whatever the policy grants.
+        denied(user.rest("eks").body(("{" + autoMode).formatted(otherAccount))
+                .post("/clusters/" + cluster + "/update-config").then());
         denied(user.rest("eks").body(("{" + autoMode).formatted(node)).post("/clusters/" + cluster + "/update-config")
                 .then());
         user.policy(allow("eks:UpdateClusterConfig", "*") + "," + passRole(node, "ec2.amazonaws.com"));
