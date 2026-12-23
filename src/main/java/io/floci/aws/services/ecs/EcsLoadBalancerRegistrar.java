@@ -161,9 +161,11 @@ public class EcsLoadBalancerRegistrar {
     }
 
     /**
-     * Whether a target {@link #registerTask} recorded for the task reports {@code unhealthy}, the state the service
-     * scheduler replaces a task for. A target that is still {@code initial}, {@code draining} or {@code unused} does
-     * not count, nor one whose health cannot be read.
+     * Whether a target {@link #registerTask} recorded for the task has failed its health checks for as long as its
+     * target group asks before a target is unhealthy, which is when the service scheduler replaces a task. The state
+     * the target reports can be earlier than that, because {@code max-health-check-interval-millis} probes it more
+     * often than its group asks. A target that is still {@code initial}, {@code draining} or {@code unused} does not
+     * count, nor one whose health cannot be read.
      */
     public boolean anyTargetUnhealthy(EcsTask task) {
         Optional<EcsRegisteredTargets> recorded = task.getTaskArn() == null
@@ -173,9 +175,8 @@ public class EcsLoadBalancerRegistrar {
         }
         for (EcsRegisteredTargets.Target target : recorded.get().targets()) {
             try {
-                List<TargetHealth> health = elbV2Service.describeTargetHealth(recorded.get().region(),
-                        target.targetGroupArn(), List.of(target.toDescription()));
-                if (health.stream().anyMatch(th -> "unhealthy".equals(th.getState()))) {
+                if (elbV2Service.targetFailedForGroupInterval(recorded.get().region(),
+                        target.targetGroupArn(), target.toDescription())) {
                     return true;
                 }
             } catch (Exception e) {
