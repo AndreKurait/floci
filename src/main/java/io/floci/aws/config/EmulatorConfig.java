@@ -2256,7 +2256,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Exact regions a key may be derived for. */
         Optional<List<String>> allowedRegions();
 
-        /** Exact SigV4 signing names a key may be derived for; names Floci serves are refused. */
+        /** Exact SigV4 signing names a key may be derived for; the name of a service that is on in Floci is refused. */
         Optional<List<String>> allowedServices();
 
         /** {@code signing} (kSigning) and/or {@code service} (kService). */

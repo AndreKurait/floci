@@ -57,7 +57,8 @@ record DerivedSigningKeySettings(String callerAccessKeyId, String callerSecret, 
                 value -> SIGNING_NAME.matcher(value).matches(), "must list SigV4 signing names");
         for (String service : services) {
             if (servedByFloci.test(service)) {
-                throw invalid("allowed-services", "must not list a signing name Floci itself serves");
+                throw invalid("allowed-services", "must not list a signing name Floci itself serves; switch that service off"
+                        + " when something outside Floci serves it");
             }
         }
         Set<String> levels = exactSet("allowed-levels", config.allowedLevels(),

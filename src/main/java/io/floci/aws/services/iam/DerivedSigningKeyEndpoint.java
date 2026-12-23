@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.core.common.ServiceDescriptor;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -41,6 +42,15 @@ public class DerivedSigningKeyEndpoint {
         settings();
     }
 
+    /**
+     * Whether a service of Floci's answers requests signed for {@code name}. One that is switched off refuses them all,
+     * so a verifier outside Floci can stand in for it.
+     */
+    private boolean isServed(String name) {
+        return catalog.byCredentialScope(name).filter(ServiceDescriptor::enabled).isPresent()
+                || catalog.all().stream().anyMatch(service -> service.enabled() && service.credentialScopes().contains(name));
+    }
+
     /** The validated settings, or empty when the endpoint is disabled. */
     Optional<DerivedSigningKeySettings> settings() {
         EmulatorConfig.DerivedSigningKeysConfig keys = config.services().iam().derivedSigningKeys();
@@ -52,8 +62,7 @@ public class DerivedSigningKeyEndpoint {
             synchronized (this) {
                 resolved = settings;
                 if (resolved == null) {
-                    resolved = DerivedSigningKeySettings.from(keys, config.services().iam().enabled(),
-                            name -> catalog.byCredentialScope(name).isPresent());
+                    resolved = DerivedSigningKeySettings.from(keys, config.services().iam().enabled(), this::isServed);
                     settings = resolved;
                     LOG.infov("Derived signing key endpoint enabled: {0} regions, {1} services, levels {2}",
                             resolved.regions().size(), resolved.services().size(), new TreeSet<>(resolved.levels()));
