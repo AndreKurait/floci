@@ -36,6 +36,8 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.StoredPolicyForm;
+import io.floci.aws.services.lambda.EventSourceMappingKeyAuthorizer.Encryption;
+import io.floci.aws.services.lambda.EventSourceMappingKeyAuthorizer.FilterCriteriaError;
 import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer.EnvironmentKeyAccess;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
 import io.floci.aws.services.lambda.durable.DurableWire;
@@ -171,8 +173,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final Pattern KMS_KEY_ARN_PATTERN = Pattern.compile(
             "^(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)?$"); // partition-literal[arn-regex]: accepts every partition id (aws plus any suffix)
-    /** The DurableConfig member has its own pattern text, which AWS prints in the validation message. */
-    private static final Pattern DURABLE_KMS_KEY_ARN_PATTERN = Pattern.compile(
+    /**
+     * The members of a DurableConfig and an event source mapping have their own pattern text, which AWS prints in the
+     * validation message.
+     */
+    private static final Pattern MODEL_KMS_KEY_ARN_PATTERN = Pattern.compile(
             "(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)|()"); // partition-literal[arn-regex]: accepts every partition id (aws plus any suffix)
     private static final int MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS = 31622400;
     private static final int MAX_DURABLE_RETENTION_DAYS = 90;
@@ -281,6 +286,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final LambdaEnvironmentKeyAuthorizer environmentKeys;
     // null in unit tests, which read no code from S3
     private final LambdaPackageAccess packageAccess;
+    // null in unit tests, where naming a key for filter criteria then fails
+    private final EventSourceMappingKeyAuthorizer filterKeys;
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
     private final Set<String> creatingFunctions = ConcurrentHashMap.newKeySet();
@@ -355,6 +362,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.executionRoleTrust = null;
         this.environmentKeys = null;
         this.packageAccess = null;
+        this.filterKeys = null;
         this.functionStore = functionStore;
         this.executorService = null;
         this.concurrencyLimiter = new LambdaConcurrencyLimiter();
@@ -532,7 +540,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
                 kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
                 customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
-                roleAccess, executionRoleTrust, null, null);
+                roleAccess, executionRoleTrust, null, null, null);
     }
 
     @Inject
@@ -563,11 +571,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          RoleResourceAccessAuthorizer roleAccess,
                          LambdaExecutionRoleTrust executionRoleTrust,
                          LambdaEnvironmentKeyAuthorizer environmentKeys,
-                         LambdaPackageAccess packageAccess) {
+                         LambdaPackageAccess packageAccess,
+                         EventSourceMappingKeyAuthorizer filterKeys) {
         this.roleAccess = roleAccess;
         this.executionRoleTrust = executionRoleTrust;
         this.environmentKeys = environmentKeys;
         this.packageAccess = packageAccess;
+        this.filterKeys = filterKeys;
         this.ecrService = ecrService;
         this.customResourceLiveness = customResourceLiveness;
         this.durableExecutionService = durableExecutionService;
@@ -2302,7 +2312,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return AwsArnUtils.isArnFor(eventSourceArn, "sqs") ? DEFAULT_SQS_BATCH_SIZE : DEFAULT_STREAM_BATCH_SIZE;
     }
 
+    /** Creates the mapping for nobody known, whom a key of its filter criteria refuses with IAM enforcement on. */
     public EventSourceMapping createEventSourceMapping(String region, Map<String, Object> request) {
+        return createEventSourceMapping(region, request, null);
+    }
+
+    /**
+     * Creates the mapping for {@code caller}, whom the customer managed key it names for its filter criteria has to
+     * allow what Lambda asks of KMS ({@link EventSourceMappingKeyAuthorizer}).
+     */
+    public EventSourceMapping createEventSourceMapping(String region, Map<String, Object> request, Caller caller) {
         validateEventSourceMappingStructures(request);
 
         String functionName = (String) request.get("FunctionName");
@@ -2474,6 +2493,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (queueUrl != null) {
             requireQueueAccess(target.role(), eventSourceArn, resolvedRegion);
         }
+        String filterKey = requestedFilterKey(request, target.functionArn());
+        if (filterKey != null) {
+            filterKeys.requireEncryptable(caller, "CreateEventSourceMapping",
+                    new Encryption(filterKey, target.functionArn(), eventSourceArn));
+        }
 
         EventSourceMapping esm = new EventSourceMapping();
         esm.setUuid(UUID.randomUUID().toString());
@@ -2499,6 +2523,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         esm.setTumblingWindowInSeconds(tumblingWindowInSeconds);
         esm.setDestinationConfig(destinationConfig);
         esm.setFilterCriteria(filterCriteria);
+        esm.setKmsKeyArn(filterKey);
         esm.setStartingPosition(startingPosition.position());
         esm.setStartingPositionTimestamp(startingPosition.timestampMillis());
         esm.setSelfManagedEventSource(selfManagedEventSource);
@@ -3104,11 +3129,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 marker, eventSourceMappingMarkers, scope);
     }
 
+    /** Updates the mapping for nobody known, whom a key of its filter criteria refuses with IAM enforcement on. */
     public EventSourceMapping updateEventSourceMapping(String uuid, Map<String, Object> request) {
+        return updateEventSourceMapping(uuid, request, null);
+    }
+
+    /**
+     * Updates the mapping for {@code caller}, whom the customer managed keys its filter criteria are, or are to be,
+     * encrypted with have to allow what Lambda asks of KMS ({@link EventSourceMappingKeyAuthorizer}).
+     */
+    public EventSourceMapping updateEventSourceMapping(String uuid, Map<String, Object> request, Caller caller) {
         validateEventSourceMappingStructures(request);
 
         EventSourceMapping esm = getEventSourceMapping(uuid);
+        // Another update must not put filter criteria under a key this one has been allowed to take away.
+        synchronized (esm) {
+            return updateEventSourceMappingLocked(esm, request, caller);
+        }
+    }
 
+    private EventSourceMapping updateEventSourceMappingLocked(EventSourceMapping esm, Map<String, Object> request,
+                                                              Caller caller) {
+        String uuid = esm.getUuid();
         boolean wasEnabled = esm.isEnabled();
 
         // The stored mapping is shared with the pollers, so every member is validated before any
@@ -3184,10 +3226,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             changes.add(m -> m.setDestinationConfig(destinationConfig));
         }
 
+        EventSourceMapping.FilterCriteria filterCriteria = parseFilterCriteria(request, objectMapper);
         if (request.containsKey("FilterCriteria")) {
             // AWS: passing FilterCriteria replaces the whole set; an empty object or an empty
             // Filters array clears all filters.
-            EventSourceMapping.FilterCriteria filterCriteria = parseFilterCriteria(request, objectMapper);
             changes.add(m -> m.setFilterCriteria(filterCriteria));
         }
 
@@ -3198,6 +3240,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             changes.add(m -> m.setFunctionResponseTypes(functionResponseTypes));
         }
 
+        String functionArn = esm.getFunctionArn();
         if (request.containsKey("FunctionName")) {
             String fnName = (String) request.get("FunctionName");
             if (fnName != null && !fnName.isBlank()) {
@@ -3207,6 +3250,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                             "Function ARN region '" + fnRef.region() + "' does not match event source region '" + esm.getRegion() + "'", 400);
                 }
                 ResolvedFunctionTarget target = resolveFunctionTarget(esm.getRegion(), fnRef);
+                functionArn = target.functionArn();
                 changes.add(m -> {
                     m.setFunctionArn(target.functionArn());
                     m.setFunctionName(target.functionName());
@@ -3256,6 +3300,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             }
         }
 
+        String filterKey = authorizedFilterKey(esm, request, filterCriteria, functionArn, caller);
+        changes.add(m -> m.setKmsKeyArn(filterKey));
+
         changes.forEach(change -> change.accept(esm));
         esm.setLastModified(System.currentTimeMillis());
         esmStore.save(esm);
@@ -3269,6 +3316,69 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         LOG.infov("Updated ESM {0}: batchSize={1} enabled={2}", uuid, esm.getBatchSize(), esm.isEnabled());
         return esm;
+    }
+
+    /**
+     * The key the request names for the filter criteria, as the mapping to {@code functionArn} records it, null where
+     * it names none.
+     */
+    private String requestedFilterKey(Map<String, Object> request, String functionArn) {
+        String key = validatedOptionalString(request.get("KMSKeyArn"), "KMSKeyArn");
+        if (key == null || key.isEmpty()) {
+            return null;
+        }
+        validatePattern(key, "kMSKeyArn", MODEL_KMS_KEY_ARN_PATTERN);
+        if (!AwsArnUtils.isArnFor(key, "kms")) {
+            throw new AwsException("InvalidParameterValueException", "KMSKeyArn must be the ARN of an AWS KMS key", 400);
+        }
+        return filterKeys.recordedKey(key, functionArn);
+    }
+
+    /**
+     * The key of the filter criteria after an update, null for none, once {@code caller} is allowed what it takes: to
+     * encrypt with a key it names or puts criteria under, and to decrypt the criteria it leaves as they are where they
+     * leave their key, or go to another function, whose ARN they are encrypted with.
+     */
+    private String authorizedFilterKey(EventSourceMapping esm, Map<String, Object> request,
+                                       EventSourceMapping.FilterCriteria given, String functionArn, Caller caller) {
+        String operation = "UpdateEventSourceMapping";
+        Encryption before = Encryption.of(esm);
+        String requested = requestedFilterKey(request, functionArn);
+        String key = request.get("KMSKeyArn") == null ? before.key() : requested;
+        Encryption after = new Encryption(key, functionArn, esm.getEventSourceArn());
+        boolean moves = !request.containsKey("FilterCriteria") && hasFilters(esm.getFilterCriteria())
+                && !after.equals(before);
+        if (before.key() != null && moves) {
+            filterKeys.requireDecryptable(caller, operation, before);
+        }
+        if (key != null && (requested != null || moves || hasFilters(given))) {
+            filterKeys.requireEncryptable(caller, operation, after);
+        }
+        return key;
+    }
+
+    static boolean hasFilters(EventSourceMapping.FilterCriteria criteria) {
+        return criteria != null && !criteria.getFilters().isEmpty();
+    }
+
+    /** What the response of {@code operation} gives {@code caller} of the filter criteria of a mapping. */
+    FilterCriteriaView filterCriteriaFor(Caller caller, String operation, EventSourceMapping esm) {
+        EventSourceMapping.FilterCriteria criteria;
+        Encryption encryption;
+        synchronized (esm) {
+            criteria = esm.getFilterCriteria();
+            encryption = Encryption.of(esm);
+        }
+        if (encryption.key() == null || !hasFilters(criteria)) {
+            return new FilterCriteriaView(criteria, null);
+        }
+        return filterKeys.readRefusal(caller, operation, encryption)
+                .map(refusal -> new FilterCriteriaView(null, refusal))
+                .orElse(new FilterCriteriaView(criteria, null));
+    }
+
+    /** The filter criteria a response gives, or why it gives none. */
+    record FilterCriteriaView(EventSourceMapping.FilterCriteria criteria, FilterCriteriaError error) {
     }
 
     public void deleteEventSourceMapping(String uuid) {
@@ -4024,7 +4134,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (kmsKeyArn != null && !(kmsKeyArn instanceof String)) {
             throw new AwsException("SerializationException", "DurableConfig.KMSKeyArn must be a string", 400);
         }
-        validatePattern(kmsKeyArn, "durableConfig.kMSKeyArn", DURABLE_KMS_KEY_ARN_PATTERN);
+        validatePattern(kmsKeyArn, "durableConfig.kMSKeyArn", MODEL_KMS_KEY_ARN_PATTERN);
         return new DurableConfigRequest(executionTimeout, retentionPeriodInDays, (String) kmsKeyArn);
     }
 

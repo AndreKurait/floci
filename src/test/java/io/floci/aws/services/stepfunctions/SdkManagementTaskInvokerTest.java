@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.ecs.EcsJsonHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.LambdaController;
 import io.floci.aws.services.secretsmanager.SecretsManagerJsonHandler;
 import jakarta.ws.rs.core.Response;
@@ -20,6 +21,8 @@ import static org.mockito.Mockito.*;
 
 class SdkManagementTaskInvokerTest {
 
+    private static final String ROLE = "arn:aws:iam::000000000000:role/task";
+
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EcsJsonHandler ecs = mock(EcsJsonHandler.class);
     private final LambdaController lambda = mock(LambdaController.class);
@@ -33,8 +36,9 @@ class SdkManagementTaskInvokerTest {
      */
     @Test
     void aLambdaTasksRequestTakesTheMappingsUuidAsTheApisUuid() throws Exception {
-        assertEquals(mapper.readTree("{\"UUID\":\"u-2\",\"BatchSize\":5}"),
-                SdkManagementTaskInvoker.lambdaRequest(mapper.readTree("{\"Uuid\":\"u-2\",\"BatchSize\":5}")));
+        assertEquals(mapper.readTree("{\"UUID\":\"u-2\",\"BatchSize\":5,\"KMSKeyArn\":\"k\"}"),
+                SdkManagementTaskInvoker.lambdaRequest(mapper.readTree(
+                        "{\"Uuid\":\"u-2\",\"BatchSize\":5,\"KmsKeyArn\":\"k\"}")));
         assertEquals(mapper.readTree("{\"BatchSize\":5}"),
                 SdkManagementTaskInvoker.lambdaRequest(mapper.readTree("{\"UUID\":\"u-1\",\"BatchSize\":5}")));
         assertEquals(mapper.readTree("{}"), SdkManagementTaskInvoker.lambdaRequest(mapper.readTree("[]")));
@@ -43,15 +47,16 @@ class SdkManagementTaskInvokerTest {
     @Test
     void lambdaMappingUpdateUsesSdkUuidWithoutMutatingTheTaskInput() throws Exception {
         when(registry.isServiceEnabled("lambda")).thenReturn(true);
-        when(lambda.updateEventSourceMapping(eq("mapping-id"), anyString()))
+        when(lambda.updateEventSourceMapping(eq("mapping-id"), anyString(), eq(Caller.role(ROLE))))
                 .thenReturn(Response.ok(mapper.readTree("{\"UUID\":\"mapping-id\",\"State\":\"Disabled\"}")).build());
-        JsonNode request = mapper.readTree("{\"Uuid\":\"mapping-id\",\"Enabled\":false,\"BatchSize\":3}");
+        JsonNode request = mapper.readTree("{\"Uuid\":\"mapping-id\",\"Enabled\":false,\"BatchSize\":3,"
+                + "\"KmsKeyArn\":\"k\"}");
 
-        JsonNode result = invoker.invoke(lambdaMappingIntegration(), request, "eu-west-2");
+        JsonNode result = invoker.invoke(lambdaMappingIntegration(), request, "eu-west-2", null, ROLE);
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(lambda).updateEventSourceMapping(eq("mapping-id"), body.capture());
-        assertEquals(mapper.readTree("{\"Enabled\":false,\"BatchSize\":3}"), mapper.readTree(body.getValue()));
+        verify(lambda).updateEventSourceMapping(eq("mapping-id"), body.capture(), eq(Caller.role(ROLE)));
+        assertEquals(mapper.readTree("{\"Enabled\":false,\"BatchSize\":3,\"KMSKeyArn\":\"k\"}"), mapper.readTree(body.getValue()));
         assertEquals("mapping-id", request.path("Uuid").asString());
         assertEquals("mapping-id", result.path("UUID").asString());
         assertEquals("Disabled", result.path("State").asString());

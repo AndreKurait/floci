@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-22",
+    "retrieved": "2026-12-23",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -5760,6 +5760,43 @@
       ]
     },
     "lambda": {
+      "CreateEventSourceMapping": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
+            }
+          }
+        }
+      ],
       "CreateFunction": [
         {
           "action": "kms:CreateGrant",
@@ -5797,6 +5834,38 @@
             "member": "EncryptionContext",
             "pairs": {
               "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "DeleteEventSourceMapping": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
+            }
+          }
+        }
+      ],
+      "GetEventSourceMapping": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
             }
           }
         }
@@ -5872,6 +5941,43 @@
             "member": "EncryptionContext",
             "pairs": {
               "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "UpdateEventSourceMapping": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
             }
           }
         }

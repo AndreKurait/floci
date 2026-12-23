@@ -4225,6 +4225,58 @@ def _shape_reaches(shapes: dict[str, dict], name: str, target: str, seen: set[st
     return any(_shape_reaches(shapes, part, target, seen) for part in parts)
 
 
+# The shapes of botocore's request setting an event source mapping's filter criteria and of its response saying why it
+# holds none, and the encryption context keys the event filtering page gives with what each holds: the function's ARN,
+# and the source's, which a mapping to a self-managed Apache Kafka cluster has none of (`_lambda_filter_uses`).
+LAMBDA_FILTER_REQUEST = "FilterCriteria"
+LAMBDA_FILTER_ERROR_RESPONSE = "FilterCriteriaError"
+LAMBDA_FILTER_CONTEXT = {"aws:lambda:FunctionArn": "arn", "aws:lambda:EventSourceArn": "givenOrNone"}
+
+
+def _lambda_filter_uses(by_name: dict[str, dict], said: dict, model: dict, listed_operations: set[str]
+                        ) -> dict[str, list[dict]]:
+    """The AWS KMS requests an event source mapping operation has Lambda make as the caller, on the customer managed key
+    the mapping's filter criteria are encrypted with, from the vendored pages (`said`) and botocore's model.
+
+    The operations whose request sets the criteria beside a key ask for the key's details and a data key: "Provides the
+    customer managed key details to allow the specified principal to use the key" and "Provides permissions for Lambda to
+    generate a data key to encrypt the filter criteria, on behalf of the specified principal". They have to be the ones
+    the page on encryption at rest names. The operations whose response holds the criteria ask to decrypt them, all but
+    the one that "redacts the value": the two the event filtering page names and, as their response has the same members,
+    the two that set them. The requests on the data carry the context `LAMBDA_FILTER_CONTEXT`."""
+    needed, shapes = said["permissions"], model["shapes"]
+    if set(said["context"]["keys"]) != set(LAMBDA_FILTER_CONTEXT):
+        raise ValueError(f"the Lambda event filtering page gives the encryption context keys {said['context']['keys']}, "
+                         f"not {sorted(LAMBDA_FILTER_CONTEXT)}")
+
+    def use(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"Lambda needs {action}, which the Service Reference does not give a key alone")
+        return {**_forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"]),
+                "calledVia": LAMBDA_CALLED_VIA}
+
+    with_context = {"context": {"member": "EncryptionContext", "pairs": dict(LAMBDA_FILTER_CONTEXT)}}
+    configures = [use(action) for action in needed["describe"]["actions"]] + [
+        {**use(action), **with_context} for action in needed["encrypt"]["actions"]]
+    views = [{**use(action), **with_context} for action in needed["view"]["actions"]]
+    found, setting, viewing = {}, set(), set()
+    for name, operation in sorted(model["operations"].items()):
+        request = shapes[operation["input"]["shape"]] if "input" in operation else {}
+        members = {member["shape"] for member in (request.get("members") or {}).values()}
+        sets = LAMBDA_KEY_MEMBER in (request.get("members") or {}) and LAMBDA_FILTER_REQUEST in members
+        holds = "output" in operation and name not in said["redacted"]["operations"] and _shape_reaches(
+            shapes, operation["output"]["shape"], LAMBDA_FILTER_ERROR_RESPONSE)
+        setting.update([name] if sets else [])
+        viewing.update([name] if holds else [])
+        if name in listed_operations and (sets or holds):
+            found[name] = (configures if sets else []) + (views if holds else [])
+    if setting != set(said["encrypts"]["operations"]) or not set(needed["view"]["operations"]) <= viewing:
+        raise ValueError(f"the Lambda pages have {said['encrypts']['operations']} encrypt filter criteria and "
+                         f"{needed['view']['operations']} show them, not {sorted(setting)} and {sorted(viewing)}")
+    return found
+
+
 def lambda_forwarded(documents: list[dict], source: dict, model: dict | None = None
                      ) -> dict[str, dict[str, list[dict]]]:
     """The AWS KMS requests a Lambda operation has Lambda make as the caller, on the customer managed key a function's
@@ -4235,10 +4287,10 @@ def lambda_forwarded(documents: list[dict], source: dict, model: dict | None = N
 
     The operations taking the first are those whose request sets the function's environment variables (`Environment`)
     and has the member naming the key (`KMSKeyArn`), in the order the page lists the actions: not the event source
-    mapping operations, whose `KMSKeyArn` encrypts a filter criteria. The operations taking the second are those whose
-    response holds the environment variables (`EnvironmentResponse`: "If the operation succeeds, the response contains
-    the environment variables"), after them. An operation the Service Reference does not list is left out, as
-    `forwarded` leaves one out.
+    mapping operations, whose `KMSKeyArn` encrypts filter criteria and which come from `_lambda_filter_uses`. The
+    operations taking the second are those whose response holds the environment variables (`EnvironmentResponse`: "If
+    the operation succeeds, the response contains the environment variables"), after them. An operation the Service
+    Reference does not list is left out, as `forwarded` leaves one out.
 
     Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
     key, which the AWS KMS page gives the value `lambda.AWS_region.amazonaws.com`, naming Lambda's endpoint, the
@@ -4285,7 +4337,8 @@ def lambda_forwarded(documents: list[dict], source: dict, model: dict | None = N
                 {**use, "request": {**LAMBDA_GRANT_REQUEST, "Operations": list(LAMBDA_GRANT_REQUEST["Operations"])}}
                 if action == CREATE_GRANT else
                 {**use, "context": {"member": "EncryptionContext", "pairs": {carried["key"]: "arn"}}})
-    return {"lambda": found} if found else {}
+    found.update(_lambda_filter_uses(by_name, source["filterCriteria"], model, listed_operations))
+    return {"lambda": dict(sorted(found.items()))} if found else {}
 
 
 # What each Amazon Kinesis Data Streams operation has the service ask AWS KMS for as the caller, by the operation, checked
@@ -5910,7 +5963,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
 CALLED_VIA_RE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.amazonaws\.com")
 # A key of a forwarded request's encryption context, `aws:s3:arn`, `PARAMETER_ARN` or Secrets Manager's `SecretARN`, and
 # what a pair of one giving `pairs` may hold.
-CONTEXT_PAIR_VALUES = ("arn", "name", "account", "given")
+CONTEXT_PAIR_VALUES = ("arn", "name", "account", "given", "givenOrNone")
 CONTEXT_KEY_RE = re.compile(r"[a-z0-9]+(?::[A-Za-z0-9]+)+|[A-Z][A-Z0-9_]*|[A-Z][A-Za-z]+")
 
 
@@ -5920,8 +5973,9 @@ def _forwarded_context_holds(context) -> bool:
     with one, and whether the pairs the request provides go beside it. A context of another shape gives `pairs`
     instead, each key with what it holds (`CONTEXT_PAIR_VALUES`): the resource's whole ARN, its name or its account
     (DynamoDB's `aws:dynamodb:tableName` and `aws:dynamodb:subscriberId`), or a value the service gives with each
-    request, as no table can (Secrets Manager's `SecretVersionId`). The member is a path where the request holds the
-    context in another (CreateGrant's `Constraints.EncryptionContextSubset`)."""
+    request, as no table can (Secrets Manager's `SecretVersionId`), which `givenOrNone` lets it say there is none of
+    (Lambda's `aws:lambda:EventSourceArn`). The member is a path where the request holds the context in another
+    (CreateGrant's `Constraints.EncryptionContextSubset`)."""
     if not isinstance(context, dict) or not isinstance(context.get("member"), str) \
             or re.fullmatch(r"[A-Z][A-Za-z]+(?:\.[A-Z][A-Za-z]+)*", context["member"]) is None:
         return False

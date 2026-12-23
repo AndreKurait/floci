@@ -28,7 +28,29 @@ ZIP_ENCRYPTION = """<div id="main-col-body"><pre><code>"Condition": {
     "kms:EncryptionContext:aws:lambda:FunctionArn": "arn:aws:lambda:us-east-1:<code class="replaceable">111122223333</code>:function:*"
   }
 }</code></pre></div>"""
-PAGES = {f.ENV_ENCRYPTION: ENV_ENCRYPTION, f.CONDITIONS: CONDITIONS, f.ZIP_ENCRYPTION: ZIP_ENCRYPTION}
+FILTERING = """<div id="main-col-body">
+<p>By default, Lambda doesn't encrypt your filter criteria object.</p>
+<p>If your filter criteria object is encrypted, Lambda redacts the value of the <code class="code">FilterCriteria</code>
+field in the response of <a href="#">ListEventSourceMappings</a> calls. Instead, this field displays as null.</p>
+<ul class="itemizedlist"><li class="listitem"><p><code class="code">kms:Decrypt</code> – Must be granted to the regional
+Lambda service principal (<code class="code">lambda.<code class="replaceable">AWS_region</code>.amazonaws.com</code>).
+This allows Lambda to decrypt data with this KMS key.</p><ul class="itemizedlist"><li class="listitem"><p>Lambda also
+forwards the <code class="code">aws:lambda:FunctionArn</code> and <code class="code">aws:lambda:EventSourceArn</code>
+keys and their respective values in the <a href="#">encryption context</a> when making a decryption request to KMS. You
+don't need to include EventSourceArn for Self-managed Kafka event sources since they don't have an EventSourceArn.</p>
+</li></ul></li><li class="listitem"><p><code class="code">kms:Decrypt</code> – Must also be granted to the principal that
+intends to use the key to view the plaintext filter criteria in <a href="#">GetEventSourceMapping</a> or
+<a href="#">DeleteEventSourceMapping</a> API calls.</p></li><li class="listitem"><p><code
+class="code">kms:DescribeKey</code> – Provides the customer managed key details to allow the specified principal to use
+the key.</p></li><li class="listitem"><p><code class="code">kms:GenerateDataKey</code> – Provides permissions for Lambda
+to generate a data key to encrypt the filter criteria, on behalf of the specified principal (<a href="#">envelope
+encryption</a>).</p></li></ul></div>"""
+AT_REST = """<div id="main-col-body"><p>When you use a AWS KMS customer managed key to encrypt your
+<a href="#">filter criteria</a> object in a <code class="code">CreateEventSourceMapping</code> or
+<code class="code">UpdateEventSourceMapping</code> call, Lambda sends a <code class="code">GenerateDataKey</code> request
+on your behalf to generate a data key to encrypt the filter criteria (<a href="#">envelope encryption</a>).</p></div>"""
+PAGES = {f.ENV_ENCRYPTION: ENV_ENCRYPTION, f.CONDITIONS: CONDITIONS, f.ZIP_ENCRYPTION: ZIP_ENCRYPTION,
+         f.FILTERING: FILTERING, f.AT_REST: AT_REST}
 
 
 def test_the_actions_to_configure_the_key_and_to_view_the_variables_are_read() -> None:
@@ -76,8 +98,39 @@ def test_a_page_giving_neither_is_refused() -> None:
         f.context(ZIP_ENCRYPTION.replace(":function:*", ":layer:*"))
 
 
+def test_what_encrypted_filter_criteria_need_is_read() -> None:
+    said = f.filter_criteria(FILTERING, AT_REST)
+    assert {kind: each["actions"] for kind, each in said["permissions"].items()} == {
+        "describe": ["kms:DescribeKey"], "encrypt": ["kms:GenerateDataKey"], "lambda": ["kms:Decrypt"],
+        "view": ["kms:Decrypt"]}
+    assert said["permissions"]["view"]["operations"] == ["GetEventSourceMapping", "DeleteEventSourceMapping"]
+    assert said["redacted"]["operations"] == ["ListEventSourceMappings"]
+    assert said["encrypts"]["operations"] == ["CreateEventSourceMapping", "UpdateEventSourceMapping"]
+    assert said["context"]["keys"] == ["aws:lambda:FunctionArn", "aws:lambda:EventSourceArn"]
+    assert "Self-managed Kafka" in said["context"]["withoutSource"]
+
+
+@pytest.mark.parametrize("words, changed, told", [
+    ("Must also be granted to the principal", "May be granted to the principal", "none of the permissions"),
+    ("<code class=\"code\">kms:GenerateDataKey</code> –", "", "no longer gives the permissions to .'encrypt'"),
+    ("redacts the value", "shows the value", "redacts encrypted filter criteria"),
+    ("aws:lambda:EventSourceArn", "aws:sqs:arn", "encryption context Lambda forwards"),
+    ("don't have an EventSourceArn", "have an EventSourceArn", "encryption context Lambda forwards"),
+])
+def test_a_filtering_page_in_other_words_is_refused(words: str, changed: str, told: str) -> None:
+    assert words in FILTERING
+    with pytest.raises(ValueError, match=told):
+        f.filter_criteria(FILTERING.replace(words, changed), AT_REST)
+
+
+def test_a_page_naming_no_call_that_encrypts_filter_criteria_is_refused() -> None:
+    with pytest.raises(ValueError, match="which calls have Lambda generate a data key"):
+        f.filter_criteria(FILTERING, AT_REST.replace("GenerateDataKey", "Encrypt"))
+
+
 def test_a_page_that_now_says_something_else_is_stale() -> None:
     built = f.build(PAGES)
     assert f.stale(built, PAGES) is False
     assert f.stale(built, {**PAGES, f.CONDITIONS: CONDITIONS.replace("lambda.", "lambda-api.")}) is True
     assert f.stale(built, {**PAGES, f.ZIP_ENCRYPTION: ZIP_ENCRYPTION.replace("FunctionArn", "FunctionName")}) is True
+    assert f.stale(built, {**PAGES, f.AT_REST: AT_REST.replace("UpdateEvent", "ChangeEvent")}) is True

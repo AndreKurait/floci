@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Vendor what AWS says a Lambda caller needs of AWS KMS for a function whose environment variables are encrypted with a
-customer managed key into tools/aws/sources/lambda-kms-permissions.json, a source of the IAM tables.
+"""Vendor what AWS says a Lambda caller needs of AWS KMS for a function whose environment variables, or an event source
+mapping whose filter criteria, are encrypted with a customer managed key into
+tools/aws/sources/lambda-kms-permissions.json, a source of the IAM tables.
 
 The Service Reference lists GetFunction as authorized by lambda:GetFunction alone, and botocore says nothing of KMS.
-AWS's own pages do, in three places, each read for what it says:
+AWS's own pages do, in five places, each read for what it says:
 
 - The Lambda developer guide's page on environment variable encryption (`ENV_ENCRYPTION`), in its section on managing
   permissions to the server-side encryption key: "Lambda uses your permissions to create a grant on the key", the
@@ -23,6 +24,17 @@ AWS's own pages do, in three places, each read for what it says:
   context of the requests made for environment variables; this one is the page naming the key Lambda sends.
 
       https://docs.aws.amazon.com/lambda/latest/dg/encrypt-zip-package.html
+
+- The Lambda developer guide's page on event filtering (`FILTERING`), in its section on the encryption of filter
+  criteria: what each AWS KMS action is needed for, whose response shows the criteria to a caller with kms:Decrypt and
+  whose redacts them, and the encryption context of Lambda's requests.
+
+      https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventfiltering.html
+
+- The Lambda developer guide's page on encryption at rest (`AT_REST`): the operations encrypting filter criteria with a
+  data key Lambda has AWS KMS generate "on your behalf".
+
+      https://docs.aws.amazon.com/lambda/latest/dg/security-encryption-at-rest.html
 
 Each sentence and list item is copied as it stands, with the actions it names. A page that no longer says it in these
 words fails rather than dropping a check, and nothing in the output is written by hand: the generator
@@ -47,6 +59,9 @@ from fetch_secretsmanager_required_permissions import body, fetch_url, text
 ENV_ENCRYPTION = "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars-encryption.html"
 ZIP_ENCRYPTION = "https://docs.aws.amazon.com/lambda/latest/dg/encrypt-zip-package.html"
 CONDITIONS = "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html"
+FILTERING = "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventfiltering.html"
+AT_REST = "https://docs.aws.amazon.com/lambda/latest/dg/security-encryption-at-rest.html"
+PAGES = (ENV_ENCRYPTION, CONDITIONS, ZIP_ENCRYPTION, FILTERING, AT_REST)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/lambda-kms-permissions.json"
 
@@ -66,6 +81,26 @@ WITHOUT_DECRYPT_RE = re.compile(r"Users without Decrypt permissions can still ma
                                 r"environment variables or manage them in the Lambda console\.")
 CONTEXT_RE = re.compile(r'"kms:EncryptionContext:(?P<key>[a-z0-9]+(?::[A-Za-z0-9]+)+)":\s*"(?P<value>[^"]*)"')
 FUNCTION_ARN_RE = re.compile(r"^arn:aws[a-z-]*:lambda:[a-z0-9-]+:\d+:function:\*$")
+# What the filtering page says each AWS KMS action is needed for, by its words after the action.
+FILTER_KINDS = {
+    "lambda": re.compile(r"^Must be granted to the regional Lambda service principal .*This allows Lambda to decrypt "
+                         r"data with this KMS key\.$"),
+    "view": re.compile(r"^Must also be granted to the principal that intends to use the key to view the plaintext "
+                       r"filter criteria in (?P<operations>[A-Za-z]+ or [A-Za-z]+) API calls\.$"),
+    "describe": re.compile(r"^Provides the customer managed key details to allow the specified principal to use the "
+                           r"key\.$"),
+    "encrypt": re.compile(r"^Provides permissions for Lambda to generate a data key to encrypt the filter criteria, on "
+                          r"behalf of the specified principal \(envelope encryption\)\.$"),
+}
+REDACTED_RE = re.compile(r"If your filter criteria object is encrypted, Lambda redacts the value of the FilterCriteria "
+                         r"field in the response of (?P<operations>[A-Za-z]+) calls\.")
+FORWARDS_RE = re.compile(r"Lambda also forwards the (?P<keys>aws:lambda:[A-Za-z]+ and aws:lambda:[A-Za-z]+) keys and "
+                         r"their respective values in the encryption context when making a decryption request to KMS\.")
+WITHOUT_SOURCE_RE = re.compile(r"You don't need to include EventSourceArn for Self-managed Kafka event sources since "
+                               r"they don't have an EventSourceArn\.")
+ENCRYPTS_RE = re.compile(r"When you use an? AWS KMS customer managed key to encrypt your filter criteria object in a "
+                         r"(?P<operations>[A-Za-z]+ or [A-Za-z]+) call, Lambda sends a GenerateDataKey request on your "
+                         r"behalf to generate a data key to encrypt the filter criteria")
 VIA_RE = re.compile(r"<td[^>]*>\s*AWS Lambda\s*</td>\s*<td[^>]*>(?P<value>.*?)</td>", re.S)
 
 
@@ -124,33 +159,71 @@ def context(page: str) -> dict:
     raise ValueError(f"{ZIP_ENCRYPTION} no longer gives a kms:EncryptionContext key holding a function's ARN")
 
 
+def filter_criteria(filtering: str, at_rest: str) -> dict:
+    """What the filtering page says Lambda needs of AWS KMS for encrypted filter criteria: each action by what it is for
+    (`FILTER_KINDS`), the operation whose response redacts them, and the keys of the encryption context, with the
+    sentence on a source that has no ARN; and the operations the page on encryption at rest says generate a data key."""
+    found = {}
+    for paragraph in re.findall(r"<p>(.*?)</p>", filtering, re.S):
+        matched = ITEM_RE.match(text(paragraph))
+        if matched is None:
+            continue
+        kind, words = next(((name, said) for name, expected in FILTER_KINDS.items()
+                            if (said := expected.match(matched.group("words")))), (None, None))
+        if kind is None or kind in found:
+            raise ValueError(f"{FILTERING} says '{text(paragraph)}', which is none of the permissions it gave once "
+                             f"each: its wording changed")
+        found[kind] = {"sentence": text(paragraph), "actions": matched.group("actions").split(", "),
+                       **({"operations": words.group("operations").split(" or ")} if "operations" in
+                          words.groupdict() else {})}
+    if set(found) != set(FILTER_KINDS):
+        raise ValueError(f"{FILTERING} no longer gives the permissions to {sorted(set(FILTER_KINDS) - set(found))} "
+                         f"filter criteria")
+    said, encrypts = text(filtering), ENCRYPTS_RE.search(text(at_rest))
+    redacted, forwards, without = (expected.search(said) for expected in (REDACTED_RE, FORWARDS_RE, WITHOUT_SOURCE_RE))
+    if redacted is None or forwards is None or without is None:
+        raise ValueError(f"{FILTERING} no longer says whose response redacts encrypted filter criteria, or which "
+                         f"encryption context Lambda forwards")
+    if encrypts is None:
+        raise ValueError(f"{AT_REST} no longer says which calls have Lambda generate a data key for filter criteria")
+    return {
+        "permissions": dict(sorted(found.items())),
+        "redacted": {"sentence": redacted.group(), "operations": [redacted.group("operations")]},
+        "encrypts": {"sentence": encrypts.group(), "operations": encrypts.group("operations").split(" or ")},
+        "context": {"sentence": forwards.group(), "keys": forwards.group("keys").split(" and "),
+                    "withoutSource": without.group()},
+    }
+
+
 def build(pages: dict[str, str]) -> dict:
-    """The vendored file from the three pages, by URL."""
+    """The vendored file from the pages, by URL."""
     return {
         "_source": {
-            "pages": [ENV_ENCRYPTION, CONDITIONS, ZIP_ENCRYPTION],
+            "pages": list(PAGES),
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "What each page says a Lambda caller needs of AWS KMS for a function whose environment variables "
                     "are encrypted with a customer managed key, as it stands: the actions to configure the key and "
                     "to view and manage the variables, the kms:ViaService value of Lambda's endpoint, and the "
-                    "encryption context key of Lambda's requests.",
+                    "encryption context key of Lambda's requests; and what they say of an event source mapping "
+                    "whose filter criteria are encrypted with one.",
         },
         "permissions": permissions(pages[ENV_ENCRYPTION]),
         "viaService": via_service(pages[CONDITIONS]),
         "context": context(pages[ZIP_ENCRYPTION]),
+        "filterCriteria": filter_criteria(pages[FILTERING], pages[AT_REST]),
     }
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:
     """Every page `build` reads, by URL."""
-    return ({url: fetch(url) for url in (ENV_ENCRYPTION, CONDITIONS, ZIP_ENCRYPTION)},)
+    return ({url: fetch(url) for url in PAGES},)
 
 
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
     """Whether the pages now say something other than the vendored file, its date aside."""
     built = build(pages)
-    return any(vendored.get(key) != built[key] for key in ("permissions", "viaService", "context"))
+    return any(vendored.get(key) != built[key] for key in ("permissions", "viaService", "context", "filterCriteria"))
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:

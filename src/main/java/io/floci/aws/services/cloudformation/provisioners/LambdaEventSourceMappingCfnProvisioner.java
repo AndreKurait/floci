@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
@@ -36,10 +37,12 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
     private static final List<String> EMPTIED_STRUCTURES = List.of("ProvisionedPollerConfig", "LoggingConfig");
 
     private final LambdaService lambdaService;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public LambdaEventSourceMappingCfnProvisioner(LambdaService lambdaService) {
+    public LambdaEventSourceMappingCfnProvisioner(LambdaService lambdaService, CfnOperationCaller operationCaller) {
         this.lambdaService = lambdaService;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -103,6 +106,14 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         coerceInteger(req, "ScalingConfig", "MaximumConcurrency");
         coerceInteger(req, "ProvisionedPollerConfig", "MinimumPollers");
         coerceInteger(req, "ProvisionedPollerConfig", "MaximumPollers");
+
+        String kmsKeyArn = ctx.resolveOptional(props, "KmsKeyArn");
+        if (kmsKeyArn != null && !kmsKeyArn.isEmpty()) {
+            req.put("KMSKeyArn", kmsKeyArn);
+        } else if (ctx.previouslyDeclared("KmsKeyArn")) {
+            // An empty one takes the filter criteria off their key.
+            req.put("KMSKeyArn", "");
+        }
 
         String startingPosition = ctx.resolveOptional(props, "StartingPosition");
         if (startingPosition != null) {
@@ -198,7 +209,8 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
                             "Updating SelfManagedEventSource requires resource replacement, which is not supported.", 400);
                 }
             }
-            EventSourceMapping updated = lambdaService.updateEventSourceMapping(uuid, req);
+            EventSourceMapping updated = lambdaService.updateEventSourceMapping(uuid, req,
+                    operationCaller.caller(ctx.region()));
             String esmArn = LambdaArnUtils.eventSourceMappingArn(updated.getRegion(), updated.getAccountId(), uuid);
             reconcileTags(esmArn, tags);
             r.setPhysicalId(uuid);
@@ -208,7 +220,8 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             if (!tags.isEmpty()) {
                 req.put("Tags", tags);
             }
-            EventSourceMapping esm = lambdaService.createEventSourceMapping(ctx.region(), req);
+            EventSourceMapping esm = lambdaService.createEventSourceMapping(ctx.region(), req,
+                    operationCaller.caller(ctx.region()));
             String esmArn = LambdaArnUtils.eventSourceMappingArn(esm.getRegion(), esm.getAccountId(), esm.getUuid());
             r.setPhysicalId(esm.getUuid());
             r.getAttributes().put("Id", esm.getUuid());

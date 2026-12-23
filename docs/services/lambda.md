@@ -2341,7 +2341,8 @@ when its stream does.
 `FilterCriteria` with up to 5 `Filters`, each carrying an event-pattern
 `Pattern`, using the same EventBridge pattern syntax as EventBridge Pipes.
 `GetEventSourceMapping` and `ListEventSourceMappings` echo it back when set and
-omit the field entirely when unset. Filters are **enforced** in the Kinesis,
+omit the field entirely when unset, except for a mapping
+[with a key](#kmskeyarn-encrypted-filter-criteria). Filters are **enforced** in the Kinesis,
 DynamoDB Streams, and SQS pollers: only matching records are delivered to the
 function.
 
@@ -2398,13 +2399,51 @@ of `{}` or with an empty `Filters` array clears any existing filters.
 !!! warning "SAM event sources"
     CloudFormation `AWS::Lambda::EventSourceMapping` resources forward
     `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `TumblingWindowInSeconds`,
-    `ScalingConfig`, `ProvisionedPollerConfig`, `LoggingConfig`, `MetricsConfig` and `DestinationConfig`, so a
-    stack-created mapping behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
+    `ScalingConfig`, `ProvisionedPollerConfig`, `LoggingConfig`, `MetricsConfig`, `KmsKeyArn` and
+    `DestinationConfig`, so a stack-created mapping behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
     forward only the queue or stream, `BatchSize` and `Enabled`, so any other
     event property, `FilterCriteria` included, is dropped.
 
 A CloudFormation `AWS::Lambda::EventSourceMapping` also applies its `Tags` on create and
 reconciles them on update, removing a key the template dropped.
+
+### KMSKeyArn (encrypted filter criteria)
+
+A mapping may name a customer managed key for its `FilterCriteria` with `KMSKeyArn`, and an
+update with an empty `KMSKeyArn` goes back to none. With [IAM enforcement](iam.md) on, Floci
+checks the KMS requests Lambda makes for the criteria as the signer of the request, against the
+caller's policies and the key's policy, with `kms:ViaService` set to
+`lambda.<region>.<dns suffix>`, `aws:CalledVia` set to `lambda.amazonaws.com` and the encryption
+context `aws:lambda:FunctionArn` and `aws:lambda:EventSourceArn`, the second left out for a
+self-managed Kafka cluster. They are those of the Lambda guide's
+[encryption of filter criteria](https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventfiltering.html#filter-criteria-encryption)
+and [monitoring your encryption keys](https://docs.aws.amazon.com/lambda/latest/dg/security-encryption-at-rest.html),
+and are generated into `iam-authorized-actions.json` (`forwarded.lambda`).
+
+| Operation | Permissions on the key |
+|-----------|------------------------|
+| `CreateEventSourceMapping` with a key | `kms:DescribeKey` and `kms:GenerateDataKey` |
+| `UpdateEventSourceMapping` that names a key, or gives criteria to a mapping with one | `kms:DescribeKey` and `kms:GenerateDataKey` |
+| `UpdateEventSourceMapping` that keeps the criteria but takes the key away, changes it or changes the function | `kms:Decrypt` on the old key as well |
+| Any of them but `ListEventSourceMappings`, to see the criteria in the response | `kms:Decrypt` |
+
+- A caller without `kms:Decrypt` gets the mapping without `FilterCriteria` and with a
+  `FilterCriteriaError` holding an `ErrorCode` and a `Message`.
+- `ListEventSourceMappings` gives `FilterCriteria` as `null` for a mapping with a key, whoever asks.
+- A refused create or update is an `AccessDeniedException` with status 403 in KMS's wording and
+  changes nothing. A key that is disabled, pending deletion or not a symmetric encryption key,
+  and with IAM enforcement on one KMS does not hold, is an `InvalidParameterValueException`.
+  AWS's pages do not give these errors, nor the one for a change that takes the criteria out of
+  a key, so the codes and wording are Floci's own.
+- A key given by an alias ARN is recorded as the key the alias names at that moment.
+- A CloudFormation stack asks as the role it runs as, and a Step Functions
+  `updateEventSourceMapping` task as the state machine's role.
+
+!!! note "Not emulated"
+    AWS also needs `kms:Decrypt` for Lambda's service principal in the key policy to filter
+    records. Floci's pollers do not ask the key, so a mapping goes on filtering without that
+    statement or with a key that is disabled later. The encryption context of a real request also
+    carries an `aws-crypto-public-key` pair, which Floci leaves out.
 
 ## Supported Runtimes
 

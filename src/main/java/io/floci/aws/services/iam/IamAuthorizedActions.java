@@ -86,12 +86,13 @@ public final class IamAuthorizedActions {
     private static final String RESOURCE_CONTEXT_ARN = "resource";
     /**
      * What each of a context's {@code pairs} holds: the resource's ARN, the name or the account in it, or a value the
-     * service gives with each request.
+     * service gives with each request, which may be none for some of them.
      */
     private static final String CONTEXT_ARN = "arn";
     private static final String CONTEXT_NAME = "name";
     private static final String CONTEXT_ACCOUNT = "account";
     private static final String CONTEXT_GIVEN = "given";
+    private static final String CONTEXT_GIVEN_OR_NONE = "givenOrNone";
     private static final String CREATE_GRANT = "kms:CreateGrant";
 
     /** The member naming who a grant is for: one principal, or null in the file where AWS's pages do not say. */
@@ -367,7 +368,9 @@ public final class IamAuthorizedActions {
      * {@code arn}; its {@code name}, what follows its type; its {@code account}; or a value the service gives with each
      * request ({@code given}), which no resource's ARN holds. DynamoDB sends two, "The value is the name of the table"
      * and "The value is the account ID", Amazon EBS one, "the volume ID", and Secrets Manager the secret's ARN and
-     * "the version ID". {@code key} and {@code arn} are then null.
+     * "the version ID". A service that sends a pair for some requests alone ({@code givenOrNone}) gives an empty value
+     * for the others: a Lambda event source mapping to a self-managed Kafka cluster has no event source ARN.
+     * {@code key} and {@code arn} are then null.
      *
      * <p>{@code member} is a path where the request holds the context in another member: a {@code CreateGrant}'s
      * {@code Constraints.EncryptionContextSubset}.
@@ -387,7 +390,8 @@ public final class IamAuthorizedActions {
 
         /** The keys of the pairs whose value the service gives with each request. */
         public Set<String> given() {
-            return pairs.entrySet().stream().filter(pair -> CONTEXT_GIVEN.equals(pair.getValue()))
+            return pairs.entrySet().stream()
+                    .filter(pair -> Set.of(CONTEXT_GIVEN, CONTEXT_GIVEN_OR_NONE).contains(pair.getValue()))
                     .map(Map.Entry::getKey).collect(Collectors.toUnmodifiableSet());
         }
 
@@ -411,14 +415,19 @@ public final class IamAuthorizedActions {
                 return request;
             }
             AwsArnUtils.Arn resource = AwsArnUtils.parse(arn);
-            pairs.forEach((name, held) -> context.put(name, switch (held) {
-                case CONTEXT_ARN -> arn;
-                case CONTEXT_ACCOUNT -> resource.accountId();
-                case CONTEXT_NAME -> resource.resourceAfterType();
-                default -> Optional.ofNullable(values.get(name)).filter(value -> !value.isBlank()).orElseThrow(
-                        () -> new IllegalStateException("The request gives no value of the encryption context's "
-                                + name));
-            }));
+            pairs.forEach((name, held) -> {
+                if (CONTEXT_GIVEN_OR_NONE.equals(held) && "".equals(values.get(name))) {
+                    return;
+                }
+                context.put(name, switch (held) {
+                    case CONTEXT_ARN -> arn;
+                    case CONTEXT_ACCOUNT -> resource.accountId();
+                    case CONTEXT_NAME -> resource.resourceAfterType();
+                    default -> Optional.ofNullable(values.get(name)).filter(value -> !value.isBlank()).orElseThrow(
+                            () -> new IllegalStateException("The request gives no value of the encryption context's "
+                                    + name));
+                });
+            });
             return request;
         }
 
@@ -1882,7 +1891,7 @@ public final class IamAuthorizedActions {
             context.path("pairs").properties().forEach(pair ->
                     pairs.put(pair.getKey(), JsonNodes.asText(pair.getValue(), "")));
             if (member == null || pairs.isEmpty() || context.size() != 2
-                    || !Set.of(CONTEXT_ARN, CONTEXT_NAME, CONTEXT_ACCOUNT, CONTEXT_GIVEN)
+                    || !Set.of(CONTEXT_ARN, CONTEXT_NAME, CONTEXT_ACCOUNT, CONTEXT_GIVEN, CONTEXT_GIVEN_OR_NONE)
                             .containsAll(pairs.values())) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives a forwarded request a context " + context
                         + " that is not a member and pairs each holding the resource's ARN, its name, its account or"

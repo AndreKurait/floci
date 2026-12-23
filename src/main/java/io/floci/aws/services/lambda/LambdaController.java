@@ -12,6 +12,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer.EnvironmentKeyAccess;
+import io.floci.aws.services.lambda.LambdaService.FilterCriteriaView;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -405,13 +406,14 @@ public class LambdaController {
 
     @POST
     @Path("/event-source-mappings")
-    public Response createEventSourceMapping(@Context HttpHeaders headers, String body) {
+    public Response createEventSourceMapping(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
+        Caller caller = caller(headers, uriInfo);
         String region = regionResolver.resolveRegion(headers);
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            EventSourceMapping esm = lambdaService.createEventSourceMapping(region, request);
-            return Response.status(202).entity(buildEsmResponse(esm)).build();
+            EventSourceMapping esm = lambdaService.createEventSourceMapping(region, request, caller);
+            return Response.status(202).entity(buildEsmResponse(esm, caller, "CreateEventSourceMapping")).build();
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
@@ -421,9 +423,10 @@ public class LambdaController {
 
     @GET
     @Path("/event-source-mappings/{uuid}")
-    public Response getEventSourceMapping(@PathParam("uuid") String uuid) {
+    public Response getEventSourceMapping(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                          @PathParam("uuid") String uuid) {
         EventSourceMapping esm = lambdaService.getEventSourceMapping(uuid);
-        return Response.ok(buildEsmResponse(esm)).build();
+        return Response.ok(buildEsmResponse(esm, caller(headers, uriInfo), "GetEventSourceMapping")).build();
     }
 
     @GET
@@ -447,12 +450,18 @@ public class LambdaController {
 
     @PUT
     @Path("/event-source-mappings/{uuid}")
-    public Response updateEventSourceMapping(@PathParam("uuid") String uuid, String body) {
+    public Response updateEventSourceMapping(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                             @PathParam("uuid") String uuid, String body) {
+        return updateEventSourceMapping(uuid, body, caller(headers, uriInfo));
+    }
+
+    /** UpdateEventSourceMapping as {@code caller}, such as the role a Step Functions task calls it as. */
+    public Response updateEventSourceMapping(String uuid, String body, Caller caller) {
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            EventSourceMapping esm = lambdaService.updateEventSourceMapping(uuid, request);
-            return Response.status(202).entity(buildEsmResponse(esm)).build();
+            EventSourceMapping esm = lambdaService.updateEventSourceMapping(uuid, request, caller);
+            return Response.status(202).entity(buildEsmResponse(esm, caller, "UpdateEventSourceMapping")).build();
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
@@ -462,13 +471,62 @@ public class LambdaController {
 
     @DELETE
     @Path("/event-source-mappings/{uuid}")
-    public Response deleteEventSourceMapping(@PathParam("uuid") String uuid) {
+    public Response deleteEventSourceMapping(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                             @PathParam("uuid") String uuid) {
         EventSourceMapping esm = lambdaService.getEventSourceMapping(uuid);
         lambdaService.deleteEventSourceMapping(uuid);
-        return Response.status(202).entity(buildEsmResponse(esm)).build();
+        return Response.status(202)
+                .entity(buildEsmResponse(esm, caller(headers, uriInfo), "DeleteEventSourceMapping")).build();
     }
 
+    /** A mapping as {@code operation} answers {@code caller} with it, the filter criteria in plaintext if it may. */
+    Map<String, Object> buildEsmResponse(EventSourceMapping esm, Caller caller, String operation) {
+        FilterCriteriaView filters = lambdaService.filterCriteriaFor(caller, operation, esm);
+        ObjectNode node = esmNode(esm);
+        // Only emit FilterCriteria when filters are configured: AWS omits the field
+        // entirely (rather than returning null or an empty object) when no filter is set.
+        if (LambdaService.hasFilters(filters.criteria())) {
+            putFilterCriteria(node, filters.criteria());
+        }
+        if (filters.error() != null) {
+            node.putObject("FilterCriteriaError")
+                    .put("ErrorCode", filters.error().errorCode())
+                    .put("Message", filters.error().message());
+        }
+        return toMap(node);
+    }
+
+    /**
+     * A mapping as ListEventSourceMappings gives it: "If your filter criteria object is encrypted, Lambda redacts the
+     * value of the FilterCriteria field [...]. Instead, this field displays as null."
+     */
     Map<String, Object> buildEsmResponse(EventSourceMapping esm) {
+        ObjectNode node = esmNode(esm);
+        EventSourceMapping.FilterCriteria filters;
+        boolean encrypted;
+        synchronized (esm) {
+            filters = esm.getFilterCriteria();
+            encrypted = esm.getKmsKeyArn() != null;
+        }
+        if (LambdaService.hasFilters(filters)) {
+            if (encrypted) {
+                node.putNull("FilterCriteria");
+            } else {
+                putFilterCriteria(node, filters);
+            }
+        }
+        return toMap(node);
+    }
+
+    private static void putFilterCriteria(ObjectNode node, EventSourceMapping.FilterCriteria criteria) {
+        ArrayNode filters = node.putObject("FilterCriteria").putArray("Filters");
+        for (EventSourceMapping.Filter filter : criteria.getFilters()) {
+            filters.addObject().put("Pattern", filter.getPattern());
+        }
+    }
+
+    /** A mapping's members but for its filter criteria. */
+    private ObjectNode esmNode(EventSourceMapping esm) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("UUID", esm.getUuid());
         node.put("EventSourceMappingArn",
@@ -560,18 +618,15 @@ public class LambdaController {
         if (esm.getSystemLogLevel() != null) {
             node.putObject("LoggingConfig").put("SystemLogLevel", esm.getSystemLogLevel());
         }
-        // Only emit FilterCriteria when filters are configured: AWS omits the field
-        // entirely (rather than returning null or an empty object) when no filter is set.
-        if (esm.getFilterCriteria() != null && !esm.getFilterCriteria().getFilters().isEmpty()) {
-            ObjectNode filterCriteria = node.putObject("FilterCriteria");
-            ArrayNode filters = filterCriteria.putArray("Filters");
-            for (EventSourceMapping.Filter filter : esm.getFilterCriteria().getFilters()) {
-                filters.addObject().put("Pattern", filter.getPattern());
-            }
+        if (esm.getKmsKeyArn() != null) {
+            node.put("KMSKeyArn", esm.getKmsKeyArn());
         }
-        @SuppressWarnings("unchecked")
-        Map<String, Object> result = objectMapper.convertValue(node, Map.class);
-        return result;
+        return node;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> toMap(ObjectNode node) {
+        return objectMapper.convertValue(node, Map.class);
     }
 
     // ──────────────────────────── Versions ────────────────────────────

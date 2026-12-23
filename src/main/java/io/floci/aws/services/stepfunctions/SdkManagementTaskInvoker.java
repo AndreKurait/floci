@@ -117,7 +117,8 @@ public class SdkManagementTaskInvoker {
     /**
      * The Lambda request a task's input sends, as the API models it: the mapping's {@code UUID}, the path label
      * {@code UpdateEventSourceMapping} takes, from the task's {@code Uuid}, the Step Functions SDK spelling, and the
-     * rest of the input as its body, which holds no {@code UUID} of its own.
+     * rest of the input as its body, which holds no {@code UUID} of its own, its {@code KmsKeyArn} spelt as the API
+     * does.
      */
     static ObjectNode lambdaRequest(JsonNode input) {
         ObjectNode request = JsonNodeFactory.instance.objectNode();
@@ -126,7 +127,7 @@ public class SdkManagementTaskInvoker {
         }
         input.properties().forEach(member -> {
             if (!"Uuid".equals(member.getKey()) && !"UUID".equals(member.getKey())) {
-                request.set(member.getKey(), member.getValue());
+                request.set("KmsKeyArn".equals(member.getKey()) ? "KMSKeyArn" : member.getKey(), member.getValue());
             }
         });
         if (input.hasNonNull("Uuid")) {
@@ -146,13 +147,13 @@ public class SdkManagementTaskInvoker {
                         JsonNodes.asText(input.path("EventSourceArn"), null),
                         pagingMember(input, "MaxItems"), pagingMember(input, "Marker"));
                 case "updateEventSourceMapping" -> {
-                    String uuid = JsonNodes.asText(lambdaRequest(input).path("UUID"), null);
+                    ObjectNode request = lambdaRequest(input);
+                    String uuid = JsonNodes.asText(request.path("UUID"), null);
                     if (uuid == null || uuid.isBlank()) {
                         throw new AwsException("InvalidParameterValueException", "Uuid is required.", 400);
                     }
-                    ObjectNode request = (ObjectNode) input.deepCopy();
-                    request.remove("Uuid");
-                    yield lambda.updateEventSourceMapping(uuid, request.toString());
+                    request.remove("UUID");
+                    yield lambda.updateEventSourceMapping(uuid, request.toString(), Caller.role(roleArn));
                 }
                 default -> throw new IllegalStateException("Unsupported Lambda management action");
             };

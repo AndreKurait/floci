@@ -3,11 +3,13 @@
     "pages": [
       "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars-encryption.html",
       "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html",
-      "https://docs.aws.amazon.com/lambda/latest/dg/encrypt-zip-package.html"
+      "https://docs.aws.amazon.com/lambda/latest/dg/encrypt-zip-package.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventfiltering.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/security-encryption-at-rest.html"
     ],
     "fetcher": "tools/aws/fetch_lambda_kms_permissions.py",
-    "retrieved": "2026-12-22",
-    "note": "What each page says a Lambda caller needs of AWS KMS for a function whose environment variables are encrypted with a customer managed key, as it stands: the actions to configure the key and to view and manage the variables, the kms:ViaService value of Lambda's endpoint, and the encryption context key of Lambda's requests."
+    "retrieved": "2026-12-23",
+    "note": "What each page says a Lambda caller needs of AWS KMS for a function whose environment variables are encrypted with a customer managed key, as it stands: the actions to configure the key and to view and manage the variables, the kms:ViaService value of Lambda's endpoint, and the encryption context key of Lambda's requests; and what they say of an event source mapping whose filter criteria are encrypted with one."
   },
   "permissions": {
     "grant": "Lambda uses your permissions to create a grant on the key.",
@@ -40,5 +42,58 @@
     "key": "aws:lambda:FunctionArn",
     "example": "arn:aws:lambda:us-east-1:111122223333:function:*",
     "holds": "function"
+  },
+  "filterCriteria": {
+    "permissions": {
+      "describe": {
+        "sentence": "kms:DescribeKey – Provides the customer managed key details to allow the specified principal to use the key.",
+        "actions": [
+          "kms:DescribeKey"
+        ]
+      },
+      "encrypt": {
+        "sentence": "kms:GenerateDataKey – Provides permissions for Lambda to generate a data key to encrypt the filter criteria, on behalf of the specified principal (envelope encryption).",
+        "actions": [
+          "kms:GenerateDataKey"
+        ]
+      },
+      "lambda": {
+        "sentence": "kms:Decrypt – Must be granted to the regional Lambda service principal (lambda. AWS_region.amazonaws.com). This allows Lambda to decrypt data with this KMS key.",
+        "actions": [
+          "kms:Decrypt"
+        ]
+      },
+      "view": {
+        "sentence": "kms:Decrypt – Must also be granted to the principal that intends to use the key to view the plaintext filter criteria in GetEventSourceMapping or DeleteEventSourceMapping API calls.",
+        "actions": [
+          "kms:Decrypt"
+        ],
+        "operations": [
+          "GetEventSourceMapping",
+          "DeleteEventSourceMapping"
+        ]
+      }
+    },
+    "redacted": {
+      "sentence": "If your filter criteria object is encrypted, Lambda redacts the value of the FilterCriteria field in the response of ListEventSourceMappings calls.",
+      "operations": [
+        "ListEventSourceMappings"
+      ]
+    },
+    "encrypts": {
+      "sentence": "When you use a AWS KMS customer managed key to encrypt your filter criteria object in a CreateEventSourceMapping or UpdateEventSourceMapping call, Lambda sends a GenerateDataKey request on your behalf to generate a data key to encrypt the filter criteria",
+      "operations": [
+        "CreateEventSourceMapping",
+        "UpdateEventSourceMapping"
+      ]
+    },
+    "context": {
+      "sentence": "Lambda also forwards the aws:lambda:FunctionArn and aws:lambda:EventSourceArn keys and their respective values in the encryption context when making a decryption request to KMS.",
+      "keys": [
+        "aws:lambda:FunctionArn",
+        "aws:lambda:EventSourceArn"
+      ],
+      "withoutSource": "You don't need to include EventSourceArn for Self-managed Kafka event sources since they don't have an EventSourceArn."
+    }
   }
 }

@@ -33,6 +33,7 @@ public class EventSourceMapping {
     private MetricsConfig metricsConfig;
     private ProvisionedPollerConfig provisionedPollerConfig;
     private String systemLogLevel;
+    private String kmsKeyArn;
     private Boolean bisectBatchOnFunctionError;
     private Integer maximumRetryAttempts;
     private Integer maximumRecordAgeInSeconds;
@@ -127,6 +128,10 @@ public class EventSourceMapping {
     /** The {@code LoggingConfig.SystemLogLevel} of a Kafka mapping. Floci stores and returns it. */
     public String getSystemLogLevel() { return systemLogLevel; }
     public void setSystemLogLevel(String systemLogLevel) { this.systemLogLevel = systemLogLevel; }
+
+    /** The customer managed key of the filter criteria, or {@code null} for none. */
+    public String getKmsKeyArn() { return kmsKeyArn; }
+    public void setKmsKeyArn(String kmsKeyArn) { this.kmsKeyArn = kmsKeyArn; }
 
     /** Convenience accessor: returns {@code null} when no cap is configured. */
     public Integer getMaximumConcurrency() {

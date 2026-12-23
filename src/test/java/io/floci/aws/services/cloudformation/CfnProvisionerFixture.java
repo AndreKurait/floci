@@ -638,7 +638,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new LambdaResourcePolicyCfnProvisioner(lambdaService));
                 discovered.add(new LambdaVersionAliasCfnProvisioner(lambdaService,
                         mock(ProvisionedConcurrencyPool.class), mock(LambdaAliasDeployment.class)));
-                discovered.add(new LambdaEventSourceMappingCfnProvisioner(lambdaService));
+                discovered.add(new LambdaEventSourceMappingCfnProvisioner(lambdaService,
+                        mock(CfnOperationCaller.class)));
                 if (lambdaCodeSigningConfigService != null) {
                     discovered.add(new LambdaCodeSigningConfigCfnProvisioner(lambdaCodeSigningConfigService,
                             lambdaService));

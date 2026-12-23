@@ -1070,6 +1070,24 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> context.request(secret));
     }
 
+    /** Lambda's: the source's ARN, which a mapping to a self-managed Kafka cluster has to say it has none of. */
+    @Test
+    void aPairAServiceDoesNotAlwaysSendIsLeftOutWhereItSaysSo() {
+        IamAuthorizedActions.ForwardedContext context = new IamAuthorizedActions.ForwardedContext("EncryptionContext",
+                null, null, null, false,
+                Map.of("aws:lambda:FunctionArn", "arn", "aws:lambda:EventSourceArn", "givenOrNone"));
+        String function = "arn:aws:lambda:us-west-2:111122223333:function:f";
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        ObjectNode pairs = expected.putObject("EncryptionContext").put("aws:lambda:FunctionArn", function);
+        assertEquals(expected, context.request(function, Map.of("aws:lambda:EventSourceArn", "")));
+        pairs.put("aws:lambda:EventSourceArn", "arn:aws:sqs:us-west-2:111122223333:q");
+        assertEquals(expected, context.request(function,
+                Map.of("aws:lambda:EventSourceArn", "arn:aws:sqs:us-west-2:111122223333:q")));
+        assertEquals(Set.of("aws:lambda:EventSourceArn"), context.given());
+        assertThrows(IllegalStateException.class, () -> context.request(function));
+    }
+
     /** A service's principal is given only where AWS documents that {@code aws:CalledVia} names it. */
     @Test
     void aForwardedRequestNamesTheServiceItIsCalledVia() throws IOException {
