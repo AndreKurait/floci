@@ -311,6 +311,16 @@ class CloudFormationManagedPasswordIamIntegrationTest {
     }
 
     @Test
+    void aStackSetInstanceIsDeletedWithThePermissionsOfTheExecutionRoleInItsAccount() {
+        String permitted = "868700000003";
+        executionRole(permitted, STORE + "," + statement("Allow", "kms:*", "*"));
+        assertDeployedAndDeleted(permitted, namespace("\"ManageAdminPassword\": true"));
+
+        // Without the role there is no one to delete a secret as, which a password of one's own does not need.
+        assertDeployedAndDeleted("868700000004", namespace("\"AdminUserPassword\": \"Password-of-its-own-1\""));
+    }
+
+    @Test
     void anOperationThatNamesNoCallerIsRefusedRatherThanMadeAsTheAccountsRoot() {
         String id = uniqueName("managed-");
         RequestScopes.runAs(ACCOUNT, REGION, () -> {
@@ -367,6 +377,23 @@ class CloudFormationManagedPasswordIamIntegrationTest {
                 {"Resources": {"Database": {"Type": "AWS::RDS::DBCluster", "Properties": {"DBClusterIdentifier": "%s",
                  "Engine": "aurora-postgresql", "MasterUsername": "dbadmin", %s}}}}
                 """.formatted(id, password);
+    }
+
+    private static String namespace(String password) {
+        return """
+                {"Resources": {"Database": {"Type": "AWS::RedshiftServerless::Namespace", "Properties": {
+                 "NamespaceName": "%s", "AdminUsername": "dbadmin", %s}}}}
+                """.formatted(uniqueName("managed-"), password);
+    }
+
+    private void assertDeployedAndDeleted(String target, String template) {
+        StackInstance deployed = deployInstance(target, template);
+        assertEquals("SUCCEEDED", deployed.stackInstanceStatus().detailedStatusAsString(), deployed::statusReason);
+        // The ID is the name and a UUID.
+        String stackSet = deployed.stackSetId().split(":")[0];
+        root.deleteStackInstances(request -> request.stackSetName(stackSet).accounts(target).regions(REGION)
+                .retainStacks(false));
+        assertEquals(List.of(), root.listStackInstances(request -> request.stackSetName(stackSet)).summaries());
     }
 
     /** The execution role of the stack sets of this account in {@code target}. */
