@@ -60,6 +60,7 @@ class ContainerOwnedSharedVolumeTest {
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         when(config.port()).thenReturn(Integer.parseInt(OWNER));
         when(docker.inspectVolumeCmd(NAME)).thenReturn(inspect);
+        when(images.ensureImageExists("busybox:stable")).thenReturn("sha256:busybox");
     }
 
     @Test
@@ -141,7 +142,7 @@ class ContainerOwnedSharedVolumeTest {
                 "busybox:stable");
 
         verify(create).withCmd("sh", "-c", "chown 9999:9999 /floci-shared-volume && true");
-        verify(docker).createContainerCmd("busybox:stable");
+        verify(docker).createContainerCmd("sha256:busybox");
     }
 
     @Test
@@ -164,7 +165,7 @@ class ContainerOwnedSharedVolumeTest {
 
     private CreateContainerCmd helperContainer() {
         CreateContainerCmd create = mock(CreateContainerCmd.class, RETURNS_SELF);
-        when(docker.createContainerCmd("busybox:stable")).thenReturn(create);
+        when(docker.createContainerCmd("sha256:busybox")).thenReturn(create);
         CreateContainerResponse response = mock(CreateContainerResponse.class);
         when(response.getId()).thenReturn("helper-id");
         when(create.exec()).thenReturn(response);

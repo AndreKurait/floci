@@ -740,6 +740,19 @@ class EcrRegistryManagerTest {
             assertFalse(manager.tryEnsureStarted(), "attempt " + attempt + " should report unavailable");
         }
         assertFalse(manager.isStarted());
+        assertEquals("no Docker daemon is reachable from Floci", manager.unavailableReason());
+    }
+
+    @Test
+    void tryEnsureStarted_namesTheImageAndTheCauseWhenDockerAnswersButTheRegistryDoesNotStart() {
+        when(lifecycleManager.isDockerReachable()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
+                .thenThrow(new RuntimeException("dial tcp: connect: network is unreachable"));
+
+        assertFalse(manager.tryEnsureStarted());
+
+        assertEquals("Failed to start ECR backing registry container from image registry:2: "
+                + "dial tcp: connect: network is unreachable", manager.unavailableReason());
     }
 
     @Test

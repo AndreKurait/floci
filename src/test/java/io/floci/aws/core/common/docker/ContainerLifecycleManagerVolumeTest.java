@@ -77,6 +77,7 @@ class ContainerLifecycleManagerVolumeTest {
     void setUp() {
         manager = new ContainerLifecycleManager(
                 dockerClient, dockerClient, imageCacheService, containerDetector, config);
+        lenient().when(imageCacheService.ensureImageExists(anyString())).thenAnswer(call -> call.getArgument(0));
     }
 
     @Test

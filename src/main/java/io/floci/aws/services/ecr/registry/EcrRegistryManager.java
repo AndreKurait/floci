@@ -199,6 +199,7 @@ public class EcrRegistryManager implements ShutdownHook {
     private String clientBaseUrl;
     private String clientContainerId;
     private volatile boolean unavailableLogged;
+    private volatile String unavailableReason;
     private volatile int hostPort;
     private volatile String containerId;
     private volatile Closeable logStream;
@@ -673,16 +674,19 @@ public class EcrRegistryManager implements ShutdownHook {
      */
     public boolean tryEnsureStarted() {
         if (!config.services().ecr().enabled()) {
+            unavailableReason = "ECR is disabled";
             return false;
         }
         try {
             ensureStarted();
         } catch (RuntimeException e) {
+            unavailableReason = lifecycleManager.isDockerReachable() ? e.getMessage()
+                    : "no Docker daemon is reachable from Floci";
             if (!unavailableLogged) {
                 unavailableLogged = true;
                 LOG.warnv("ECR backing registry is unavailable ({0}). Repository metadata operations "
-                        + "continue to work; image push, pull and image queries stay disabled until a "
-                        + "Docker daemon is reachable.", e.getMessage());
+                        + "continue to work; image push, pull and image queries stay disabled until it "
+                        + "starts.", e.getMessage());
             }
             return false;
         }
@@ -690,6 +694,11 @@ public class EcrRegistryManager implements ShutdownHook {
             unavailableLogged = false;
         }
         return started;
+    }
+
+    /** Why {@link #tryEnsureStarted()} last reported the registry unusable. */
+    public String unavailableReason() {
+        return unavailableReason;
     }
 
     /**
@@ -810,7 +819,8 @@ public class EcrRegistryManager implements ShutdownHook {
                 LOG.infov("Started ECR backing registry {0} on host port {1}", name, String.valueOf(hostPort));
             }
         } catch (Exception e) {
-            throw new RuntimeException("Failed to start ECR backing registry container: " + e.getMessage(), e);
+            throw new RuntimeException("Failed to start ECR backing registry container from image "
+                    + config.services().ecr().registryImage() + ": " + e.getMessage(), e);
         }
         completeStartup();
     }
