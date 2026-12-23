@@ -1,0 +1,148 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.CfnTestStack;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
+import software.amazon.awssdk.services.dynamodb.model.TableDescription;
+import software.amazon.awssdk.services.dynamodb.model.Tag;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** The settings a global table's template gives the table in the stack's Region, on create, update and rollback. */
+@QuarkusTest
+class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
+
+    private static final String ON_DEMAND = "'BillingMode':'PAY_PER_REQUEST','Replicas':[{'Region':'us-east-1'},"
+            + "{'Region':'us-west-2'}],'GlobalSecondaryIndexes':[{%s}]";
+    private static final String SETTINGS = "'BillingMode':'PAY_PER_REQUEST',"
+            + "'WriteOnDemandThroughputSettings':{'MaxWriteRequestUnits':20},"
+            + "'Replicas':[{'Region':'us-east-1','TableClass':'STANDARD_INFREQUENT_ACCESS',"
+            + "'DeletionProtectionEnabled':true,'Tags':[{'Key':'team','Value':'blue'}],"
+            + "'PointInTimeRecoverySpecification':{'PointInTimeRecoveryEnabled':true},"
+            + "'ContributorInsightsSpecification':{'Enabled':true},"
+            + "'ReadOnDemandThroughputSettings':{'MaxReadRequestUnits':50},"
+            + "'GlobalSecondaryIndexes':[{'IndexName':'byDate','ReadOnDemandThroughputSettings':"
+            + "{'MaxReadRequestUnits':7}}]},{'Region':'eu-west-1'}],"
+            + "'GlobalSecondaryIndexes':[{%s,'WriteOnDemandThroughputSettings':{'MaxWriteRequestUnits':6}}]";
+    private static final String INDEX = "'IndexName':'byDate','KeySchema':[{'AttributeName':'date','KeyType':'HASH'}],"
+            + "'Projection':{'ProjectionType':'ALL'}";
+    private static final String SCALED = "'WriteProvisionedThroughputSettings':{'WriteCapacityAutoScalingSettings':{"
+            + "'MinCapacity':%s,'MaxCapacity':%s,'TargetTrackingScalingPolicyConfiguration':{'TargetValue':70}}},"
+            + "'Replicas':[{'Region':'us-east-1','ReadProvisionedThroughputSettings':{'ReadCapacityUnits':%s}}]";
+    private static final String FAILURE = """
+            ,'Failure':{'Type':'AWS::IAM::Role','DependsOn':'Table','Properties':{'MaxSessionDuration':1,
+              'AssumeRolePolicyDocument':{'Version':'2012-10-17','Statement':[]}}}""";
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-global-settings");
+
+    @Test
+    void aFailedUpdatePutsTheReplicasSettingsAndRegionsBack() {
+        stack.create(template(ON_DEMAND.formatted(INDEX), ""));
+        assertNoSettings();
+
+        stack.update(template(SETTINGS.formatted(INDEX), FAILURE), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertNoSettings();
+    }
+
+    @Test
+    void theReplicaInTheStacksRegionTakesItsSettingsAndDropsThem() {
+        stack.create(template(SETTINGS.formatted(INDEX), ""));
+
+        TableDescription table = table();
+        assertEquals("STANDARD_INFREQUENT_ACCESS", table.tableClassSummary().tableClassAsString());
+        assertTrue(table.deletionProtectionEnabled());
+        assertEquals(50, table.onDemandThroughput().maxReadRequestUnits());
+        assertEquals(20, table.onDemandThroughput().maxWriteRequestUnits());
+        assertEquals(7, table.globalSecondaryIndexes().getFirst().onDemandThroughput().maxReadRequestUnits());
+        assertEquals(6, table.globalSecondaryIndexes().getFirst().onDemandThroughput().maxWriteRequestUnits());
+        assertEquals(List.of("eu-west-1", "us-east-1"), replicas(table));
+        assertEquals(Map.of("team", "blue"), tags(table));
+        assertEquals("ENABLED", recovery());
+        assertEquals("ENABLED", insights());
+
+        stack.update(template(ON_DEMAND.formatted(INDEX), ""), "UPDATE_COMPLETE");
+
+        assertFalse(table().deletionProtectionEnabled());
+        assertEquals("STANDARD", table().tableClassSummary().tableClassAsString());
+        assertEquals(-1, table().onDemandThroughput().maxReadRequestUnits());
+        assertEquals("DISABLED", recovery());
+        assertEquals("DISABLED", insights());
+        assertEquals(Map.of(), tags(table()));
+    }
+
+    @Test
+    void aProvisionedTableGetsTheReadCapacityAndAWriteCapacityWithinItsLimits() {
+        stack.create(template(SCALED.formatted(2, 10, 7), ""));
+        assertCapacity(7, 2);
+
+        stack.update(template(SCALED.formatted(1, 10, 8), ""), "UPDATE_COMPLETE");
+        assertCapacity(8, 2);
+
+        stack.update(template(SCALED.formatted(4, 10, 8), FAILURE), "UPDATE_ROLLBACK_COMPLETE");
+        assertCapacity(8, 2);
+    }
+
+    private void assertNoSettings() {
+        TableDescription table = table();
+        assertFalse(table.deletionProtectionEnabled());
+        assertEquals(List.of("us-east-1", "us-west-2"), replicas(table));
+        assertEquals("DISABLED", recovery());
+        assertEquals("DISABLED", insights());
+        assertEquals(Map.of(), tags(table));
+        assertTrue(table.tableClassSummary() == null
+                || "STANDARD".equals(table.tableClassSummary().tableClassAsString()));
+        assertTrue(table.onDemandThroughput() == null || table.onDemandThroughput().maxReadRequestUnits() == -1);
+    }
+
+    private void assertCapacity(long read, long write) {
+        assertEquals(read, table().provisionedThroughput().readCapacityUnits());
+        assertEquals(write, table().provisionedThroughput().writeCapacityUnits());
+    }
+
+    private static List<String> replicas(TableDescription table) {
+        return table.replicas().stream().map(ReplicaDescription::regionName).sorted().toList();
+    }
+
+    private Map<String, String> tags(TableDescription table) {
+        return dynamoDb().listTagsOfResource(request -> request.resourceArn(table.tableArn())).tags().stream()
+                .collect(Collectors.toMap(Tag::key, Tag::value));
+    }
+
+    private String recovery() {
+        return dynamoDb().describeContinuousBackups(request -> request.tableName(stack.name()))
+                .continuousBackupsDescription().pointInTimeRecoveryDescription().pointInTimeRecoveryStatusAsString();
+    }
+
+    private String insights() {
+        return dynamoDb().describeContributorInsights(request -> request.tableName(stack.name()))
+                .contributorInsightsStatusAsString();
+    }
+
+    private TableDescription table() {
+        return dynamoDb().describeTable(request -> request.tableName(stack.name())).table();
+    }
+
+    private DynamoDbClient dynamoDb() {
+        return stack.client(DynamoDbClient.builder());
+    }
+
+    private String template(String properties, String more) {
+        String attributes = "{'AttributeName':'id','AttributeType':'S'}"
+                + (properties.contains("byDate") ? ",{'AttributeName':'date','AttributeType':'S'}" : "");
+        return """
+                {'Resources':{'Table':{'Type':'AWS::DynamoDB::GlobalTable','Properties':{'TableName':'%s',
+                  'AttributeDefinitions':[%s],'KeySchema':[{'AttributeName':'id','KeyType':'HASH'}],%s}}%s}}
+                """.formatted(stack.name(), attributes, properties, more).replace('\'', '"');
+    }
+}

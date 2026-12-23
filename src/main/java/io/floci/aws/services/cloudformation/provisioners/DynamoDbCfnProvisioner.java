@@ -124,7 +124,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
-            case "AWS::DynamoDB::Table", "AWS::DynamoDB::GlobalTable" -> provisionTable(r, props, ctx);
+            case "AWS::DynamoDB::Table" -> provisionTable(r, props, ctx);
+            case "AWS::DynamoDB::GlobalTable" -> provisionGlobalTable(r, props, ctx);
             case "Custom::DynamoDBReplica" -> provisionReplica(r, props, ctx);
             default -> throw new IllegalStateException(
                     "DynamoDbCfnProvisioner received an unsupported type: " + r.getResourceType());
@@ -161,6 +162,28 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /** Provisions the replica in the stack's Region as the table it is, with the settings the template gives it. */
+    private void provisionGlobalTable(StackResource r, JsonNode props, ProvisionContext ctx) {
+        TableDefinition current = ctx.isUpdate() && ctx.priorPhysicalId() != null
+                ? describeOrNull(new Scope(ctx.accountId(), ctx.region()), ctx.priorPhysicalId()) : null;
+        JsonNode prior = ctx.priorProperties();
+        provisionTable(r, DynamoDbCfnGlobalTable.asTable(props, localReplica(props, ctx.region(), ctx.engine()),
+                        ctx.engine(), current),
+                ctx.withPriorProperties(DynamoDbCfnGlobalTable.asTable(prior,
+                        localReplica(prior, ctx.region(), ctx.priorEngine()), ctx.priorEngine(), null)));
+    }
+
+    private TableDefinition describeOrNull(Scope scope, String tableName) {
+        try {
+            return dynamoDb.tables().describeTable(scope, tableName);
+        } catch (AwsException e) {
+            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
     private void provisionTable(StackResource r, JsonNode props, ProvisionContext ctx) {
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
@@ -173,12 +196,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
         CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(engine);
-        JsonNode protection = TABLE.equals(r.getResourceType()) && props != null
+        JsonNode protection = props != null
                 ? types.read("DeletionProtectionEnabled", props.get("DeletionProtectionEnabled"),
                         CfnPropertyTypes.propertyShape(TABLE, "DeletionProtectionEnabled")) : null;
         types.finish();
-        boolean protectionManaged = TABLE.equals(r.getResourceType())
-                && (protection != null || ctx.previouslyDeclared("DeletionProtectionEnabled"));
+        boolean protectionManaged = protection != null || ctx.previouslyDeclared("DeletionProtectionEnabled");
         boolean desiredProtection = protection != null && protection.booleanValue();
         // The engine's change decides whether the update replaces the table: TableName and
         // ImportSourceSpecification are create-only in the registry. So does a change of the keys, the local
@@ -227,11 +249,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 ? List.of(declaredKinesisDestination(kinesisSpec, engine))
                 : List.of();
 
-        // GlobalTable and the replica resource carry their own throughput settings, which are not read here.
         boolean plainTable = TABLE.equals(r.getResourceType());
         boolean globalTable = GLOBAL_TABLE.equals(r.getResourceType());
         // A global table's policy lives on each replica: the one in the stack's Region is this table's.
-        JsonNode ownReplica = globalTable ? localReplica(props, ctx) : null;
+        JsonNode ownReplica = globalTable ? localReplica(props, region, engine) : null;
         String desiredPolicy = plainTable ? declaredResourcePolicy(props, engine)
                 : globalTable ? declaredResourcePolicy(ownReplica, engine) : null;
         boolean policyManaged = plainTable ? desiredPolicy != null || ctx.previouslyDeclared(RESOURCE_POLICY)
@@ -243,9 +264,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         String desiredStreamPolicy = declaredStreamPolicy(streamPolicySpec, engine);
         boolean streamPolicyManaged = (plainTable || globalTable)
                 && (desiredStreamPolicy != null || r.getAttributes().containsKey(APPLIED_STREAM_POLICY_ATTR));
-        ThroughputSpec tableThroughput = plainTable ? declaredThroughput(props, "#", ctx) : NO_THROUGHPUT;
+        ThroughputSpec tableThroughput = declaredThroughput(props, "#", ctx);
         Map<String, ThroughputSpec> indexThroughput = new LinkedHashMap<>();
-        DynamoDbCfnTableSettings.Settings settings = plainTable && dynamoDb.tables().keepsTableSettings()
+        DynamoDbCfnTableSettings.Settings settings = dynamoDb.tables().keepsTableSettings()
                 ? DynamoDbCfnTableSettings.declared(props, ctx) : null;
         JsonNode sseSpec = props != null ? engine.resolveNode(props.get("SSESpecification")) : null;
 
@@ -295,18 +316,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 }
                 GlobalSecondaryIndex gsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType,
                         nonKeyAttributes);
-                if (plainTable) {
-                    ThroughputSpec declared = declaredThroughput(gsiNode, "#/GlobalSecondaryIndexes/" + indexPosition, ctx);
-                    if (declared.capacity() != null) {
-                        gsi.setProvisionedThroughput(new ProvisionedThroughput(
-                                declared.capacity().readCapacityUnits(), declared.capacity().writeCapacityUnits()));
-                    }
-                    if (declared.warm() != null) {
-                        gsi.setWarmReadUnitsPerSecond(declared.warm().readUnitsPerSecond());
-                        gsi.setWarmWriteUnitsPerSecond(declared.warm().writeUnitsPerSecond());
-                    }
-                    indexThroughput.put(indexName, declared);
+                ThroughputSpec declared = declaredThroughput(gsiNode, "#/GlobalSecondaryIndexes/" + indexPosition, ctx);
+                if (declared.capacity() != null) {
+                    gsi.setProvisionedThroughput(new ProvisionedThroughput(
+                            declared.capacity().readCapacityUnits(), declared.capacity().writeCapacityUnits()));
                 }
+                if (declared.warm() != null) {
+                    gsi.setWarmReadUnitsPerSecond(declared.warm().readUnitsPerSecond());
+                    gsi.setWarmWriteUnitsPerSecond(declared.warm().writeUnitsPerSecond());
+                }
+                indexThroughput.put(indexName, declared);
                 gsis.add(gsi);
                 indexPosition++;
             }
@@ -400,7 +419,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             if (inPlaceUpdate) {
                 DynamoDbCfnTableShape.requireIndexChangeAllowed(table, gsis, previousIndexes(ctx));
             }
-            if (inPlaceUpdate && TABLE.equals(r.getResourceType())) {
+            if (inPlaceUpdate) {
                 String priorPolicy = policyApplies
                         ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null)
                         : null;
@@ -433,7 +452,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                             enabled ? ctx.resolveOptional(sseSpec, "KMSMasterKeyId") : null);
                 }
             }
-            if (inPlaceUpdate && plainTable) {
+            if (inPlaceUpdate) {
                 JsonNode priorProperties = ctx.isUpdate() ? ctx.priorProperties() : null;
                 Map<String, ThroughputSpec> changedIndexes = new LinkedHashMap<>();
                 indexThroughput.forEach((indexName, spec) -> changedIndexes.put(indexName,
@@ -839,8 +858,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * chooses with an intrinsic the stack hands over as written ({@code Fn::Select}, {@code Fn::FindInMap}) is the
      * entry it chooses, its members still as written.
      */
-    private static JsonNode localReplica(JsonNode props, ProvisionContext ctx) {
-        CloudFormationTemplateEngine engine = ctx.engine();
+    private static JsonNode localReplica(JsonNode props, String region, CloudFormationTemplateEngine engine) {
         JsonNode declared = props != null ? engine.resolvePropertyShape(props.get("Replicas")) : null;
         JsonNode replicas = declared == null || declared.isArray() ? declared : engine.resolveNode(declared);
         if (replicas == null || !replicas.isArray()) {
@@ -848,7 +866,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : replicas) {
             JsonNode replica = engine.resolvePropertyShape(entry);
-            if (replica != null && ctx.region().equals(engine.resolve(replica.path("Region")))) {
+            if (replica != null && region.equals(engine.resolve(replica.path("Region")))) {
                 return replica;
             }
         }
@@ -1194,6 +1212,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         snapshot.put("deletionProtectionEnabled", table.isDeletionProtectionEnabled());
+        if (GLOBAL_TABLE.equals(r.getResourceType())) {
+            snapshot.set("replicaRegions", MAPPER.valueToTree(table.getReplicaRegions()));
+        }
         snapshot.set("shape", DynamoDbCfnTableShape.snapshot(table));
         snapshot.set("settings", DynamoDbCfnTableSettings.snapshot(table));
         snapshot.putObject("encryption").put("enabled", table.isSseEnabled()).put("type", table.getSseType())
@@ -1260,8 +1281,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * stream policy and Kinesis streaming destinations an in-place table update changed. All of them go back or none is
      * claimed: restoring one alone would
      * report a rollback while the others stayed changed. A snapshot without destinations leaves them as they
-     * are. Only an in-place {@code AWS::DynamoDB::Table} update takes the snapshot; a replacing update is
-     * undone by its recorded replacement and a global table reports that rollback is not implemented. The
+     * are. Only an in-place update takes the snapshot; a replacing update is
+     * undone by its recorded replacement. The replica Regions of a global table go back too. The
      * snapshot is spent only once the restore succeeded: a restore that throws leaves it in place for the
      * next attempt.
      */
@@ -1354,6 +1375,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             reconcileDeletionProtection(scope, tableName, table,
                     snapshot.path("deletionProtectionEnabled").asBoolean());
         }
+        if (snapshot.has("replicaRegions")) {
+            reconcileReplicaRegions(scope, tableName, snapshot.get("replicaRegions").valueStream()
+                    .map(JsonNodes::asText).toList());
+        }
         publishStreamArn(resource, table);
         resource.getAttributes().remove(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
         return true;
@@ -1384,12 +1409,15 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
 
         Scope scope = new Scope(ctx.accountId(), localRegion);
-        TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
         // This resource is a global table, so mark it homed in the deployment region even when it
         // declares no other replica: DescribeTable then lists the home region as an ACTIVE replica,
         // the single-region global table AWS reports (and CDK TableV2 emits by default).
         dynamoDb.tables().ensureGlobalTable(scope, tableName);
-        List<String> existing = table.getReplicaRegions();
+        reconcileReplicaRegions(scope, tableName, declared);
+    }
+
+    private void reconcileReplicaRegions(Scope scope, String tableName, List<String> declared) {
+        List<String> existing = dynamoDb.tables().describeTable(scope, tableName).getReplicaRegions();
         List<String> toAdd = new ArrayList<>();
         for (String replicaRegion : declared) {
             if (!existing.contains(replicaRegion)) {

@@ -69,7 +69,7 @@ class CfnSchemaCoverageTest {
             Path.of("src/main/resources/cloudformation/writable-property-gaps.tsv");
     private static final Path ROLLBACK_POLICY =
             Path.of("src/main/resources/cloudformation/rollback-policy.tsv");
-    private static final int UNCHECKED_ROLLBACK_POLICIES = 37;
+    private static final int UNCHECKED_ROLLBACK_POLICIES = 36;
     private static final Path REPLACEMENT_POLICY =
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
     // These three counts only go down: a type moves to the engine, or its row is read. They start from the rows
@@ -145,6 +145,9 @@ class CfnSchemaCoverageTest {
      * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.of(
+            "DynamoDbCfnGlobalTable.asTable(", Set.of("ReadOnDemandThroughputSettings",
+                    "ReadProvisionedThroughputSettings", "WriteOnDemandThroughputSettings",
+                    "WriteProvisionedThroughputSettings"),
             "DynamoDbCfnTableSettings.declared(", Set.of("ContributorInsightsSpecification", "OnDemandThroughput",
                     "TableClass"),
             "ElbClassicCfnPolicies.prepare(", Set.of("Policies"),

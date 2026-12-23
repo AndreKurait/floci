@@ -33,7 +33,7 @@ final class DynamoDbCfnTableShape {
     private static final TypeReference<List<GlobalSecondaryIndex>> INDEXES = new TypeReference<>() { };
     private static final TypeReference<List<AttributeDefinition>> ATTRIBUTES = new TypeReference<>() { };
     private static final String ON_DEMAND = "PAY_PER_REQUEST";
-    /** What CreateTable gives a provisioned table that names no capacity, as a global table's settings are not read. */
+    /** What CreateTable gives a provisioned table that names no capacity. */
     private static final CapacityUnits DEFAULT_CAPACITY = new CapacityUnits(5, 5);
     private static final int ACTIVE_ATTEMPTS = 600;
     private static final long ACTIVE_POLL_MILLIS = 100;

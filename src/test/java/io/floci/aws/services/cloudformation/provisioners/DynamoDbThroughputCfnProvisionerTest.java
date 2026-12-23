@@ -396,7 +396,7 @@ class DynamoDbThroughputCfnProvisionerTest {
     }
 
     @Test
-    void aGlobalTableIgnoresTheThroughputProperties() throws Exception {
+    void aGlobalTableDoesNotReadTheThroughputPropertiesOfATable() throws Exception {
         when(dynamoDb.createTable(anyString(), anyList(), anyList(), any(), any(), anyList(), anyList(),
                 anyString())).thenReturn(table(5, 5, false));
         when(dynamoDb.describeTable(TABLE_NAME, REGION)).thenReturn(table(5, 5, false));

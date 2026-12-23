@@ -166,6 +166,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                 passedRoles);
     }
 
+    /** A copy of this context whose previous properties are {@code priorProperties}, read under other names. */
+    ProvisionContext withPriorProperties(JsonNode priorProperties) {
+        return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
+                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
+                passedRoles);
+    }
+
     /** Intermediate resource events retain the stack pipeline's event IDs and metadata. */
     public static void report(Consumer<StackEvent> progress, String physicalId, String status, String reason) {
         StackEvent event = new StackEvent();
