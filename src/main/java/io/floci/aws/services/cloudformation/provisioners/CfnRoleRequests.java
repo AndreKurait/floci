@@ -61,6 +61,9 @@ final class CfnRoleRequests {
                     lower("appsync:CreateGraphqlApi", "LogConfig", "MergedApiExecutionRoleArn")),
             entry("AWS::ApplicationAutoScaling::ScalableTarget",
                     same("application-autoscaling:RegisterScalableTarget", "RoleARN")),
+            entry("AWS::Athena::WorkGroup",
+                    new Roles(List.of("WorkGroupConfiguration", "WorkGroupConfigurationUpdates"),
+                            CfnRoleRequests::workGroup)),
             entry("AWS::AutoScaling::AutoScalingGroup", same("autoscaling:CreateAutoScalingGroup", "LaunchTemplate",
                     "MixedInstancesPolicy", "LifecycleHookSpecificationList", "ServiceLinkedRoleARN")),
             entry("AWS::AutoScaling::LaunchConfiguration",
@@ -282,6 +285,13 @@ final class CfnRoleRequests {
         body.putArray("patchOperations").addObject().put("op", "replace").put("path", "/cloudwatchRoleArn")
                 .set("value", props.path("CloudWatchRoleArn"));
         return List.of(new RoleRequest("apigateway:UpdateAccount", body));
+    }
+
+    private static List<RoleRequest> workGroup(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("Configuration", props.path("WorkGroupConfiguration"));
+        body.set("ConfigurationUpdates", props.path("WorkGroupConfigurationUpdates"));
+        return List.of(new RoleRequest("athena:CreateWorkGroup", body), new RoleRequest("athena:UpdateWorkGroup", body));
     }
 
     private static List<RoleRequest> pipeline(ObjectNode props) {

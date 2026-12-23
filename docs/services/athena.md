@@ -14,7 +14,7 @@ Floci emulates Amazon Athena with **real SQL execution** powered by a [floci-duc
 optional descriptions within an existing workgroup, including `primary`.
 Names are unique within each workgroup and at most 1000 statements may be stored.
 These operations do not execute SQL, add SQL `PREPARE` or `EXECUTE` support,
-or implement `ListPreparedStatements` or a CloudFormation resource.
+or implement `ListPreparedStatements`.
 
 Get and batch get return `StatementName`, `WorkGroupName`, `QueryStatement`,
 optional `Description`, and numeric epoch-seconds `LastModifiedTime`. Batch get

@@ -980,6 +980,25 @@
     "a": {"Compatibility": "NONE", "Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Compatibility": "BACKWARD", "Description": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "AthenaDataCatalog": {
+    "type": "AWS::Athena::DataCatalog",
+    "fixed": {"Name": "c-{S}"},
+    "a": {"Type": "HIVE", "Description": "one", "Parameters": {"metadata-function": "arn:aws:lambda:us-east-1:000000000000:function:one"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Type": "LAMBDA", "Parameters": {"function": "arn:aws:lambda:us-east-1:000000000000:function:two"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AthenaPreparedStatement": {
+    "type": "AWS::Athena::PreparedStatement",
+    "extra": {"W": {"Type": "AWS::Athena::WorkGroup", "Properties": {"Name": "g-{S}"}}},
+    "fixed": {"StatementName": "counts", "WorkGroup": {"Ref": "W"}},
+    "a": {"QueryStatement": "SELECT 1", "Description": "one"},
+    "b": {"QueryStatement": "SELECT ?", "Description": "two"}
+  },
+  "AthenaWorkGroup": {
+    "type": "AWS::Athena::WorkGroup",
+    "fixed": {"Name": "g-{S}"},
+    "a": {"Description": "one", "State": "DISABLED", "WorkGroupConfiguration": {"EnforceWorkGroupConfiguration": false, "PublishCloudWatchMetricsEnabled": false, "BytesScannedCutoffPerQuery": 10000000, "ResultConfiguration": {"OutputLocation": "s3://audit/one/"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Description": "two", "WorkGroupConfiguration": {"EnforceWorkGroupConfiguration": true, "PublishCloudWatchMetricsEnabled": true, "RequesterPaysEnabled": true, "EngineVersion": {"SelectedEngineVersion": "Athena engine version 3"}, "ManagedQueryResultsConfiguration": {"Enabled": false}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

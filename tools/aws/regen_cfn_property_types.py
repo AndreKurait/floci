@@ -55,6 +55,10 @@ FETCH_TIMEOUT_SECONDS = 60
 # The resource types whose provisioners read their properties through CfnPropertyTypes, or whose properties are
 # converted to their schema's types when an update is compared (CfnPropertyCoercion).
 RESOURCE_TYPES = [
+    'AWS::Athena::DataCatalog',
+    'AWS::Athena::NamedQuery',
+    'AWS::Athena::PreparedStatement',
+    'AWS::Athena::WorkGroup',
     'AWS::AutoScaling::LaunchConfiguration',
     'AWS::CloudWatch::OTelEnrichment',
     'AWS::CloudWatch::ResourceMetricsConfiguration',

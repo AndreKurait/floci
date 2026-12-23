@@ -166,6 +166,23 @@
     "ScalableDimension",
     "ScalingTargetId"
   ],
+  "AWS::Athena::DataCatalog": [
+    "Name"
+  ],
+  "AWS::Athena::NamedQuery": [
+    "Database",
+    "Description",
+    "Name",
+    "QueryString",
+    "WorkGroup"
+  ],
+  "AWS::Athena::PreparedStatement": [
+    "StatementName",
+    "WorkGroup"
+  ],
+  "AWS::Athena::WorkGroup": [
+    "Name"
+  ],
   "AWS::AutoScaling::AutoScalingGroup": [
     "InstanceId",
     "AutoScalingGroupName"

@@ -267,9 +267,9 @@ public class CloudControlService {
                                             String model) {}
 
     /** Types identified by several of their own properties, which the desired state already names. */
-    private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of("AWS::Cognito::IdentityPoolPrincipalTag",
-            "AWS::Glue::Partition", "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::Logs::AccountPolicy",
-            "AWS::S3Tables::Namespace");
+    private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of("AWS::Athena::PreparedStatement",
+            "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Glue::Partition", "AWS::Glue::SchemaVersionMetadata",
+            "AWS::Glue::Table", "AWS::Logs::AccountPolicy", "AWS::S3Tables::Namespace");
 
     private static String createdKey(String accountId, String region, String typeName, String identifier) {
         return accountId + "|" + region + "|" + typeName + "|" + identifier;
@@ -658,6 +658,8 @@ public class CloudControlService {
             case "AWS::EC2::TransitGatewayRouteTable" -> "TransitGatewayRouteTableId";
             case "AWS::EC2::Volume" -> "VolumeId";
             case "AWS::EC2::NetworkInterfaceAttachment" -> "AttachmentId";
+            case "AWS::Athena::DataCatalog", "AWS::Athena::WorkGroup" -> "Name";
+            case "AWS::Athena::NamedQuery" -> "NamedQueryId";
             case "AWS::Glue::Classifier", "AWS::Glue::Connection", "AWS::Glue::Crawler", "AWS::Glue::CustomEntityType",
                     "AWS::Glue::DataQualityRuleset", "AWS::Glue::Job", "AWS::Glue::SecurityConfiguration",
                     "AWS::Glue::Trigger", "AWS::Glue::Workflow" -> "Name";

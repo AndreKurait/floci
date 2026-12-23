@@ -6,6 +6,10 @@
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
+    "AWS::Athena::DataCatalog": "AWS::Athena::DataCatalog",
+    "AWS::Athena::NamedQuery": "AWS::Athena::NamedQuery",
+    "AWS::Athena::PreparedStatement": "AWS::Athena::PreparedStatement",
+    "AWS::Athena::WorkGroup": "AWS::Athena::WorkGroup",
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
@@ -65,6 +69,427 @@
     "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync"
   },
   "shapes": {
+    "AWS::Athena::DataCatalog": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::Athena::DataCatalog.Name",
+        "Description": "AWS::Athena::DataCatalog.Description",
+        "Parameters": "AWS::Athena::DataCatalog.Parameters",
+        "Tags": "AWS::Athena::DataCatalog/Tags",
+        "Type": "String",
+        "Status": "String",
+        "ConnectionType": "String",
+        "Error": "String"
+      },
+      "required": [
+        "Name",
+        "Type"
+      ]
+    },
+    "AWS::Athena::DataCatalog.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::Athena::DataCatalog.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::Athena::DataCatalog.Parameters": {
+      "type": "map",
+      "value": "AWS::Athena::DataCatalog.Parameters.*"
+    },
+    "AWS::Athena::DataCatalog.Parameters.*": {
+      "type": "string",
+      "maxLength": 51200
+    },
+    "AWS::Athena::DataCatalog/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Athena::DataCatalog/Tag.Key",
+        "Value": "AWS::Athena::DataCatalog/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Athena::DataCatalog/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Athena::DataCatalog/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Athena::DataCatalog/Tags": {
+      "type": "list",
+      "member": "AWS::Athena::DataCatalog/Tag"
+    },
+    "AWS::Athena::NamedQuery": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::Athena::NamedQuery.Name",
+        "Database": "AWS::Athena::NamedQuery.Database",
+        "Description": "AWS::Athena::NamedQuery.Description",
+        "QueryString": "AWS::Athena::NamedQuery.QueryString",
+        "WorkGroup": "AWS::Athena::NamedQuery.WorkGroup",
+        "NamedQueryId": "String"
+      },
+      "required": [
+        "Database",
+        "QueryString"
+      ]
+    },
+    "AWS::Athena::NamedQuery.Database": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Athena::NamedQuery.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::Athena::NamedQuery.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Athena::NamedQuery.QueryString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 262144
+    },
+    "AWS::Athena::NamedQuery.WorkGroup": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Athena::PreparedStatement": {
+      "type": "structure",
+      "members": {
+        "StatementName": "AWS::Athena::PreparedStatement.StatementName",
+        "WorkGroup": "AWS::Athena::PreparedStatement.WorkGroup",
+        "Description": "AWS::Athena::PreparedStatement.Description",
+        "QueryStatement": "AWS::Athena::PreparedStatement.QueryStatement"
+      },
+      "required": [
+        "StatementName",
+        "WorkGroup",
+        "QueryStatement"
+      ]
+    },
+    "AWS::Athena::PreparedStatement.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::Athena::PreparedStatement.QueryStatement": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 262144
+    },
+    "AWS::Athena::PreparedStatement.StatementName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::Athena::PreparedStatement.WorkGroup": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Athena::WorkGroup": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::Athena::WorkGroup.Name",
+        "Description": "AWS::Athena::WorkGroup.Description",
+        "Tags": "AWS::Athena::WorkGroup/Tags",
+        "WorkGroupConfiguration": "AWS::Athena::WorkGroup/WorkGroupConfiguration",
+        "WorkGroupConfigurationUpdates": "AWS::Athena::WorkGroup/WorkGroupConfigurationUpdates",
+        "CreationTime": "String",
+        "State": "String",
+        "RecursiveDeleteOption": "Boolean"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Athena::WorkGroup.Description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "AWS::Athena::WorkGroup.Name": {
+      "type": "string",
+      "pattern": "[a-zA-Z0-9._-]{1,128}"
+    },
+    "AWS::Athena::WorkGroup/AclConfiguration": {
+      "type": "structure",
+      "members": {
+        "S3AclOption": "AWS::Athena::WorkGroup/S3AclOption"
+      },
+      "required": [
+        "S3AclOption"
+      ]
+    },
+    "AWS::Athena::WorkGroup/AdditionalConfiguration": {
+      "type": "string"
+    },
+    "AWS::Athena::WorkGroup/BytesScannedCutoffPerQuery": {
+      "type": "integer"
+    },
+    "AWS::Athena::WorkGroup/Classification": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Properties": "AWS::Athena::WorkGroup/Classification.Properties"
+      }
+    },
+    "AWS::Athena::WorkGroup/Classification.Properties": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Athena::WorkGroup/CloudWatchLoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "LogGroup": "String",
+        "LogStreamNamePrefix": "String",
+        "LogTypes": "AWS::Athena::WorkGroup/CloudWatchLoggingConfiguration.LogTypes"
+      }
+    },
+    "AWS::Athena::WorkGroup/CloudWatchLoggingConfiguration.LogTypes": {
+      "type": "map",
+      "value": "AWS::Athena::WorkGroup/CloudWatchLoggingConfiguration.LogTypes.*"
+    },
+    "AWS::Athena::WorkGroup/CloudWatchLoggingConfiguration.LogTypes.*": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Athena::WorkGroup/CustomerContentEncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "KmsKey": "AWS::Athena::WorkGroup/KmsKey"
+      },
+      "required": [
+        "KmsKey"
+      ]
+    },
+    "AWS::Athena::WorkGroup/EffectiveEngineVersion": {
+      "type": "string"
+    },
+    "AWS::Athena::WorkGroup/EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "EncryptionOption": "AWS::Athena::WorkGroup/EncryptionOption",
+        "KmsKey": "AWS::Athena::WorkGroup/KmsKey"
+      },
+      "required": [
+        "EncryptionOption"
+      ]
+    },
+    "AWS::Athena::WorkGroup/EncryptionOption": {
+      "type": "string"
+    },
+    "AWS::Athena::WorkGroup/EnforceWorkGroupConfiguration": {
+      "type": "boolean"
+    },
+    "AWS::Athena::WorkGroup/EngineConfiguration": {
+      "type": "structure",
+      "members": {
+        "CoordinatorDpuSize": "Integer",
+        "MaxConcurrentDpus": "Integer",
+        "DefaultExecutorDpuSize": "Integer",
+        "AdditionalConfigs": "AWS::Athena::WorkGroup/EngineConfiguration.AdditionalConfigs",
+        "SparkProperties": "AWS::Athena::WorkGroup/EngineConfiguration.SparkProperties",
+        "Classifications": "AWS::Athena::WorkGroup/EngineConfiguration.Classifications"
+      }
+    },
+    "AWS::Athena::WorkGroup/EngineConfiguration.AdditionalConfigs": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Athena::WorkGroup/EngineConfiguration.Classifications": {
+      "type": "list",
+      "member": "AWS::Athena::WorkGroup/Classification"
+    },
+    "AWS::Athena::WorkGroup/EngineConfiguration.SparkProperties": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Athena::WorkGroup/EngineVersion": {
+      "type": "structure",
+      "members": {
+        "SelectedEngineVersion": "AWS::Athena::WorkGroup/SelectedEngineVersion",
+        "EffectiveEngineVersion": "AWS::Athena::WorkGroup/EffectiveEngineVersion"
+      }
+    },
+    "AWS::Athena::WorkGroup/ExecutionRole": {
+      "type": "string"
+    },
+    "AWS::Athena::WorkGroup/ExpectedBucketOwner": {
+      "type": "string"
+    },
+    "AWS::Athena::WorkGroup/KmsKey": {
+      "type": "string"
+    },
+    "AWS::Athena::WorkGroup/ManagedLoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "KmsKey": "String"
+      }
+    },
+    "AWS::Athena::WorkGroup/ManagedQueryResultsConfiguration": {
+      "type": "structure",
+      "members": {
+        "EncryptionConfiguration": "AWS::Athena::WorkGroup/ManagedStorageEncryptionConfiguration",
+        "Enabled": "Boolean"
+      }
+    },
+    "AWS::Athena::WorkGroup/ManagedStorageEncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "KmsKey": "AWS::Athena::WorkGroup/KmsKey"
+      }
+    },
+    "AWS::Athena::WorkGroup/MonitoringConfiguration": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLoggingConfiguration": "AWS::Athena::WorkGroup/CloudWatchLoggingConfiguration",
+        "ManagedLoggingConfiguration": "AWS::Athena::WorkGroup/ManagedLoggingConfiguration",
+        "S3LoggingConfiguration": "AWS::Athena::WorkGroup/S3LoggingConfiguration"
+      }
+    },
+    "AWS::Athena::WorkGroup/OutputLocation": {
+      "type": "string"
+    },
+    "AWS::Athena::WorkGroup/PublishCloudWatchMetricsEnabled": {
+      "type": "boolean"
+    },
+    "AWS::Athena::WorkGroup/RemoveAclConfiguration": {
+      "type": "boolean"
+    },
+    "AWS::Athena::WorkGroup/RemoveBytesScannedCutoffPerQuery": {
+      "type": "boolean"
+    },
+    "AWS::Athena::WorkGroup/RemoveCustomerContentEncryptionConfiguration": {
+      "type": "boolean"
+    },
+    "AWS::Athena::WorkGroup/RemoveEncryptionConfiguration": {
+      "type": "boolean"
+    },
+    "AWS::Athena::WorkGroup/RemoveExpectedBucketOwner": {
+      "type": "boolean"
+    },
+    "AWS::Athena::WorkGroup/RemoveOutputLocation": {
+      "type": "boolean"
+    },
+    "AWS::Athena::WorkGroup/RequesterPaysEnabled": {
+      "type": "boolean"
+    },
+    "AWS::Athena::WorkGroup/ResultConfiguration": {
+      "type": "structure",
+      "members": {
+        "EncryptionConfiguration": "AWS::Athena::WorkGroup/EncryptionConfiguration",
+        "OutputLocation": "AWS::Athena::WorkGroup/OutputLocation",
+        "ExpectedBucketOwner": "AWS::Athena::WorkGroup/ExpectedBucketOwner",
+        "AclConfiguration": "AWS::Athena::WorkGroup/AclConfiguration"
+      }
+    },
+    "AWS::Athena::WorkGroup/ResultConfigurationUpdates": {
+      "type": "structure",
+      "members": {
+        "EncryptionConfiguration": "AWS::Athena::WorkGroup/EncryptionConfiguration",
+        "OutputLocation": "AWS::Athena::WorkGroup/OutputLocation",
+        "ExpectedBucketOwner": "AWS::Athena::WorkGroup/ExpectedBucketOwner",
+        "AclConfiguration": "AWS::Athena::WorkGroup/AclConfiguration",
+        "RemoveEncryptionConfiguration": "AWS::Athena::WorkGroup/RemoveEncryptionConfiguration",
+        "RemoveOutputLocation": "AWS::Athena::WorkGroup/RemoveOutputLocation",
+        "RemoveExpectedBucketOwner": "AWS::Athena::WorkGroup/RemoveExpectedBucketOwner",
+        "RemoveAclConfiguration": "AWS::Athena::WorkGroup/RemoveAclConfiguration"
+      }
+    },
+    "AWS::Athena::WorkGroup/S3AclOption": {
+      "type": "string"
+    },
+    "AWS::Athena::WorkGroup/S3LoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "LogLocation": "String",
+        "KmsKey": "String"
+      }
+    },
+    "AWS::Athena::WorkGroup/SelectedEngineVersion": {
+      "type": "string"
+    },
+    "AWS::Athena::WorkGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Athena::WorkGroup/Tag.Key",
+        "Value": "AWS::Athena::WorkGroup/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Athena::WorkGroup/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Athena::WorkGroup/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Athena::WorkGroup/Tags": {
+      "type": "list",
+      "member": "AWS::Athena::WorkGroup/Tag"
+    },
+    "AWS::Athena::WorkGroup/WorkGroupConfiguration": {
+      "type": "structure",
+      "members": {
+        "BytesScannedCutoffPerQuery": "AWS::Athena::WorkGroup/BytesScannedCutoffPerQuery",
+        "EnforceWorkGroupConfiguration": "AWS::Athena::WorkGroup/EnforceWorkGroupConfiguration",
+        "PublishCloudWatchMetricsEnabled": "AWS::Athena::WorkGroup/PublishCloudWatchMetricsEnabled",
+        "RequesterPaysEnabled": "AWS::Athena::WorkGroup/RequesterPaysEnabled",
+        "ResultConfiguration": "AWS::Athena::WorkGroup/ResultConfiguration",
+        "EngineVersion": "AWS::Athena::WorkGroup/EngineVersion",
+        "AdditionalConfiguration": "AWS::Athena::WorkGroup/AdditionalConfiguration",
+        "ExecutionRole": "AWS::Athena::WorkGroup/ExecutionRole",
+        "CustomerContentEncryptionConfiguration": "AWS::Athena::WorkGroup/CustomerContentEncryptionConfiguration",
+        "ManagedQueryResultsConfiguration": "AWS::Athena::WorkGroup/ManagedQueryResultsConfiguration",
+        "EngineConfiguration": "AWS::Athena::WorkGroup/EngineConfiguration",
+        "MonitoringConfiguration": "AWS::Athena::WorkGroup/MonitoringConfiguration"
+      }
+    },
+    "AWS::Athena::WorkGroup/WorkGroupConfigurationUpdates": {
+      "type": "structure",
+      "members": {
+        "BytesScannedCutoffPerQuery": "AWS::Athena::WorkGroup/BytesScannedCutoffPerQuery",
+        "EnforceWorkGroupConfiguration": "AWS::Athena::WorkGroup/EnforceWorkGroupConfiguration",
+        "PublishCloudWatchMetricsEnabled": "AWS::Athena::WorkGroup/PublishCloudWatchMetricsEnabled",
+        "RequesterPaysEnabled": "AWS::Athena::WorkGroup/RequesterPaysEnabled",
+        "ResultConfigurationUpdates": "AWS::Athena::WorkGroup/ResultConfigurationUpdates",
+        "RemoveBytesScannedCutoffPerQuery": "AWS::Athena::WorkGroup/RemoveBytesScannedCutoffPerQuery",
+        "EngineVersion": "AWS::Athena::WorkGroup/EngineVersion",
+        "AdditionalConfiguration": "AWS::Athena::WorkGroup/AdditionalConfiguration",
+        "ExecutionRole": "AWS::Athena::WorkGroup/ExecutionRole",
+        "CustomerContentEncryptionConfiguration": "AWS::Athena::WorkGroup/CustomerContentEncryptionConfiguration",
+        "RemoveCustomerContentEncryptionConfiguration": "AWS::Athena::WorkGroup/RemoveCustomerContentEncryptionConfiguration",
+        "ManagedQueryResultsConfiguration": "AWS::Athena::WorkGroup/ManagedQueryResultsConfiguration",
+        "EngineConfiguration": "AWS::Athena::WorkGroup/EngineConfiguration",
+        "MonitoringConfiguration": "AWS::Athena::WorkGroup/MonitoringConfiguration"
+      }
+    },
     "AWS::AutoScaling::LaunchConfiguration": {
       "type": "structure",
       "members": {

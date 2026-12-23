@@ -22,6 +22,7 @@ AWS::AppSync::FunctionConfiguration
 AWS::AppSync::GraphQLApi
 AWS::AppSync::GraphQLSchema
 AWS::AppSync::Resolver
+AWS::Athena::NamedQuery
 AWS::AutoScaling::LaunchConfiguration
 AWS::Backup::BackupVault
 AWS::Batch::ComputeEnvironment

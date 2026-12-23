@@ -12,6 +12,9 @@ import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.appsync.AppSyncService;
+import io.floci.aws.services.athena.AthenaJsonHandler;
+import io.floci.aws.services.athena.AthenaPreparedStatementService;
+import io.floci.aws.services.athena.AthenaService;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.batch.BatchService;
@@ -36,6 +39,7 @@ import io.floci.aws.services.cloudformation.provisioners.AppConfigHostedVersionC
 import io.floci.aws.services.cloudformation.provisioners.AppSyncCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppSyncDomainCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApplicationAutoScalingCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AthenaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingLifecycleHookCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AutoScalingScalingPolicyCfnProvisioner;
@@ -645,6 +649,8 @@ final class CfnProvisionerFixture {
             if (firehoseService != null) {
                 discovered.add(new FirehoseCfnProvisioner(firehoseService));
             }
+            discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
+                    mock(AthenaJsonHandler.class)));
             discovered.add(new GlueSchemaRegistryCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueCatalogCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueTableCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));

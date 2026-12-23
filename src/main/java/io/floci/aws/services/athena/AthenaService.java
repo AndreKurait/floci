@@ -720,6 +720,16 @@ public class AthenaService {
         workGroupStore.put(workGroupKey(region, workGroup.getName()), workGroup);
     }
 
+    /** Gives a workgroup what it had before an update; its tags and prepared statements stay as they are. */
+    public synchronized void restoreWorkGroup(String region, String name, String description, String state,
+                                              WorkGroupConfiguration configuration) {
+        WorkGroup workGroup = requireWorkGroup(region, name);
+        workGroup.setDescription(description);
+        workGroup.setState(state);
+        workGroup.setConfiguration(configuration);
+        workGroupStore.put(workGroupKey(region, name), workGroup);
+    }
+
     void removeWorkGroup(String name, String region) {
         workGroupStore.delete(workGroupKey(region, name));
     }

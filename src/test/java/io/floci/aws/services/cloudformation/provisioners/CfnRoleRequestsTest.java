@@ -50,6 +50,7 @@ class CfnRoleRequestsTest {
             Set.of("AWS::ApiGateway::RestApi", "AWS::EC2::Instance", "AWS::Lambda::Function");
 
     private static final Map<String, String> ASKED_NOWHERE = Map.of(
+            "AWS::Athena::DataCatalog", "no property of the type and no member of CreateDataCatalog names a role",
             "AWS::Cognito::IdentityPool", "PushSync and CognitoStreams are ignored, as Floci has no Cognito Sync",
             "AWS::Cognito::UserPoolUser", "no property of the type and no member of AdminCreateUser names a role",
             "AWS::IAM::InstanceProfile", "CfnIam asks for it with iam:AddRoleToInstanceProfile");
@@ -69,6 +70,7 @@ class CfnRoleRequestsTest {
             AWS::AppSync::DataSource | {"ServiceRoleArn":"@a"} | a>appsync
             AWS::AppSync::GraphQLApi | {"LogConfig":{"CloudWatchLogsRoleArn":"@a"},"MergedApiExecutionRoleArn":"@b"} | a>appsync b>appsync
             AWS::ApplicationAutoScaling::ScalableTarget | {"RoleARN":"@a"} | a>application-autoscaling
+            AWS::Athena::WorkGroup | {"WorkGroupConfiguration":{"ExecutionRole":"@a"}} | a>athena
             AWS::AutoScaling::AutoScalingGroup | {"LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"},"LifecycleHookSpecificationList":[{"RoleARN":"@a"}],"ServiceLinkedRoleARN":"@b"} | a>autoscaling b>autoscaling launched>ec2
             AWS::AutoScaling::LaunchConfiguration | {"IamInstanceProfile":"profile"} | launched>ec2
             AWS::AutoScaling::LifecycleHook | {"RoleARN":"@a"} | a>autoscaling

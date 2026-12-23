@@ -1,4 +1,5 @@
 ApiKey	ba	apigateway-apikeys.stageKeys	open: no AWS page says what dropping it does
+AthenaWorkGroup	ba	workgroups.Configuration.ManagedQueryResultsConfiguration	the handler AWS publishes leaves it when the template drops it
 Bucket	ba	s3-buckets.abacStatus	the default is written instead of none
 Bucket	ba	s3-buckets.accelerateStatus	acceleration can be suspended, not removed
 Bucket	ba	s3-buckets.analyticsConfigurations	an empty map is no configuration

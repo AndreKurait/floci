@@ -41,6 +41,7 @@ order:
   - AWS::EC2
   - AWS::ElasticLoadBalancing
   - AWS::ElasticLoadBalancingV2
+  - AWS::Athena
   - AWS::AutoScaling
   - AWS::ApplicationAutoScaling
   - AWS::Route53
@@ -146,6 +147,7 @@ service_labels:
   AWS::AppConfig: AppConfig
   AWS::AppSync: AppSync
   AWS::ApplicationAutoScaling: Application Auto Scaling
+  AWS::Athena: Athena
   AWS::AutoScaling: Auto Scaling
   AWS::Batch: Batch
   AWS::Backup: Backup
@@ -252,6 +254,10 @@ notes:
   AWS::Logs::DeliverySource: '`Name` replaces it, everything else updates in place'
   AWS::Logs::Destination: 'a changed `DestinationPolicy` needs `logs:PutDestinationPolicy`; an update that drops it leaves the policy in place, as Logs has no request to remove one: give a policy that lets nobody in to close the destination'
   AWS::EC2::TransitGatewayPeeringAttachment: '`Tags` update in place, every other change replaces it; it is complete once it waits for the peer to accept it with `AcceptTransitGatewayPeeringAttachment`; `Options` are accepted and ignored'
+  AWS::Athena::DataCatalog: 'an update replaces the definition, so what the template drops is cleared; Athena sets `ConnectionType`, `Error` and `Status` itself'
+  AWS::Athena::NamedQuery: '`Ref` returns the ID of the query; each change replaces it'
+  AWS::Athena::PreparedStatement: '`Ref` returns the name; a dropped `Description` stays, as `UpdatePreparedStatement` leaves it'
+  AWS::Athena::WorkGroup: 'an update sets what the template drops back to its default, but for `ManagedQueryResultsConfiguration`, which stays; the encryption, owner and ACL of the query results and the settings of Spark sessions are accepted and ignored'
   AWS::AutoScaling::WarmPool: '`Ref` returns the group''s name; an update puts the whole pool, so a dropped setting goes back to its default; configuration only, as no instances are warmed'
   AWS::RDS::DBClusterEndpoint: '`Ref` returns the endpoint''s ARN; `CustomEndpointType`, `StaticMembers`, `ExcludedMembers` and `Tags` update in place, and an update without either member list leaves the endpoint''s members as they are, as `ModifyDBClusterEndpoint` does'
   AWS::CloudWatch::MetricStream: 'named by `Name`, else by a generated name; another `Name` replaces it, everything else updates in place and a dropped property goes back to its default; no metrics are sent'

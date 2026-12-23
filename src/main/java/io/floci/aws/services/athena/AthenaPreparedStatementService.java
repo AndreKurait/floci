@@ -66,6 +66,16 @@ public class AthenaPreparedStatementService {
         }
     }
 
+    /** Puts {@code held} back in the place of the statement that has its name. */
+    public void restore(String region, PreparedStatement held) {
+        synchronized (athenaService.workGroupLock()) {
+            WorkGroup group = athenaService.preparedStatementWorkGroup(region, held.workGroupName());
+            Map<String, PreparedStatement> updated = new LinkedHashMap<>(group.getPreparedStatements());
+            updated.put(held.statementName(), held);
+            athenaService.savePreparedStatements(region, group, updated);
+        }
+    }
+
     public void delete(String region, String workGroup, String name) {
         validateSelector(workGroup, name);
         synchronized (athenaService.workGroupLock()) {

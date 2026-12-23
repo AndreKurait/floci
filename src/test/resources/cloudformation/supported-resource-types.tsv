@@ -40,6 +40,10 @@ AWS::AppSync::GraphQLSchema	AppSyncCfnProvisioner
 AWS::AppSync::Resolver	AppSyncCfnProvisioner
 AWS::ApplicationAutoScaling::ScalableTarget	ApplicationAutoScalingCfnProvisioner
 AWS::ApplicationAutoScaling::ScalingPolicy	ApplicationAutoScalingCfnProvisioner
+AWS::Athena::DataCatalog	AthenaCfnProvisioner
+AWS::Athena::NamedQuery	AthenaCfnProvisioner
+AWS::Athena::PreparedStatement	AthenaCfnProvisioner
+AWS::Athena::WorkGroup	AthenaCfnProvisioner
 AWS::AutoScaling::AutoScalingGroup	AutoScalingGroupCfnProvisioner
 AWS::AutoScaling::LaunchConfiguration	AutoScalingGroupCfnProvisioner
 AWS::AutoScaling::LifecycleHook	AutoScalingLifecycleHookCfnProvisioner
