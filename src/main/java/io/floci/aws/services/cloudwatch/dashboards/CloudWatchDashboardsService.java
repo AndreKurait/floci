@@ -84,6 +84,7 @@ public class CloudWatchDashboardsService {
         this.dashboardStore = storageFactory.create("cloudwatchmetrics", "cwdashboards.json",
                 new TypeReference<Map<String, Dashboard>>() {});
         this.regionResolver = regionResolver;
+        registerLegacyOwner();
         foldLegacyRegionKeys();
     }
 
@@ -93,7 +94,17 @@ public class CloudWatchDashboardsService {
                                        RegionResolver regionResolver) {
         this.dashboardStore = dashboardStore;
         this.regionResolver = regionResolver;
+        registerLegacyOwner();
         foldLegacyRegionKeys();
+    }
+
+    /**
+     * A dashboard saved before accounts kept their own belongs to the account its ARN names. It goes first, so the
+     * fold below finds each legacy dashboard where its owner keeps it.
+     */
+    private void registerLegacyOwner() {
+        AccountAwareStorageBackend.registerLegacyOwner(dashboardStore,
+                dashboard -> AwsArnUtils.accountOrDefault(dashboard.getDashboardArn(), null));
     }
 
     /**

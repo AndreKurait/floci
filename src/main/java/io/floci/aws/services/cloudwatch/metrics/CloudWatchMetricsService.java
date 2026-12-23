@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -181,6 +182,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         this.clock = Clock.systemUTC();
         this.packWeightedValues = packWeightedValues;
         this.vendedEnrichment = vendedEnrichment;
+        registerLegacyOwners();
     }
 
     CloudWatchMetricsService(StorageBackend<String, MetricDatum> metricStore,
@@ -231,8 +233,53 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         this.serviceQuotas = null;
         this.packWeightedValues = packWeightedValues;
         this.vendedEnrichment = null;
+        registerLegacyOwners();
         // A store handed in directly has nothing left to load.
         buildMetricKeyIndex();
+    }
+
+    /**
+     * A record saved before accounts kept their own, under a key with no account prefix, belongs to the account its
+     * ARN names. An alarm's history entries carry no ARN and follow their alarm; datums carry none and stay the
+     * default account's, as does any record whose ARN names no account.
+     */
+    private void registerLegacyOwners() {
+        moveLegacyHistoryToItsAlarmsOwners();
+        AccountAwareStorageBackend.registerLegacyOwner(alarmStore,
+                alarm -> AwsArnUtils.accountOrDefault(alarm.getAlarmArn(), null));
+    }
+
+    private void moveLegacyHistoryToItsAlarmsOwners() {
+        if (!(alarmStore instanceof AccountAwareStorageBackend<Alarm> alarms)
+                || !(historyStore instanceof AccountAwareStorageBackend<AlarmHistoryItem> history)) {
+            return;
+        }
+        String defaultAccountId = history.defaultAccountId();
+        Map<String, String> ownersOfBareAlarms = new HashMap<>();
+        alarms.scanAllAccountsWithRawKeys().forEach((rawKey, alarm) -> {
+            String owner = AwsArnUtils.accountOrDefault(alarm.getAlarmArn(), null);
+            if (!AccountAwareStorageBackend.hasAccountPrefix(rawKey) && AccountResolver.isAccountId(owner)
+                    && !owner.equals(defaultAccountId)) {
+                ownersOfBareAlarms.put(rawKey, owner);
+            }
+        });
+        if (ownersOfBareAlarms.isEmpty()) {
+            return;
+        }
+        history.scanAllAccountsWithRawKeys().forEach((rawKey, item) -> {
+            int separator = rawKey.indexOf("::");
+            if (separator < 0 || AccountAwareStorageBackend.hasAccountPrefix(rawKey)) {
+                return;
+            }
+            String owner = ownersOfBareAlarms.get(rawKey.substring(0, separator + 2) + item.alarmName());
+            if (owner == null) {
+                return;
+            }
+            if (history.getForAccount(owner, rawKey).isEmpty()) {
+                history.putForAccount(owner, rawKey, item);
+            }
+            history.deleteRaw(rawKey);
+        });
     }
 
     /**
