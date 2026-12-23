@@ -944,7 +944,22 @@ class SnsCfnProvisionerTest {
         verify(sns).setTopicAttributes(eq("arn:aws:sns:us-east-1:000000000000:b"), eq("Policy"),
                 contains("\"Sid\":\"AllowPublish\""), eq(REGION));
         assertTrue(r.getPhysicalId().startsWith("topic-policy-"), r.getPhysicalId());
-        assertEquals(Map.of("Id", r.getPhysicalId()), r.getAttributes());
+        assertEquals(r.getPhysicalId(), r.getAttributes().get("Id"));
+    }
+
+    @Test
+    void aTopicPolicyResetsTheTopicsItLeaves() {
+        String a = "arn:aws:sns:us-east-1:000000000000:a";
+        String b = "arn:aws:sns:us-east-1:000000000000:b";
+        String template = "{\"Topics\": [\"%s\"], \"PolicyDocument\": {\"Version\": \"2012-10-17\", \"Statement\": []}}";
+        StackResource r = provision("AWS::SNS::TopicPolicy", template.formatted(a));
+        provisioner.provision(r, props(template.formatted(b)),
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", r.getPhysicalId()));
+        verify(sns).setTopicAttributes(a, "Policy", "", REGION);
+        verify(sns, never()).setTopicAttributes(b, "Policy", "", REGION);
+
+        provisioner.delete(r, REGION);
+        verify(sns).setTopicAttributes(b, "Policy", "", REGION);
     }
 
     @Test
