@@ -35,11 +35,14 @@ final class SamRestApiEvents {
     private final ObjectMapper mapper;
     private final UnaryOperator<JsonNode> parameters;
     private final SamConditions conditions;
+    private final SamFunctionTargets targets;
 
-    SamRestApiEvents(ObjectMapper mapper, UnaryOperator<JsonNode> parameters, SamConditions conditions) {
+    SamRestApiEvents(ObjectMapper mapper, UnaryOperator<JsonNode> parameters, SamConditions conditions,
+                     SamFunctionTargets targets) {
         this.mapper = mapper;
         this.parameters = parameters;
         this.conditions = conditions;
+        this.targets = targets;
     }
 
     /**
@@ -237,7 +240,7 @@ final class SamRestApiEvents {
                 ApiGatewayIntegrationResourceType.PATH.resource(stream
                         ? "2021-11-15/functions/${FnArn}/response-streaming-invocations"
                         : "2015-03-31/functions/${FnArn}/invocations")).toString());
-        substitution.addObject().putObject("FnArn").putArray("Fn::GetAtt").add(functionId).add("Arn");
+        substitution.addObject().set("FnArn", targets.arn(functionId));
         return uri;
     }
 

@@ -456,6 +456,7 @@ class SamTransformProcessorTest {
               },
               "Outputs": {
                 "Version": {"Value": {"Ref": "Fn.Version"}},
+                "AliasId": {"Value": {"Ref": "FnAliaslive"}},
                 "Split": {"Value": {"Fn::GetAtt": ["Fn", "Version.Version"]}},
                 "Joined": {"Value": {"Fn::GetAtt": ["Fn.Version", "Version"]}},
                 "Text": {"Value": {"Fn::GetAtt": "Fn.Version.Version"}},
@@ -472,6 +473,7 @@ class SamTransformProcessorTest {
         JsonNode outputs = expanded.path("Outputs");
         String version = outputs.at("/Version/Value/Ref").asString();
         assertEquals("AWS::Lambda::Version", expanded.path("Resources").path(version).path("Type").asString());
+        assertEquals("FnAliaslive", outputs.at("/AliasId/Value/Ref").asString());
         String attribute = "{\"Fn::GetAtt\":[\"" + version + "\",\"Version\"]}";
         assertEquals(attribute, outputs.at("/Split/Value").toString());
         assertEquals(attribute, outputs.at("/Joined/Value").toString());
@@ -483,6 +485,48 @@ class SamTransformProcessorTest {
         assertEquals("[\"${Api.Stage}\",{\"Api.Stage\":\"mine\"}]", outputs.at("/Own/Value/Fn::Sub").toString());
         assertEquals("[\"Fn\",\"Arn\"]", outputs.at("/Plain/Value/Fn::GetAtt").toString());
         assertEquals("[\"Api\",\"Stage\"]", outputs.at("/NoAttribute/Value/Fn::GetAtt").toString());
+    }
+
+    @Test
+    void expandSamTemplate_apiEventsCallTheAliasOfTheirFunction() throws Exception {
+        JsonNode resources = processor.expandSamTemplate(objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Rest": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "live"}},
+                "Http": {"Type": "AWS::Serverless::HttpApi"},
+                "Written": {"Type": "AWS::Serverless::HttpApi", "Properties": {"DefinitionBody":
+                  {"openapi": "3.0.1", "info": {}, "paths": {"/a": {"get": {}}}}}},
+                "Fn": {"Type": "AWS::Serverless::Function", "Properties": {"Handler": "index.handler",
+                  "Runtime": "nodejs22.x", "AutoPublishAlias": "live", "InlineCode": "exports.handler = 1",
+                  "Events": {
+                    "A": {"Type": "Api", "Properties": {"RestApiId": {"Ref": "Rest"}, "Path": "/a", "Method": "get"}},
+                    "B": {"Type": "HttpApi", "Properties": {"ApiId": {"Ref": "Http"}, "Path": "/b", "Method": "get"}},
+                    "C": {"Type": "HttpApi", "Properties": {"ApiId": {"Ref": "Written"}, "Path": "/a", "Method": "get"}}
+                  }}},
+                "Plain": {"Type": "AWS::Serverless::Function", "Properties": {"Handler": "index.handler",
+                  "Runtime": "nodejs22.x", "InlineCode": "exports.handler = 1", "Events": {
+                    "A": {"Type": "Api", "Properties": {"RestApiId": {"Ref": "Rest"}, "Path": "/p", "Method": "get"}}
+                  }}}
+              }
+            }
+            """)).path("Resources");
+
+        String alias = "{\"FnArn\":{\"Ref\":\"FnAliaslive\"}}";
+        assertEquals("AWS::Lambda::Alias", resources.at("/FnAliaslive/Type").asString());
+        assertEquals(alias, resources.at("/Rest/Properties/Body/paths/~1a/get/x-amazon-apigateway-integration/uri"
+                + "/Fn::Sub/1").toString());
+        assertEquals(alias, resources.at("/HttpIntegrationFn/Properties/IntegrationUri/Fn::Sub/1").toString());
+        assertEquals(alias, resources.at("/Written/Properties/Body/paths/~1a/get/x-amazon-apigateway-integration/uri"
+                + "/Fn::Sub/1").toString());
+        assertEquals("{\"FnArn\":{\"Fn::GetAtt\":[\"Plain\",\"Arn\"]}}", resources.at("/Rest/Properties/Body/paths"
+                + "/~1p/get/x-amazon-apigateway-integration/uri/Fn::Sub/1").toString());
+        assertEquals("Plain", resources.at("/PlainApiPermissionRest/Properties/FunctionName/Ref").asString());
+        for (String permission : List.of("FnApiPermissionRest", "FnHttpApiPermissionHttp",
+                "FnHttpApiPermissionWritten")) {
+            assertEquals("FnAliaslive", resources.path(permission).at("/Properties/FunctionName/Ref").asString(),
+                    permission);
+        }
     }
 
     @Test

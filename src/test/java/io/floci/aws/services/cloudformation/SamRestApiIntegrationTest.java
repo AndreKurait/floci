@@ -118,6 +118,28 @@ class SamRestApiIntegrationTest {
         assertFalse(policy.contains("/GET/closed"), policy);
     }
 
+    @Test
+    void theEventsOfAFunctionFollowItsAlias() {
+        String template = eventsTemplate("/open", "{ApiKeyRequired: true}");
+        deploy("CreateStack", template, "CREATE_COMPLETE");
+        String apiId = physicalId("Api");
+        String policy = "/2015-03-31/functions/" + physicalId("Fn") + "/policy";
+        assertTrue(method(apiId, "/open").getString("methodIntegration.uri")
+                .endsWith(physicalId("Fn") + "/invocations"));
+        assertTrue(get(policy).getString("Policy").contains(":" + apiId + "/*/GET/open"));
+
+        deploy("UpdateStack", template.replace("Handler: index.handler",
+                "Handler: index.handler\n      AutoPublishAlias: live"), "UPDATE_COMPLETE");
+        assertEquals(apiId, physicalId("Api"));
+        String uri = method(apiId, "/open").getString("methodIntegration.uri");
+        assertTrue(uri.endsWith(physicalId("Fn") + ":live/invocations"), uri);
+        assertTrue(get(policy + "?Qualifier=live").getString("Policy").contains(":" + apiId + "/*/GET/open"));
+        given().get(policy).then().statusCode(404);
+
+        deploy("UpdateStack", template, "UPDATE_COMPLETE");
+        assertTrue(get(policy).getString("Policy").contains(":" + apiId + "/*/GET/open"));
+    }
+
     private static String eventsTemplate(String path, String auth) {
         return """
                 AWSTemplateFormatVersion: '2010-09-09'
