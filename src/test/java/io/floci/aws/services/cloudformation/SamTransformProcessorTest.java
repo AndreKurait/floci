@@ -3610,7 +3610,8 @@ class SamTransformProcessorTest {
                 "MyApp": {
                   "Type": "AWS::Serverless::Application",
                   "Properties": {
-                    "Location": "s3://example-templates/app.yaml"
+                    "Location": {"ApplicationId": "arn:aws:serverlessrepo:us-east-1:1:applications/app",
+                                 "SemanticVersion": "1.0.0"}
                   }
                 }
               }

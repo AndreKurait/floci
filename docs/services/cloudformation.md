@@ -1204,6 +1204,14 @@ becomes an `AWS::DynamoDB::Table` with its `ProvisionedThroughput`, or on demand
 `SSESpecification`, `PointInTimeRecoverySpecification`, `TableName` and `Tags`. The key is a string named `id`
 unless `PrimaryKey` gives its `Name` and `Type`, which is `String`, `Number` or `Binary`.
 
+## SAM applications
+
+An [`AWS::Serverless::Application`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-application.html)
+whose `Location` is a template URL becomes a nested `AWS::CloudFormation::Stack` with its `Parameters`, `Tags` and
+the tag `lambda:createdBy: SAM`. Its outputs are read with `Fn::GetAtt: [App, Outputs.Name]`, and the nested template
+can use SAM too. Floci has no AWS Serverless Application Repository: an application whose `Location` is an
+`ApplicationId` and `SemanticVersion` creates nothing and logs a warning.
+
 ## SAM function events
 
 Each event of an `AWS::Serverless::Function` adds what SAM adds for its

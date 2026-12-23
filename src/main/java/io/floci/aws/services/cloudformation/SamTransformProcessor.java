@@ -278,10 +278,12 @@ class SamTransformProcessor {
                         propagateTags(properties.path("Tags"), others, expandedResources);
                     }
                 }
-                // Warn: the type stays in the template and the provisioner stubs it, so at debug
-                // this is the first of two silences on one path and the stack still reports green.
-                default -> LOG.warnv("Unsupported SAM resource type {0} ({1}): left in the "
-                        + "template for the CloudFormation provisioner.", type, logicalId);
+                case "AWS::Serverless::Application" -> SamApplication.stack(objectMapper, logicalId, properties)
+                        .ifPresentOrElse(stack -> {
+                            expandedResources.set(logicalId, stack);
+                            copyResourceLevelAttributes(resDef, stack);
+                        }, () -> warnUnsupported(type, logicalId));
+                default -> warnUnsupported(type, logicalId);
             }
         }
 
@@ -328,6 +330,15 @@ class SamTransformProcessor {
             kept.put(logicalId, earlier);
             return earlier;
         }
+    }
+
+    /**
+     * Warn: the type stays in the template and the provisioner stubs it, so at debug this is the first of two
+     * silences on one path and the stack still reports green.
+     */
+    private static void warnUnsupported(String type, String logicalId) {
+        LOG.warnv("Unsupported SAM resource type {0} ({1}): left in the template for the CloudFormation provisioner.",
+                type, logicalId);
     }
 
     private void expandServerlessLayers(ObjectNode template, ObjectNode resources, JsonNode globals,
@@ -2252,7 +2263,7 @@ class SamTransformProcessor {
         return tags;
     }
 
-    /** The tags of a function and of its generated role: SAM's own, and those the template gives the function. */
+    /** The tags of a function and its generated role, or of an application: SAM's own and the template's. */
     static JsonNode functionTags(ObjectMapper mapper, String functionId, JsonNode declared) {
         if (isIntrinsicObject(declared)) {
             return declared.deepCopy();
