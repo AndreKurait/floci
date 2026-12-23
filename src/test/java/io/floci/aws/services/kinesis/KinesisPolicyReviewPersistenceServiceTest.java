@@ -35,14 +35,16 @@ class KinesisPolicyReviewPersistenceServiceTest {
         legacy.setAccountId(ACCOUNT);
         legacy.setResourcePolicies(Map.of(arn, POLICY));
         legacy.setTags(Map.of("owner", "kept"));
+        AccountAwareStorageBackend<KinesisStream> scoped = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        KinesisService service = new KinesisService(scoped, new InMemoryStorage<>(), regions);
+        // Stored after the service has started: a start moves each entry it finds to its ARN's account, and what is
+        // under test here is that the refused policy itself moves nothing.
         String key = REGION + "::legacy";
         raw.put(key, legacy);
         raw.flush();
         byte[] committed = Files.readAllBytes(file);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         String before = mapper.writeValueAsString(legacy);
-        AccountAwareStorageBackend<KinesisStream> scoped = new AccountAwareStorageBackend<>(raw, null, "000000000000");
-        KinesisService service = new KinesisService(scoped, new InMemoryStorage<>(), regions);
         AwsException error = assertThrows(AwsException.class, () -> service.putResourcePolicy(arn, rejected, REGION));
         assertEquals("InvalidArgumentException", error.getErrorCode());
         assertSame(legacy, raw.get(key).orElseThrow());
