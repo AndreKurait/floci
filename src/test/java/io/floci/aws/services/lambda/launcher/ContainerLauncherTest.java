@@ -2432,6 +2432,27 @@ class ContainerLauncherTest {
         verify(runtimeApiServer, never()).enqueue(any());
     }
 
+    /** A layer AWS publishes has no content in Floci: Lambda Insights needs none, and a relay serves the AppConfig agent. */
+    @ParameterizedTest
+    @CsvSource({"arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356, 1",
+            "arn:aws:lambda:us-east-1:580247275435:layer:LambdaInsightsExtension:66, 0"})
+    void provisionedLaunchTakesALayerThatAwsPublishes(String layer, int relaysStarted) throws Exception {
+        LambdaFunction fn = imageFunction();
+        fn.setAccountId("123456789012");
+        fn.setFunctionArn("arn:aws:lambda:us-east-1:123456789012:function:with-aws-layer");
+        fn.setVersion("1");
+        fn.setLayers(List.of(layer));
+        AppConfigAgentRelay relays = mock(AppConfigAgentRelay.class);
+        launcher.appConfigAgentRelay = relays;
+        stubExtensionDiscovery();
+
+        launcher.launchProvisioned(fn);
+
+        verify(lifecycleManager).startCreated(eq("container-123"), any());
+        verify(relays, times(relaysStarted)).start(eq("container-123"), any(), any(), any(), any(), any(), any(), any());
+        verify(layerService, never()).resolveLayerByArnForAccount(anyString(), anyString(), anyString());
+    }
+
     private static Stream<String> unavailableLayerPaths() {
         return Stream.of("unresolved", "null-path", "absent", "regular-file");
     }
