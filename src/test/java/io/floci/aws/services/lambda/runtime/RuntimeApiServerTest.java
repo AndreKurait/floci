@@ -444,6 +444,33 @@ class RuntimeApiServerTest {
         assertTrue(response.body().contains("key"));
     }
 
+    /** The invocation then runs in another environment, so this one's runtime must not get it as well. */
+    @Test
+    @Timeout(10)
+    void withdraw_takesBackAnInvocationUntilTheRuntimeHasIt() throws Exception {
+        List<PendingInvocation> invocations = new ArrayList<>();
+        for (String requestId : List.of("req-moved", "req-stays")) {
+            PendingInvocation invocation = new PendingInvocation(
+                    requestId, "{}".getBytes(), System.currentTimeMillis() + 60_000,
+                    "arn:aws:lambda:us-east-1:000000000000:function:test",
+                    new CompletableFuture<>());
+            server.enqueue(invocation);
+            invocations.add(invocation);
+        }
+
+        assertTrue(server.withdraw(invocations.getFirst()));
+        assertFalse(server.withdraw(invocations.getFirst()));
+
+        HttpResponse<String> next = httpClient.send(HttpRequest.newBuilder()
+                        .uri(URI.create("http://localhost:" + port + "/2018-06-01/runtime/invocation/next"))
+                        .GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals("req-stays", next.headers().firstValue("Lambda-Runtime-Aws-Request-Id").orElse(""));
+        assertFalse(server.withdraw(invocations.getLast()));
+        assertFalse(invocations.getFirst().getDispatchedFuture().isDone());
+        assertFalse(invocations.getFirst().getResultFuture().isDone());
+    }
+
     @Test
     @Timeout(10)
     void nextEndpoint_emitsClientContextHeaderOnlyWhenPresent() throws Exception {
