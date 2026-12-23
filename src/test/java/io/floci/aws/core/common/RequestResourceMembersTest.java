@@ -878,15 +878,19 @@ class RequestResourceMembersTest {
                     + "{\"resources\":[],\"creates\":[{\"type\":\"part\",\"parent\":\"thing\",\"arn\":\"ThingArn\"}]}}}"),
                     part);
         }
-        // An ARN member past one structure, a member filling a variable past two, or one filling it from a list in a
-        // structure or past a structure of a list's structure's list.
+        // An ARN member past one structure, a member filling a variable past two, or one filling it past a structure
+        // of a list's structure's list.
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"A[].B.ThingArn\"}")));
-        for (String bad : List.of("A.Names[]", "A[].Names[].Value.Item.Name", "A[].Names[].Values[]", "A[].B.C.Name")) {
+        for (String bad : List.of("A[].Names[].Value.Item.Name", "A[].Names[].Values[]", "A[].B.C.Name")) {
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
         }
-        // A list of strings in a structure inside a top-level structure fills one for each of its values (CreateFleet's
+        // A list of strings in a top-level structure fills one for each of its values (ImportInstance's
+        // `LaunchSpecification.GroupIds[]`), and so does one in a structure inside it (CreateFleet's
         // `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), past it none.
+        assertEquals(Map.of("ThingName", new Member("A", false, new Member("Names", true))),
+                parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.Names[]\"}}"))
+                        .operations().get("a:Op").getFirst().fill());
         assertEquals(Map.of("ThingName", new Member("A", false, new Member("B", false, new Member("Names", true)))),
                 parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.B.Names[]\"}}"))
                         .operations().get("a:Op").getFirst().fill());
@@ -1636,9 +1640,9 @@ class RequestResourceMembersTest {
 
     /**
      * An operation whose launches' resources from a thing its request names are checked as another action
-     * (CreateFleet's, as {@code ec2:RunInstances}) is read with that action and the thing's type; refused where the
-     * operation acts on no thing of the type, or the action is no operation of the table taking such a thing's
-     * parameters.
+     * (CreateFleet's, as {@code ec2:RunInstances}) is read with that action, the thing's type and the types the
+     * launches use that they are checked as it on; refused where the operation acts on no thing of the type, the
+     * action is no operation of the table taking such a thing's parameters, or it acts on no type the launches use.
      */
     @Test
     void anOperationsLaunchesAreCheckedAsAnActionTakingTheThingsParameters() throws Exception {
@@ -1648,14 +1652,20 @@ class RequestResourceMembersTest {
         String fleet = ",\"a:Fleet\":{\"types\":[\"template\"],\"resources\":[{\"type\":\"template\","
                 + "\"fill\":{\"TemplateId\":\"Configs[].TemplateId\"}}]}";
         String launched = launching(inherits, keys, fleet, "{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"template\"}}");
-        assertEquals(Map.of("a:Fleet", new RequestResourceMembers.InheritedAs("a:Run", "template")),
+        assertEquals(Map.of("a:Fleet", new RequestResourceMembers.InheritedAs("a:Run", "template", Set.of())),
                 parse(launched).inheritedAs());
+        assertEquals(Map.of("a:Fleet", new RequestResourceMembers.InheritedAs("a:Run", "template", Set.of("group"))),
+                parse(launching(inherits, keys, fleet,
+                        "{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"template\",\"uses\":[\"group\"]}}"))
+                        .inheritedAs());
         assertEquals(Map.of(), parse(inheriting(inherits, keys)).inheritedAs());
         assertEquals(Map.of("ec2:CreateFleet", new RequestResourceMembers.InheritedAs("ec2:RunInstances",
-                "launch-template")), RequestResourceMembers.table().inheritedAs());
+                "launch-template", Set.of("network-interface", "security-group", "volume"))),
+                RequestResourceMembers.table().inheritedAs());
         for (String bad : List.of("{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"group\"}}",
                 "{\"a:Fleet\":{\"action\":\"a:Fleet\",\"type\":\"template\"}}",
-                "{\"a:Other\":{\"action\":\"a:Run\",\"type\":\"template\"}}")) {
+                "{\"a:Other\":{\"action\":\"a:Run\",\"type\":\"template\"}}",
+                "{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"template\",\"uses\":[\"volume\"]}}")) {
             assertThrows(IllegalStateException.class, () -> parse(launching(inherits, keys, fleet, bad)), bad);
         }
     }

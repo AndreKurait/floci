@@ -171,7 +171,7 @@ DynamoDB Streams are supported via a separate target (`DynamoDBStreams_20120810`
 |---|---|
 | `ListStreams` | List all streams |
 | `DescribeStream` | Get stream and shard info |
-| `GetShardIterator` | Get a shard iterator |
+| `GetShardIterator` | Get a shard iterator by position, sequence number or timestamp |
 | `GetRecords` | Read stream records from a shard |
 
 Redshift zero-ETL integrations can consume these stream records directly. See the
@@ -390,6 +390,7 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_TABLE_UPDATING_MS` | `0` | Milliseconds an `UpdateTable` that changes throughput, billing mode, stream or table class keeps the table `UPDATING` |
 | `FLOCI_SERVICES_DYNAMODB_GSI_ALLOCATION_MS` | `0` | Milliseconds a global secondary index added by `UpdateTable` stays in resource allocation, with the table `UPDATING` |
 | `FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS` | `0` | Milliseconds a global secondary index added by `UpdateTable` stays backfilling, after allocation |
+| `FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS` | `0` | Milliseconds after an `UpdateTimeToLive` change before the table takes another. AWS waits one hour. Native backend only |
 | `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS` | `300` | Seconds `LatestRestorableDateTime` of point-in-time recovery trails the current time. Set `0` to restore the latest writes with `UseLatestRestorableTime` |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT` | `1` | Open shards in each stream. See [Shards, iterators and retention](#shards-iterators-and-retention) |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS` | `0` | Seconds a stream shard stays open before a child shard takes its keys. `0` keeps shards open |
@@ -501,8 +502,8 @@ aws dynamodb create-table \
 
 Deviations from AWS:
 
-- **No index is stored.** A `Query` or `Scan` on an index reads the base table and applies the
-  index's key schema and projection on the way out.
+- **An index holds no copy of the items.** A GSI keeps its keys in memory in read order, built when it
+  is first read. An LSI reads the base table. Both apply the projection on the way out.
 - **Index reads are immediately consistent.** A GSI on AWS is eventually consistent, so code that
   tolerates replication lag never exercises that wait here.
 - **A new index is `ACTIVE` at once.** AWS copies the table's items into a new index first, which
@@ -561,7 +562,7 @@ Deviations from AWS:
 
 - **The search is exact, not approximate.** AWS may return a slightly different set or order on a
   large index. Scoring every item makes a result here repeatable.
-- **No index is stored, as above.** Every search reads the vectors from the base table and converts
+- **No index is stored.** Every search reads the vectors from the base table and converts
   them, so the work grows with items times dimensions. A large index is slower than AWS.
 - **A written vector is searchable at once.** AWS copies it into the index in the background, so
   code that polls for a new vector never waits here.
@@ -809,10 +810,13 @@ the `EnableKinesisStreamingDestination` and `DisableKinesisStreamingDestination`
 
 On the native backend, `UpdateKinesisStreamingDestination` changes an active destination's precision without stopping
 forwarding. Its response carries `UpdateKinesisStreamingConfiguration`, and subsequent item changes
-use the updated precision. Omitting the configuration or its precision retains the current value.
+use the updated precision. A request without a precision is refused.
 The update accepts a table name or table ARN, persists across restarts, and rejects missing tables,
-missing destinations, inactive destinations, and precision values other than `MILLISECOND` or
-`MICROSECOND`.
+missing destinations, inactive destinations, precision values other than `MILLISECOND` or
+`MICROSECOND`, and the precision the destination already has.
+
+A table streams to one Kinesis stream at a time. `EnableKinesisStreamingDestination` is refused while
+any destination of the table is active. Disable that destination first.
 
 Enabling a Kinesis streaming destination does not change the table's DynamoDB Streams setting.
 Kinesis forwarding works whether or not `StreamSpecification.StreamEnabled` is set.

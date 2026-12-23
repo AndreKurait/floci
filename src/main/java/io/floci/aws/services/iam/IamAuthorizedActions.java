@@ -1,7 +1,10 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
@@ -22,7 +25,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The IAM action AWS checks for an operation whose action is not the operation's own name, read once
@@ -75,9 +80,22 @@ public final class IamAuthorizedActions {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
+    /** An action as the generator writes one: {@code <namespace>:<Action>}. */
+    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z]+");
+    /**
+     * An ARN format in the Service Reference's form, its partition, Region and account placed as the reference places
+     * them and the rest words and variables: the namespace is group 1.
+     */
+    private static final Pattern REFERENCE_ARN_FORMAT = Pattern.compile(
+            "arn:\\$\\{Partition}:([a-z0-9-]+):\\$\\{Region}:\\$\\{Account}:(?:[^${}\\s]|\\$\\{[A-Za-z]+})+");
     private static final Pattern SESSION_CLAIM = Pattern.compile("https://aws\\.amazon\\.com/[a-z][a-z0-9_]*");
-    /** A label of a request's URI a companion's {@code on} reads, as the generator writes one. */
-    private static final Pattern URI_LABEL = Pattern.compile("/[A-Za-z][A-Za-z0-9]*");
+    /**
+     * A label of a request's URI a companion's {@code on} reads, as the generator writes one: botocore's name of it,
+     * which may hold {@code _} or {@code -} ({@code /resource_arn}, {@code /resource-arn}).
+     */
+    private static final Pattern URI_LABEL = Pattern.compile("/[A-Za-z][A-Za-z0-9_-]*");
+    /** A key the OpenAPI specification reserves for extensions, which a companion reads in an imported definition. */
+    private static final String OPENAPI_EXTENSION = "x-";
 
     /**
      * The file: the action of each operation it names, keyed by {@code <namespace>:<Operation>}, the actions of
@@ -89,8 +107,11 @@ public final class IamAuthorizedActions {
      * sets a precondition, keyed by {@code <namespace>:<Operation>}, the condition keys a web identity token's
      * claims are read as, the claims it names, limits and authorizes its session with, null where the file gives
      * none, the namespace each name a client signs or is routed under that is no namespace is authorized under, the
-     * actions invoking a function URL needs, what an IAM authentication token needs and carries to connect, keyed by
-     * its namespace, and what a call made with a bearer token is checked for, keyed by its namespace, and what an
+     * actions invoking a function URL needs, the action calling an API Gateway API under IAM authorization is checked
+     * for with the ARN format of a WebSocket route it is checked on, null where the file gives none, what an event
+     * source mapping's execution role needs on the resource it reads, keyed by that resource's namespace, what an IAM
+     * authentication token needs and carries to connect, keyed by its namespace, and what a call made with a bearer
+     * token is checked for, keyed by its namespace, and what an
      * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}, what a read of a parameter
      * referencing another service's resource needs on it, keyed by {@code <namespace>:<Operation>}, what a bucket
      * policy grants Elastic Load Balancing for access logs, and what an EventBridge V2 subscriber's delivery role is
@@ -102,7 +123,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
                  WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
-                 List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens,
+                 List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
+                 Map<String, List<String>> eventSourceMappingRoleActions, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
                  Map<String, List<SettingHeaders>> settingHeaders,
@@ -110,7 +132,34 @@ public final class IamAuthorizedActions {
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
                  Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
-                 List<String> postObject, Map<String, Map<String, List<String>>> serviceGrants) {
+                 List<String> postObject, String postObjectFields,
+                 Map<String, Map<String, List<String>>> serviceGrants,
+                 Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
+                 Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
+                 StepFunctionsTasks stepFunctionsTasks) {
+    }
+
+    /**
+     * What a role a service assumes needs on resources of one type, as the service's guide gives the role's policy: the
+     * reference's resource type, its ARN formats and the actions.
+     */
+    public record RoleGrant(String type, List<String> arnFormats, List<String> actions) {
+
+        /** Whether {@code arn} is one of this type's formats describe. */
+        boolean describes(String arn) {
+            return describedBy(arnFormats, arn);
+        }
+    }
+
+    /**
+     * The roles a service assumes for resources of one type, as the {@code aws:SourceArn} of the trust the service's
+     * guide gives them names it: that type's ARN formats, and what such a role needs, by the namespace of the resource.
+     */
+    public record SourceRole(List<String> arnFormats, Map<String, List<RoleGrant>> grants) {
+    }
+
+    private static boolean describedBy(List<String> arnFormats, String arn) {
+        return arnFormats.stream().anyMatch(format -> RequestResources.describes(format, arn));
     }
 
     /**
@@ -203,13 +252,14 @@ public final class IamAuthorizedActions {
 
     /**
      * What a forwarded request is made for alone: the operation's own request giving its boolean {@code member} the
-     * value {@code value}, read as a handler reads a boolean member ({@link JsonNodes#asBoolean}), an absent one as
-     * false. Parameter Store asks KMS to decrypt only "When you use WithDecryption".
+     * value {@code value}, read as the handler reads the boolean member its request check passed
+     * ({@link JsonBooleanCoercion#checked}), an absent one as false. Parameter Store asks KMS to decrypt only "When you
+     * use WithDecryption".
      */
     public record ForwardedWhen(String member, boolean value) {
 
         boolean holds(JsonNode request) {
-            return JsonNodes.asBoolean(request.path(member), false) == value;
+            return JsonBooleanCoercion.checked(request.path(member)) == value;
         }
     }
 
@@ -245,6 +295,34 @@ public final class IamAuthorizedActions {
      * KMS permissions are required by the API caller".
      */
     public record RoleAction(String action, String type, ForwardedContext context) {
+    }
+
+    /**
+     * What a Step Functions task needs, as the developer guide says: the operations each API of an optimized
+     * integration calls, keyed {@code <service>:<api>} as its task state resource names it
+     * ({@code elasticmapreduce:addStep}), each {@code <namespace>:<Operation>}, any it calls first ("by calling
+     * ListInstanceFleets") before its own; the checks an HTTP Task's role is checked for ("Your state machine execution
+     * role must have the following permissions for an HTTP Task to call an HTTPS API"), in their order; and the action
+     * Step Functions assumes a task's role with and the resource whose ARN each condition key it gives that request
+     * holds ("The sts:ExternalId field further controls who can assume the role", the state machine's); and what a
+     * Distributed Map state needs, by what the guide's policy for it is for ("running", each action on a type).
+     */
+    /** The purpose of the guide's policy "for running a Distributed Map state", by its heading. */
+    private static final String DISTRIBUTED_MAP_RUN = "running";
+
+    record StepFunctionsTasks(Map<String, List<String>> calls, List<TaskCheck> httpChecks, String assumeRoleAction,
+                              Map<String, ArnOfType> assumeRoleKeys, Map<String, List<TaskCheck>> distributedMap) {
+    }
+
+    /**
+     * An action a task is checked for on the resource of {@code type} of the action's namespace it names, with each
+     * condition key in {@code keys} read from the task's field it names.
+     */
+    public record TaskCheck(String action, String type, Map<String, String> keys) {
+    }
+
+    /** The ARN of a resource of {@code type} of {@code namespace}, as the Service Reference names both. */
+    public record ArnOfType(String namespace, String type) {
     }
 
     /**
@@ -296,6 +374,26 @@ public final class IamAuthorizedActions {
      * permissions"), with the condition keys the invocation carries for it.
      */
     public record UrlInvocationAction(String action, Map<String, UrlKey> keys) {
+    }
+
+    /**
+     * What calling a deployed API Gateway API under IAM authorization is checked for, as the API Gateway developer
+     * guide gives it: the {@code action}, the ARN format of a WebSocket API's route it is checked on ("WebSocket
+     * routes use a different ARN format"), in the Service Reference's form ({@code webSocketRoute}), and the action a
+     * Lambda authorizer's returned policy is checked for ({@code authorizerPolicy}), its statement's verb as the
+     * guide's action format names it, and what a call to a WebSocket API's {@code @connections} API is checked for
+     * ({@code connections}).
+     */
+    public record ExecuteApiInvocation(String action, String webSocketRoute, String authorizerPolicy,
+                                       ConnectionsAccess connections) {
+    }
+
+    /**
+     * The action the API Gateway developer guide says controls access to a WebSocket API's {@code @connections} API
+     * ("ManageConnections controls access to the @connections API"), and the ARN format a call to it is checked on,
+     * the Service Reference's format of REST APIs ("The @connections API uses the same ARN format as REST APIs").
+     */
+    public record ConnectionsAccess(String action, String resource) {
     }
 
     /**
@@ -479,8 +577,10 @@ public final class IamAuthorizedActions {
      * <p>A member sent in a header names it ({@code header}): an S3 CreateBucket sending
      * {@code x-amz-object-ownership} needs {@code s3:PutBucketOwnershipControls}. With {@code values}, only a request
      * setting the member to one of them needs the action ("if you set x-amz-bucket-object-lock-enabled to true"); an
-     * empty list stands for any value. A request not sending the header sets the member to {@code defaultValue},
-     * where the file gives one: "If this header isn't specified, COPY is the default behavior." With {@code source},
+     * empty list stands for any value. A member of the request's body or Query form named on its own is so read too:
+     * a FilterLogEvents setting {@code unmask} to true needs {@code logs:Unmask}. A request not sending the header sets
+     * the member to {@code defaultValue}, where the file gives one: "If this header isn't specified, COPY is the
+     * default behavior." With {@code source},
      * the action is needed on the source object a copy reads, where its read is checked, rather than on the copy's
      * target: a CopyObject copying annotations needs {@code s3:GetObjectAnnotation} "on the source object". With
      * {@code copied}, the action is needed for what a copy carries over from its source, which only the source holds,
@@ -504,12 +604,30 @@ public final class IamAuthorizedActions {
      * generating its response, as the Amazon Bedrock user guide's reranking permissions say ("bedrock:InvokeModel,
      * optionally scoped to the reranking models and to the models to use for generating responses"), and a Converse
      * whose {@code /modelId} names a prompt needs {@code bedrock:RenderPrompt} on it ("Required to invoke a prompt
-     * from Prompt management").
+     * from Prompt management"). A step of a path may take the elements of a list whose field holds a path at or under
+     * the one given ({@code patchOperations[path=/policy].op}): an API Gateway UpdateRestApi whose patch operation
+     * changes the API's {@code policy} needs {@code apigateway:UpdateRestApiPolicy}. A member named as the OpenAPI
+     * specification names an extension ({@code x-amazon-apigateway-policy}, {@link #readsDefinition}) is one of the
+     * OpenAPI definition the request imports, set when the definition holds it: an ImportRestApi whose definition
+     * gives a resource policy needs {@code apigateway:UpdateRestApiPolicy} too.
+     *
+     * <p>With {@code held}, the action is needed where the resource the request acts on holds a value in that member
+     * of its record, as its service keeps it, rather than where the request sets one: an API Gateway DeleteDomainName
+     * of a domain name holding a {@code mutualTlsAuthentication} truststore needs
+     * {@code apigateway:RemoveCertificateFromDomain} on it, and with {@code types}, the action is checked on what the
+     * record holds there of those types: a PublishPortal needs {@code apigateway:GetPortalProduct} on each portal
+     * product its portal includes. With a {@code member} and its {@code values} too, only a request setting that flag
+     * needs it: an RDS DeleteDBCluster setting {@code DeleteDBInstances} needs {@code rds:DeleteDBInstance} on each DB
+     * instance its cluster's {@code DBClusterMembers} name.
+     *
+     * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
+     * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
-                            boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on) {
+                            boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                            String held, String keyResource) {
 
         /**
          * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
@@ -517,7 +635,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequest(String action, List<String> types) {
             return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types), null,
-                    List.of(), false, null, false, false, Map.of(), List.of());
+                    List.of(), false, null, false, false, Map.of(), List.of(), null, null);
         }
 
         /**
@@ -526,7 +644,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequestAnywhere(String action, Map<String, CompanionKey> keys) {
             return new Companion(action, null, null, null, null, null, false, true, List.of(), null, List.of(), false,
-                    null, false, true, Map.copyOf(keys), List.of());
+                    null, false, true, Map.copyOf(keys), List.of(), null, null);
         }
 
         /**
@@ -555,11 +673,29 @@ public final class IamAuthorizedActions {
         }
 
         /**
+         * Whether the companion's member is a key of the OpenAPI definition the request imports, named as the OpenAPI
+         * specification names an extension ({@code x-amazon-apigateway-policy}), rather than a member of the request.
+         */
+        public boolean readsDefinition() {
+            return member != null && header == null && member.startsWith(OPENAPI_EXTENSION);
+        }
+
+        /**
          * Whether the values a request gives the member at the companion's path call for it: any value, or one of
          * {@code values} where it names any, as the request gives it.
          */
         public boolean givenIn(List<String> given) {
             return !given.isEmpty() && (values.isEmpty() || given.stream().anyMatch(values::contains));
+        }
+
+        /**
+         * Whether the values a request gives a member named on its own, of its body, its Query form or its URI's query
+         * ({@code ?name}), call for the companion: one of {@code values}, as the request-resource table reads a value
+         * ({@link RequestResources#among}), a flag's letter case aside, as a handler parsing it with
+         * {@code Boolean.parseBoolean} reads {@code TRUE} as set and {@code " true "} as not.
+         */
+        public boolean setTo(List<String> given) {
+            return given.stream().anyMatch(value -> RequestResources.among(values, value));
         }
 
         /**
@@ -599,8 +735,10 @@ public final class IamAuthorizedActions {
     /**
      * The vendored file's entries, which must give the names clients sign under that are no namespace: without them a
      * request signed {@code iotdata} would be checked under a namespace no action is listed under, and let through.
-     * They must also give the actions invoking a function URL needs, without which every invocation would be, and the
-     * action an IAM authentication token needs, without which every token connection would be.
+     * They must also give the actions invoking a function URL needs, without which every invocation would be, the
+     * action calling an API under IAM authorization is checked for, without which every such call would be, what an
+     * event source mapping's execution role needs on the resource it reads, without which every mapping would be
+     * created, and the action an IAM authentication token needs, without which every token connection would be.
      */
     static Table vendored(InputStream in) throws IOException {
         Table table = parse(in);
@@ -610,6 +748,12 @@ public final class IamAuthorizedActions {
         if (table.functionUrlInvocation().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no functionUrlInvocation");
         }
+        if (table.executeApiInvocation() == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no executeApiInvocation");
+        }
+        if (table.eventSourceMappingRoleActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no eventSourceMappingRoleActions");
+        }
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
         }
@@ -618,6 +762,9 @@ public final class IamAuthorizedActions {
         }
         if (table.packageEndpoints().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no packageEndpoints");
+        }
+        if (table.stepFunctionsTasks() == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no stepFunctionsTasks");
         }
         return table;
     }
@@ -748,6 +895,21 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The operation a browser POST upload is served as, {@code s3:<operation>}: the one whose request headers the POST
+     * Object page says the form's fields are ("Parameters that are passed to PUT through HTTP headers are instead
+     * passed as form fields to POST", each field described by the API reference page of PutObject), so what S3 asks
+     * another service for that operation as its caller ({@link #forwarded}) it asks for the POST's too.
+     */
+    public static String postObjectFields() {
+        String operation = Holder.TABLE.postObjectFields();
+        if (operation == null) {
+            // No upload goes unchecked: a file the generator wrote without the S3 reference gives none.
+            throw new IllegalStateException(RESOURCE_NAME + " gives no operation a browser POST upload is served as");
+        }
+        return operation;
+    }
+
+    /**
      * The actions a resource of {@code namespace} must allow the service {@code service} in its policy for the service
      * to act on it, as the delivering service's guide gives the statement to add: SES's topic policy allowing
      * {@code ses.amazonaws.com} "sns:Publish", IAM's delegation notifications' allowing {@code iam.amazonaws.com}
@@ -755,6 +917,53 @@ public final class IamAuthorizedActions {
      */
     public static List<String> grantedTo(String service, String namespace) {
         return Holder.TABLE.serviceGrants().getOrDefault(service, Map.of()).getOrDefault(namespace, List.of());
+    }
+
+    /**
+     * The actions a resource of {@code namespace} must allow the service {@code service} in its policy for what a
+     * structure {@code shape} of the service's own requests names, as the pages botocore's documentation of the shape
+     * links give the statements to add: a receipt rule's {@code S3Action} links SES's page on email receiving
+     * permissions, whose statements allow {@code ses.amazonaws.com} "s3:PutObject" on the bucket and
+     * "kms:GenerateDataKey*", or "kms:GenerateDataKey" and "kms:Decrypt", on the key, so the bucket must allow
+     * s3:PutObject and the key kms:GenerateDataKey. None where no linked page gives one.
+     */
+    public static List<String> grantedFor(String service, String shape, String namespace) {
+        return Holder.TABLE.serviceShapeGrants().getOrDefault(service, Map.of()).getOrDefault(shape, Map.of())
+                .getOrDefault(namespace, List.of());
+    }
+
+    /**
+     * The actions the key encrypting an SNS topic must allow the service {@code service} for it to publish to the
+     * topic, as the Amazon SNS developer guide gives them for AWS services publishing to an encrypted topic, narrowed
+     * by the page of the service's own guide its table links: kms:GenerateDataKey and kms:Decrypt for SES. None where
+     * the table names no such service.
+     */
+    public static List<String> topicKeyGrantedTo(String service) {
+        return Holder.TABLE.topicKeyGrants().getOrDefault(service, List.of());
+    }
+
+    /**
+     * The actions a role the service {@code service} assumes for {@code sourceArn} needs on {@code resourceArn}, as the
+     * service's guide gives the role's policy beside its trust policy, whose {@code aws:SourceArn} names what the role
+     * is assumed for: firehose:PutRecordBatch on a delivery stream for SES's Amazon Data Firehose event destination,
+     * trusted for a configuration set. The role is the one whose trust's type describes {@code sourceArn}, and the
+     * resource's type the one type the guide gives that role something on whose ARN formats describe it, as the file
+     * types the guide's statements; none where the guide gives no such role, gives it nothing on a resource of its
+     * type, or where the formats of several types describe either ARN (an S3 object's ARN is one a bucket's format
+     * describes too).
+     */
+    public static List<String> roleGrantedOn(String service, String sourceArn, String resourceArn) {
+        if (!AwsArnUtils.isArn(sourceArn) || !AwsArnUtils.isArn(resourceArn)) {
+            return List.of();
+        }
+        List<SourceRole> roles = Holder.TABLE.serviceRoleGrants().getOrDefault(service, List.of()).stream()
+                .filter(role -> describedBy(role.arnFormats(), sourceArn)).toList();
+        if (roles.size() != 1) {
+            return List.of();
+        }
+        List<RoleGrant> fitting = roles.getFirst().grants().getOrDefault(AwsArnUtils.parse(resourceArn).service(),
+                List.of()).stream().filter(grant -> grant.describes(resourceArn)).toList();
+        return fitting.size() == 1 ? fitting.getFirst().actions() : List.of();
     }
 
     /**
@@ -807,6 +1016,51 @@ public final class IamAuthorizedActions {
      */
     public static List<RoleAction> executionRole(String namespace, String kind) {
         return Holder.TABLE.executionRole().getOrDefault(namespace + ":" + kind, List.of());
+    }
+
+    /**
+     * The operations the API of an optimized Step Functions integration calls, each {@code <namespace>:<Operation>}, in
+     * the order it calls them, for the service and the API its task state resource names ({@code elasticmapreduce},
+     * {@code modifyInstanceFleetByName}): {@code ListInstanceFleets} and then {@code ModifyInstanceFleet}. None for an
+     * API the guide gives no table of.
+     */
+    public static List<String> stepFunctionsCalls(String service, String api) {
+        return Holder.TABLE.stepFunctionsTasks().calls().getOrDefault(service + ":" + api, List.of());
+    }
+
+    /** What an HTTP Task's role is checked for, each action on the resource of its type the task names. */
+    public static List<TaskCheck> stepFunctionsHttpChecks() {
+        return Holder.TABLE.stepFunctionsTasks().httpChecks();
+    }
+
+    /**
+     * What a Distributed Map state needs of its execution role for {@code purpose}, as the Step Functions guide's
+     * heading of the policy for it says (running, redriving, writing): each action on the resource of its type. None
+     * for a purpose the guide gives no policy for.
+     */
+    public static List<TaskCheck> stepFunctionsDistributedMap(String purpose) {
+        return Holder.TABLE.stepFunctionsTasks().distributedMap().getOrDefault(purpose, List.of());
+    }
+
+    /**
+     * What a Distributed Map's run needs of its execution role to start its children, the policy the guide gives
+     * "for running a Distributed Map state", which the table has to hold.
+     */
+    public static List<TaskCheck> stepFunctionsDistributedMapRun() {
+        return stepFunctionsDistributedMap(DISTRIBUTED_MAP_RUN);
+    }
+
+    /** The action Step Functions assumes the role a task's {@code Credentials} name with. */
+    public static String stepFunctionsAssumeRoleAction() {
+        return Holder.TABLE.stepFunctionsTasks().assumeRoleAction();
+    }
+
+    /**
+     * The condition keys Step Functions gives the request assuming a task's role, each with the resource whose ARN it
+     * holds.
+     */
+    public static Map<String, ArnOfType> stepFunctionsAssumeRoleKeys() {
+        return Holder.TABLE.stepFunctionsTasks().assumeRoleKeys();
     }
 
     /**
@@ -901,6 +1155,50 @@ public final class IamAuthorizedActions {
     /** The actions invoking a function URL needs, each with the keys it carries; none where the file gives none. */
     public static List<UrlInvocationAction> functionUrlInvocation() {
         return Holder.TABLE.functionUrlInvocation();
+    }
+
+    /**
+     * The action calling a deployed API Gateway API is checked for when the call is under IAM authorization: a REST
+     * API method whose authorization type is {@code AWS_IAM}, or an HTTP API route under IAM authorization.
+     */
+    public static String executeApiInvocation() {
+        return Holder.TABLE.executeApiInvocation().action();
+    }
+
+    /**
+     * The ARN format of a WebSocket API's route that calling it under IAM authorization is checked on, as the API
+     * Gateway developer guide gives it ({@code arn:aws:execute-api:region:account-id:api-id/stage-name/route-key}), in
+     * the Service Reference's form: {@code arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/...}.
+     */
+    public static String executeApiWebSocketRoute() {
+        return Holder.TABLE.executeApiInvocation().webSocketRoute();
+    }
+
+    /**
+     * The action a Lambda authorizer's returned policy is checked for, as the API Gateway developer guide gives it:
+     * its statement's verb ({@code invoke}) in the guide's action format, the action its examples allow.
+     */
+    public static String executeApiAuthorizerPolicy() {
+        return Holder.TABLE.executeApiInvocation().authorizerPolicy();
+    }
+
+    /**
+     * The actions an event source mapping's execution role must be allowed on a resource of {@code namespace} for the
+     * mapping to read it, in the order Lambda checks them: those the AWS managed policy the Lambda developer guide
+     * names allows on it ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda
+     * needs to read from your Amazon SQS queue"). None where the file gives none.
+     */
+    public static List<String> eventSourceMappingRoleActions(String namespace) {
+        return Holder.TABLE.eventSourceMappingRoleActions().getOrDefault(namespace, List.of());
+    }
+
+    /**
+     * What a call to a WebSocket API's {@code @connections} API is checked for, as the API Gateway developer guide
+     * gives it: {@code execute-api:ManageConnections}, on the ARN format of REST APIs, in the Service Reference's form
+     * ({@code arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/...}).
+     */
+    public static ConnectionsAccess executeApiConnections() {
+        return Holder.TABLE.executeApiInvocation().connections();
     }
 
     /**
@@ -1083,7 +1381,10 @@ public final class IamAuthorizedActions {
                 webIdentityClaims(document.path("webIdentityClaims")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
-                functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")),
+                functionUrlInvocation(document.path("functionUrlInvocation")),
+                executeApiInvocation(document.path("executeApiInvocation")),
+                eventSourceMappingRoleActions(document.path("eventSourceMappingRoleActions")),
+                authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
                 conditionallyRequired(document.path("conditionallyRequired")),
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
@@ -1094,23 +1395,94 @@ public final class IamAuthorizedActions {
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
                 subscriberDelivery(document.path("subscriberDelivery")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
-                postObject(document.path("postObject")), serviceGrants(document.path("serviceGrants")));
+                postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
+                serviceGrants(document.path("serviceGrants")),
+                serviceShapeGrants(document.path("serviceShapeGrants")),
+                topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
+                stepFunctionsTasks(document.path("stepFunctionsTasks")));
+    }
+
+    private static Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants(JsonNode services) {
+        Map<String, Map<String, Map<String, List<String>>>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            Map<String, Map<String, List<String>>> shapes = new LinkedHashMap<>();
+            service.getValue().properties().forEach(shape -> shapes.put(shape.getKey(),
+                    serviceGrants(shape.getValue(), service.getKey())));
+            found.put(service.getKey(), Map.copyOf(shapes));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<String>> topicKeyGrants(JsonNode services) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            List<String> actions = texts(service.getValue());
+            Set<String> namespaces = actions.stream()
+                    .map(action -> action.indexOf(':') > 0 ? action.substring(0, action.indexOf(':')) : "")
+                    .collect(Collectors.toSet());
+            if (namespaces.size() != 1 || namespaces.contains("")) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + " no action on an "
+                        + "encrypted topic's key, or actions of several namespaces");
+            }
+            found.put(service.getKey(), actions);
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<SourceRole>> serviceRoleGrants(JsonNode services) {
+        Map<String, List<SourceRole>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            List<SourceRole> roles = new ArrayList<>();
+            service.getValue().properties().forEach(source -> {
+                List<String> sourceFormats = texts(source.getValue().path("arnFormats"));
+                if (sourceFormats.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + "'s role for a "
+                            + source.getKey() + " no ARN format");
+                }
+                roles.add(new SourceRole(sourceFormats, roleGrants(service.getKey(), source.getValue().path("grants"))));
+            });
+            found.put(service.getKey(), List.copyOf(roles));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<RoleGrant>> roleGrants(String service, JsonNode namespaces) {
+        Map<String, List<RoleGrant>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            List<RoleGrant> grants = new ArrayList<>();
+            namespace.getValue().forEach(kind -> {
+                List<String> formats = texts(kind.path("arnFormats"));
+                List<String> actions = texts(kind.path("actions"));
+                if (kind.path("type").asText("").isEmpty() || formats.isEmpty() || actions.isEmpty()
+                        || actions.stream().anyMatch(action -> !action.startsWith(namespace.getKey() + ":"))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + service + "'s role on a "
+                            + namespace.getKey() + " resource no type, no ARN format, no action, or an action of "
+                            + "another namespace");
+                }
+                grants.add(new RoleGrant(kind.path("type").asText(), formats, actions));
+            });
+            found.put(namespace.getKey(), List.copyOf(grants));
+        });
+        return Map.copyOf(found);
     }
 
     private static Map<String, Map<String, List<String>>> serviceGrants(JsonNode services) {
         Map<String, Map<String, List<String>>> found = new LinkedHashMap<>();
-        services.properties().forEach(service -> {
-            Map<String, List<String>> namespaces = new LinkedHashMap<>();
-            service.getValue().properties().forEach(namespace -> {
-                List<String> actions = texts(namespace.getValue());
-                String prefix = namespace.getKey() + ":";
-                if (actions.isEmpty() || actions.stream().anyMatch(action -> !action.startsWith(prefix))) {
-                    throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + " no action on a "
-                            + namespace.getKey() + " resource, or one of another namespace");
-                }
-                namespaces.put(namespace.getKey(), actions);
-            });
-            found.put(service.getKey(), Map.copyOf(namespaces));
+        services.properties().forEach(service -> found.put(service.getKey(),
+                serviceGrants(service.getValue(), service.getKey())));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<String>> serviceGrants(JsonNode namespaces, String service) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            List<String> actions = texts(namespace.getValue());
+            String prefix = namespace.getKey() + ":";
+            if (actions.isEmpty() || actions.stream().anyMatch(action -> !action.startsWith(prefix))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + service + " no action on a "
+                        + namespace.getKey() + " resource, or one of another namespace");
+            }
+            found.put(namespace.getKey(), actions);
         });
         return Map.copyOf(found);
     }
@@ -1123,6 +1495,18 @@ public final class IamAuthorizedActions {
         if (found.isEmpty() || found.stream().anyMatch(action -> action.indexOf(':') <= 0)) {
             throw new IllegalStateException(RESOURCE_NAME + " gives no action a browser POST upload is checked as, "
                     + "or one that is none");
+        }
+        return found;
+    }
+
+    private static String postObjectFields(JsonNode operation) {
+        if (operation.isMissingNode()) {
+            return null;
+        }
+        String found = JsonNodes.asText(operation, "");
+        if (!found.startsWith("s3:") || found.length() == "s3:".length()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives '" + found + "' as the operation a browser POST "
+                    + "upload is served as, which is no S3 operation");
         }
         return found;
     }
@@ -1280,6 +1664,65 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));
         return Map.copyOf(found);
+    }
+
+    /**
+     * What a Step Functions task needs ({@link StepFunctionsTasks}); null where the file gives none, which
+     * {@link #vendored} refuses.
+     */
+    private static StepFunctionsTasks stepFunctionsTasks(JsonNode tasks) {
+        if (tasks.isMissingNode()) {
+            return null;
+        }
+        Map<String, List<String>> calls = new LinkedHashMap<>();
+        tasks.path("calls").properties().forEach(api -> {
+            List<String> operations = new ArrayList<>();
+            api.getValue().forEach(operation -> operations.add(JsonNodes.asText(operation, "")));
+            String service = api.getKey().substring(0, Math.max(api.getKey().indexOf(':'), 0));
+            if (service.isEmpty() || operations.isEmpty()
+                    || operations.stream().anyMatch(operation -> !operation.startsWith(service + ":"))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks.calls." + api.getKey()
+                        + " " + api.getValue() + ", which are not operations of its service");
+            }
+            calls.put(api.getKey(), List.copyOf(operations));
+        });
+        List<TaskCheck> checks = new ArrayList<>();
+        for (JsonNode check : tasks.path("http").path("checks")) {
+            Map<String, String> keys = new LinkedHashMap<>();
+            check.path("keys").properties().forEach(key ->
+                    keys.put(key.getKey(), JsonNodes.asText(key.getValue(), "")));
+            String action = JsonNodes.asText(check.path("action"), "");
+            String type = JsonNodes.asText(check.path("type"), "");
+            if (action.indexOf(':') <= 0 || type.isEmpty() || keys.containsValue("")) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks.http " + check
+                        + ", which is not an action on a type with the field each key is read from");
+            }
+            checks.add(new TaskCheck(action, type, Map.copyOf(keys)));
+        }
+        JsonNode role = tasks.path("assumedRole");
+        Map<String, ArnOfType> keys = new LinkedHashMap<>();
+        role.path("keys").properties().forEach(key -> keys.put(key.getKey(),
+                new ArnOfType(JsonNodes.asText(key.getValue().path("namespace"), ""),
+                        JsonNodes.asText(key.getValue().path("type"), ""))));
+        String assumeRole = JsonNodes.asText(role.path("action"), "");
+        Map<String, List<TaskCheck>> distributedMap = new LinkedHashMap<>();
+        tasks.path("distributedMap").properties().forEach(purpose -> {
+            List<TaskCheck> needs = new ArrayList<>();
+            purpose.getValue().forEach(check -> needs.add(new TaskCheck(JsonNodes.asText(check.path("action"), ""),
+                    JsonNodes.asText(check.path("type"), ""), Map.of())));
+            distributedMap.put(purpose.getKey(), List.copyOf(needs));
+        });
+        if (calls.isEmpty() || checks.isEmpty() || assumeRole.indexOf(':') <= 0 || keys.isEmpty()
+                || keys.values().stream().anyMatch(arn -> arn.namespace().isEmpty() || arn.type().isEmpty())
+                || distributedMap.getOrDefault(DISTRIBUTED_MAP_RUN, List.of()).isEmpty()
+                || distributedMap.values().stream().flatMap(List::stream)
+                        .anyMatch(check -> check.action().indexOf(':') <= 0 || check.type().isEmpty())) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks " + tasks
+                    + ", which is not the calls, the HTTP Task's checks, the keys of a task's role and what a "
+                    + "Distributed Map needs, its run among them");
+        }
+        return new StepFunctionsTasks(Map.copyOf(calls), List.copyOf(checks), assumeRole, Map.copyOf(keys),
+                Map.copyOf(distributedMap));
     }
 
     /** What each namespace's kinds of execution need of their role, keyed {@code <namespace>:<kind>}. */
@@ -1552,6 +1995,71 @@ public final class IamAuthorizedActions {
         return List.copyOf(found);
     }
 
+    /**
+     * The action calling an API Gateway API under IAM authorization is checked for, with the ARN format of a
+     * WebSocket route in its namespace it is checked on, the action in its namespace a Lambda authorizer's policy is
+     * checked for, and the action in its namespace controlling the {@code @connections} API with the ARN format in it
+     * a call to that API is checked on; null where the file gives none.
+     */
+    private static ExecuteApiInvocation executeApiInvocation(JsonNode invocation) {
+        if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
+            return null;
+        }
+        String action = JsonNodes.asText(invocation.path("action"), "");
+        String route = JsonNodes.asText(invocation.path("webSocketRoute"), "");
+        String authorizerPolicy = JsonNodes.asText(invocation.path("authorizerPolicy"), "");
+        JsonNode connections = invocation.path("connections");
+        String manage = JsonNodes.asText(connections.path("action"), "");
+        String connectionsResource = JsonNodes.asText(connections.path("resource"), "");
+        Matcher format = REFERENCE_ARN_FORMAT.matcher(route);
+        Matcher connectionsFormat = REFERENCE_ARN_FORMAT.matcher(connectionsResource);
+        if (!invocation.isObject() || invocation.size() != 4 || !connections.isObject() || connections.size() != 2
+                || !ACTION.matcher(action).matches() || !ACTION.matcher(authorizerPolicy).matches()
+                || !ACTION.matcher(manage).matches() || !format.matches() || !connectionsFormat.matches()) {
+            throw malformedApiInvocation(invocation);
+        }
+        String namespace = format.group(1) + ":";
+        if (!action.startsWith(namespace) || !authorizerPolicy.startsWith(namespace) || !manage.startsWith(namespace)
+                || !connectionsFormat.group(1).equals(format.group(1))) {
+            throw malformedApiInvocation(invocation);
+        }
+        return new ExecuteApiInvocation(action, route, authorizerPolicy,
+                new ConnectionsAccess(manage, connectionsResource));
+    }
+
+    private static IllegalStateException malformedApiInvocation(JsonNode invocation) {
+        return new IllegalStateException(RESOURCE_NAME + " gives executeApiInvocation " + invocation
+                + ", which is no one action with the ARN format of a WebSocket route, the action of a Lambda"
+                + " authorizer's policy, and the action and ARN format of the @connections API, in its namespace");
+    }
+
+    /**
+     * The actions an event source mapping's execution role needs on the resource it reads, by that resource's
+     * namespace, each an action of that namespace named once.
+     */
+    private static Map<String, List<String>> eventSourceMappingRoleActions(JsonNode namespaces) {
+        if (namespaces.isMissingNode()) {
+            return Map.of();
+        }
+        if (!namespaces.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has eventSourceMappingRoleActions as something other "
+                    + "than a map");
+        }
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            List<String> actions = texts(namespace.getValue());
+            String prefix = namespace.getKey() + ":";
+            if (actions.isEmpty() || new HashSet<>(actions).size() != actions.size() || actions.stream()
+                    .anyMatch(action -> !action.startsWith(prefix) || !ACTION.matcher(action).matches())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives eventSourceMappingRoleActions."
+                        + namespace.getKey() + " " + namespace.getValue()
+                        + ", which is not actions of its own namespace, each named once");
+            }
+            found.put(namespace.getKey(), actions);
+        });
+        return Map.copyOf(found);
+    }
+
     /** Each name a client signs or is routed under that is no namespace, with the namespace it is authorized under. */
     private static Map<String, String> scopeNamespaces(JsonNode scopes) {
         if (scopes.isMissingNode()) {
@@ -1733,6 +2241,43 @@ public final class IamAuthorizedActions {
                 String carried = JsonNodes.asText(companion.path("carried"), null);
                 boolean always = JsonNodes.asBoolean(companion.path("always"), false);
                 boolean anyResource = JsonNodes.asBoolean(companion.path("anyResource"), false);
+                String held = JsonNodes.asText(companion.path("held"), null);
+                String keyResource = JsonNodes.asText(companion.path("keyResource"), null);
+                if (keyResource != null) {
+                    // One checked on the resource a key of the namespace holds the ARN of, with nothing else to read.
+                    if (!keyResource.startsWith(namespace.getKey() + ":") || companion.size() != 3
+                            || !companion.has("callerPolicyWhenChained")) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion checked on a key's resource that names another "
+                                + "source or a key of another namespace");
+                    }
+                    needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                            null, null, null, null, null,
+                            JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, List.of(),
+                            null, List.of(), false, null, false, false, Map.of(), List.of(), null, keyResource));
+                    continue;
+                }
+                if (held != null) {
+                    // One the resource's record calls for, with nothing of the request beside it but a flag a member
+                    // named on its own sets to one of its values.
+                    List<String> values = texts(companion.path("values"));
+                    if (held.isEmpty() || attribute != null || claim != null || key != null
+                            || carried != null || always || anyResource || companion.has("header")
+                            || (member == null) != values.isEmpty() || member != null && (member.indexOf('.') >= 0
+                            || member.startsWith("/") || member.startsWith("?") || !companion.has("types"))
+                            || companion.has("on") || companion.has("keys")
+                            || companion.has("types") && texts(companion.path("types")).isEmpty()) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion a resource's record calls for that names "
+                                + "another source or no type");
+                    }
+                    needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                            member, null, null, null, null,
+                            JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
+                            texts(companion.path("types")), null, values, false, null, false, false, Map.of(),
+                            List.of(), held, null));
+                    continue;
+                }
                 if (always) {
                     if (member != null || attribute != null || claim != null || key != null || carried != null
                             || !anyResource && companion.has("keys")) {
@@ -1752,8 +2297,9 @@ public final class IamAuthorizedActions {
                 companion.path("values").forEach(value -> values.add(JsonNodes.asText(value, "")));
                 if (anyResource) {
                     // One checked on * that a member's value calls for, of a label of the request's URI or a path
-                    // into its body.
-                    if (member == null || !member.startsWith("/") && member.indexOf('.') < 0 || attribute != null
+                    // into its body, or one of some values of a member of its body or Query form named on its own.
+                    if (member == null || !member.startsWith("/") && member.indexOf('.') < 0 && values.isEmpty()
+                            || attribute != null
                             || claim != null || key != null || carried != null || companion.has("header")
                             || companion.has("types") || companion.has("on") || values.contains("")) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
@@ -1762,7 +2308,7 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(anyAction(namespace.getKey(), operation.getKey(),
                             companion.path("action")), member, null, null, null, null, false, false, List.of(), null,
                             List.copyOf(values), false, null, false, true, companionKeys(namespace.getKey() + ":"
-                            + operation.getKey(), companion.path("keys")), List.of()));
+                            + operation.getKey(), companion.path("keys")), List.of(), null, null));
                     continue;
                 }
                 if (companion.has("keys")) {
@@ -1793,12 +2339,14 @@ public final class IamAuthorizedActions {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a companion naming a header, values or a default of no member");
                 }
-                needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                needed.add(new Companion(companionAction(namespace.getKey(), operation.getKey(),
+                        companion.path("action"), on, texts(companion.path("types"))),
                         member, attribute, claim, key, carried,
                         JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
-                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on));
+                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on,
+                        null, null));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
@@ -1868,6 +2416,23 @@ public final class IamAuthorizedActions {
         if (colon < 1 || colon == action.length() - 1) {
             throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace + ":" + operation + " to " + value
                     + ", which is no action");
+        }
+        return action;
+    }
+
+    /**
+     * A companion's action: one of {@code namespace}, or one checked on what the request names ({@code on}) of another
+     * namespace, of that namespace's {@code types}: a Data API request needs secretsmanager:GetSecretValue on the
+     * secret it names.
+     */
+    private static String companionAction(String namespace, String operation, JsonNode value, List<String> on,
+                                          List<String> types) {
+        String action = anyAction(namespace, operation, value);
+        String other = action.substring(0, action.indexOf(':'));
+        if (!other.equals(namespace) && (on.isEmpty() || !RequestResources.hasTypes(other, types))) {
+            throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace + ":" + operation + " to " + value
+                    + ", which is not an action of " + namespace + " nor checked on what the request names of its "
+                    + "own namespace's types");
         }
         return action;
     }

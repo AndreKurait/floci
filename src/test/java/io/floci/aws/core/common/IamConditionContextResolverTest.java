@@ -61,6 +61,7 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HashMap;
@@ -74,6 +75,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -315,6 +317,31 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("open"), project.get("codebuild:environment.environmentVariables/MODE.value"));
         assertFalse(project.keySet().stream().anyMatch(key -> key.contains("${") || key.contains("/null.")),
                 project.toString());
+    }
+
+    /**
+     * A key holding a qualifier takes the version number or alias name each ARN its request names ends in, nothing for
+     * an unqualified ARN or a map run's, and, for a request writing an alias, the alias's name as it is.
+     */
+    @Test
+    void aQualifierKeyTakesTheVersionOrAliasTheRequestNames() {
+        String machine = "arn:aws:states:us-east-1:111122223333:stateMachine:orders";
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(
+                "{\"stateMachineArn\":\"" + machine + ":7\"}"));
+        assertEquals(Map.of("states:StateMachineQualifier", List.of("7")),
+                resolver.resolve("states", "states:DescribeStateMachine", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(
+                "{\"stateMachineArn\":\"" + machine + "\"}"));
+        assertNull(resolver.resolve("states", "states:DescribeStateMachine", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(
+                "{\"mapRunArn\":\"arn:aws:states:us-east-1:111122223333:mapRun:orders/run:0123\"}"));
+        assertNull(resolver.resolve("states", "states:ListExecutions", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"name\":\"PROD\","
+                + "\"routingConfiguration\":[{\"stateMachineVersionArn\":\"" + machine + ":1\",\"weight\":60},"
+                + "{\"stateMachineVersionArn\":\"" + machine + ":2\",\"weight\":40}]}"));
+        assertEquals(Map.of("states:StateMachineQualifier", List.of("1", "2", "PROD")),
+                resolver.resolve("states", "states:CreateStateMachineAlias", request));
     }
 
     /**
@@ -574,6 +601,23 @@ class IamConditionContextResolverTest {
         assertEquals(Map.of("sts:RoleSessionName", List.of("alice")), resolver.resolve("sts", "sts:AssumeRole",
                 formRequest("Action=AssumeRole&RoleSessionName=alice")), "no ExternalId, no sts:ExternalId");
         assertNull(resolver.resolve("sts", "sts:GetCallerIdentity", formRequest("Action=GetCallerIdentity")));
+    }
+
+    @Test
+    void aPatchStepReadsTheOperationsOnThePathItNamesOrUnderIt() throws Exception {
+        JsonNode body = mapper.readTree("{\"patchOperations\":["
+                + "{\"op\":\"replace\",\"path\":\"/policy\",\"value\":\"{}\"},"
+                + "{\"op\":\"remove\",\"path\":\"/mutualTlsAuthentication/truststoreUri\"},"
+                + "{\"op\":\"add\",\"path\":\"/policyStatus\"},"
+                + "{\"op\":\"replace\",\"path\":\"/description\",\"value\":\"d\"}]}");
+        assertEquals(List.of("replace"),
+                IamConditionContextResolver.bodyValues("patchOperations[path=/policy].op", body));
+        assertEquals(List.of("remove"),
+                IamConditionContextResolver.bodyValues("patchOperations[path=/mutualTlsAuthentication].op", body));
+        assertEquals(List.of(),
+                IamConditionContextResolver.bodyValues("patchOperations[path=/managementPolicy].op", body));
+        assertEquals(List.of(), IamConditionContextResolver.bodyValues("patchOperations[path=/policy].op",
+                mapper.readTree("{\"patchOperations\":{\"path\":\"/policy\",\"op\":\"add\"}}")));
     }
 
     /** A form request whose body can be read again, as a real request's restored stream can. */
@@ -960,6 +1004,117 @@ class IamConditionContextResolverTest {
         conditions = resolver.resolve("ec2", "ec2:ModifyInstanceAttribute", queryRequest("ec2", query));
         assertEquals(List.of("t3.large"), conditions.get("ec2:Attribute/InstanceType"));
         assertFalse(conditions.containsKey("ec2:Attribute"));
+    }
+
+    /**
+     * Each S3 key of how a request was signed or sent holds what AWS's pages say: "REST-QUERY-STRING is the
+     * s3:authType value for query strings", the age of X-Amz-Date "only for presigned requests", the
+     * x-amz-content-sha256 header of a Signature Version 4 or 4A request "that use[s] the Authorization header", the
+     * algorithm where it is a signature version's value, and the TLS version, for an action that takes each.
+     */
+    @Test
+    void theSigningKeysHoldHowTheRequestWasSignedAndSent() {
+        Map<String, String> unsignedPayload = Map.of("x-amz-content-sha256", "UNSIGNED-PAYLOAD");
+        Map<String, List<String>> presigned = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(presigned, new RequestConnection("10.0.0.1", true, Map.of(),
+                null, new RequestSigning(RequestSigning.QUERY_STRING, "AWS4-HMAC-SHA256", Duration.ofSeconds(90),
+                unsignedPayload), "1.3"), "s3:GetObject");
+        assertEquals(List.of("REST-QUERY-STRING"), presigned.get("s3:authType"));
+        assertEquals(List.of("90000"), presigned.get("s3:signatureAge"));
+        assertEquals(List.of("AWS4-HMAC-SHA256"), presigned.get("s3:signatureversion"));
+        assertEquals(List.of("1.3"), presigned.get("s3:TlsVersion"));
+        assertFalse(presigned.containsKey("s3:x-amz-content-sha256"));
+
+        Map<String, List<String>> header = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(header, new RequestConnection("10.0.0.1", false, Map.of(),
+                null, new RequestSigning(RequestSigning.AUTHORIZATION_HEADER, "AWS4-HMAC-SHA256",
+                Duration.ofSeconds(90), unsignedPayload), null), "s3:PutObject");
+        assertEquals(List.of("REST-HEADER"), header.get("s3:authType"));
+        assertEquals(List.of("UNSIGNED-PAYLOAD"), header.get("s3:x-amz-content-sha256"));
+        assertFalse(header.containsKey("s3:signatureAge"));
+        assertFalse(header.containsKey("s3:TlsVersion"));
+
+        Map<String, List<String>> asymmetric = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(asymmetric, new RequestConnection("10.0.0.1", false, Map.of(),
+                null, new RequestSigning(RequestSigning.AUTHORIZATION_HEADER, "AWS4-ECDSA-P256-SHA256", null,
+                unsignedPayload), null), "s3:PutObject");
+        assertEquals(List.of("REST-HEADER"), asymmetric.get("s3:authType"));
+        assertFalse(asymmetric.containsKey("s3:signatureversion"));
+        assertEquals(List.of("UNSIGNED-PAYLOAD"), asymmetric.get("s3:x-amz-content-sha256"));
+
+        Map<String, List<String>> notTaken = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(notTaken, new RequestConnection("10.0.0.1", true, Map.of(),
+                null, new RequestSigning(RequestSigning.QUERY_STRING, "AWS4-HMAC-SHA256", Duration.ofSeconds(90),
+                Map.of()), "1.3"), "s3:PutAccessPointPublicAccessBlock");
+        assertTrue(notTaken.keySet().stream().noneMatch(key -> key.startsWith("s3:")));
+
+        Map<String, List<String>> form = IamConditionContextResolver.withSigningKeys(null,
+                RequestSigning.postForm("AWS4-HMAC-SHA256", "20261221T115900Z", Instant.parse("2026-12-21T12:00:00Z")),
+                List.of("s3:PutObject"));
+        assertEquals(List.of("POST"), form.get("s3:authType"));
+        assertEquals(List.of("60000"), form.get("s3:signatureAge"));
+    }
+
+    /**
+     * The S3 key the S3 user guide equates with aws:ResourceAccount takes the owner given, for an action that takes
+     * the key, and none when the owner is unknown, whatever the context already held.
+     */
+    @Test
+    void anEquatedKeyTakesTheOwnerGivenAndNoneWhenItIsUnknown() {
+        Map<String, List<String>> known = new HashMap<>();
+        IamConditionContextResolver.putResourceAccountKeys(known, "111122223333", "s3:GetObject");
+        assertEquals(List.of("111122223333"), known.get("s3:ResourceAccount"));
+
+        Map<String, List<String>> unknown = new HashMap<>(Map.of("aws:resourceaccount", List.of("444455556666")));
+        IamConditionContextResolver.putResourceAccountKeys(unknown, null, "s3:GetObject");
+        assertFalse(unknown.containsKey("s3:ResourceAccount"));
+
+        Map<String, List<String>> notTaken = new HashMap<>();
+        IamConditionContextResolver.putResourceAccountKeys(notTaken, "111122223333",
+                "s3:PutAccessPointPublicAccessBlock");
+        assertFalse(notTaken.containsKey("s3:ResourceAccount"));
+    }
+
+    /**
+     * A key the Service Reference lists in some of an action's resource rows is in the checks of those resources
+     * alone: ModifyInstanceAttribute's ec2:Attribute keys, in its instance row, are in no check of a security group or
+     * a volume it names, whatever their letter case. A resource of no type the table knows, or {@code *}, keeps them,
+     * and so does every other key.
+     */
+    @Test
+    void aKeyListedInOneResourceRowIsInTheChecksOfThatResourceAlone() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        Map<String, List<String>> context = Map.of("ec2:attribute", List.of("groupSet"),
+                "ec2:Attribute/InstanceType", List.of("t3.large"), "aws:SourceIp", List.of("10.0.0.1"));
+        assertSame(context, IamConditionContextResolver.withoutKeysOfOtherTypes(context,
+                "ec2:ModifyInstanceAttribute", prefix + "instance/i-target"));
+        for (String other : List.of("security-group/sg-other", "volume/vol-other")) {
+            assertEquals(Map.of("aws:SourceIp", List.of("10.0.0.1")), IamConditionContextResolver
+                    .withoutKeysOfOtherTypes(context, "ec2:ModifyInstanceAttribute", prefix + other), other);
+        }
+        for (String unknown : List.of("*", "arn:aws:s3:::bucket")) {
+            assertSame(context, IamConditionContextResolver.withoutKeysOfOtherTypes(context,
+                    "ec2:ModifyInstanceAttribute", unknown), unknown);
+        }
+        assertSame(context, IamConditionContextResolver.withoutKeysOfOtherTypes(context, "ec2:ModifyVpcAttribute",
+                prefix + "security-group/sg-other"));
+    }
+
+    /**
+     * A resource of a type the Service Reference gives the action no row for keeps the keys, the reference telling
+     * none of them: PUT's rows name no Method, so a PutMethod's apiKeyRequired is in the check of the method it puts,
+     * and in no check of a documentation part, a row of PUT that does not list it.
+     */
+    @Test
+    void aResourceOfATypeTheActionHasNoRowForKeepsItsKeys() {
+        String prefix = "arn:aws:apigateway:us-east-1::/restapis/a1b2c3d4e5/";
+        Map<String, List<String>> context = Map.of("apigateway:Request/ApiKeyRequired", List.of("true"));
+        assertSame(context, IamConditionContextResolver.withoutKeysOfOtherTypes(context, "apigateway:PUT",
+                prefix + "resources/r1/methods/GET"));
+        assertEquals(Map.of(), IamConditionContextResolver.withoutKeysOfOtherTypes(context, "apigateway:PUT",
+                prefix + "documentation/parts/p1"));
+        assertSame(context, IamConditionContextResolver.withoutKeysOfOtherTypes(context, "apigateway:PUT",
+                prefix.substring(0, prefix.length() - 1)));
     }
 
     private static ContainerRequestContext queryRequest(String service, MultivaluedMap<String, String> query) {
@@ -1416,6 +1571,30 @@ class IamConditionContextResolverTest {
         RequestConditionKeys.section("arnKeyResources").propertyStream().map(Map.Entry::getKey).forEach(action ->
                 assertFalse(action.startsWith("sts:") || action.startsWith("ec2-instance-connect:")
                         || action.startsWith("ssmmessages:"), action));
+    }
+
+    /**
+     * Every companion the authorized-actions table checks on a key's resource has that key placed in the operation's
+     * request by the request condition key table; without it, the companion would never be checked.
+     */
+    @Test
+    void everyCompanionCheckedOnAKeysResourceHasThatKeyPlaced() {
+        JsonNode companions = VendoredResources.read("aws/iam-authorized-actions.json", "authorized actions",
+                input -> JacksonConfig.jsonMapper().readTree(input)).path("companions");
+        int keyed = 0;
+        for (Map.Entry<String, JsonNode> namespace : companions.properties()) {
+            for (String operation : namespace.getValue().propertyNames()) {
+                String action = namespace.getKey() + ":" + operation;
+                for (IamAuthorizedActions.Companion companion : IamAuthorizedActions.companions(action)) {
+                    if (companion.keyResource() != null) {
+                        assertNotNull(RequestConditionKeys.placedResource(action, companion.keyResource()),
+                                action + " " + companion.keyResource());
+                        keyed++;
+                    }
+                }
+            }
+        }
+        assertTrue(keyed > 0);
     }
 
     @SuppressWarnings("unchecked")
@@ -2874,6 +3053,18 @@ class IamConditionContextResolverTest {
         assertFalse(fromS3.containsKey("aws:SourceOwner"));
         assertEquals(List.of("111122223333"), fromS3.get("aws:SourceAccount"));
         assertFalse(toQueue.containsKey("aws:SourceOwner"));
+    }
+
+    @Test
+    void aServicePublishingToATopicCarriesTheKeysTheSnsGuideGrantsItUnderInAnyPartition() {
+        Map<String, List<String>> china = IamConditionContextResolver.serviceCallContext(
+                "ses.amazonaws.com.cn", "arn:aws-cn:sns:cn-north-1:111122223333:events", "111122223333",
+                null, "444455556666");
+        Map<String, List<String>> noSource = IamConditionContextResolver.serviceCallContext(
+                "ses.amazonaws.com", "arn:aws:sns:eu-west-2:111122223333:events", "111122223333", null, null);
+
+        assertEquals(List.of("444455556666"), china.get("aws:SourceOwner"));
+        assertFalse(noSource.containsKey("aws:SourceOwner"));
     }
 
     @Test

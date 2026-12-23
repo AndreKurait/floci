@@ -151,18 +151,28 @@ public final class RequestChecks {
      * member calls for where the request names it, or gives it one of the companion's values at a path into it:
      * a CreateSecret naming {@code AddReplicaRegions} needs {@code secretsmanager:ReplicateSecretToRegions}. Each is
      * checked on what the operation is checked on, those of its own types among them, or that the operation creates,
-     * where it takes types of its own, and what the request names at its paths where it reads them, none being none to
-     * check; with {@code contexts}, the keys the request's tags give the operation's own action. One the table checks
+     * where it takes types of its own, and what the request names at its paths where it reads them, or where a key
+     * reads its resource ({@link IamAuthorizedActions.Companion#keyResource}), none being none to check; with
+     * {@code contexts}, the keys the request's tags give the operation's own action. One the table checks
      * on {@code *} is so checked, with the keys the request gives it. A member sent in a header, a query parameter or a
-     * label of a URI is none the request sets, and a value only a copy's source or the caller carries is none either.
+     * label of a URI is none the request sets, and a value only a copy's source or the caller carries is none either,
+     * nor is one a resource's record holds ({@link IamAuthorizedActions.Companion#held}), which only the filter reads.
      */
     private static List<Check> companionChecks(String operation, SentRequest request,
                                                List<Map<String, List<String>>> contexts, List<String> resources,
                                                String partition, String region, String accountId) {
         List<Check> checks = new ArrayList<>();
         for (IamAuthorizedActions.Companion companion : IamAuthorizedActions.companions(operation)) {
+            if (companion.keyResource() != null) {
+                for (String resource : IamConditionContextResolver.placedResourceArns(operation,
+                        companion.keyResource(), request::values, partition, region, accountId)) {
+                    contexts.forEach(context -> checks.add(new Check(companion.action(), resource,
+                            Map.copyOf(context))));
+                }
+                continue;
+            }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
-                    || !setIn(companion, request)) {
+                    || companion.held() != null || !setIn(companion, request)) {
                 continue;
             }
             if (companion.anyResource()) {
@@ -198,6 +208,7 @@ public final class RequestChecks {
             return true;
         }
         return companion.readsPath() ? companion.givenIn(request.values(companion.member()))
+                : !companion.values().isEmpty() ? companion.setTo(request.values(companion.member()))
                 : request.names(companion.member());
     }
 
@@ -228,11 +239,15 @@ public final class RequestChecks {
     private static List<Check> tagChecks(String operation, SentRequest request, TagOnCreate.Tagging tagging,
                                          String tagAction, List<TagOnCreate.TagSet> sets, List<String> resources,
                                          String partition, String region, String accountId) {
-        List<String> created = RequestResources.created(operation, tagAction, request, partition, region, accountId);
+        // As the filter places it: one the tags need as the tagging operation needs it, where that operation would.
+        String through = tagging.through().get(tagAction);
+        List<String> created = RequestResources.created(operation, through == null ? tagAction : null, request,
+                partition, region, accountId);
         List<Check> checks = new ArrayList<>();
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
                 partition, region, accountId)) {
-            check.resources().forEach(resource -> checks.add(new Check(tagAction, resource,
+            (through == null ? check.resources() : RequestResources.taggedThrough(through, check.resources(),
+                    partition, region, accountId)).forEach(resource -> checks.add(new Check(tagAction, resource,
                     Map.copyOf(check.context()))));
         }
         return checks;

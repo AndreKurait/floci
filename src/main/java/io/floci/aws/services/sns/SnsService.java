@@ -13,6 +13,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
@@ -23,6 +24,8 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -35,6 +38,7 @@ import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -68,6 +72,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -148,11 +153,6 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Set<String> SNS_POLICY_ACTIONS_LOWER_CASE = SNS_POLICY_ACTIONS.stream()
             .map(action -> action.toLowerCase(Locale.ROOT))
             .collect(Collectors.toUnmodifiableSet());
-    /** What the default statement of a topic's policy grants its owner. */
-    private static final List<String> DEFAULT_TOPIC_POLICY_ACTIONS = List.of(
-            "SNS:GetTopicAttributes", "SNS:SetTopicAttributes", "SNS:AddPermission",
-            "SNS:RemovePermission", "SNS:DeleteTopic", "SNS:Subscribe",
-            "SNS:ListSubscriptionsByTopic", "SNS:Publish");
     /** Includes the original send and two immediate retries for local SQS fan-out. */
     private static final int SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS = 3;
     private static final String SUBSCRIPTION_REDRIVE_POLICY = "RedrivePolicy";
@@ -181,8 +181,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Pattern PLATFORM_APP_NAME_PATTERN =
             Pattern.compile("[a-zA-Z0-9_.\\-]{1,256}");
 
-    /** The most levels a body policy can descend, Jackson's limit on how deep a parsed body nests. */
-    private static final int MAX_BODY_POLICY_DEPTH = 1000;
+    /** The most levels a body policy can descend: how deep a parsed body nests, the limit floci-core sets. */
+    private static final int MAX_BODY_POLICY_DEPTH = CoreJackson.JACKSON2_MAX_NESTING_DEPTH;
 
     /**
      * Operator names that may not appear as a field name inside a {@code $or} array; their
@@ -209,6 +209,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final SnsMessageSigner messageSigner;
+    // Decides whether an endpoint's resource policy lets SNS deliver to it; null in unit tests, which allow every delivery.
+    private final ServiceCallAuthorizer serviceCallAuthorizer;
     private final Map<String, Instant> fifoDeduplicationCache = new ConcurrentHashMap<>();
     private final RetryScheduler retryScheduler;
     // HTTP and HTTPS retries waiting on the scheduler, bounded so a failing endpoint cannot pile them up.
@@ -221,7 +223,8 @@ public class SnsService implements Resettable, ResourceProvider {
     public SnsService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, SqsService sqsService,
                       LambdaService lambdaService, FirehoseService firehoseService,
-                      ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
+                      ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+                      ServiceCallAuthorizer serviceCallAuthorizer) {
         this(
                 storageFactory.create("sns", "sns-topics.json",
                         new TypeReference<Map<String, Topic>>() {
@@ -252,7 +255,8 @@ public class SnsService implements Resettable, ResourceProvider {
                 objectMapper,
                 messageSigner,
                 ContainerCaBundle.sslContext(config).orElse(null),
-                RetryScheduler.daemon()
+                RetryScheduler.daemon(),
+                serviceCallAuthorizer
         );
     }
 
@@ -310,6 +314,7 @@ public class SnsService implements Resettable, ResourceProvider {
         this.httpClient = null;
         this.messageSigner = SnsMessageSigner.inMemory(baseUrl);
         this.retryScheduler = RetryScheduler.daemon();
+        this.serviceCallAuthorizer = null;
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -376,7 +381,7 @@ public class SnsService implements Resettable, ResourceProvider {
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon());
+                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon(), null);
     }
 
     /** Package-private constructor for testing with a scheduler that need not wait out real retry delays. */
@@ -392,7 +397,7 @@ public class SnsService implements Resettable, ResourceProvider {
                RetryScheduler retryScheduler) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler);
+                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler, null);
     }
 
     private SnsService(StorageBackend<String, Topic> topicStore,
@@ -405,7 +410,8 @@ public class SnsService implements Resettable, ResourceProvider {
                        RegionResolver regionResolver, SqsService sqsService,
                        LambdaService lambdaService, FirehoseService firehoseService,
                        String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-                       SSLContext sslContext, RetryScheduler retryScheduler) {
+                       SSLContext sslContext, RetryScheduler retryScheduler,
+                       ServiceCallAuthorizer serviceCallAuthorizer) {
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -422,6 +428,7 @@ public class SnsService implements Resettable, ResourceProvider {
         this.httpClient = deliveryClient(sslContext);
         this.messageSigner = messageSigner;
         this.retryScheduler = retryScheduler;
+        this.serviceCallAuthorizer = serviceCallAuthorizer;
     }
 
     // The client HTTP and HTTPS subscriptions are posted to. Pin to HTTP/1.1 like AWS SNS: the default
@@ -814,23 +821,28 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * The policy a topic has until one is set, as AWS returns it for a new topic: its owner may
-     * manage it, subscribe to it and publish to it.
+     * The key the topic an ARN names is encrypted under, read in the account and Region the ARN names rather than the
+     * caller's: its {@code KmsMasterKeyId} attribute, a key id, alias name or key or alias ARN as it was set. Empty when
+     * there is no such topic, or it is not encrypted.
      */
-    private ObjectNode defaultTopicPolicy(String topicArn, String ownerAccountId) {
-        ObjectNode policy = objectMapper.createObjectNode();
-        policy.put("Version", "2008-10-17");
-        policy.put("Id", "__default_policy_ID");
-        ObjectNode statement = policy.putArray("Statement").addObject();
-        statement.put("Sid", "__default_statement_ID");
-        statement.put("Effect", "Allow");
-        statement.putObject("Principal").put("AWS", "*");
-        ArrayNode actions = statement.putArray("Action");
-        DEFAULT_TOPIC_POLICY_ACTIONS.forEach(actions::add);
-        statement.put("Resource", topicArn);
-        statement.putObject("Condition").putObject("StringEquals")
-                .put("AWS:SourceOwner", ownerAccountId);
-        return policy;
+    public Optional<String> findTopicKey(String topicArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(topicArn);
+        String key = topicKey(arn.region(), topicArn);
+        Optional<Topic> topic = topicStore instanceof AccountAwareStorageBackend<Topic> aware
+                ? aware.getForAccountMigratingLegacy(arn.accountId(), key,
+                        stored -> topicArn.equals(stored.getTopicArn()))
+                : topicStore.get(key);
+        return topic.map(stored -> stored.getAttributes().get("KmsMasterKeyId"))
+                .filter(keyId -> !keyId.isBlank());
+    }
+
+    /**
+     * The policy a topic has until one is set, as AWS returns it for a new topic: the one the Amazon SNS
+     * developer guide's get-topic-attributes example prints ({@link SnsDefaultTopicPolicy}), naming this
+     * topic and its owner.
+     */
+    private static ObjectNode defaultTopicPolicy(String topicArn, String ownerAccountId) {
+        return SnsDefaultTopicPolicy.policy(topicArn, ownerAccountId);
     }
 
     public synchronized void setTopicAttributes(String topicArn, String attributeName,
@@ -1957,8 +1969,7 @@ public class SnsService implements Resettable, ResourceProvider {
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         if (tags != null) {
             Map<String, String> merged = new LinkedHashMap<>(topic.getTags());
             merged.putAll(tags);
@@ -1971,8 +1982,7 @@ public class SnsService implements Resettable, ResourceProvider {
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         if (tagKeys != null) {
             Map<String, String> remaining = new LinkedHashMap<>(topic.getTags());
             tagKeys.forEach(remaining::remove);
@@ -1994,8 +2004,7 @@ public class SnsService implements Resettable, ResourceProvider {
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         return new LinkedHashMap<>(topic.getTags());
     }
 
@@ -3062,6 +3071,12 @@ public class SnsService implements Resettable, ResourceProvider {
                 }
                 case "lambda" -> {
                     String region = extractRegionFromArn(sub.getEndpoint());
+                    if (!endpointAdmitsTopic("lambda", sub.getEndpoint(), topicArn)) {
+                        deadLetterRefusal(sub, "lambda", buildSnsEnvelope(protocolMessage, subject,
+                                messageAttributes, topicArn, notification, sub.getSubscriptionArn()), messageId,
+                                messageGroupId, messageDeduplicationId, Collections.emptyMap(), region);
+                        break;
+                    }
                     String eventJson = buildSnsLambdaEvent(topicArn, notification, protocolMessage,
                             subject, messageAttributes, sub.getSubscriptionArn());
                     lambdaService.invoke(region, sub.getEndpoint(), eventJson.getBytes(), InvocationType.Event);
@@ -3187,6 +3202,15 @@ public class SnsService implements Resettable, ResourceProvider {
                                           String messageGroupId, String messageDeduplicationId,
                                           Map<String, MessageAttributeValue> sqsAttributes,
                                           String region, boolean rawDelivery) {
+        // The queue delivery reaches, whether the endpoint names it by ARN, URL or bare name: a policy's
+        // statements and its lookup both go by the ARN.
+        String queueArn = SqsService.queueArn(queueUrl, regionResolver.partitionForRegion(region), region,
+                AwsArnUtils.parse(sub.getTopicArn()).accountId());
+        if (!endpointAdmitsTopic("sqs", queueArn, sub.getTopicArn())) {
+            deadLetterRefusal(sub, "sqs", body, messageId, messageGroupId, messageDeduplicationId, sqsAttributes,
+                    region);
+            return;
+        }
         RuntimeException deliveryFailure = null;
         for (int attempt = 1; attempt <= SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS; attempt++) {
             try {
@@ -3220,6 +3244,12 @@ public class SnsService implements Resettable, ResourceProvider {
         if (deadLetterTargetArn == null || sqsService == null) {
             return false;
         }
+        if (!endpointAdmitsTopic("sqs", deadLetterTargetArn, sub.getTopicArn())) {
+            LOG.warnv("SNS delivery to {0} failed after {1}; subscription DLQ {2} does not allow {3} from {4}",
+                    sub.getEndpoint(), what, deadLetterTargetArn, IamAuthorizedActions.grantedTo("sns", "sqs"),
+                    sub.getTopicArn());
+            return false;
+        }
         try {
             String deadLetterRegion = extractRegionFromArn(deadLetterTargetArn);
             if (deadLetterRegion == null) {
@@ -3247,6 +3277,38 @@ public class SnsService implements Resettable, ResourceProvider {
             LOG.warnv("SNS delivery to {0} and subscription DLQ {1} failed: {2}",
                     sub.getEndpoint(), deadLetterTargetArn, deadLetterFailure.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Whether the resource policy of the endpoint, of {@code namespace}, lets SNS deliver the topic's notifications:
+     * allows SNS every action the SNS developer guide's queue policy or the Lambda developer guide's function policy
+     * does ({@link IamAuthorizedActions#grantedTo}). AWS requires it of every queue and function a topic delivers to,
+     * one in the topic's own account included: a queue with no policy, a function with no permission, or one whose
+     * statements name another topic as {@code aws:SourceArn} or grant only an account, receives nothing (measured,
+     * us-east-1, 2026-12-20). Decided only under IAM enforcement.
+     */
+    private boolean endpointAdmitsTopic(String namespace, String endpointArn, String topicArn) {
+        if (serviceCallAuthorizer == null) {
+            return true;
+        }
+        List<String> actions = IamAuthorizedActions.grantedTo("sns", namespace);
+        String topicAccount = AwsArnUtils.parse(topicArn).accountId();
+        return !actions.isEmpty() && actions.stream().allMatch(action -> serviceCallAuthorizer.authorize("sns",
+                action, endpointArn, topicArn, topicAccount) == Decision.ALLOW);
+    }
+
+    /**
+     * Sends a notification the endpoint's resource policy refused to the subscription's dead-letter queue, as AWS
+     * does, or drops it. A refusal is not retried: the delivery is refused for as long as the policy stands.
+     */
+    private void deadLetterRefusal(Subscription sub, String namespace, String body, String messageId,
+                                   String messageGroupId, String messageDeduplicationId,
+                                   Map<String, MessageAttributeValue> sqsAttributes, String region) {
+        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId, messageDeduplicationId,
+                sqsAttributes, region, "a refusal by its resource policy")) {
+            LOG.warnv("SNS did not deliver to {0}: its resource policy does not allow {1} from {2}",
+                    sub.getEndpoint(), IamAuthorizedActions.grantedTo("sns", namespace), sub.getTopicArn());
         }
     }
 
@@ -3775,9 +3837,12 @@ public class SnsService implements Resettable, ResourceProvider {
         return "sub::" + region + "::" + subscriptionArn;
     }
 
-    /** All SMS messages published since last clear. Used by SnsInspectionController. */
+    /** All SMS messages published since last clear, oldest first. Used by SnsInspectionController. */
     public List<SentSms> getSentMessages() {
-        return smsStore.scan(k -> k.startsWith("sms::"));
+        return smsStore.scan(k -> k.startsWith("sms::")).stream()
+                .sorted(Comparator.comparing(SentSms::getSentAt,
+                        Comparator.nullsFirst(Comparator.<Instant>naturalOrder())))
+                .toList();
     }
 
     /** Drop all stored SMS records. Used by SnsInspectionController. */

@@ -4886,17 +4886,19 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteInternetGateway(MultivaluedMap<String, String> p, String region) {
-        service.deleteInternetGateway(region, p.getFirst("InternetGatewayId"), dryRun(p));
+        service.deleteInternetGateway(region, requiredParam(p, "InternetGatewayId"), dryRun(p));
         return booleanResponse("DeleteInternetGateway");
     }
 
     private Response handleAttachInternetGateway(MultivaluedMap<String, String> p, String region) {
-        service.attachInternetGateway(region, p.getFirst("InternetGatewayId"), p.getFirst("VpcId"), dryRun(p));
+        service.attachInternetGateway(region, requiredParam(p, "InternetGatewayId"),
+                requiredParam(p, "VpcId"), dryRun(p));
         return booleanResponse("AttachInternetGateway");
     }
 
     private Response handleDetachInternetGateway(MultivaluedMap<String, String> p, String region) {
-        service.detachInternetGateway(region, p.getFirst("InternetGatewayId"), p.getFirst("VpcId"), dryRun(p));
+        service.detachInternetGateway(region, requiredParam(p, "InternetGatewayId"),
+                requiredParam(p, "VpcId"), dryRun(p));
         return booleanResponse("DetachInternetGateway");
     }
 
@@ -5363,8 +5365,18 @@ public class Ec2QueryHandler {
                 .start("ipv4")
                 .elem("dnsName", endpoint.getDnsName())
                 .elem("fipsDnsName", endpoint.getFipsDnsName())
-                .end("ipv4")
-                .end("publicDnsNames");
+                .end("ipv4");
+        // The dualstack name pattern AWS uses is not published; this uses the ipv4 name with
+        // "-dualstack" on the first label, so it stays under the single-label TLS wildcard. Only the
+        // member's presence is modelled (InstanceConnectEndpointPublicDnsNames). Endpoints stored
+        // before these names existed have none, and get no member.
+        if (endpoint.getDualstackDnsName() != null) {
+            xml.start("dualstack")
+                    .elem("dnsName", endpoint.getDualstackDnsName())
+                    .elem("fipsDnsName", endpoint.getDualstackFipsDnsName())
+                    .end("dualstack");
+        }
+        xml.end("publicDnsNames");
         xml.raw(tagSetXml(endpoint.getTags()));
         return xml.build();
     }
@@ -7580,13 +7592,36 @@ public class Ec2QueryHandler {
 
     // ─── Volume handlers ──────────────────────────────────────────────────────
 
+    /**
+     * CreateVolume's size checks, each measured, in AWS's order: a negative size is refused, a snapshot or not, before
+     * the snapshot is looked up, then an unknown volume type; without a snapshot a volume needs a size, within its
+     * volume type's range (gp2 when the request names none); with one, 0 counts as unset, and the range is checked once
+     * the snapshot's size is known.
+     */
+    private static void requireVolumeSize(String sizeStr, int size, String snapshotId, String volumeType) {
+        if (size < 0) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value (" + sizeStr + ") for parameter size is invalid. Value must be a positive integer.", 400);
+        }
+        Ec2Service.requireCreatableVolumeType(volumeType);
+        if (snapshotId != null && !snapshotId.isBlank()) {
+            return;
+        }
+        if (sizeStr == null) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter size/snapshot", 400);
+        }
+        Ec2Service.requireVolumeSizeInRange(volumeType, size);
+    }
+
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {
         String availabilityZone = p.getFirst("AvailabilityZone");
         String volumeType = p.getFirst("VolumeType");
         String sizeStr = p.getFirst("Size");
-        int size = sizeStr != null ? Integer.parseInt(sizeStr) : 8;
+        // Unset is 0: a volume from a snapshot then takes the snapshot's size, as it does for an explicit 0.
+        int size = sizeStr != null ? Integer.parseInt(sizeStr) : 0;
         String encryptedStr = p.getFirst("Encrypted");
-        boolean encrypted = "true".equalsIgnoreCase(encryptedStr);
+        // Unset is null: only an explicit false is refused for an encrypted snapshot.
+        Boolean encrypted = encryptedStr == null || encryptedStr.isBlank() ? null : "true".equalsIgnoreCase(encryptedStr);
         String iopsStr = p.getFirst("Iops");
         int iops = iopsStr != null ? Integer.parseInt(iopsStr) : 0;
         String throughputStr = p.getFirst("Throughput");
@@ -7602,7 +7637,15 @@ public class Ec2QueryHandler {
         String snapshotId = p.getFirst("SnapshotId");
         String kmsKeyId = p.getFirst("KmsKeyId");
 
+        requireVolumeSize(sizeStr, size, snapshotId, volumeType);
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
+        if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
+            // A dry run naming a snapshot the Region does not hold, or making a volume outside its type's size range,
+            // keeps the real call's error (measured); the real call checks them once a ClientToken retry is ruled out.
+            // Asking an encrypted snapshot's volume to be unencrypted is refused by the real call only: AWS answers
+            // that dry run with DryRunOperation (measured).
+            service.requireVolumeSnapshot(region, snapshotId, null, volumeType, size);
+        }
         // Answered once the parameters and tags are read, everything a real create checks, so a
         // dry run stores no volume and creates no backing file.
         checkDryRun(p);

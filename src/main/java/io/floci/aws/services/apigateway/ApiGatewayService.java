@@ -891,6 +891,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return method;
     }
 
+    /** Restores the complete method held before an internal CloudFormation update. */
+    public synchronized void restoreMethod(String region, String apiId, String resourceId, String httpMethod,
+                                           MethodConfig method) {
+        ApiGatewayResource resource = getResource(region, apiId, resourceId);
+        resource.getResourceMethods().put(httpMethod.toUpperCase(), method);
+        resourceStore.put(resourceKey(region, apiId, resourceId), resource);
+    }
+
     public synchronized void deleteMethod(String region, String apiId, String resourceId, String httpMethod) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         resource.getResourceMethods().remove(httpMethod.toUpperCase());
@@ -1463,8 +1471,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return new StageWithResponseCache(getStage(region, apiId, stageName), entries);
     }
 
-    private StageResponseCache.Scope responseCacheScope(String region, String apiId, String stageName) {
-        return new StageResponseCache.Scope(regionResolver.getAccountId(), region, apiId, stageName);
+    private StageScope responseCacheScope(String region, String apiId, String stageName) {
+        return new StageScope(regionResolver.getAccountId(), region, apiId, stageName);
     }
 
     /**
@@ -1731,6 +1739,15 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             throw new AwsException("BadRequestException", INVALID_CACHE_TTL, 400);
         }
         return ttl;
+    }
+
+    /**
+     * Empties the stage's response cache (FlushStageCache). Measured in us-east-1 on 2026-12-20: AWS accepts the
+     * flush whether the stage's cache cluster is on or not, and an unknown API or stage is a {@code NotFoundException}.
+     */
+    public void flushStageCache(String region, String apiId, String stageName) {
+        getStage(region, apiId, stageName);
+        responseCache.drop(responseCacheScope(region, apiId, stageName));
     }
 
     public synchronized void deleteStage(String region, String apiId, String stageName) {

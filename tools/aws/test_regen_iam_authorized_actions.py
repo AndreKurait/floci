@@ -32,6 +32,19 @@ BILLING_CONSOLE = {"Name": "aws-portal", "ServiceName": "Billing Console",
 
 
 # Lambda's two invocation actions with the keys the reference lists for them, which a function URL's invocation reads.
+# The execute-api reference's actions, which an API invocation's action must be among, and the resources it is on,
+# whose formats place a WebSocket route's partition, Region and account.
+EXECUTE_API_GENERAL = "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}"
+EXECUTE_API = {"Name": "execute-api", "Operations": [], "Actions": [
+    {"Name": "InvalidateCache", "Resources": [{"Name": "execute-api-general"}]},
+    {"Name": "Invoke", "Resources": [{"Name": "execute-api-domain"}, {"Name": "execute-api-general"}]},
+    {"Name": "ManageConnections", "Resources": [{"Name": "execute-api-general"}]}], "Resources": [
+    {"Name": "execute-api-domain",
+     "ARNFormats": ["arn:${Partition}:execute-api:${Region}:${Account}:/domainnames/${DomainName}+${DomainIdentifier}"]},
+    {"Name": "execute-api-general", "ARNFormats": [EXECUTE_API_GENERAL]}]}
+WEB_SOCKET_ROUTE = "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}"
+# The action controlling the @connections API, on the ARN format of REST APIs the reference puts it on.
+CONNECTIONS = {"action": "execute-api:ManageConnections", "resource": EXECUTE_API_GENERAL}
 LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
     {"Name": "InvokeFunction", "ActionConditionKeys": ["lambda:EventSourceToken", "lambda:InvokedViaFunctionUrl"]},
     {"Name": "InvokeFunctionUrl", "ActionConditionKeys": ["aws:ResourceTag/${TagKey}", "lambda:EventSourceToken",
@@ -120,6 +133,7 @@ BEDROCK_ANCHOR = {**BEDROCK_BEARER, "Operations": [
     own_operation("RetrieveAndGenerateStream", "RetrieveAndGenerate", "bedrock-agent-runtime"),
     *(own_operation(name, name) for name in TRUSTED_ACCESS),
     *(own_operation(name, name, "bedrock") for name in STORAGE),
+    own_operation("ApplyGuardrail", "ApplyGuardrail", "bedrock-runtime"),
     *({"Name": name, "AuthorizedActions": [{"Service": "bedrock", "Name": action} for action in actions],
        "SDK": [{"Name": "bedrock-runtime"}]} for name, actions in INVOKING.items())], "Actions": [
     *BEDROCK_BEARER["Actions"], {"Name": "Rerank"}, {"Name": "RetrieveAndGenerate"},
@@ -129,7 +143,9 @@ BEDROCK_ANCHOR = {**BEDROCK_BEARER, "Operations": [
     {"Name": "UpdateProject", "Resources": [{"Name": "project"}]},
     {"Name": "GetProject", "Resources": [{"Name": "project"}]},
     {"Name": "InvokeModelWithResponseStream", "Resources": [{"Name": "foundation-model"}]},
-    {"Name": "RenderPrompt", "Resources": [{"Name": kind} for kind in PROMPT_TYPES]}]}
+    {"Name": "RenderPrompt", "Resources": [{"Name": kind} for kind in PROMPT_TYPES]},
+    {"Name": "ApplyGuardrail", "Resources": [{"Name": "guardrail"}, {"Name": "guardrail-profile"}]},
+    {"Name": "GetGuardrail", "Resources": [{"Name": "guardrail"}]}]}
 ORGANIZATIONS_ANCHOR = {"Name": "organizations", "Operations": [], "Actions": [{"Name": "DescribeOrganization"}]}
 
 
@@ -143,12 +159,43 @@ def with_resource(document: dict, action: str, kind: str, arn_format: str) -> di
     return document
 
 
+def acting_on(document: dict, actions: list[str], kind: str) -> dict:
+    """`document` with each of `actions` acting on the resource type `kind`, which it already lists."""
+    for each in document["Actions"]:
+        if each["Name"] in actions:
+            each["Resources"] = [{"Name": kind}]
+    return document
+
+
+# The reads of a queue an SQS event source mapping's execution role needs, as the reference lists them on a queue.
+QUEUE_READS = ["ReceiveMessage", "DeleteMessage", "GetQueueAttributes"]
+
+
+# The Data API's statement operation, on the cluster a request names, and the read of the secret it names, which the
+# Aurora user guide's minimum Data API policy grants.
+RDS_DATA = {"Name": "rds-data", "Operations": [
+    {"Name": "ExecuteStatement", "AuthorizedActions": [{"Service": "rds-data", "Name": "ExecuteStatement"}],
+     "SDK": [{"Name": "rds-data"}]}],
+            "Actions": [{"Name": "ExecuteStatement", "Resources": [{"Name": "cluster"}]}],
+            "Resources": [{"Name": "cluster", "ARNFormats": [
+                "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}"]}]}
+SECRET_FORMAT = "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+SECRETS_OPERATIONS = {"Name": "secretsmanager", "Operations": [
+    {"Name": "GetSecretValue", "AuthorizedActions": [{"Service": "secretsmanager", "Name": "GetSecretValue"}],
+     "SDK": [{"Name": "secretsmanager"}]}], "Actions": [
+    {"Name": "GetSecretValue", "Resources": [{"Name": "Secret"}]},
+    {"Name": "DescribeSecret", "Resources": [{"Name": "Secret"}]}],
+                      "Resources": [{"Name": "Secret", "ARNFormats": [SECRET_FORMAT]}]}
+
+
 ANCHOR_SERVICES = [
-    with_resource(service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
-                                  "DeleteMessageBatch": ["sqs:DeleteMessage"],
-                                  "ChangeMessageVisibilityBatch": ["sqs:ChangeMessageVisibility"]},
-                          ["SendMessage", "DeleteMessage", "ChangeMessageVisibility"]),
-                  "SendMessage", "queue", "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"),
+    acting_on(with_resource(service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
+                                            "DeleteMessageBatch": ["sqs:DeleteMessage"],
+                                            "ChangeMessageVisibilityBatch": ["sqs:ChangeMessageVisibility"]},
+                                    ["SendMessage", "DeleteMessage", "ChangeMessageVisibility", "ReceiveMessage",
+                                     "GetQueueAttributes"]),
+                            "SendMessage", "queue", "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"),
+              QUEUE_READS, "queue"),
     with_resource(service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish"]),
                   "Publish", "topic", "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"),
     service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem"]),
@@ -159,6 +206,7 @@ ANCHOR_SERVICES = [
     with_resource({**copy.deepcopy(LAMBDA_INVOKE), "Operations": [
         {"Name": "Invoke", "AuthorizedActions": [{"Service": "lambda", "Name": "InvokeFunction"}]}]},
         "InvokeFunction", "function", "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"),
+    EXECUTE_API,
     EC_CONNECT,
     MDB_CONNECT,
     RDS_CONNECT,
@@ -168,6 +216,8 @@ ANCHOR_SERVICES = [
     CODEARTIFACT_READ,
     STS_BEARER,
     ORGANIZATIONS_ANCHOR,
+    RDS_DATA,
+    SECRETS_OPERATIONS,
 ]
 
 
@@ -471,6 +521,40 @@ def test_generating_from_saved_files_writes_a_file_check_accepts(tmp_path):
     routes = no_routes(tmp_path)
     assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", routes]) == 0
     assert r.main(["--check", "--output", str(output), "--routes", routes]) == 0
+    assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 0
+
+
+def test_verification_fails_where_the_reference_no_longer_lists_the_operation_a_post_is_served_as(tmp_path, monkeypatch,
+                                                                                                capsys):
+    sources = saved_sources(tmp_path, ANCHOR_SERVICES)
+    output = tmp_path / "iam-authorized-actions.json"
+    routes = no_routes(tmp_path)
+    assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", routes]) == 0
+
+    def unlisted(documents, source):
+        raise ValueError("the Service Reference's s3 document does not list PutObject")
+
+    monkeypatch.setattr(r, "post_object_fields", unlisted)
+    assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 1
+    assert "does not list PutObject" in capsys.readouterr().err
+
+def test_verification_reads_the_companions_from_the_sources_generation_reads(tmp_path):
+    # An API Gateway update patching its policy needs UpdateRestApiPolicy, from the vendored API Gateway sources and
+    # botocore's own model; the file generated with it must verify against the same reference.
+    rest_api = {"Name": "apigateway",
+                "Actions": [{"Name": "PATCH", "Resources": [{"Name": "RestApi"}]},
+                            {"Name": "UpdateRestApiPolicy", "Resources": [{"Name": "RestApi"}]}],
+                "Operations": [{"Name": "UpdateRestApi",
+                                "AuthorizedActions": [{"Service": "apigateway", "Name": "PATCH"},
+                                                      {"Service": "apigateway", "Name": "UpdateRestApiPolicy"}],
+                                "SDK": [{"Name": "apigateway", "Method": "update_rest_api", "Package": "Boto3"}]}]}
+    sources = saved_sources(tmp_path, ANCHOR_SERVICES + [rest_api])
+    output = tmp_path / "iam-authorized-actions.json"
+    routes = no_routes(tmp_path)
+    assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", routes]) == 0
+    assert json.loads(output.read_text(encoding="utf-8"))["companions"]["apigateway"]["UpdateRestApi"] == [
+        {"action": "apigateway:UpdateRestApiPolicy", "member": "patchOperations[path=/policy].op",
+         "callerPolicyWhenChained": False}]
     assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 0
 
 
@@ -1012,6 +1096,60 @@ def test_s3tables_create_permissions_follow_the_vendored_request_members():
         ("s3tables:PutTableBucketStorageClass", "storageClassConfiguration"),
     ]
     assert r.validate(document, []) == []
+
+
+# botocore's model of Step Functions' client, whose name is not the namespace's: CreateStateMachine's `publish` is a
+# boolean, its `versionDescription` a string.
+STEPFUNCTIONS_MODEL = {"operations": {"CreateStateMachine": {"input": {"shape": "CreateStateMachineInput"}}},
+                       "shapes": {"CreateStateMachineInput": {"type": "structure", "members": {
+                           "name": {"shape": "Name"}, "publish": {"shape": "Publish"},
+                           "versionDescription": {"shape": "VersionDescription"}}},
+                           "Name": {"type": "string"}, "Publish": {"type": "boolean"},
+                           "VersionDescription": {"type": "string"}}}
+
+
+def stepfunctions_reference() -> dict:
+    """Step Functions' reference document, its operation listed for the SDK client botocore names `stepfunctions`."""
+    states = service("states", {"CreateStateMachine": ["states:CreateStateMachine",
+                                                       "states:PublishStateMachineVersion"]},
+                     ["CreateStateMachine", "PublishStateMachineVersion", "DescribeStateMachine"])
+    states["Operations"][0]["SDK"] = [{"Name": "stepfunctions"}]
+    return states
+
+
+def test_a_boolean_member_a_clause_names_asks_for_its_action_by_being_true():
+    # "If you use the publish parameter of the CreateStateMachine ... API actions to publish a new state machine
+    # version, you also need the ALLOW permission on the PublishStateMachineVersion API action": the request's members
+    # are those of botocore's client the reference lists the operation for, `publish` a boolean there.
+    source = {"required": [{"operation": "CreateStateMachine", "permissions": [
+        {"action": "states:PublishStateMachineVersion", "member": "publish"},
+        {"action": "states:DescribeStateMachine", "member": "versionDescription"}]}]}
+    found = r._required_permission_companions([stepfunctions_reference()], source,
+                                              models={"stepfunctions": STEPFUNCTIONS_MODEL})
+    assert found == {"states": {"CreateStateMachine": [
+        {"action": "states:PublishStateMachineVersion", "member": "publish", "values": ["true"],
+         "callerPolicyWhenChained": False},
+        # A member that is no boolean is needed by being sent, as before.
+        {"action": "states:DescribeStateMachine", "member": "versionDescription", "callerPolicyWhenChained": False}]}}
+    # A clause giving the values keeps them.
+    source["required"][0]["permissions"][0]["values"] = ["false"]
+    found = r._required_permission_companions([stepfunctions_reference()], source,
+                                              models={"stepfunctions": STEPFUNCTIONS_MODEL})
+    assert found["states"]["CreateStateMachine"][0]["values"] == ["false"]
+
+
+def test_a_member_no_sdk_client_of_the_operation_models_gives_no_companion():
+    source = {"required": [{"operation": "CreateStateMachine", "permissions": [
+        {"action": "states:PublishStateMachineVersion", "member": "publish"}]}]}
+    assert r._required_permission_companions([stepfunctions_reference()], source, models={"stepfunctions": {
+        "operations": {}, "shapes": {}}}) == {}
+
+
+def test_the_vendored_table_needs_publishing_a_version_where_a_create_or_an_update_publishes_one():
+    companions = json.loads(r.OUTPUT.read_text())["companions"]["states"]
+    for operation in ("CreateStateMachine", "UpdateStateMachine"):
+        assert companions[operation] == [{"action": "states:PublishStateMachineVersion", "member": "publish",
+                                          "values": ["true"], "callerPolicyWhenChained": False}]
 
 
 @pytest.mark.parametrize("types", ["Table", [], ["Table", "Table"], ["Table", 1], [""]])
@@ -1788,6 +1926,293 @@ def test_a_malformed_function_url_invocation_is_rejected(invocation):
 
 
 # --------------------------------------------------------------------------- #
+# execute_api_invocation: what calling an API Gateway API under IAM authorization is checked for
+# --------------------------------------------------------------------------- #
+def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = None,
+                            uses: dict[str, str] | None = None, namespace: str = "execute-api",
+                            like: str = "REST APIs", existing: list[str] | None = None,
+                            websocket_namespace: str = "execute-api",
+                            route_format: str = "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "{route-key}",
+                            connections_format: str = "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                      "POST/@connections",
+                            authorizer_verb: str = "invoke", examples: dict[str, list[str]] | None = None,
+                            authorizer_like: str = "REST APIs", exceptions: list[str] | None = None) -> dict:
+    listed = {"*": "which represents all of the following actions.",
+              "Invoke": "used to invoke an API upon a client request.",
+              "InvalidateCache": "used to invalidate API cache upon a client request."} if uses is None else uses
+    return {"rest": {"paragraph": f"... permit a specified API caller to {verb} the API method ...", "verb": verb,
+                     "authorizationType": "AWS_IAM", "actionsParagraph": "These actions include ...",
+                     "actions": ["execute-api:Invoke", "execute-api:InvalidateCache"] if actions is None else actions},
+            "actionFormat": {"actions": [{"action": action, "use": use} for action, use in listed.items()]},
+            "http": {"sentence": f"... only if the client has {namespace} permission for the route.",
+                     "namespace": namespace, "resourcePolicies": "Resource policies aren't currently supported ..."},
+            "webSocket": {"paragraph": f"IAM authorization in WebSocket APIs is similar to that for {like}, ...",
+                          "like": like,
+                          "actions": {"item": "The execute-api action supports ManageConnections ...",
+                                      "namespace": websocket_namespace, "added": "ManageConnections",
+                                      "existing": ["Invoke", "InvalidateCache"] if existing is None else existing},
+                          "routeFormat": {"item": "WebSocket routes use a different ARN format:",
+                                          "format": route_format},
+                          "connectionsFormat": {"item": "The @connections API uses the same ARN format as REST APIs:",
+                                                "format": connections_format},
+                          "signing": "When you use IAM authorization, you must sign requests with ..."},
+            "lambdaAuthorizers": {
+                "rest": {"sentence": f"... the API Gateway execution service to {authorizer_verb} (Action) ...",
+                         "verb": authorizer_verb,
+                         "exampleActions": (examples or {}).get("rest", ["execute-api:Invoke"])},
+                "http": {"sentence": "If you choose the 1.0 format version, ...", "formatVersion": "1.0",
+                         "exampleActions": (examples or {}).get("http", ["execute-api:Invoke"])},
+                "webSocket": {"paragraph": f"... is similar to that for {authorizer_like}, ...", "like": authorizer_like,
+                              "exceptions": ["You can only use a Lambda authorizer function for the $connect route.",
+                                             'In the case of $connect, methodArn ends with "$connect": '
+                                             "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/$connect"]
+                              if exceptions is None else exceptions,
+                              "exampleActions": (examples or {}).get("webSocket", ["execute-api:Invoke"])}}}
+
+
+def test_calling_an_api_needs_the_action_the_guide_says_is_used_to_invoke_it_on_a_websocket_route_as_the_guide_writes():
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions()) == {
+        "action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "connections": CONNECTIONS,
+        "authorizerPolicy": "execute-api:Invoke"}
+
+
+def test_a_lambda_authorizers_policy_is_checked_for_the_action_its_statement_stands_for():
+    # The verb the REST authorizer page gives a returned statement's Action names the action through the format.
+    uses = {"Invoke": "used to invoke an API upon a client request.",
+            "InvalidateCache": "used to invalidate API cache upon a client request."}
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions(
+        uses=uses, authorizer_verb="invalidate",
+        examples={kind: ["execute-api:InvalidateCache"] for kind in ("rest", "http", "webSocket")}))[
+        "authorizerPolicy"] == "execute-api:InvalidateCache"
+
+
+def test_the_connections_api_is_checked_for_the_action_the_websocket_page_adds_on_the_format_of_rest_apis():
+    # The reference puts ManageConnections on the REST format Invoke is on too; the page's format fits it.
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions())["connections"] == CONNECTIONS
+
+
+def test_a_websocket_routes_placeholders_are_named_from_their_words_in_their_order():
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions(
+        route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{route-key}/{stage-name}"))[
+        "webSocketRoute"] == "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${RouteKey}/${StageName}"
+
+
+@pytest.mark.parametrize(("document", "message"), [
+    # The reference does not list the action the WebSocket page adds.
+    ({**EXECUTE_API, "Actions": EXECUTE_API["Actions"][:2]},
+     "says execute-api:ManageConnections controls access to the @connections API, which the reference does not list"),
+    # The reference puts it on a format no resource of Invoke's has, or on two.
+    ({**EXECUTE_API, "Actions": EXECUTE_API["Actions"][:2] + [
+        {"Name": "ManageConnections", "Resources": [{"Name": "connection"}]}],
+      "Resources": EXECUTE_API["Resources"] + [
+          {"Name": "connection", "ARNFormats": ["arn:${Partition}:execute-api:${Region}:${Account}:${ConnectionId}"]}]},
+     "not one of execute-api:Invoke's"),
+    ({**EXECUTE_API, "Actions": EXECUTE_API["Actions"][:2] + [
+        {"Name": "ManageConnections", "Resources": [{"Name": "execute-api-domain"}, {"Name": "execute-api-general"}]}]},
+     "not one of execute-api:Invoke's"),
+])
+def test_a_reference_that_no_longer_says_one_thing_of_the_connections_api_fails_the_generation(document, message):
+    with pytest.raises(ValueError, match=message):
+        r.execute_api_invocation([document], execute_api_permissions())
+
+
+def test_no_guide_or_no_execute_api_reference_gives_no_api_invocation():
+    assert r.execute_api_invocation([EXECUTE_API], None) == {}
+    assert r.execute_api_invocation([CLOUDWATCH], execute_api_permissions()) == {}
+
+
+@pytest.mark.parametrize(("permissions", "message"), [
+    # The permissions model's verb names no action the format lists, or two.
+    (execute_api_permissions(verb="call"), "names 0 actions used to call an API, not one"),
+    (execute_api_permissions(uses={"Invoke": "used to invoke an API.", "Call": "used to invoke an API."}),
+     "names 2 actions used to invoke an API, not one"),
+    # The model's policies hold no such action, or the HTTP page names another namespace.
+    (execute_api_permissions(actions=["execute-api:InvalidateCache"]), "names .*, not execute-api:Invoke"),
+    (execute_api_permissions(namespace="apigateway"), "names .*, not apigateway:Invoke"),
+    # An action the reference does not list.
+    (execute_api_permissions(uses={"Call": "used to invoke an API upon a client request."},
+                             actions=["execute-api:Call"]), "name execute-api:Call, which the reference does not"),
+    # The WebSocket page likens its authorization to another API's, or lists other actions or another namespace.
+    (execute_api_permissions(like="HTTP APIs"), "is like that of HTTP APIs"),
+    (execute_api_permissions(existing=["InvalidateCache"]), r"existing actions \['InvalidateCache'\]"),
+    (execute_api_permissions(websocket_namespace="apigateway"), "of apigateway, not execute-api:Invoke's"),
+    # A route format of another namespace, or with no Region or account in their places, or no placeholder.
+    (execute_api_permissions(route_format="arn:aws:apigateway:{region}:{account-id}:{api-id}/{route-key}"),
+     "not one of execute-api with a Region and an account in their places"),
+    (execute_api_permissions(route_format="arn:aws:execute-api:us-east-1:{account-id}:{api-id}/{route-key}"),
+     "not one of execute-api with a Region and an account in their places"),
+    (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}"),
+     "not one of execute-api with a Region and an account in their places"),
+    # A resource that is not its placeholders alone, each once: fixed words would name no route.
+    (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:{api id}/{route-key}"),
+     "whose resource is not its placeholders alone, each once"),
+    (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:not-a-route"),
+     "whose resource is not its placeholders alone, each once"),
+    (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/routes/{route-key}"),
+     "whose resource is not its placeholders alone, each once"),
+    (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{api-id}"),
+     "whose resource is not its placeholders alone, each once"),
+    # The action the WebSocket page adds is not in the reference, or on no format of Invoke's, or the page's format
+    # of the @connections API does not fit the reference's.
+    (execute_api_permissions(connections_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "POST/@connections/{connection-id}"),
+     "does not fit the reference's .* segment for segment"),
+    (execute_api_permissions(connections_format="arn:aws:apigateway:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "POST/@connections"),
+     "not both of execute-api with a partition, Region and account in their places"),
+    (execute_api_permissions(connections_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "POST/@connections?"),
+     "does not fit the reference's .* segment for segment"),
+    # The authorizer page's verb names no action the format lists, or one the reference does not.
+    (execute_api_permissions(authorizer_verb="allow"), "names 0 actions used to allow an API, which a Lambda"),
+    (execute_api_permissions(uses={"Invoke": "used to invoke an API upon a client request.",
+                                   "Call": "used to call an API."}, authorizer_verb="call"),
+     "check a Lambda authorizer's policy for execute-api:Call, which the reference does not list"),
+    # An example returning another action, on any of the three pages.
+    (execute_api_permissions(examples={"http": ["execute-api:Invoke", "execute-api:InvalidateCache"]}),
+     r"examples return \['execute-api:InvalidateCache', 'execute-api:Invoke'\], not execute-api:Invoke alone"),
+    (execute_api_permissions(examples={"webSocket": ["execute-api:ManageConnections"]}),
+     "examples return .*ManageConnections"),
+    # The WebSocket authorizer page likens its authorizers to another API's, or an exception names an action.
+    (execute_api_permissions(authorizer_like="HTTP APIs"), "likens its authorizers to those of HTTP APIs"),
+    (execute_api_permissions(exceptions=["The returned statement's Action is execute-api:Connect."]),
+     "likens its authorizers to those of REST APIs, with the exceptions"),
+    # An exception naming one of the reference's actions without the word.
+    (execute_api_permissions(exceptions=["The returned policy must allow execute-api:ManageConnections."]),
+     "likens its authorizers to those of REST APIs, with the exceptions"),
+    (execute_api_permissions(exceptions=["Returned policies are checked for InvalidateCache."]),
+     "likens its authorizers to those of REST APIs, with the exceptions"),
+])
+def test_execute_api_permissions_that_no_longer_say_one_thing_fail_the_generation(permissions, message):
+    with pytest.raises(ValueError, match=message):
+        r.execute_api_invocation([EXECUTE_API], permissions)
+
+
+@pytest.mark.parametrize("invocation", [
+    None,
+    # The server refuses a table without the action, so a missing guide or reference is no table.
+    {},
+    {"action": "Invoke"},
+    {"action": "execute-api:Invoke", "keys": {}},
+    {"actions": ["execute-api:Invoke"]},
+    # Floci refuses an action without the ARN format of the WebSocket route it is checked on, or without the action a
+    # Lambda authorizer's policy is checked for, in its namespace.
+    {"action": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "connections": CONNECTIONS,
+     "authorizerPolicy": "Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "connections": CONNECTIONS,
+     "authorizerPolicy": "apigateway:Invoke"},
+    # The @connections API's action and format: missing, of another namespace, or not one action and one format.
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": {"action": "apigateway:ManageConnections", "resource": EXECUTE_API_GENERAL}},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": {"action": "execute-api:ManageConnections",
+                     "resource": EXECUTE_API_GENERAL.replace("execute-api", "apigateway")}},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": {"action": "execute-api:ManageConnections"}},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": ["execute-api:ManageConnections", EXECUTE_API_GENERAL]},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("execute-api", "apigateway"),
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${Partition}", "aws"),
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}"),
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE + " ",
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
+])
+def test_a_malformed_api_invocation_is_rejected(invocation):
+    document = anchored()
+    document["executeApiInvocation"] = invocation
+    assert any(problem.startswith("executeApiInvocation") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# event_source_mapping_role_actions: what an event source mapping's execution role needs on the queue it reads
+# --------------------------------------------------------------------------- #
+SQS_ANCHOR = ANCHOR_SERVICES[0]
+LOGS = with_resource(service("logs", {}, ["CreateLogGroup", "PutLogEvents"]), "CreateLogGroup", "log-group",
+                     "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}")
+
+
+def sqs_mapping_permissions(policy: str = "AWSLambdaSQSQueueExecutionRole", resource: str = "queue") -> dict:
+    return {"executionRole": {"sentence": f"The {policy} AWS managed policy includes the permissions that Lambda needs "
+                                          f"to read from your Amazon SQS {resource}.",
+                              "policy": policy, "service": "Amazon SQS", "resource": resource}}
+
+
+def execution_policy(*actions: str, effect: str = "Allow") -> dict:
+    return {"AWSLambdaSQSQueueExecutionRole": {"Version": "2012-10-17", "Statement": [
+        {"Effect": effect, "Action": list(actions), "Resource": "*"}]}}
+
+
+def test_a_mapping_role_needs_the_named_policys_actions_on_the_queue_in_its_order():
+    policies = execution_policy("sqs:GetQueueAttributes", "logs:CreateLogGroup", "sqs:ReceiveMessage",
+                                "sqs:DeleteMessage", "logs:PutLogEvents")
+    assert r.event_source_mapping_role_actions([SQS_ANCHOR, LOGS], sqs_mapping_permissions(), policies) == {
+        "sqs": ["sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:DeleteMessage"]}
+
+
+def test_a_statement_given_as_one_action_counts_and_a_denying_one_does_not():
+    policies = {"AWSLambdaSQSQueueExecutionRole": {"Statement": [
+        {"Effect": "Allow", "Action": "sqs:ReceiveMessage", "Resource": "*"},
+        {"Effect": "Deny", "Action": ["sqs:DeleteMessage"], "Resource": "*"}]}}
+    assert r.event_source_mapping_role_actions([SQS_ANCHOR], sqs_mapping_permissions(), policies) == {
+        "sqs": ["sqs:ReceiveMessage"]}
+
+
+def test_no_guide_gives_no_mapping_role_actions():
+    assert r.event_source_mapping_role_actions([SQS_ANCHOR], None, execution_policy("sqs:ReceiveMessage")) == {}
+
+
+@pytest.mark.parametrize(("permissions", "policies", "message"), [
+    # The page names a policy the catalog does not hold.
+    (sqs_mapping_permissions(policy="AWSLambdaSQSExecutionRole"), execution_policy("sqs:ReceiveMessage"),
+     "names AWSLambdaSQSExecutionRole, which the managed policy catalog does not hold"),
+    # A wildcard names no one action to check.
+    (sqs_mapping_permissions(), execution_policy("sqs:*"), "allows \\['sqs:\\*'\\], which name no one action"),
+    # The policy allows nothing on the resource the sentence reads, or the sentence names a resource no action is on.
+    (sqs_mapping_permissions(), execution_policy("logs:CreateLogGroup"), "on a queue of \\[\\], not of one"),
+    (sqs_mapping_permissions(resource="stream"), execution_policy("sqs:ReceiveMessage"), "on a stream of \\[\\]"),
+])
+def test_mapping_role_sources_that_no_longer_say_one_thing_fail_the_generation(permissions, policies, message):
+    with pytest.raises(ValueError, match=message):
+        r.event_source_mapping_role_actions([SQS_ANCHOR, LOGS], permissions, policies)
+
+
+def test_actions_on_the_resource_of_several_namespaces_fail_the_generation():
+    elsewhere = acting_on(service("sns", {}, ["ReceiveMessage"]), ["ReceiveMessage"], "queue")
+    with pytest.raises(ValueError, match="of \\['sns', 'sqs'\\], not of one namespace"):
+        r.event_source_mapping_role_actions([SQS_ANCHOR, elsewhere], sqs_mapping_permissions(),
+                                            execution_policy("sqs:ReceiveMessage", "sns:ReceiveMessage"))
+
+
+def test_the_vendored_sources_give_what_was_measured():
+    assert r.event_source_mapping_role_actions(ANCHOR_SERVICES, r.load_sqs_mapping_permissions(),
+                                               r.load_managed_policy_documents()) == {
+        "sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]}
+
+
+@pytest.mark.parametrize("roles", [
+    None,
+    # The server refuses a table without the actions, so a missing guide is no table.
+    {},
+    {"sqs": []},
+    {"sqs": "sqs:ReceiveMessage"},
+    {"sqs": ["ReceiveMessage"]},
+    {"sqs": ["sns:Publish"]},
+    {"sqs": ["sqs:ReceiveMessage", "sqs:ReceiveMessage"]},
+])
+def test_malformed_mapping_role_actions_are_rejected(roles):
+    document = anchored()
+    document["eventSourceMappingRoleActions"] = roles
+    assert any(problem.startswith("eventSourceMappingRoleActions") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
 # auth_tokens: what an IAM authentication token's connection is checked for
 # --------------------------------------------------------------------------- #
 def token_page(namespace: str, action: str, resources: list[str] | str, context: list[dict] | None = None,
@@ -2404,10 +2829,34 @@ def test_the_vendored_post_object_source_gives_s3_put_object():
     assert r.post_object(POST_OBJECT_DOCUMENTS, source) == ["s3:PutObject"]
 
 
+def test_a_browser_post_is_served_as_the_operation_its_form_fields_are_the_headers_of():
+    source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"], "fields": "PutObject"}}
+    documents = [{**POST_OBJECT_DOCUMENTS[0], "Operations": [{"Name": "PutObject"}, {"Name": "CopyObject"}]}]
+    found = r.post_object_fields(documents, source)
+    assert found == "s3:PutObject"
+    assert r.post_object_fields([{"Name": "sqs", "Actions": [], "Operations": []}], source) is None
+    assert r.post_object_fields(documents, None) is None
+    document = anchored()
+    document["postObjectFields"] = found
+    assert r.validate(document, []) == []
+    document["postObjectFields"] = "sqs:SendMessage"
+    assert any("postObjectFields" in problem for problem in r.validate(document, []))
+    with pytest.raises(ValueError, match="does not list"):
+        r.post_object_fields([{**POST_OBJECT_DOCUMENTS[0], "Operations": [{"Name": "CopyObject"}]}], source)
+    with pytest.raises(ValueError, match="does not list"):
+        r.post_object_fields(documents, POST_OBJECT_SOURCE)
+
+
+def test_the_vendored_post_object_source_serves_a_post_as_put_object():
+    source = r.load_s3_post_object_permissions()
+    documents = [{**POST_OBJECT_DOCUMENTS[0], "Operations": [{"Name": "PutObject"}]}]
+    assert r.post_object_fields(documents, source) == "s3:PutObject"
+
+
 GRANT_DOCUMENTS = [
     {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}], "Operations": []},
-    {"Name": "kms", "Actions": [{"Name": "Decrypt"}, {"Name": "GenerateDataKey"}, {"Name": "GenerateDataKeyPair"},
-                                {"Name": "Encrypt"}], "Operations": []}]
+    {"Name": "kms", "Actions": [{"Name": "Decrypt"}, {"Name": "DescribeKey"}, {"Name": "GenerateDataKey"},
+                                {"Name": "GenerateDataKeyPair"}, {"Name": "Encrypt"}], "Operations": []}]
 GRANTS = {"grants": [
     {"page": "iam-page", "service": "iam", "actions": ["SNS:Publish"], "resources": ["arn:aws:sns:us-east-1:1:t"]},
     {"page": "ses-page", "service": "ses", "actions": ["sns:Publish"], "resources": []},
@@ -2437,6 +2886,143 @@ def test_the_vendored_grants_let_ses_and_iam_publish_to_a_topic():
     found = r.service_grants(GRANT_DOCUMENTS, r.load_service_principal_grants())
     assert found["iam"] == {"sns": ["sns:Publish"]}
     assert found["ses"]["sns"] == ["sns:Publish"]
+
+
+RECEIVING = "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html"
+SHAPE_DOCUMENTS = GRANT_DOCUMENTS + [
+    {"Name": "ses", "Actions": [{"Name": "CreateReceiptRule"}],
+     "Operations": [{"Name": "CreateReceiptRule", "SDK": [{"Name": "ses"}]}]},
+    {"Name": "s3", "Actions": [{"Name": "PutObject", "Resources": [{"Name": "object"}]},
+                               {"Name": "ListBucket", "Resources": [{"Name": "bucket"}]}],
+     "Resources": [{"Name": "bucket", "ARNFormats": ["arn:${Partition}:s3:::${BucketName}"]},
+                   {"Name": "object", "ARNFormats": ["arn:${Partition}:s3:::${BucketName}/${ObjectName}"]}],
+     "Operations": []},
+    {"Name": "firehose", "Actions": [{"Name": "PutRecordBatch", "Resources": [{"Name": "deliverystream"}]}],
+     "Resources": [{"Name": "deliverystream",
+                    "ARNFormats": ["arn:${Partition}:firehose:${Region}:${Account}:deliverystream/${DeliveryStreamName}"]}],
+     "Operations": []}]
+SHAPE_GRANTS = {"grants": [
+    {"page": RECEIVING, "service": "ses", "actions": ["s3:PutObject"], "resources": ["arn:aws:s3:::b/*"]},
+    {"page": RECEIVING, "service": "ses", "actions": ["kms:GenerateDataKey*"], "resources": ["*"]},
+    {"page": RECEIVING, "service": "ses", "actions": ["kms:GenerateDataKey", "kms:Decrypt"], "resources": ["*"]},
+    {"page": RECEIVING, "service": "sns", "actions": ["kms:Encrypt"], "resources": ["*"]},
+    {"page": "elsewhere", "service": "ses", "actions": ["sns:Publish"], "resources": []}]}
+SHAPE_MODELS = {"ses": {"shapes": {
+    "S3Action": {"type": "structure", "documentation": f'<p>See <a href="{RECEIVING}#s3">permissions</a>.</p>'},
+    "BounceAction": {"type": "structure", "documentation": "<p>No page.</p>"}}}}
+
+
+def test_what_a_shape_needs_a_resource_policy_to_allow_is_what_every_statement_of_its_linked_page_allows():
+    found = r.service_shape_grants(SHAPE_DOCUMENTS, SHAPE_GRANTS, SHAPE_MODELS)
+    assert found == {"ses": {"S3Action": {"kms": ["kms:GenerateDataKey"], "s3": ["s3:PutObject"]}}}
+    document = anchored()
+    document["serviceShapeGrants"] = found
+    assert r.validate(document, []) == []
+    for broken in ({"ses": {"S3Action": {"s3": []}}}, {"ses": {"S3Action": {"s3": ["kms:Decrypt"]}}}):
+        document["serviceShapeGrants"] = broken
+        assert any("serviceShapeGrants" in problem for problem in r.validate(document, []))
+
+
+def test_a_shape_whose_linked_statements_share_nothing_needs_nothing_there():
+    grants = {"grants": [{"page": RECEIVING, "service": "ses", "actions": ["kms:Decrypt"], "resources": ["*"]},
+                         {"page": RECEIVING, "service": "ses", "actions": ["kms:Encrypt"], "resources": ["*"]}]}
+    assert r.service_shape_grants(SHAPE_DOCUMENTS, grants, SHAPE_MODELS) == {}
+
+
+def test_the_vendored_grants_give_a_receipt_rule_s3_action_what_its_bucket_and_key_must_allow():
+    found = r.service_shape_grants(SHAPE_DOCUMENTS, r.load_service_principal_grants(), SHAPE_MODELS)
+    assert found["ses"]["S3Action"]["s3"] == ["s3:PutObject"]
+    assert found["ses"]["S3Action"]["kms"] == ["kms:GenerateDataKey"]
+
+
+TOPIC_KEYS = {
+    "grants": [{"page": "ses-sns-page", "service": "ses", "actions": ["kms:GenerateDataKey", "kms:Decrypt"],
+                "resources": ["*"]}],
+    "topicKeys": {"page": "sns-page#keys", "actions": ["kms:GenerateDataKey*", "kms:Decrypt"],
+                  "sources": [{"principals": ["ses"], "page": "ses-sns-page"},
+                              {"principals": ["glacier"], "page": "glacier-page"}]}}
+
+
+def test_what_a_topic_key_must_allow_a_service_is_the_sns_guides_statement_narrowed_by_the_services_page():
+    found = r.topic_key_grants(GRANT_DOCUMENTS, TOPIC_KEYS)
+    assert found == {"glacier": ["kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:Decrypt"],
+                     "ses": ["kms:GenerateDataKey", "kms:Decrypt"]}
+    document = anchored()
+    document["topicKeyGrants"] = found
+    assert r.validate(document, []) == []
+    document["topicKeyGrants"] = {"ses": ["kms:Decrypt", "sns:Publish"]}
+    assert any("topicKeyGrants" in problem for problem in r.validate(document, []))
+    assert r.topic_key_grants(GRANT_DOCUMENTS, {"grants": []}) == {}
+
+
+def test_the_vendored_sns_guide_has_ses_need_generate_data_key_and_decrypt_on_a_topic_key():
+    assert r.topic_key_grants(GRANT_DOCUMENTS, r.load_service_principal_grants())["ses"] == [
+        "kms:GenerateDataKey", "kms:Decrypt"]
+
+
+SET_SOURCE = "arn:aws:ses:delivery-region:111122223333:configuration-set/configuration-set-name"
+RULE_SET_SOURCE = "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+ROLE_POLICIES = {"grants": [], "rolePolicies": [
+    {"page": "firehose-page", "service": "ses", "actions": ["firehose:PutRecordBatch"],
+     "resources": ["arn:aws:firehose:us-east-1:111122223333:deliverystream/delivery-stream-name"],
+     "sources": [SET_SOURCE]},
+    {"page": "rules-page", "service": "ses", "actions": ["s3:ListBucket"], "resources": ["arn:aws:s3:::b"],
+     "sources": [RULE_SET_SOURCE]},
+    {"page": "rules-page", "service": "ses", "actions": ["s3:PutObject"], "resources": ["arn:aws:s3:::b/*"],
+     "sources": [RULE_SET_SOURCE]},
+    {"page": "rules-page", "service": "ses", "actions": ["s3:PutObject"], "resources": ["*"],
+     "sources": [RULE_SET_SOURCE]},
+    # A trust naming no source, or one several types' formats describe, ties its role to nothing.
+    {"page": "untied-page", "service": "ses", "actions": ["s3:GetObject"], "resources": ["arn:aws:s3:::b/*"],
+     "sources": []},
+    {"page": "receiving-page", "service": "ses", "actions": ["s3:DeleteObject"], "resources": ["arn:aws:s3:::b/*"],
+     "sources": ["arn:aws:ses:region:111122223333:receipt-rule-set/rule_set_name:receipt-rule/receipt_rule_name"]}]}
+ROLE_DOCUMENTS = [document for document in SHAPE_DOCUMENTS if document["Name"] != "ses"] + [
+    {"Name": "ses", "Actions": [{"Name": "CreateReceiptRule"}], "Resources": [
+        {"Name": "configuration-set",
+         "ARNFormats": ["arn:${Partition}:ses:${Region}:${Account}:configuration-set/${ConfigurationSetName}"]},
+        {"Name": "mailmanager-rule-set",
+         "ARNFormats": ["arn:${Partition}:ses:${Region}:${Account}:mailmanager-rule-set/${RuleSetId}"]},
+        {"Name": "receipt-rule-set",
+         "ARNFormats": ["arn:${Partition}:ses:${Region}:${Account}:receipt-rule-set/${ReceiptRuleSetName}"]},
+        {"Name": "receipt-rule", "ARNFormats": [
+            "arn:${Partition}:ses:${Region}:${Account}:receipt-rule-set/${ReceiptRuleSetName}:receipt-rule/"
+            "${ReceiptRuleName}"]}]}]
+
+
+def test_what_a_role_a_service_assumes_needs_is_by_its_trusts_source_and_the_types_its_resources_fit():
+    found = r.service_role_grants(ROLE_DOCUMENTS, ROLE_POLICIES)
+    assert found == {"ses": {
+        "configuration-set": {
+            "arnFormats": ["arn:${Partition}:ses:${Region}:${Account}:configuration-set/${ConfigurationSetName}"],
+            "grants": {"firehose": [{"type": "deliverystream", "arnFormats": [
+                "arn:${Partition}:firehose:${Region}:${Account}:deliverystream/${DeliveryStreamName}"],
+                "actions": ["firehose:PutRecordBatch"]}]}},
+        "mailmanager-rule-set": {
+            "arnFormats": ["arn:${Partition}:ses:${Region}:${Account}:mailmanager-rule-set/${RuleSetId}"],
+            "grants": {"s3": [
+                {"type": "bucket", "arnFormats": ["arn:${Partition}:s3:::${BucketName}"], "actions": ["s3:ListBucket"]},
+                {"type": "object", "arnFormats": ["arn:${Partition}:s3:::${BucketName}/${ObjectName}"],
+                 "actions": ["s3:PutObject"]}]}}}}
+    document = anchored()
+    document["serviceRoleGrants"] = found
+    assert r.validate(document, []) == []
+    document["serviceRoleGrants"] = {"ses": {"configuration-set": {"arnFormats": ["arn:aws:ses:::x"], "grants": {
+        "s3": [{"type": "bucket", "arnFormats": ["arn:aws:s3:::b"], "actions": []}]}}}}
+    assert any("serviceRoleGrants" in problem for problem in r.validate(document, []))
+    document["serviceRoleGrants"] = {"ses": {"s3": [{"type": "bucket", "arnFormats": ["arn:aws:s3:::b"],
+                                                     "actions": ["s3:ListBucket"]}]}}
+    assert any("serviceRoleGrants" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_firehose_destination_role_is_trusted_for_a_configuration_set_and_may_put_record_batches():
+    documents = [document for document in ROLE_DOCUMENTS if document["Name"] in ("firehose", "ses")]
+    vendored = r.load_service_principal_grants()
+    firehose = [policy for policy in vendored["rolePolicies"] if policy["page"].endswith("-firehose.html")]
+    assert firehose and all(policy["sources"] for policy in firehose)
+    found = r.service_role_grants(documents, dict(vendored, rolePolicies=firehose))
+    assert [kind["actions"] for kind in found["ses"]["configuration-set"]["grants"]["firehose"]
+            if kind["type"] == "deliverystream"] == [["firehose:PutRecordBatch"]]
 
 
 def test_the_actions_needed_on_what_a_member_names_are_read_from_the_pinned_models():
@@ -2606,9 +3192,12 @@ def test_two_pages_giving_a_call_for_targets_of_one_service_are_refused():
     with pytest.raises(ValueError, match="give a call for sqs targets"):
         r.subscriber_delivery(TARGET_DOCUMENTS, twice, TARGET_RENAMED)
 
+
+KMS_CONTEXT_KEYS = ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"]
 KMS_KEY_ACTIONS = {"Name": "kms", "Operations": [], "Actions": [
-    {"Name": "Decrypt", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]},
-    {"Name": "GenerateDataKey", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}
+    {"Name": "Decrypt", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService", *KMS_CONTEXT_KEYS]},
+    {"Name": "GenerateDataKey", "Resources": [{"Name": "key"}],
+     "ActionConditionKeys": ["kms:ViaService", *KMS_CONTEXT_KEYS]}]}
 ORGANIZATIONS_ACCOUNT = {"Name": "organizations", "Operations": [], "Actions": [
     {"Name": "DescribeAccount", "Resources": [{"Name": "account"}]}]}
 FORWARDING_ROWS = {
@@ -2739,8 +3328,8 @@ STATES_REFERENCE = [service("states", {name: [f"states:{name}"] for name in STAT
 STATES_REQUESTS = {"kms": {**KMS_REQUESTS["kms"], "DescribeKey": {"KeyId": None}}}
 
 
-def states_forwarded(source=STATES_KMS, documents=STATES_REFERENCE, model=STATES_MODEL):
-    return r.stepfunctions_forwarded(documents, source, model, STATES_REQUESTS)
+def states_forwarded(source=STATES_KMS, documents=STATES_REFERENCE, model=STATES_MODEL, requests=None):
+    return r.stepfunctions_forwarded(documents, source, model, requests or STATES_REQUESTS)
 
 
 def test_a_step_functions_operation_is_forwarded_for_the_actions_its_row_gives_in_their_order():
@@ -2757,7 +3346,6 @@ def test_a_step_functions_operation_is_forwarded_for_the_actions_its_row_gives_i
     document = anchored()
     document["forwarded"] = found
     assert r.validate(document, []) == []
-    assert states_forwarded(source=None) == {}
     assert states_forwarded(documents=[KMS_KEY_ACTIONS]) == {}
 
 
@@ -2774,8 +3362,8 @@ def test_a_step_functions_row_the_generator_cannot_read_fails_rather_than_droppi
         states_forwarded(source={**STATES_KMS, **changed})
 
 
-def states_execution_role(source=STATES_KMS, documents=STATES_REFERENCE):
-    return r.execution_role(documents, source, STATES_REQUESTS)
+def states_execution_role(source=STATES_KMS, documents=STATES_REFERENCE, requests=None):
+    return r.execution_role(documents, source, requests or STATES_REQUESTS)
 
 
 def test_an_execution_role_needs_the_actions_its_sentence_gives_each_kind_and_no_via_service_key():
@@ -2790,8 +3378,32 @@ def test_an_execution_role_needs_the_actions_its_sentence_gives_each_kind_and_no
     document = anchored()
     document["executionRole"] = found
     assert r.validate(document, []) == []
-    assert states_execution_role(source=None) == {}
     assert states_execution_role(documents=[KMS_KEY_ACTIONS]) == {}
+
+
+# A cryptographic operation's request in botocore without the context member, or no requests of AWS KMS at all.
+@pytest.mark.parametrize("requests", [
+    {"kms": {**STATES_REQUESTS["kms"], "Decrypt": {"CiphertextBlob": None}}},
+    {"kms": {**STATES_REQUESTS["kms"], "GenerateDataKey": {"KeyId": None}}},
+    {"states": {}},
+])
+def test_an_action_taking_the_context_whose_request_has_no_member_for_it_fails_rather_than_dropping_the_context(
+        requests):
+    with pytest.raises(ValueError, match="has no member EncryptionContext"):
+        states_forwarded(requests=requests)
+    with pytest.raises(ValueError, match="has no member EncryptionContext"):
+        states_execution_role(requests=requests)
+
+
+def test_an_action_the_reference_gives_no_context_key_carries_no_context_whatever_botocore_gives_it():
+    # DescribeKey's request is given the member here, yet it is no cryptographic operation in the reference.
+    requests = {"kms": {**STATES_REQUESTS["kms"], "DescribeKey": {"KeyId": None, "EncryptionContext": None}}}
+    assert "context" not in states_forwarded(requests=requests)["states"]["CreateStateMachine"][0]
+
+
+def test_the_vendored_step_functions_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_stepfunctions_kms_permissions(tmp_path / "stepfunctions-kms-permissions.json")
 
 
 @pytest.mark.parametrize("needed, message", [
@@ -3446,6 +4058,322 @@ def bedrock_actions(without: str | None = None, **resources: list[str]) -> dict:
         for action in BEDROCK_ANCHOR["Actions"] if action["Name"] != without]}
 
 
+CLUSTER_DOCUMENTATION = (
+    "<p>Creates a cluster.</p> <p> <b>Required permissions</b> </p> <dl> <dt>dsql:CreateCluster</dt> <dd> <p>Required "
+    "to create a cluster.</p> </dd> <dt>dsql:PutMultiRegionProperties</dt> <dd> <p>Permission to configure "
+    "multi-Region properties for a cluster.</p> </dd> <dt>dsql:AddPeerCluster</dt> <dd> <p>When specifying "
+    "<code>multiRegionProperties.clusters</code>, permission to add peer clusters.</p> <p>Resources:</p> <ul> <li> "
+    "<p>Local cluster: <code>arn:aws:dsql:region:account-id:cluster/*</code> </p> </li> <li> <p>Each peer cluster: "
+    "exact ARN of each specified peer cluster</p> </li> </ul> </dd> <dt>dsql:PutWitnessRegion</dt> <dd> <p>When "
+    "specifying <code>multiRegionProperties.witnessRegion</code>, permission to set a witness Region.</p> </dd> </dl>")
+
+
+def cluster_document(*extra: str, documentation: str = CLUSTER_DOCUMENTATION) -> tuple[dict, dict]:
+    """Aurora DSQL's reference listing CreateCluster as authorized by its own action and `extra`, each acting on a
+    cluster, and botocore's model of its client documenting the operation as `documentation` says."""
+    document = {"Name": "dsql", "Operations": [{"Name": "CreateCluster", "SDK": [{"Name": "dsql"}],
+                                                "AuthorizedActions": [{"Service": "dsql", "Name": name}
+                                                                      for name in ("CreateCluster", *extra)]}],
+        "Actions": [{"Name": name, "Resources": [{"Name": "Cluster"}]} for name in ("CreateCluster", *extra)]}
+    model = {"operations": {"CreateCluster": {"input": {"shape": "CreateClusterInput"},
+                                              "documentation": documentation}},
+             "shapes": {"CreateClusterInput": {"type": "structure", "members": {
+                 "multiRegionProperties": {"shape": "MultiRegionProperties"}}},
+                 "MultiRegionProperties": {"type": "structure", "members": {
+                     "witnessRegion": {"shape": "Region"}, "clusters": {"shape": "ClusterArnList"}}},
+                 "Region": {"type": "string"}, "ClusterArn": {"type": "string"},
+                 "ClusterArnList": {"type": "list", "member": {"shape": "ClusterArn"}}}}
+    return document, {"dsql": model}
+
+
+def test_botocore_documentation_needing_an_action_for_a_member_gives_it_where_the_request_gives_the_member():
+    document, models = cluster_document("AddPeerCluster", "PutWitnessRegion", "PutMultiRegionProperties")
+    peers = "multiRegionProperties.clusters.*"
+    found = r.documented_companions([document], models)
+    assert found == {"dsql": {"CreateCluster": [
+        {"action": "dsql:AddPeerCluster", "member": peers, "types": ["Cluster"], "callerPolicyWhenChained": False},
+        {"action": "dsql:AddPeerCluster", "member": peers, "on": [peers], "types": ["Cluster"],
+         "callerPolicyWhenChained": False},
+        {"action": "dsql:PutWitnessRegion", "member": "multiRegionProperties.witnessRegion", "types": ["Cluster"],
+         "callerPolicyWhenChained": False}]}}
+    built = anchored()
+    built["companions"] = found
+    assert r.validate(built, []) == []
+    # A sentence needing the action for each thing a member lists gives it too, and one another reading gives the
+    # operation is left to it.
+    listed = ("<p>Updates a cluster.</p> <important> <p>When you list peer clusters in "
+              "<code>multiRegionProperties.clusters</code>, you need dsql:AddPeerCluster for every peer cluster in "
+              "your request.</p> </important>")
+    document, models = cluster_document("AddPeerCluster", documentation=listed)
+    assert r.documented_companions([document], models)["dsql"]["CreateCluster"][1]["on"] == [peers]
+    assert r.documented_companions([document], models, {"dsql": {"CreateCluster": [
+        {"action": "dsql:AddPeerCluster"}]}}) == {}
+
+
+def test_words_after_the_verb_of_a_required_permission_name_the_member_it_is_needed_for():
+    document = {"Name": "elasticache", "Operations": [{"Name": "DeleteReplicationGroup", "SDK": [
+        {"Name": "elasticache"}], "AuthorizedActions": [{"Service": "elasticache", "Name": "DeleteReplicationGroup"},
+                                                        {"Service": "elasticache", "Name": "CreateSnapshot"}]}],
+                "Actions": [{"Name": "DeleteReplicationGroup", "Resources": [{"Name": "replicationgroup"}]},
+                            {"Name": "CreateSnapshot", "Resources": [{"Name": "replicationgroup"},
+                                                                     {"Name": "cluster"}]}]}
+    model = {"operations": {"DeleteReplicationGroup": {
+        "input": {"shape": "DeleteReplicationGroupMessage"},
+        "documentation": "<p>Deletes a group.</p> <note> <p>CreateSnapshot permission is required to create a final "
+                         "snapshot. Without this permission, the API call will fail.</p> </note>"}},
+        "shapes": {"String": {"type": "string"}, "DeleteReplicationGroupMessage": {"type": "structure", "members": {
+            "ReplicationGroupId": {"shape": "String"}, "FinalSnapshotIdentifier": {"shape": "String"}}}}}
+    assert r.documented_companions([document], {"elasticache": model}) == {"elasticache": {"DeleteReplicationGroup": [
+        {"action": "elasticache:CreateSnapshot", "member": "FinalSnapshotIdentifier", "types": ["replicationgroup"],
+         "callerPolicyWhenChained": False}]}}
+
+
+def copy_document(operation: str = "CopyDistribution", items: tuple[str, ...] = (
+        "GetDistribution", "CreateDistribution", "CopyDistribution")) -> tuple[dict, dict]:
+    """CloudFront's reference listing `operation` for the `cloudfront` client as authorized by its own action and each
+    of `items`, and botocore's model of its request, whose documentation requires each of `items`."""
+    listed = [{"Service": "cloudfront", "Name": name} for name in dict.fromkeys((operation, *items))]
+    document = {"Name": "cloudfront", "Operations": [{"Name": operation, "SDK": [{"Name": "cloudfront"}],
+                                                      "AuthorizedActions": listed}],
+                "Actions": [{"Name": name, "Resources": [{"Name": "distribution"}]}
+                            for name in dict.fromkeys((operation, *items, "CreateDistribution"))]}
+    links = "".join(f'<li> <p> <a href="https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_{item}.html">'
+                    f"{item}</a> </p> </li>" for item in items)
+    model = {"operations": {operation: {
+        "input": {"shape": "In"},
+        "documentation": f"<p>Creates a staging distribution.</p> <p>This API operation requires the following IAM "
+                         f"permissions:</p> <ul> {links} </ul>"}},
+        "shapes": {"String": {"type": "string"}, "In": {"type": "structure", "members": {
+            "PrimaryDistributionId": {"shape": "String"}}}}}
+    return document, {"cloudfront": model}
+
+
+def test_the_permissions_an_operations_documentation_requires_are_needed_on_every_request():
+    document, models = copy_document()
+    assert r.documented_companions([document], models) == {"cloudfront": {"CopyDistribution": [
+        {"action": "cloudfront:CreateDistribution", "always": True, "callerPolicyWhenChained": False},
+        {"action": "cloudfront:GetDistribution", "always": True, "callerPolicyWhenChained": False}]}}
+    # One the reference does not list for the operation is not read.
+    document["Operations"][0]["AuthorizedActions"] = document["Operations"][0]["AuthorizedActions"][:2]
+    assert r.documented_companions([document], models) == {"cloudfront": {"CopyDistribution": [
+        {"action": "cloudfront:GetDistribution", "always": True, "callerPolicyWhenChained": False}]}}
+
+
+def test_a_required_permission_is_checked_on_any_resource_without_a_type_and_unread_on_another_type():
+    document, models = copy_document()
+    for action in document["Actions"]:
+        if action["Name"] == "GetDistribution":
+            action["Resources"] = []
+        if action["Name"] == "CreateDistribution":
+            action["Resources"] = [{"Name": "origin-access-control"}]
+    assert r.documented_companions([document], models) == {"cloudfront": {"CopyDistribution": [
+        {"action": "cloudfront:GetDistribution", "always": True, "anyResource": True, "keys": {},
+         "callerPolicyWhenChained": False}]}}
+
+
+def test_a_required_permission_naming_no_action_fails_the_generation():
+    document, models = copy_document(items=("GetDistribution", "the distribution's origin"))
+    with pytest.raises(ValueError, match="lists 'the distribution's origin' among the IAM permissions"):
+        r.documented_companions([document], models)
+
+
+def test_an_operation_is_not_given_the_action_it_is_checked_as_for_a_companion():
+    document, models = copy_document("CreateDistributionWithTags", ("CreateDistribution", "GetDistribution"))
+    assert r.companions([document], None, models=models, renamed={
+        "cloudfront": {"CreateDistributionWithTags": "cloudfront:CreateDistribution"}}) == {
+        "cloudfront": {"CreateDistributionWithTags": [
+            {"action": "cloudfront:GetDistribution", "always": True, "callerPolicyWhenChained": False}]}}
+
+
+def stop_document(listed: bool = True) -> tuple[dict, dict]:
+    """RDS's reference listing StopDBInstance for the `rds` client, as authorized by rds:CreateDBSnapshot beside its own
+    action where `listed`, and botocore's model of its request."""
+    document = {"Name": "rds", "Operations": [{"Name": "StopDBInstance", "SDK": [{"Name": "rds"}],
+                                               "AuthorizedActions": [{"Service": "rds", "Name": "StopDBInstance"}]
+                                               + ([{"Service": "rds", "Name": "CreateDBSnapshot"}] if listed else [])}],
+                "Actions": [{"Name": "StopDBInstance", "Resources": [{"Name": "db"}, {"Name": "snapshot"}]},
+                            {"Name": "CreateDBSnapshot", "Resources": [{"Name": "db"}, {"Name": "snapshot"}]}]}
+    model = {"operations": {"StopDBInstance": {"input": {"shape": "StopDBInstanceMessage"}}},
+             "shapes": {"String": {"type": "string"}, "StopDBInstanceMessage": {"type": "structure", "members": {
+                 "DBInstanceIdentifier": {"shape": "String"}, "DBSnapshotIdentifier": {"shape": "String"}}}}}
+    return document, {"rds": model}
+
+
+STOP_REFUSED = {"refusals": [{"problem": "Problem: RDS Instances not stopping when Create RDS Snapshots is Enabled",
+                              "operation": "StopDBInstance", "action": "rds:CreateDBSnapshot"}]}
+
+
+def test_a_request_a_guide_says_was_refused_without_an_action_needs_it_for_the_member_naming_its_object():
+    document, models = stop_document()
+    assert r.refused_companions([document], STOP_REFUSED, models) == {"rds": {"StopDBInstance": [
+        {"action": "rds:CreateDBSnapshot", "member": "DBSnapshotIdentifier", "types": ["db", "snapshot"],
+         "callerPolicyWhenChained": False}]}}
+    assert r.refused_companions([document], None, models) == {}
+    # An action the reference does not list for the operation is not read.
+    document, models = stop_document(listed=False)
+    assert r.refused_companions([document], STOP_REFUSED, models) == {}
+
+
+def test_every_action_a_guide_says_one_request_was_refused_without_is_read():
+    document, models = stop_document()
+    document["Operations"][0]["AuthorizedActions"].append({"Service": "rds", "Name": "ModifyDBInstance"})
+    document["Actions"].append({"Name": "ModifyDBInstance", "Resources": [{"Name": "db"}]})
+    refusals = {"refusals": STOP_REFUSED["refusals"] + [
+        {"problem": "Problem: RDS Instances not stopping", "operation": "StopDBInstance",
+         "action": "rds:ModifyDBInstance"}]}
+    assert [companion["action"] for companion in r.refused_companions([document], refusals, models)["rds"][
+        "StopDBInstance"]] == ["rds:CreateDBSnapshot", "rds:ModifyDBInstance"]
+
+
+def test_a_refusal_whose_action_names_no_member_of_the_request_fails_the_generation():
+    document, models = stop_document()
+    del models["rds"]["shapes"]["StopDBInstanceMessage"]["members"]["DBSnapshotIdentifier"]
+    with pytest.raises(ValueError, match="whose DBSnapshot names no member of its request"):
+        r.refused_companions([document], STOP_REFUSED, models)
+    document, models = stop_document()
+    document["Actions"][1]["Resources"] = [{"Name": "cluster-snapshot"}]
+    with pytest.raises(ValueError, match="no type of the operation's own resources"):
+        r.refused_companions([document], STOP_REFUSED, models)
+
+
+@pytest.mark.parametrize("extra, documentation", [
+    # An entry saying no when, an action the reference does not list for the operation, or a tagging one.
+    ("PutMultiRegionProperties", CLUSTER_DOCUMENTATION),
+    ("TagResource", CLUSTER_DOCUMENTATION.replace("dsql:AddPeerCluster", "dsql:TagResource")),
+])
+def test_an_entry_saying_no_when_or_of_an_action_not_listed_or_tagging_gives_none(extra, documentation):
+    document, models = cluster_document(extra, documentation=documentation)
+    if extra == "TagResource":
+        document["Actions"][1]["Annotations"] = {"Properties": {"IsTaggingOnly": True}}
+    assert r.documented_companions([document], models) == {}
+
+
+def test_documentation_naming_a_member_its_request_does_not_hold_fails_the_generation():
+    document, models = cluster_document("AddPeerCluster", documentation=CLUSTER_DOCUMENTATION.replace(
+        "multiRegionProperties.clusters", "multiRegionProperties.peers"))
+    with pytest.raises(ValueError, match="does not hold as one member"):
+        r.documented_companions([document], models)
+
+
+def flag_document(namespace: str, operation: str, action: str, client: str, types: list[str],
+                  tagging: bool = False, own: list[str] | None = None) -> dict:
+    """`namespace`'s reference listing `operation` for `client` as authorized by its own action, which acts on `own`
+    (`types` unless given), and `action`, which acts on `types`, a tagging action where `tagging` says so."""
+    return {"Name": namespace, "Operations": [
+        {"Name": operation, "SDK": [{"Name": client}], "AuthorizedActions": [
+            {"Service": namespace, "Name": operation}, {"Service": namespace, "Name": action}]}],
+        "Actions": [{"Name": operation, "Resources": [{"Name": kind} for kind in (types if own is None else own)]},
+                    {"Name": action, "Resources": [{"Name": kind} for kind in types],
+                     **({"Annotations": {"Properties": {"IsTaggingOnly": True}}} if tagging else {})}]}
+
+
+def flag_model(operation: str, member: str, shape: str = "Boolean", **held: str) -> dict:
+    """botocore's model of a client whose `operation`'s request holds `member` of `shape`, located as `held` says."""
+    return {"operations": {operation: {"input": {"shape": f"{operation}Request"}}},
+            "shapes": {"Boolean": {"type": "boolean"}, "String": {"type": "string"},
+                       f"{operation}Request": {"type": "structure", "members": {
+                           member: {"shape": shape, **held}, "logGroupName": {"shape": "String"}}}}}
+
+
+def test_a_boolean_member_named_after_an_action_the_reference_lists_asks_for_it_when_set():
+    documents = [flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"],
+                               own=["log-group", "log-stream"]),
+                 flag_document("states", "TestState", "RevealSecrets", "stepfunctions", []),
+                 flag_document("emr-serverless", "GetDashboardForJobRun", "AccessSystemProfileLogs", "emr-serverless",
+                               ["jobRun"])]
+    models = {"logs": flag_model("GetLogEvents", "unmask"), "stepfunctions": flag_model("TestState", "revealSecrets"),
+              "emr-serverless": flag_model("GetDashboardForJobRun", "accessSystemProfileLogs",
+                                           location="querystring", locationName="accessSystemProfileLogs")}
+    found = r.member_flag_companions(documents, models)
+    assert found == {
+        "logs": {"GetLogEvents": [{"action": "logs:Unmask", "member": "unmask", "values": ["true"],
+                                   "types": ["log-group"], "callerPolicyWhenChained": False}]},
+        "states": {"TestState": [{"action": "states:RevealSecrets", "member": "revealSecrets", "values": ["true"],
+                                  "anyResource": True, "keys": {}, "callerPolicyWhenChained": False}]},
+        "emr-serverless": {"GetDashboardForJobRun": [
+            {"action": "emr-serverless:AccessSystemProfileLogs", "member": "?accessSystemProfileLogs",
+             "values": ["true"], "types": ["jobRun"], "callerPolicyWhenChained": False}]}}
+    document = anchored()
+    document["companions"] = found
+    assert r.validate(document, []) == []
+
+
+@pytest.mark.parametrize("document, models, given", [
+    # A member of the action's name that is no flag, or a flag the request sends in a header.
+    (flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"]),
+     {"logs": flag_model("GetLogEvents", "unmask", "String")}, None),
+    (flag_document("s3", "DeleteObject", "BypassGovernanceRetention", "s3", ["object"]),
+     {"s3": flag_model("DeleteObject", "BypassGovernanceRetention", location="header",
+                       locationName="x-amz-bypass-governance-retention")}, None),
+    # A tagging action, which a request's tags ask for.
+    (flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"], tagging=True),
+     {"logs": flag_model("GetLogEvents", "unmask")}, None),
+    # An action another reading already gives the operation.
+    (flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"]),
+     {"logs": flag_model("GetLogEvents", "unmask")},
+     {"logs": {"GetLogEvents": [{"action": "logs:Unmask", "member": "unmask"}]}}),
+    # A client the pinned botocore does not model.
+    (flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"]), {"logs": None}, None),
+    # An action of a type the operation's own action does not act on: GetLogEvents names a log stream.
+    (flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"], own=["log-stream"]),
+     {"logs": flag_model("GetLogEvents", "unmask")}, None),
+])
+def test_a_member_that_is_no_flag_of_the_action_or_an_action_given_otherwise_gives_none(document, models, given):
+    assert r.member_flag_companions([document], models, given) == {}
+
+
+def cluster_delete_model(member: str = "DeleteDBInstances", entry: str = "DBInstanceIdentifier") -> dict:
+    """botocore's model of RDS's DeleteDBCluster, whose response describes the cluster with the instances in it."""
+    model = flag_model("DeleteDBCluster", member)
+    model["operations"]["DeleteDBCluster"]["output"] = {"shape": "DeleteDBClusterResult"}
+    model["shapes"].update({
+        "DeleteDBClusterResult": {"type": "structure", "members": {"DBCluster": {"shape": "DBCluster"}}},
+        "DBCluster": {"type": "structure", "members": {"DBClusterMembers": {"shape": "DBClusterMemberList"},
+                                                       "DBClusterIdentifier": {"shape": "String"}}},
+        "DBClusterMemberList": {"type": "list", "member": {"shape": "DBClusterMember"}},
+        "DBClusterMember": {"type": "structure", "members": {entry: {"shape": "String"},
+                                                             "IsClusterWriter": {"shape": "Boolean"}}}})
+    return model
+
+
+def test_a_flag_named_after_an_actions_plural_asks_for_it_on_each_such_thing_the_resource_describes():
+    documents = [flag_document("rds", "DeleteDBCluster", "DeleteDBInstance", "rds", ["db"], own=["cluster"])]
+    assert r.member_flag_companions(documents, {"rds": cluster_delete_model()}) == {"rds": {"DeleteDBCluster": [
+        {"action": "rds:DeleteDBInstance", "member": "DeleteDBInstances", "values": ["true"],
+         "held": "DBClusterMembers.DBInstanceIdentifier", "types": ["db"], "callerPolicyWhenChained": False}]}}
+    # A description naming no such thing, or a plural that is no flag, gives none.
+    assert r.member_flag_companions(documents, {"rds": cluster_delete_model(entry="ClusterName")}) == {}
+    unflagged = cluster_delete_model()
+    unflagged["shapes"]["DeleteDBClusterRequest"]["members"]["DeleteDBInstances"]["shape"] = "String"
+    assert r.member_flag_companions(documents, {"rds": unflagged}) == {}
+    companion = {"action": "rds:DeleteDBInstance", "member": "DeleteDBInstances", "values": ["true"],
+                 "held": "DBClusterMembers.DBInstanceIdentifier", "types": ["db"]}
+    assert r._companion_source_holds("rds", companion)
+    for broken in ({"values": ["false"]}, {"held": "A.B.C"}, {"member": "Delete.Instances"}, {"types": []}):
+        assert not r._companion_source_holds("rds", {**companion, **broken}), broken
+
+
+def test_a_member_one_client_of_the_operation_holds_as_no_flag_gives_none():
+    document = flag_document("rds", "CreateDBCluster", "EnableVpcNetworking", "rds", ["cluster"])
+    document["Operations"][0]["SDK"].append({"Name": "neptune"})
+    models = {"rds": flag_model("CreateDBCluster", "EnableVPCNetworking"),
+              "neptune": flag_model("CreateDBCluster", "logGroupName")}
+    assert r.member_flag_companions([document], models)["rds"]["CreateDBCluster"][0]["member"] == "EnableVPCNetworking"
+    models["neptune"] = flag_model("CreateDBCluster", "EnableVPCNetworking", "String")
+    assert r.member_flag_companions([document], models) == {}
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "logs:Unmask", "member": "?unmask", "callerPolicyWhenChained": False},
+    {"action": "logs:Unmask", "member": "?unmask", "header": "x-unmask", "values": ["true"],
+     "callerPolicyWhenChained": False},
+])
+def test_a_flag_companion_naming_no_values_or_a_header_beside_a_query_member_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"logs": {"GetLogEvents": [companion]}}
+    assert r.validate(document, []) != []
+
+
 @pytest.mark.parametrize("documents, source, model, message", [
     ([bedrock_actions(RenderPrompt=[])], prompt_source(), prompt_runtime_model(), "gives it no resource type"),
     ([bedrock_actions("RenderPrompt")], prompt_source(), prompt_runtime_model(), "does not list"),
@@ -3463,6 +4391,81 @@ def test_prompt_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_g
                                                                                          message):
     with pytest.raises(ValueError, match=message):
         r.bedrock_prompt_companions(documents, source, {"bedrock-runtime": model})
+
+
+# What the Amazon Bedrock user guide gives of applying a guardrail, as fetch_bedrock_guardrail_permissions.py and
+# fetch_bedrock_guardrail_conditions.py vendor it.
+GUARDRAIL_PERMISSIONS = {"actions": [
+    {"action": "bedrock:ApplyGuardrail",
+     "sentence": "bedrock:ApplyGuardrail – Required to apply a guardrail during model invocation."},
+    {"action": "bedrock:GetGuardrail",
+     "sentence": "bedrock:GetGuardrail – Required to use a guardrail during model invocation."}]}
+GUARDRAIL_COMPANIONS = [{"action": f"bedrock:{name}", "keyResource": "bedrock:GuardrailIdentifier",
+                         "callerPolicyWhenChained": False} for name in ("ApplyGuardrail", "GetGuardrail")]
+
+
+def guardrail_keys(operations: list[str] = RENDERING, kind: str = "guardrail") -> dict:
+    return {"keys": [{"key": "bedrock:GuardrailIdentifier", "operations": operations, "member": "guardrailIdentifier",
+                      "type": kind, "arn": "arn:${Partition}:bedrock:${Region}:${Account}:guardrail/${GuardrailId}"}]}
+
+
+def guarding(applying: list[str] = RENDERING, kinds: tuple[str, ...] = ("guardrail", "guardrail-profile")) -> dict:
+    """Bedrock's anchor with `applying` listing bedrock:ApplyGuardrail beside their own action, which acts on
+    `kinds`. No operation lists bedrock:GetGuardrail beside its own, as in the reference."""
+    return {**BEDROCK_ANCHOR, "Operations": [
+        {**operation, "AuthorizedActions": [*operation["AuthorizedActions"],
+                                            *([{"Service": "bedrock", "Name": "ApplyGuardrail"}]
+                                              if operation["Name"] in applying else [])]}
+        for operation in BEDROCK_ANCHOR["Operations"]],
+        "Actions": [{**action, "Resources": [{"Name": kind} for kind in kinds]}
+                    if action["Name"] == "ApplyGuardrail" else action for action in BEDROCK_ANCHOR["Actions"]]}
+
+
+def test_a_model_invocation_applying_a_guardrail_needs_applying_and_getting_it_on_the_guardrail_it_names():
+    found = r.bedrock_guardrail_companions([guarding()], GUARDRAIL_PERMISSIONS, guardrail_keys())["bedrock"]
+    # The operations are those the key page says apply a guardrail; ApplyGuardrail is checked as the action itself.
+    assert sorted(found) == RENDERING
+    for operation in RENDERING:
+        assert found[operation] == GUARDRAIL_COMPANIONS
+    # The prerequisites are enough on their own: the reference lists bedrock:GetGuardrail for none of them.
+    assert r.bedrock_guardrail_companions([guarding(applying=[])], GUARDRAIL_PERMISSIONS,
+                                          guardrail_keys())["bedrock"] == found
+    document = anchored()
+    document["companions"] = {"bedrock": found}
+    assert r.validate(document, []) == []
+    assert r.bedrock_guardrail_companions([guarding()], None, guardrail_keys()) == {}
+
+
+def test_a_key_resource_of_another_namespace_is_malformed():
+    document = anchored()
+    document["companions"] = {"bedrock": {"Converse": [{"action": "bedrock:ApplyGuardrail",
+                                                        "keyResource": "kms:EncryptionContextKeys",
+                                                        "callerPolicyWhenChained": False}]}}
+    assert r.validate(document, []) != []
+
+
+def without_action(document: dict, name: str) -> dict:
+    return {**document, "Actions": [action for action in document["Actions"] if action["Name"] != name]}
+
+
+def with_action_on(document: dict, name: str, kinds: tuple[str, ...]) -> dict:
+    return {**document, "Actions": [{**action, "Resources": [{"Name": kind} for kind in kinds]}
+                                    if action["Name"] == name else action for action in document["Actions"]]}
+
+
+@pytest.mark.parametrize("documents, keys, message", [
+    ([guarding(kinds=("guardrail-profile",))], guardrail_keys(), "gives 0 keys"),
+    ([guarding()], guardrail_keys(kind="prompt"), "gives 0 keys"),
+    ([with_action_on(guarding(), "GetGuardrail", ("guardrail-profile",))], guardrail_keys(), "gives 0 keys"),
+    ([guarding()], guardrail_keys(RENDERING[1:]), "names no guardrail in"),
+    ([guarding()], guardrail_keys([*RENDERING, "InvokeAgent"]), "lists no operation"),
+    ([without_action(guarding(), "ApplyGuardrail")], guardrail_keys(), "does not list"),
+    ([without_action(guarding(), "GetGuardrail")], guardrail_keys(), "does not list"),
+])
+def test_guardrail_permissions_the_reference_or_the_key_page_do_not_bear_out_fail_the_generation(documents, keys,
+                                                                                                 message):
+    with pytest.raises(ValueError, match=message):
+        r.bedrock_guardrail_companions(documents, GUARDRAIL_PERMISSIONS, keys)
 
 
 # What the trusted access programs pages give, as fetch_bedrock_scope_permissions.py vendors them.
@@ -3560,14 +4563,14 @@ def test_scope_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_ge
 
 
 @pytest.mark.parametrize("companion", [
-    # A member on its own, or no keys, for one checked on *.
-    {"action": "organizations:DescribeOrganization", "member": "modelProvider", "values": ["openai"],
-     "anyResource": True, "keys": {}, "callerPolicyWhenChained": False},
+    # A member on its own any value of which calls for it, or no keys, for one checked on *.
+    {"action": "organizations:DescribeOrganization", "member": "modelProvider", "anyResource": True, "keys": {},
+     "callerPolicyWhenChained": False},
     {"action": "organizations:DescribeOrganization", "member": "/modelProvider", "values": ["openai"],
      "anyResource": True, "callerPolicyWhenChained": False},
     {"action": "organizations:DescribeOrganization", "member": "/modelProvider", "values": [],
      "anyResource": True, "keys": {}, "callerPolicyWhenChained": False},
-    {"action": "organizations:DescribeOrganization", "member": "/model-provider", "anyResource": True, "keys": {},
+    {"action": "organizations:DescribeOrganization", "member": "/model provider", "anyResource": True, "keys": {},
      "callerPolicyWhenChained": False},
     # Checked on what a slash naming no label of the URI names, on paths out of order or repeated, or of no type.
     {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["/model.provider"], "types": ["foundation-model"],
@@ -3582,6 +4585,10 @@ def test_scope_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_ge
     {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["a.b"], "callerPolicyWhenChained": False},
     {"action": "bedrock:InvokeModel", "member": "a..b", "on": ["a..b"], "types": ["foundation-model"],
      "callerPolicyWhenChained": False},
+    # Another namespace's action on a type that namespace does not give, or on no member's value.
+    {"action": "secretsmanager:GetSecretValue", "member": "a.b", "on": ["a.b"], "types": ["foundation-model"],
+     "callerPolicyWhenChained": False},
+    {"action": "secretsmanager:GetSecretValue", "member": "a.b", "types": ["Secret"], "callerPolicyWhenChained": False},
 ])
 def test_a_malformed_companion_a_path_to_a_member_calls_for_is_rejected(companion):
     document = anchored()
@@ -3639,3 +4646,402 @@ def test_a_malformed_secret_reference_is_refused(reference):
     document = anchored()
     document["secretReferences"] = {"ssm:GetParameter": reference}
     assert any("secretReferences ssm:GetParameter" in problem for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# API Gateway's additional authorization controls
+# --------------------------------------------------------------------------- #
+
+def _members(**members) -> dict:
+    return {"type": "structure", "members": {name: spec if isinstance(spec, dict) else {"shape": spec}
+                                             for name, spec in members.items()}}
+
+
+def _apigateway_model() -> dict:
+    """A REST API, a domain name holding mutual TLS settings, a portal including products, and their routes."""
+    label = {"shape": "String", "location": "uri"}
+    shapes = {
+        "String": {"type": "string"}, "Blob": {"type": "blob"},
+        "Strings": {"type": "list", "member": {"shape": "String"}},
+        "MapOfString": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+        "Op": {"type": "string", "enum": ["add", "remove", "replace", "move", "copy", "test"]},
+        "PatchOperation": _members(op="Op", path="String", value="String"),
+        "PatchOperations": {"type": "list", "member": {"shape": "PatchOperation"}},
+        "MutualTlsAuthentication": _members(truststoreUri="String"),
+        "RestApi": _members(id="String", name="String", policy="String"),
+        "DomainName": _members(domainName="String", domainNameArn="String",
+                               mutualTlsAuthentication="MutualTlsAuthentication"),
+        "Portal": _members(portalId="String", includedPortalProductArns="Strings"),
+        "CreateRestApiRequest": _members(name="String", policy="String", tags="MapOfString"),
+        "UpdateRestApiRequest": _members(restApiId={**label, "locationName": "restapi_id"},
+                                         patchOperations="PatchOperations"),
+        "ImportRestApiRequest": {**_members(body="Blob"), "payload": "body"},
+        "DomainNameRequest": _members(domainName={**label, "locationName": "domain_name"}),
+        "UpdateDomainNameRequest": _members(domainName={**label, "locationName": "domain_name"},
+                                            patchOperations="PatchOperations"),
+        "TagResourceRequest": _members(resourceArn={**label, "locationName": "resource_arn"}, tags="MapOfString"),
+        "PortalRequest": _members(portalId={**label, "locationName": "portalId"}),
+    }
+    routes = {"CreateRestApi": ("POST", "CreateRestApiRequest", "RestApi"),
+              "UpdateRestApi": ("PATCH", "UpdateRestApiRequest", "RestApi"),
+              "ImportRestApi": ("POST", "ImportRestApiRequest", "RestApi"),
+              "GetDomainName": ("GET", "DomainNameRequest", "DomainName"),
+              "UpdateDomainName": ("PATCH", "UpdateDomainNameRequest", "DomainName"),
+              "DeleteDomainName": ("DELETE", "DomainNameRequest", None),
+              "TagResource": ("PUT", "TagResourceRequest", None),
+              "GetPortal": ("GET", "PortalRequest", "Portal"),
+              "PublishPortal": ("POST", "PortalRequest", None)}
+    operations = {name: {"http": {"method": method, "requestUri": "/"}, "input": {"shape": request},
+                         **({"output": {"shape": output}} if output else {})}
+                  for name, (method, request, output) in routes.items()}
+    return {"metadata": {"protocol": "rest-json", "apiVersion": "2015-07-09"}, "operations": operations,
+            "shapes": shapes}
+
+
+APIGATEWAY_LISTED = {"CreateRestApi": ["POST", "UpdateRestApiPolicy"],
+                     "UpdateRestApi": ["DELETE", "PATCH", "UpdateRestApiPolicy"],
+                     "ImportRestApi": ["POST", "UpdateRestApiPolicy"],
+                     "UpdateDomainName": ["AddCertificateToDomain", "PATCH", "RemoveCertificateFromDomain"],
+                     "DeleteDomainName": ["DELETE", "RemoveCertificateFromDomain"],
+                     "TagResource": ["PATCH", "PUT"],
+                     "PublishPortal": ["GetPortalProduct", "POST"]}
+APIGATEWAY_TYPES = {"UpdateRestApiPolicy": ["RestApi"], "AddCertificateToDomain": ["DomainName"],
+                    "RemoveCertificateFromDomain": ["DomainName"], "GetPortalProduct": ["PortalProduct"],
+                    "PATCH": ["DomainName", "RestApi"]}
+APIGATEWAY_SOURCE = {
+    "actions": [{"model": "apigateway", "action": "AddCertificateToDomain",
+                 "description": "Grants permission to add certificates for mutual TLS authentication to a domain name"},
+                {"model": "apigateway", "action": "RemoveCertificateFromDomain",
+                 "description": "Grants permission to remove certificates for mutual TLS authentication from a domain "
+                                "name"}],
+    "tagging": {"action": "PATCH"},
+    "policy": {"extension": "x-amazon-apigateway-policy", "description": "Specifies a resource policy for a REST API."}}
+APIGATEWAY_ROLES = {"patchPath": {"model": "apigateway"},
+                    "documents": [{"model": "apigateway", "operation": "ImportRestApi", "member": "body"}]}
+
+
+def _apigateway_reference() -> dict:
+    return {"Name": "apigateway",
+            "Actions": [{"Name": name, "Resources": [{"Name": kind} for kind in kinds]}
+                        for name, kinds in APIGATEWAY_TYPES.items()],
+            "Operations": [{"Name": name, "SDK": [{"Name": "apigateway", "Method": name, "Package": "Boto3"}],
+                            "AuthorizedActions": [{"Service": "apigateway", "Name": action} for action in listed]}
+                           for name, listed in APIGATEWAY_LISTED.items()]}
+
+
+def test_api_gateway_s_controls_are_bound_to_what_the_request_carries_or_the_resource_holds():
+    found, unbound = r.apigateway_companions([_apigateway_reference()], APIGATEWAY_SOURCE, APIGATEWAY_ROLES,
+                                             models={"apigateway": _apigateway_model()})
+    policy = {"action": "apigateway:UpdateRestApiPolicy", "callerPolicyWhenChained": False}
+    certificate = {"callerPolicyWhenChained": False}
+    assert found == {"apigateway": {
+        # By its name: a create carrying the member, an update patching its path, an import's definition giving it.
+        "CreateRestApi": [{**policy, "member": "policy"}],
+        "UpdateRestApi": [{**policy, "member": "patchOperations[path=/policy].op"}],
+        "ImportRestApi": [{**policy, "member": "x-amazon-apigateway-policy"}],
+        # By its description, each for the patch operation of its verb, and held where the request names no such patch.
+        "UpdateDomainName": [
+            {"action": "apigateway:AddCertificateToDomain", **certificate,
+             "member": "patchOperations[path=/mutualTlsAuthentication].op", "values": ["add"]},
+            {"action": "apigateway:RemoveCertificateFromDomain", **certificate,
+             "member": "patchOperations[path=/mutualTlsAuthentication].op", "values": ["remove"]}],
+        "DeleteDomainName": [{"action": "apigateway:RemoveCertificateFromDomain", **certificate,
+                              "held": "mutualTlsAuthentication"}],
+        # By its types, on the ARNs the record holds of them, and tags' PATCH on the resource the URI names.
+        "PublishPortal": [{"action": "apigateway:GetPortalProduct", "held": "includedPortalProductArns",
+                           "types": ["PortalProduct"], "callerPolicyWhenChained": False}],
+        "TagResource": [{"action": "apigateway:PATCH", "member": "/resource_arn", "on": ["/resource_arn"],
+                         "types": ["DomainName", "RestApi"], "callerPolicyWhenChained": False}]}}
+    # Another method listed beside the route's own is bound to nothing a source names.
+    assert unbound == ["UpdateRestApi (apigateway): DELETE"]
+
+
+def test_api_gateway_s_controls_need_their_sources():
+    assert r.apigateway_companions([_apigateway_reference()], None, APIGATEWAY_ROLES,
+                                   models={"apigateway": _apigateway_model()}) == ({}, [])
+    # Without the patch path's model or the imported documents, a patch or a definition binds nothing.
+    found, unbound = r.apigateway_companions([_apigateway_reference()], APIGATEWAY_SOURCE, {},
+                                             models={"apigateway": _apigateway_model()})
+    assert "UpdateRestApi" not in found["apigateway"] and "ImportRestApi" not in found["apigateway"]
+    assert "UpdateRestApi (apigateway): UpdateRestApiPolicy" in unbound
+    assert "ImportRestApi (apigateway): UpdateRestApiPolicy" in unbound
+
+
+# --------------------------------------------------------------------------- #
+# stepFunctionsTasks: the calls of a task's integration, the HTTP Task's checks, the keys of a task's assumed role
+# --------------------------------------------------------------------------- #
+
+STATE_MACHINE_FORMAT = "arn:${Partition}:states:${Region}:${Account}:stateMachine:${StateMachineName}"
+EXECUTION_FORMAT = "arn:${Partition}:states:${Region}:${Account}:execution:${StateMachineName}:${ExecutionId}"
+STATES_TASKS = {"Name": "states", "Operations": [], "Actions": [
+    {"Name": "InvokeHTTPEndpoint"}, {"Name": "StartExecution", "Resources": [{"Name": "statemachine"}]},
+    {"Name": "DescribeExecution", "Resources": [{"Name": "execution"}, {"Name": "express"}]},
+    {"Name": "RedriveExecution", "Resources": [{"Name": "execution"}]}],
+                "Resources": [{"Name": "activity", "ARNFormats": ["arn:${Partition}:states:${Region}:${Account}:"
+                                                                  "activity:${ActivityName}"]},
+                              {"Name": "execution", "ARNFormats": [EXECUTION_FORMAT]},
+                              {"Name": "labelled execution", "ARNFormats": [
+                                  "arn:${Partition}:states:${Region}:${Account}:execution:${StateMachineName}/"
+                                  "${MapRunLabel}:${ExecutionId}"]},
+                              {"Name": "statemachine", "ARNFormats": [STATE_MACHINE_FORMAT]}],
+                "ConditionKeys": [{"Name": "states:HTTPEndpoint"}, {"Name": "states:HTTPMethod"}]}
+EMR_TASKS = {"Name": "elasticmapreduce", "Operations": [], "Actions": [
+    {"Name": "RunJobFlow"}, {"Name": "ListInstanceFleets"}, {"Name": "ModifyInstanceFleet"},
+    {"Name": "AddJobFlowSteps"}, {"Name": "DescribeStep"}, {"Name": "CancelSteps"}]}
+ECS_TASKS = {"Name": "ecs", "Operations": [], "Actions": [
+    {"Name": "RunTask"}, {"Name": "StopTask"}, {"Name": "DescribeTasks"}, {"Name": "DescribeTaskDefinition"},
+    {"Name": "TagResource"}]}
+EVENTS_TASKS = {"Name": "events", "Operations": [],
+                "Actions": [{"Name": "RetrieveConnectionCredentials", "Resources": [{"Name": "connection"}]},
+                            {"Name": "PutTargets"}, {"Name": "PutRule"}, {"Name": "DescribeRule"}],
+                "Resources": [{"Name": "connection", "ARNFormats": [
+                    "arn:${Partition}:events:${Region}:${Account}:connection/${ConnectionName}"]}]}
+SECRETS_TASKS = {**SECRETS_OPERATIONS, "Operations": []}
+STS_TASKS = {"Name": "sts", "Operations": [], "Actions": [
+    {"Name": "AssumeRole", "ActionConditionKeys": ["sts:ExternalId", "sts:RoleSessionName"],
+     "Resources": [{"Name": "role"}]}]}
+IAM_TASKS = {"Name": "iam", "Operations": [], "Actions": [], "Resources": [
+    {"Name": "role", "ARNFormats": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"]}]}
+TASK_DOCUMENTS = [STATES_TASKS, EMR_TASKS, ECS_TASKS, EVENTS_TASKS, SECRETS_TASKS, STS_TASKS, IAM_TASKS]
+FLEET_FIRST = {"operation": "ListInstanceFleets", "member": "InstanceFleetId",
+               "sentence": "At runtime the InstanceFleetId is determined automatically by the service integration by "
+                           "calling ListInstanceFleets and parsing the result."}
+MACHINE = "arn:aws:states:us-east-2:111122223333:stateMachine:testCrossAccount"
+TRUST = {"page": "concepts", "sentence": "The `sts:ExternalId` field further controls who can assume the role.",
+         "statement": {"actions": ["sts:AssumeRole"], "principal": {"AWS": "arn:aws:iam::111122223333:role/Execution"},
+                       "conditions": {"StringEquals": {"sts:ExternalId": MACHINE}}}}
+
+
+def task_source() -> dict:
+    return {
+        "integrations": [{"page": "connect-emr", "service": "elasticmapreduce", "apis": [
+            {"api": "createCluster", "operations": ["RunJobFlow"]},
+            {"api": "createCluster.sync", "operations": ["RunJobFlow"]},
+            {"api": "modifyInstanceFleetByName", "operations": ["ModifyInstanceFleet"], "calledFirst": FLEET_FIRST},
+            {"api": "addStep", "operations": ["AddJobFlowSteps"]},
+            {"api": "cancelStep", "operations": ["CancelSteps"]}]}],
+        "httpTask": {
+            "resource": "http:invoke",
+            "permissions": ["states:InvokeHTTPEndpoint", "events:RetrieveConnectionCredentials",
+                            "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"],
+            "policy": [
+                {"actions": ["states:InvokeHTTPEndpoint"],
+                 "resources": ["arn:aws:states:us-east-2:123456789012:stateMachine:myStateMachine"],
+                 "conditions": {"StringEquals": {"states:HTTPMethod": "GET"},
+                                "StringLike": {"states:HTTPEndpoint": "https://api.stripe.com/*"}}},
+                {"actions": ["events:RetrieveConnectionCredentials"],
+                 "resources": ["arn:aws:events:us-east-2:123456789012:connection/oauth_connection/aeabd89e"]},
+                {"actions": ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"],
+                 "resources": ["arn:aws:secretsmanager:*:*:secret:events!connection/*"]}],
+            "scopes": [{"action": "states:InvokeHTTPEndpoint", "resource": "state machine", "sentence": "You can..."}],
+            "fields": {"ApiEndpoint": ["https://api.stripe.com/v1/customers"], "Method": ["GET"]}},
+        "assumedRoles": [copy.deepcopy(TRUST), {**copy.deepcopy(TRUST), "page": "tutorial"}],
+        "syncTasks": {
+            "polling": {"sentence": "Polling ...", "named": ["Describe", "Get"]},
+            "events": {"sentence": "... so the role requires ...",
+                       "named": ["events:PutTargets", "events:PutRule", "events:DescribeRule"]},
+            "cancelling": {"sentence": "Cancelling ...", "named": ["Cancel", "Stop", "Terminate", "Delete"]},
+            "integrations": [
+                {"page": "connect-ecs", "service": "ecs", "sync": ["runTask"], "policies": [
+                    {"heading": None, "tab": "Run a Job (.sync)", "pattern": "sync", "statements": [
+                        {"actions": ["ecs:RunTask", "ecs:StopTask", "ecs:DescribeTasks", "ecs:TagResource",
+                                     "ecs:DescribeTaskDefinition", "iam:PassRole"], "resources": ["*"]},
+                        {"actions": ["events:PutTargets", "events:PutRule", "events:DescribeRule"],
+                         "resources": ["arn:aws:events:us-east-1:1:rule/StepFunctionsGetEventsForECSTaskRule"]}]},
+                    {"heading": None, "tab": "Request Response and Callback (.waitForTaskToken)", "pattern": "other",
+                     "statements": [{"actions": ["ecs:RunTask", "ecs:TagResource", "ecs:DescribeTaskDefinition"],
+                                     "resources": ["*"]}]}]},
+                {"page": "connect-emr", "service": "elasticmapreduce", "sync": ["addStep"], "policies": [
+                    {"heading": "`addStep`", "api": "addStep", "statements": [{"actions": [
+                        "elasticmapreduce:AddJobFlowSteps", "elasticmapreduce:describeStep",
+                        "elasticmapreduce:CancelSteps"]}]},
+                    {"heading": "`cancelStep`", "api": "cancelStep",
+                     "statements": [{"actions": ["elasticmapreduce:CancelSteps"]}]}]},
+                # A page with no policy, saying where its permissions are instead, gives nothing.
+                {"page": "connect-emr-eks", "service": "emr-containers", "sync": ["startJobRun"], "policies": [],
+                 "permissionsAt": "To learn about configuring IAM permissions ..., see [How Step Functions ...]"}]},
+        "distributedMap": [
+            {"section": "Example of IAM policy for running a Distributed Map state", "statements": [
+                {"actions": ["states:StartExecution"], "resources": ["arn:aws:states:us-east-1:1:stateMachine:m"]},
+                {"actions": ["states:DescribeExecution"], "resources": ["arn:aws:states:us-east-1:1:execution:m:*"]}]},
+            {"section": "Example of IAM policy for redriving a Distributed Map", "statements": [
+                {"actions": ["states:RedriveExecution"],
+                 "resources": ["arn:aws:states:us-east-2:1:execution:m/label:*"]}]}]}
+
+
+def test_a_task_needs_what_the_guide_says_its_calls_and_the_http_task_need():
+    assert r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()) == {
+        "calls": {"elasticmapreduce:addStep": ["elasticmapreduce:AddJobFlowSteps"],
+                  "elasticmapreduce:cancelStep": ["elasticmapreduce:CancelSteps"],
+                  "elasticmapreduce:createCluster": ["elasticmapreduce:RunJobFlow"],
+                  "elasticmapreduce:modifyInstanceFleetByName": ["elasticmapreduce:ListInstanceFleets",
+                                                                 "elasticmapreduce:ModifyInstanceFleet"]},
+        "http": {"resource": "http:invoke", "checks": [
+            {"action": "states:InvokeHTTPEndpoint", "type": "statemachine",
+             "keys": {"states:HTTPEndpoint": "ApiEndpoint", "states:HTTPMethod": "Method"}},
+            {"action": "events:RetrieveConnectionCredentials", "type": "connection"},
+            {"action": "secretsmanager:GetSecretValue", "type": "Secret"},
+            {"action": "secretsmanager:DescribeSecret", "type": "Secret"}]},
+        "assumedRole": {"action": "sts:AssumeRole", "keys": {"sts:ExternalId": {"namespace": "states",
+                                                                                "type": "statemachine"}}},
+        # What a .sync task needs besides its own call and its other patterns' grants (DescribeTaskDefinition), by
+        # the guide's verbs, each spelled as the reference spells it; an API needing nothing more is left out.
+        "sync": {"ecs:RunTask": {"poll": ["ecs:DescribeTasks"], "cancel": ["ecs:StopTask"],
+                                 "events": ["events:DescribeRule", "events:PutRule", "events:PutTargets"]},
+                 "elasticmapreduce:AddJobFlowSteps": {"poll": ["elasticmapreduce:DescribeStep"],
+                                                      "cancel": ["elasticmapreduce:CancelSteps"], "events": []}},
+        # A Map Run's needs by purpose, each on the one type of the action its resource fits.
+        "distributedMap": {"redriving": [{"action": "states:RedriveExecution", "type": "execution"}],
+                           "running": [{"action": "states:StartExecution", "type": "statemachine"},
+                                       {"action": "states:DescribeExecution", "type": "execution"}]}}
+
+
+def test_a_reference_without_step_functions_gives_no_task_needs():
+    assert r.stepfunctions_tasks([EMR_TASKS], task_source()) == {}
+
+
+def _changed_source(change) -> dict:
+    source = task_source()
+    change(source)
+    return source
+
+
+@pytest.mark.parametrize("change", [
+    # A call the reference does not list, and a .sync row naming other calls than its API's.
+    lambda source: source["integrations"][0]["apis"][0].update(operations=["CreateCluster"]),
+    lambda source: source["integrations"][0]["apis"][1].update(operations=["RunJobFlow", "ListInstanceFleets"]),
+    # A permission granted in no statement or in two, on a resource no type of it fits, or that the reference lacks.
+    lambda source: source["httpTask"]["policy"].pop(1),
+    lambda source: source["httpTask"]["policy"].append(copy.deepcopy(source["httpTask"]["policy"][1])),
+    lambda source: source["httpTask"]["policy"][1].update(resources=["arn:aws:events:us-east-2:1:rule/r"]),
+    lambda source: source["httpTask"]["permissions"].append("events:RetrieveCredentials"),
+    # An action of no resource type the page scopes nowhere.
+    lambda source: source["httpTask"].update(scopes=[]),
+    # A condition on a key the reference does not list, matching no field or several, or of another operator.
+    lambda source: source["httpTask"]["policy"][0]["conditions"]["StringEquals"].update({"states:Other": "GET"}),
+    lambda source: source["httpTask"]["policy"][0]["conditions"]["StringEquals"].update({"states:HTTPMethod": "PUT"}),
+    lambda source: source["httpTask"]["fields"].update(Path=["GET"]),
+    lambda source: source["httpTask"]["policy"][0].update(conditions={"ArnLike": {"states:HTTPMethod": "GET"}}),
+    # A trust policy conditioning a key the reference does not list for the action, or on no resource of it, or
+    # differing between the pages.
+    lambda source: source["assumedRoles"][0]["statement"].update(
+        conditions={"StringEquals": {"sts:SourceIdentity": MACHINE}}),
+    lambda source: source["assumedRoles"][0]["statement"].update(
+        conditions={"StringEquals": {"sts:ExternalId": "my-external-id"}}),
+    lambda source: source["assumedRoles"][1]["statement"].update(conditions={}),
+    lambda source: source["assumedRoles"][0]["statement"].update(principal={"Service": "states.amazonaws.com"}),
+    lambda source: source.update(assumedRoles=[]),
+    # An events action, or one of the API's own namespace, the reference does not list.
+    lambda source: source["syncTasks"]["events"]["named"].append("events:PutEvents"),
+    lambda source: source["syncTasks"]["integrations"][0]["policies"][0]["statements"][0]["actions"].append(
+        "ecs:DescribeTask"),
+    # A policy whose own call is neither named as its API nor given by the guide's table.
+    lambda source: source["syncTasks"]["integrations"][0].update(sync=["runTasks"]),
+    # A page with no policy not saying where its permissions are.
+    lambda source: source["syncTasks"]["integrations"][2].pop("permissionsAt"),
+    # No policy for running a Distributed Map, whose run Floci checks.
+    lambda source: source["distributedMap"].pop(0),
+    # A Distributed Map policy saying no purpose, or granted on a resource no type of its action fits.
+    lambda source: source["distributedMap"][0].update(section="Distributed Map permissions"),
+    lambda source: source["distributedMap"][0]["statements"][1].update(
+        resources=["arn:aws:states:us-east-1:1:stateMachine:m"]),
+    # A statement granted on a resource that fits its action's type, and on one that fits none.
+    lambda source: source["distributedMap"][0]["statements"][0].update(
+        resources=["arn:aws:states:us-east-1:1:stateMachine:m", "arn:aws:states:us-east-1:1:activity:a"]),
+])
+def test_a_guide_the_reference_does_not_bear_out_fails_the_generation(change):
+    with pytest.raises(ValueError):
+        r.stepfunctions_tasks(TASK_DOCUMENTS, _changed_source(change))
+
+
+@pytest.mark.parametrize("broken", [
+    {"calls": {}, "http": {}, "assumedRole": {}, "sync": {}, "distributedMap": {}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()), "calls": {"elasticmapreduce:addStep": ["emr:AddSteps"]}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "http": {"resource": "http:invoke", "checks": [{"action": "states:InvokeHTTPEndpoint"}]}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "assumedRole": {"action": "sts:AssumeRole", "keys": {"sts:ExternalId": "statemachine"}}},
+    # A poll of another namespace than the call's, a .sync task needing nothing, unsorted needs, no Map needs.
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "sync": {"ecs:RunTask": {"poll": ["events:DescribeRule"], "cancel": [], "events": []}}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "sync": {"ecs:RunTask": {"poll": [], "cancel": [], "events": []}}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "sync": {"ecs:RunTask": {"poll": ["ecs:Get", "ecs:Describe"], "cancel": [], "events": []}}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()), "distributedMap": {}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "distributedMap": {"redriving": [{"action": "states:RedriveExecution", "type": "execution"}]}},
+    {key: value for key, value in r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()).items() if key != "sync"},
+])
+def test_a_malformed_step_functions_task_section_is_refused(broken):
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    document["stepFunctionsTasks"] = r.stepfunctions_tasks(TASK_DOCUMENTS, task_source())
+    assert r.validate(document, []) == []
+    assert any(problem.startswith("stepFunctionsTasks is not") for problem in
+               r.validate(dict(document, stepFunctionsTasks=broken), []))
+
+
+# --------------------------------------------------------------------------- #
+# companions: the secret a Data API request names, read as its caller
+# --------------------------------------------------------------------------- #
+
+def data_api_models() -> dict:
+    """botocore's Data API request naming the cluster and the secret by ARN, and Secrets Manager's naming its secret by
+    an id."""
+    return {"rds-data": {"operations": {"ExecuteStatement": {"input": {"shape": "ExecuteStatementRequest"}}},
+                         "shapes": {"Arn": {"type": "string"}, "SqlStatement": {"type": "string"},
+                                    "ExecuteStatementRequest": {"type": "structure", "members": {
+                                        "resourceArn": {"shape": "Arn"}, "secretArn": {"shape": "Arn"},
+                                        "sql": {"shape": "SqlStatement"}}}}},
+            "secretsmanager": {"operations": {"GetSecretValue": {"input": {"shape": "GetSecretValueRequest"}}},
+                               "shapes": {"SecretIdType": {"type": "string"},
+                                          "GetSecretValueRequest": {"type": "structure", "members": {
+                                              "SecretId": {"shape": "SecretIdType"}}}}}}
+
+
+def data_api_source(*statements: dict) -> dict:
+    return {"minimumPolicy": {"statements": list(statements) or [
+        {"actions": ["secretsmanager:GetSecretValue"],
+         "resources": ["arn:aws:secretsmanager:*:*:secret:rds-db-credentials/*"]},
+        {"actions": ["rds-data:ExecuteStatement"], "resources": ["arn:aws:rds:us-east-2:111122223333:cluster:prod"]}]}}
+
+
+def test_another_namespaces_companion_on_what_the_request_names_is_of_that_namespaces_types():
+    document = anchored()
+    document["companions"] = {"rds-data": {"ExecuteStatement": [
+        {"action": "secretsmanager:GetSecretValue", "member": "secretArn", "on": ["secretArn"], "types": ["Secret"],
+         "callerPolicyWhenChained": False}]}}
+    assert r.validate(document, [], types={"secretsmanager": frozenset({"Secret"})}) == []
+    assert r.validate(document, []) == []
+    assert any("companions rds-data:ExecuteStatement" in problem
+               for problem in r.validate(document, [], types={"secretsmanager": frozenset({"SecretVersion"})}))
+
+
+def test_the_types_of_a_namespace_are_the_service_references():
+    secrets = {"Name": "secretsmanager", "Resources": [
+        {"Name": "Secret", "ARNFormats": ["arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"]}]}
+    assert r.resource_types([secrets, {"Name": "rds-data"}]) == {"secretsmanager": frozenset({"Secret"}),
+                                                                 "rds-data": frozenset()}
+    assert "Secret" in r.resource_types()["secretsmanager"]
+
+
+def test_a_data_api_request_needs_reading_the_secret_it_names():
+    assert r.rds_data_companions([RDS_DATA, SECRETS_OPERATIONS], data_api_source(), data_api_models()) == {
+        "rds-data": {"ExecuteStatement": [{"action": "secretsmanager:GetSecretValue", "member": "secretArn",
+                                           "on": ["secretArn"], "types": ["Secret"],
+                                           "callerPolicyWhenChained": False}]}}
+    assert r.rds_data_companions([RDS_DATA, SECRETS_OPERATIONS], None) == {}
+
+
+@pytest.mark.parametrize("statements", [
+    # The secret's read on a resource no type of it fits, so the statements pair in no way.
+    [{"actions": ["secretsmanager:GetSecretValue"], "resources": ["arn:aws:s3:::bucket"]},
+     {"actions": ["rds-data:ExecuteStatement"], "resources": ["arn:aws:rds:us-east-2:111122223333:cluster:prod"]}],
+    # The Data API's operations granted twice, so they pair in two ways.
+    [{"actions": ["secretsmanager:GetSecretValue"], "resources": ["arn:aws:secretsmanager:*:*:secret:rds/*"]},
+     {"actions": ["rds-data:ExecuteStatement"], "resources": ["arn:aws:rds:us-east-2:111122223333:cluster:prod"]},
+     {"actions": ["rds-data:ExecuteStatement"], "resources": ["arn:aws:rds:us-east-2:111122223333:cluster:test"]}],
+])
+def test_a_minimum_policy_pairing_in_no_way_or_several_fails_the_generation(statements):
+    with pytest.raises(ValueError):
+        r.rds_data_companions([RDS_DATA, SECRETS_OPERATIONS], data_api_source(*statements), data_api_models())

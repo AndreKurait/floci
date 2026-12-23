@@ -236,6 +236,8 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `RemoveTagsFromResource` | Remove tags from a DB resource |
 <!-- floci:actions:end -->
 
+DB subnet group names are stored in lower case, as on AWS: Create and Describe report the lower-case name and any case finds the group. A group persisted before this by an older build under a mixed-case name keeps working and is renamed to lower case, with its tags, the first time it is looked up, listed or tagged.
+
 `CreateDBInstance` stores `StorageEncrypted`, `KmsKeyId`, `BackupRetentionPeriod`,
 `PreferredBackupWindow`, `PreferredMaintenanceWindow` and `CopyTagsToSnapshot`, and
 `DescribeDBInstances` returns them; `ModifyDBInstance` changes the backup settings and
@@ -553,7 +555,10 @@ services:
     data-plane behaviors. `SessionPinningFilters` is accepted and stored on every engine family; AWS
     documents it as effective only for the MySQL engine family. `DefaultAuthScheme=IAM_AUTH` is
     supported for control-plane workflows, but a real-mode proxy using that scheme cannot register a
-    target until backend IAM authentication is implemented.
+    target until backend IAM authentication is implemented. `SQLSERVER` proxies register RDS for
+    SQL Server instance targets, but a real-mode `SQLSERVER` proxy with `IAMAuth` `REQUIRED` or
+    `ENABLED` cannot register a target because the relay does not implement IAM authentication for
+    SQL Server.
     Requests to `RegisterDBProxyTargets`, `DeregisterDBProxyTargets`, and
     `DescribeDBProxyTargets` use the `default` target group when `TargetGroupName` is omitted,
     matching the RDS API contract.
@@ -1175,6 +1180,19 @@ one creates nothing. MySQL, MariaDB and Aurora MySQL list none, so their roles t
 Associations are recorded, not exercised: Floci does not check the role in IAM and does not hand the
 role's credentials to the database, so an `aws_s3` import still needs credentials of its own. Deleting a cluster or instance drops its
 associations, and snapshots, restores and read replicas start without any.
+
+## Managed master user password validation
+
+`CreateDBCluster`, `CreateDBInstance`, `ModifyDBCluster` and `ModifyDBInstance` reject a request that
+sets `ManageMasterUserPassword=true` together with `MasterUserPassword`
+(`InvalidParameterValue`, "mutually exclusive"), and a request that names
+`MasterUserSecretKmsKeyId` without `ManageMasterUserPassword=true`
+(`InvalidParameterCombination`). A modify of a cluster or instance that already manages its
+password may carry the key without `ManageMasterUserPassword`. `ModifyDBCluster` and `ModifyDBInstance` also
+refuse `ManageMasterUserPassword=false` without `MasterUserPassword` on a resource that currently
+manages its password (`InvalidParameterCombination`, "You must specify MasterUserPassword when you
+stop managing the master user password..."), and a supplied `MasterUserPassword` shorter than 8 characters
+(`InvalidParameterValue`, "not a valid password because it is shorter than 8 characters") before the managed secret is released; on an unmanaged resource `false` is accepted. Refusals happen before anything is created or changed.
 
 ## Aurora managed password rotation
 

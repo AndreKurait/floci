@@ -94,6 +94,7 @@ import io.floci.aws.services.cloudformation.provisioners.IamInstanceProfileCfnPr
 import io.floci.aws.services.cloudformation.provisioners.IamManagedPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamRoleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IamServiceLinkedRoleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamUserCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotAuthorizerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotCfnProvisioner;
@@ -106,6 +107,7 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaCodeSigningConfig
 import io.floci.aws.services.cloudformation.provisioners.LambdaEventInvokeConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaEventSourceMappingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaMicrovmsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LambdaResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaVersionAliasCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaWebCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
@@ -480,6 +482,7 @@ final class CfnProvisionerFixture {
             }
             if (iamService != null) {
                 discovered.add(new IamRoleCfnProvisioner(iamService));
+                discovered.add(new IamServiceLinkedRoleCfnProvisioner(iamService));
                 discovered.add(new IamUserCfnProvisioner(iamService));
                 discovered.add(new IamAccessKeyCfnProvisioner(iamService));
                 discovered.add(new IamInstanceProfileCfnProvisioner(iamService));
@@ -532,6 +535,7 @@ final class CfnProvisionerFixture {
             if (lambdaService != null) {
                 discovered.add(new LambdaAddressingCfnProvisioner(lambdaService));
                 discovered.add(new LambdaEventInvokeConfigCfnProvisioner(lambdaService));
+                discovered.add(new LambdaResourcePolicyCfnProvisioner(lambdaService));
                 discovered.add(new LambdaVersionAliasCfnProvisioner(lambdaService));
                 discovered.add(new LambdaEventSourceMappingCfnProvisioner(lambdaService));
                 if (lambdaCodeSigningConfigService != null) {

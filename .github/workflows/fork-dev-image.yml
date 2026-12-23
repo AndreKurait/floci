@@ -7,8 +7,12 @@ on:
 
 permissions: {}
 
+# One group per commit, so a push never replaces another commit's queued run: GitHub keeps one running and one pending
+# run per group, and a single group for the workflow dropped every run between the first and the last of a burst of
+# pushes without a verdict. Runs of one commit, a rerun or a dispatch, still queue behind each other. The tag job below
+# has its own group, so two runs finishing together do not move the tag at once.
 concurrency:
-  group: fork-dev-image
+  group: fork-dev-image-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -119,6 +123,9 @@ jobs:
     needs: [test, build, smoke, stock-agent]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency:
+      group: fork-dev-tag
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
