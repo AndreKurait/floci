@@ -122,6 +122,9 @@ final class CfnRoleRequests {
             entry("AWS::Lambda::MicrovmImage", lower("lambda:CreateMicrovmImage", "BuildRoleArn")),
             entry("AWS::Lambda::NetworkConnector", same("lambda:CreateNetworkConnector", "OperatorRole")),
             entry("AWS::Lambda::WebFunctionRevision", lower("lambda:CreateWebFunctionRevision", "ServiceConfig")),
+            entry("AWS::Logs::AccountPolicy",
+                    new Roles(List.of("PolicyDocument", "PolicyType"), CfnRoleRequests::accountPolicy)),
+            entry("AWS::Logs::Destination", lower("logs:PutDestination", "RoleArn")),
             entry("AWS::Logs::SubscriptionFilter", lower("logs:PutSubscriptionFilter", "RoleArn")),
             entry("AWS::MWAA::Environment", same("airflow:CreateEnvironment", "ExecutionRoleArn")),
             entry("AWS::Pipes::Pipe", same("pipes:CreatePipe", "RoleArn")),
@@ -338,6 +341,15 @@ final class CfnRoleRequests {
         ObjectNode body = JsonNodeFactory.instance.objectNode();
         body.set("Attributes", attributes);
         return List.of(new RoleRequest(operation, body));
+    }
+
+    /** The role is a member of the document, whose text the request takes; the template can give it as an object. */
+    private static List<RoleRequest> accountPolicy(ObjectNode props) {
+        JsonNode document = props.path("PolicyDocument");
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("policyType", props.get("PolicyType"));
+        body.put("policyDocument", document.isString() ? document.stringValue() : document.toString());
+        return List.of(new RoleRequest("logs:PutAccountPolicy", body));
     }
 
     /** The template can give the content as an object, where the request takes its text. */

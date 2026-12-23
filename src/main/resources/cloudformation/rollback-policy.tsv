@@ -239,6 +239,11 @@ AWS::Lambda::Version	none:an update changes nothing
 AWS::Lambda::WebFunction	own
 AWS::Lambda::WebFunctionEndpoint	own
 AWS::Lambda::WebFunctionRevision	none:no property is updated in place
+AWS::Logs::AccountPolicy	own
+AWS::Logs::Delivery	own
+AWS::Logs::DeliveryDestination	own
+AWS::Logs::DeliverySource	own
+AWS::Logs::Destination	own
 AWS::Logs::LogGroup	own
 AWS::Logs::LogStream	own
 AWS::Logs::MetricFilter	own

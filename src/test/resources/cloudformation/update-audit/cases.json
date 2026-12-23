@@ -315,6 +315,37 @@
     "a": {"Description": "one", "Properties": {"timeout": "10", "maxmemory-policy": "allkeys-lru"}, "Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Description": "two", "Properties": {"timeout": "20", "tcp-keepalive": "60"}, "Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "LogsAccountPolicy": {
+    "type": "AWS::Logs::AccountPolicy",
+    "fixed": {"PolicyName": "p-{S}", "PolicyType": "FIELD_INDEX_POLICY"},
+    "a": {"PolicyDocument": "{\"Fields\":[\"one\"]}", "SelectionCriteria": "LogGroupNamePrefix IN [\"/a-{S}\"]"},
+    "b": {"PolicyDocument": "{\"Fields\":[\"two\"]}", "SelectionCriteria": "LogGroupNamePrefix IN [\"/b-{S}\"]"}
+  },
+  "LogsDelivery": {
+    "type": "AWS::Logs::Delivery",
+    "extra": {"From": {"Type": "AWS::Logs::DeliverySource", "Properties": {"Name": "s-{S}", "ResourceArn": "arn:aws:events:us-east-1:000000000000:event-bus/audit", "LogType": "ERROR_LOGS"}}, "To": {"Type": "AWS::Logs::DeliveryDestination", "Properties": {"Name": "d-{S}", "DestinationResourceArn": "arn:aws:logs:us-east-1:000000000000:log-group:/audit"}}},
+    "fixed": {"DeliverySourceName": {"Ref": "From"}, "DeliveryDestinationArn": {"Fn::GetAtt": ["To", "Arn"]}},
+    "a": {"RecordFields": ["event_id", "details"], "FieldDelimiter": ",", "S3SuffixPath": "a/", "S3EnableHiveCompatiblePath": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"RecordFields": ["event_id"], "FieldDelimiter": ";", "S3SuffixPath": "b/", "S3EnableHiveCompatiblePath": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "LogsDeliveryDestination": {
+    "type": "AWS::Logs::DeliveryDestination",
+    "fixed": {"Name": "d-{S}", "DestinationResourceArn": "arn:aws:logs:us-east-1:000000000000:log-group:/audit"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "LogsDeliverySource": {
+    "type": "AWS::Logs::DeliverySource",
+    "fixed": {"Name": "s-{S}", "ResourceArn": "arn:aws:events:us-east-1:000000000000:event-bus/audit"},
+    "a": {"LogType": "ERROR_LOGS", "DeliverySourceConfiguration": {"level": "one"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"LogType": "INFO_LOGS", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "LogsDestination": {
+    "type": "AWS::Logs::Destination",
+    "fixed": {"DestinationName": "d-{S}"},
+    "a": {"RoleArn": "@{RoleAArn}", "TargetArn": "@{StreamAArn}", "DestinationPolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"222222222222\"}, \"Action\": \"logs:PutSubscriptionFilter\", \"Resource\": \"*\"}]}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"RoleArn": "@{RoleBArn}", "TargetArn": "@{StreamBArn}", "DestinationPolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"333333333333\"}, \"Action\": \"logs:PutSubscriptionFilter\", \"Resource\": \"*\"}]}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "LogsQueryDefinition": {
     "type": "AWS::Logs::QueryDefinition",
     "fixed": {},

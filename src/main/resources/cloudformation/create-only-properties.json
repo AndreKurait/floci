@@ -1155,6 +1155,26 @@
     "BuildConfig",
     "ServiceConfig"
   ],
+  "AWS::Logs::AccountPolicy": [
+    "PolicyName",
+    "PolicyType"
+  ],
+  "AWS::Logs::Delivery": [
+    "DeliveryDestinationArn",
+    "DeliverySourceName"
+  ],
+  "AWS::Logs::DeliveryDestination": [
+    "DeliveryDestinationType",
+    "DestinationResourceArn",
+    "Name",
+    "OutputFormat"
+  ],
+  "AWS::Logs::DeliverySource": [
+    "Name"
+  ],
+  "AWS::Logs::Destination": [
+    "DestinationName"
+  ],
   "AWS::Logs::LogGroup": [
     "LogGroupName"
   ],

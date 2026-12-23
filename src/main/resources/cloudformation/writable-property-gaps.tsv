@@ -122,6 +122,7 @@ AWS::Lambda::MicrovmImage	Resources	accepted and ignored
 AWS::Lambda::MicrovmImage	Tags	accepted and ignored
 AWS::Lambda::NetworkConnector	Tags	accepted and ignored
 AWS::Lambda::Version	FunctionScalingConfig	accepted and ignored
+AWS::Logs::DeliveryDestination	DeliveryDestinationPolicy	accepted and ignored: Floci has no PutDeliveryDestinationPolicy, and a delivery reaches destinations of its own account only
 AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored
 AWS::Logs::LogGroup	FieldIndexPolicies	accepted and ignored

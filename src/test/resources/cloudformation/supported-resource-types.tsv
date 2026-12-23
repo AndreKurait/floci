@@ -239,6 +239,11 @@ AWS::Lambda::Version	LambdaVersionAliasCfnProvisioner
 AWS::Lambda::WebFunction	LambdaWebCfnProvisioner
 AWS::Lambda::WebFunctionEndpoint	LambdaWebCfnProvisioner
 AWS::Lambda::WebFunctionRevision	LambdaWebCfnProvisioner
+AWS::Logs::AccountPolicy	LogsAccountPolicyCfnProvisioner
+AWS::Logs::Delivery	LogsDeliveryCfnProvisioner
+AWS::Logs::DeliveryDestination	LogsDeliveryCfnProvisioner
+AWS::Logs::DeliverySource	LogsDeliveryCfnProvisioner
+AWS::Logs::Destination	LogsDestinationCfnProvisioner
 AWS::Logs::LogGroup	LogsCfnProvisioner
 AWS::Logs::LogStream	LogsLogStreamCfnProvisioner
 AWS::Logs::MetricFilter	LogsMetricFilterCfnProvisioner

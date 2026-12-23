@@ -153,7 +153,10 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaMicrovmsCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.LambdaResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaVersionAliasCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaWebCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LogsAccountPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LogsDeliveryCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LogsDestinationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsLogStreamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsQueryDefinitionCfnProvisioner;
@@ -216,6 +219,8 @@ import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsCrossAccountService;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsDeliveryService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -628,6 +633,10 @@ final class CfnProvisionerFixture {
             if (logsService != null) {
                 discovered.add(new LogsCfnProvisioner(logsService, mock(LogGroupKeyAuthorizer.class)));
                 discovered.add(new LogsLogStreamCfnProvisioner(logsService));
+                discovered.add(new LogsDeliveryCfnProvisioner(mock(CloudWatchLogsDeliveryService.class)));
+                discovered.add(new LogsDestinationCfnProvisioner(mock(CloudWatchLogsCrossAccountService.class),
+                        CfnResourceAccesses.unchecked()));
+                discovered.add(new LogsAccountPolicyCfnProvisioner(mock(CloudWatchLogsCrossAccountService.class)));
                 discovered.add(new LogsQueryDefinitionCfnProvisioner(
                         mock(CloudWatchLogsQueryDefinitionService.class)));
                 discovered.add(new LogsSubscriptionFilterCfnProvisioner(

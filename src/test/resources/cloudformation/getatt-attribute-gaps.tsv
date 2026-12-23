@@ -28,6 +28,8 @@ AWS::Lambda::MicrovmImage	State	microvm image state is not modelled
 AWS::Lambda::MicrovmImage	UpdatedAt	microvm image lifecycle fields are not tracked
 AWS::Lambda::NetworkConnector	State	network connector state is not modelled
 AWS::Lambda::Permission	Id	schema gives no description and AWS's value is unclear; the physical id is a composite functionName|statementId
+AWS::Logs::DeliverySource	Status	AWS gives it for selected log types only; Floci keeps none
+AWS::Logs::DeliverySource	StatusReason	AWS gives it for selected log types only; Floci keeps none
 AWS::Logs::LogGroup	LogGroupArn	added to AWS's schema next to Arn; not set yet, closable by setting the same ARN Arn already gives
 AWS::MWAA::Environment	CeleryExecutorQueue	Floci runs every task in one container with LocalExecutor, so there is no Celery queue
 AWS::Pipes::Pipe	CreationTime	pipe lifecycle timestamps are not tracked

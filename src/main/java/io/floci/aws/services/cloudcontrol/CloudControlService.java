@@ -585,8 +585,8 @@ public class CloudControlService {
         }
         // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>; its model names the template alone.
         int separator = physicalId.indexOf('|');
-        // A namespace is identified by two of its own properties, which the desired state already names.
-        if (!"AWS::S3Tables::Namespace".equals(typeName)) {
+        // Each is identified by several of its own properties, which the desired state already names.
+        if (!"AWS::S3Tables::Namespace".equals(typeName) && !"AWS::Logs::AccountPolicy".equals(typeName)) {
             model.put(primaryIdentifierField(typeName),
                     "AWS::VerifiedPermissions::PolicyTemplate".equals(typeName) && separator >= 0
                             ? physicalId.substring(separator + 1) : physicalId);
@@ -639,6 +639,9 @@ public class CloudControlService {
             case "AWS::ECR::RegistryScanningConfiguration", "AWS::ECR::ReplicationConfiguration" -> "RegistryId";
             case "AWS::ECR::RepositoryCreationTemplate" -> "Prefix";
             case "AWS::ElastiCache::ParameterGroup" -> "CacheParameterGroupName";
+            case "AWS::Logs::Delivery" -> "DeliveryId";
+            case "AWS::Logs::DeliveryDestination", "AWS::Logs::DeliverySource" -> "Name";
+            case "AWS::Logs::Destination" -> "DestinationName";
             case "AWS::Logs::QueryDefinition" -> "QueryDefinitionId";
             case "AWS::SES::ReceiptRuleSet" -> "RuleSetName";
             case "AWS::ApiGatewayV2::ApiMapping" -> "ApiMappingId";

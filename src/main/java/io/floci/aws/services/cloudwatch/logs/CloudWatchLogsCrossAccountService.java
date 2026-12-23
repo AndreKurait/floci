@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -94,6 +95,25 @@ public class CloudWatchLogsCrossAccountService {
 
     public synchronized LogDestination putDestination(String destinationName, String targetArn,
                                                        String roleArn, Map<String, String> tags, String region) {
+        return putDestination(destinationName, targetArn, roleArn, tags, region, destination -> { });
+    }
+
+    /**
+     * {@link #putDestination(String, String, String, Map, String)} with the access policy in the same write, null for
+     * none: the accounts one policy lets in never reach the target of the other.
+     */
+    public synchronized LogDestination putDestinationWithPolicy(String destinationName, String targetArn,
+                                                                String roleArn, String accessPolicy,
+                                                                Map<String, String> tags, String region) {
+        if (accessPolicy != null) {
+            requireJsonObject(accessPolicy, "accessPolicy", DESTINATION_POLICY_MAX_BYTES);
+        }
+        return putDestination(destinationName, targetArn, roleArn, tags, region,
+                destination -> destination.setAccessPolicy(accessPolicy));
+    }
+
+    private LogDestination putDestination(String destinationName, String targetArn, String roleArn,
+                                          Map<String, String> tags, String region, Consumer<LogDestination> policy) {
         validateDestinationName(destinationName);
         requireArn(targetArn, "targetArn");
         requireArn(roleArn, "roleArn");
@@ -108,6 +128,7 @@ public class CloudWatchLogsCrossAccountService {
             destination.setCreationTime(clock.millis());
             destination.setTags(tags);
         }
+        policy.accept(destination);
         targets.admit(destination);
         destinations.put(key, destination);
         return copyDestination(destination);

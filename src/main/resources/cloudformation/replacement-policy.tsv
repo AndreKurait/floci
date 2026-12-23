@@ -239,6 +239,11 @@ AWS::Lambda::Version	unchecked:not read yet
 AWS::Lambda::WebFunction	engine
 AWS::Lambda::WebFunctionEndpoint	engine
 AWS::Lambda::WebFunctionRevision	engine
+AWS::Logs::AccountPolicy	own:An account has room for one policy of some types, so the earlier one is deleted first.
+AWS::Logs::Delivery	engine
+AWS::Logs::DeliveryDestination	engine
+AWS::Logs::DeliverySource	engine
+AWS::Logs::Destination	engine
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
 AWS::Logs::MetricFilter	unchecked:not read yet

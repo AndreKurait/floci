@@ -238,6 +238,11 @@ AWS::Lambda::Version	FunctionArn,Version	CodeSha256,Description,FunctionName,Fun
 AWS::Lambda::WebFunction	CreatedAt,FunctionArn,State,StateReason,UpdatedAt	FunctionName,Tags
 AWS::Lambda::WebFunctionEndpoint	CreatedAt,DomainName,EndpointArn,FunctionArn,RegionalEndpoints,State,StateReason,UpdateStatus,UpdateStatusReason,UpdatedAt	AuthType,Description,EndpointName,EndpointType,FunctionName,Regions,RevisionWeights,ScalingConfig,ThrottleConfig
 AWS::Lambda::WebFunctionRevision	CreatedAt,FunctionArn,RevisionArn,RevisionId,State,StateReason	BuildConfig,Description,FunctionName,KmsKeyArn,ServiceConfig	iam:PassRole
+AWS::Logs::AccountPolicy	AccountId	PolicyDocument,PolicyName,PolicyType,Scope,SelectionCriteria	iam:PassRole
+AWS::Logs::Delivery	Arn,DeliveryDestinationType,DeliveryId	DeliveryDestinationArn,DeliverySourceName,FieldDelimiter,RecordFields,S3EnableHiveCompatiblePath,S3SuffixPath,Tags
+AWS::Logs::DeliveryDestination	Arn	DeliveryDestinationPolicy,DeliveryDestinationType,DestinationResourceArn,Name,OutputFormat,Tags
+AWS::Logs::DeliverySource	Arn,ResourceArns,Service,Status,StatusReason	DeliverySourceConfiguration,LogType,Name,ResourceArn,Tags
+AWS::Logs::Destination	Arn	DestinationName,DestinationPolicy,RoleArn,Tags,TargetArn	iam:PassRole
 AWS::Logs::LogGroup	Arn,LogGroupArn	BearerTokenAuthenticationEnabled,DataProtectionPolicy,DeletionProtectionEnabled,FieldIndexPolicies,KmsKeyId,LogGroupClass,LogGroupName,ResourcePolicyDocument,RetentionInDays,Tags
 AWS::Logs::LogStream		LogGroupName,LogStreamName
 AWS::Logs::MetricFilter		ApplyOnTransformedLogs,EmitSystemFieldDimensions,FieldSelectionCriteria,FilterName,FilterPattern,LogGroupName,MetricTransformations

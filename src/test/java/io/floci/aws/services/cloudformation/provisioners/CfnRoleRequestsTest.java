@@ -112,6 +112,8 @@ class CfnRoleRequestsTest {
             AWS::Lambda::MicrovmImage | {"BuildRoleArn":"@a"} | a>lambda
             AWS::Lambda::NetworkConnector | {"OperatorRole":"@a"} | a>lambda
             AWS::Lambda::WebFunctionRevision | {"ServiceConfig":{"ExecutionRoleArn":"@a"}} | a>lambda
+            AWS::Logs::AccountPolicy | {"PolicyType":"SUBSCRIPTION_FILTER_POLICY","PolicyDocument":{"RoleArn":"@a"}} | a>logs
+            AWS::Logs::Destination | {"RoleArn":"@a"} | a>logs
             AWS::Logs::SubscriptionFilter | {"RoleArn":"@a"} | a>logs
             AWS::MWAA::Environment | {"ExecutionRoleArn":"@a"} | a>airflow
             AWS::Pipes::Pipe | {"RoleArn":"@a"} | a>pipes
@@ -221,6 +223,15 @@ class CfnRoleRequestsTest {
     void aRunbookGivenAsTextIsReadInTheFormatItIsIn() {
         assertEquals("a>ssm", passed("AWS::SSM::Document", """
                 {"DocumentType":"Automation","DocumentFormat":"YAML","Content":"assumeRole: '@a'\\n"}""",
+                UnaryOperator.identity()));
+    }
+
+    @Test
+    void anAccountPolicyGivenAsTextIsReadWhenItsTypeTakesARole() {
+        String policy = "{\"PolicyType\":\"%s\",\"PolicyDocument\":\"{\\\"RoleArn\\\":\\\"@a\\\"}\"}";
+        assertEquals("a>logs", passed("AWS::Logs::AccountPolicy", policy.formatted("SUBSCRIPTION_FILTER_POLICY"),
+                UnaryOperator.identity()));
+        assertEquals("", passed("AWS::Logs::AccountPolicy", policy.formatted("DATA_PROTECTION_POLICY"),
                 UnaryOperator.identity()));
     }
 

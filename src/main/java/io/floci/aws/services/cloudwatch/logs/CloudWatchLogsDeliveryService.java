@@ -233,6 +233,18 @@ public class CloudWatchLogsDeliveryService {
         deliveries.put(key(region, id), delivery);
     }
 
+    /** Gives the delivery exactly these settings, null for one it has none of: undoes an update. */
+    public synchronized void restoreDeliveryConfiguration(String id, List<String> recordFields, String fieldDelimiter,
+                                                          Boolean enableHiveCompatiblePath, String suffixPath,
+                                                          String region) {
+        Delivery delivery = getDelivery(id, region);
+        delivery.setRecordFields(new ArrayList<>(recordFields));
+        delivery.setFieldDelimiter(fieldDelimiter);
+        delivery.setEnableHiveCompatiblePath(enableHiveCompatiblePath);
+        delivery.setSuffixPath(suffixPath);
+        deliveries.put(key(region, id), delivery);
+    }
+
     public synchronized void deleteDelivery(String id, String region) {
         getDelivery(id, region);
         deliveries.delete(key(region, id));
