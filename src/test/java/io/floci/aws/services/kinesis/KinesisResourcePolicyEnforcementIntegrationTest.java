@@ -275,6 +275,36 @@ class KinesisResourcePolicyEnforcementIntegrationTest {
     }
 
     @Test
+    void sameAccountAStreamArnTheCallerMayUseNeverCoversTheStreamNameOfAnotherItMayNot() {
+        KinesisClient root = root(HOME);
+        String allowedName = EnforcementFixtures.uniqueName("kpe-stream-");
+        String barredName = EnforcementFixtures.uniqueName("kpe-stream-");
+        String allowed = stream(root, allowedName);
+        String barred = stream(root, barredName);
+        Caller caller = caller();
+        allow(caller, "kinesis:*", allowed);
+        put(caller, allowed);
+
+        forbidden(() -> caller.client().putRecord(r -> r.streamARN(allowed).streamName(barredName)
+                .partitionKey("k").data(DATA)));
+        forbidden(() -> caller.client().putRecord(r -> r.streamARN(barred).streamName(allowedName)
+                .partitionKey("k").data(DATA)));
+        forbidden(() -> caller.client().listShards(r -> r.streamARN(allowed).streamName(barredName)));
+        forbidden(() -> caller.client().deleteStream(r -> r.streamARN(allowed).streamName(barredName)));
+
+        allow(caller, "kinesis:*", "*");
+        root.putResourcePolicy(r -> r.resourceARN(barred).policy(document(
+                statement("Deny", caller.arn(), barred, "PutRecord"))));
+        forbidden(() -> caller.client().putRecord(r -> r.streamARN(allowed).streamName(barredName)
+                .partitionKey("k").data(DATA)));
+        put(caller, allowed);
+
+        String iterator = iteratorOf(root, barred);
+        assertTrue(root.getRecords(r -> r.shardIterator(iterator)).records().isEmpty(),
+                "nothing was written to the stream it may not use");
+    }
+
+    @Test
     void sameAccountAListShardsNamingAnotherStreamThanItsNextTokenBelongsToIsRefused() {
         KinesisClient root = root(HOME);
         String first = stream(root);
