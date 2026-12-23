@@ -40,6 +40,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `CreateCluster` | Create a new EKS cluster |
 | `DescribeCluster` | Describe a cluster by name |
 | `UpdateClusterConfig` | Update a cluster's endpoint access, subnets and security groups, control plane egress mode, logging, authentication mode, upgrade policy, deletion protection, zonal shift, hybrid node networks, control plane tier or EKS Auto Mode |
+| `AssociateEncryptionConfig` | Give a cluster that has no KMS encryption configuration one |
 | `UpdateClusterVersion` | Change the Kubernetes version a cluster reports, up or back by one minor version |
 | `ListClusters` | List cluster names with pagination (`maxResults` 1-100 and `nextToken`) |
 | `DeleteCluster` | Delete a cluster |
@@ -396,10 +397,12 @@ EKS clusters support configuring KMS envelope encryption for secrets and control
 }
 ```
 
-- **Supported resources**: Only `["secrets"]` is supported by AWS EKS. Specifying any other resource or leaving resources empty causes `InvalidParameterException` (HTTP 400).
+- **Supported resources**: Only `["secrets"]` is supported by AWS EKS, and is what an entry without resources gets. Specifying any other resource causes `InvalidParameterException` (HTTP 400).
 - **Provider**: `provider.keyArn` must be non-empty.
 - **Cardinality**: AWS allows at most one encryption configuration entry. Specifying more than one causes `InvalidParameterException` (HTTP 400).
 - **Omission**: When omitted at creation time, `encryptionConfig` is not populated and is omitted from `DescribeCluster` responses (null or omitted, no synthetic default).
+- **Existing clusters**: `AssociateEncryptionConfig` gives a cluster without an encryption configuration one, with an update of the type `AssociateEncryptionConfig` that is `Successful` at once. As on AWS, a cluster keeps its key: a second association is refused with `InvalidRequestException`.
+- **Permissions**: With IAM enforcement on, whoever creates the cluster or associates the configuration needs `kms:DescribeKey` and `kms:CreateGrant` on the key, a stack's caller or execution role included. Without them, or when the account has no such key in the cluster's Region, the request is refused with `ClientException`. Floci uses keys of the caller's own account only. With enforcement off, the key is not looked up.
 - **Scope**: Floci stores and returns the encryption configuration faithfully. Envelope encryption of Secrets at the Kubernetes storage layer and KMS cryptographic operations are out of scope.
 
 ### Logging configuration

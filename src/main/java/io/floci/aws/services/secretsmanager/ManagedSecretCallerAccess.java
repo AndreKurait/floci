@@ -30,6 +30,8 @@ public class ManagedSecretCallerAccess {
     /** An action on no secret in particular, which only a policy for every resource allows. */
     public static final String GET_RANDOM_PASSWORD = "secretsmanager:GetRandomPassword";
     private static final String ACCESS_DENIED = "AccessDenied";
+    /** EKS user guide: "The condition kms:GrantIsForAWSResource is not supported for the CreateCluster action". */
+    private static final String GRANTS_WITHOUT_AWS_RESOURCE = "eks";
 
     private final IamEnforcementFilter enforcement;
     private final RoleResourceAccessAuthorizer roleAccess;
@@ -128,7 +130,7 @@ public class ManagedSecretCallerAccess {
             Map<String, List<String>> request = new HashMap<>();
             request.put("kms:ViaService", List.of(service + "." + region + "." + AwsRegions.dnsSuffixFor(region)));
             request.put("kms:CallerAccount", List.of(accountOf(caller)));
-            if ("kms:CreateGrant".equals(action)) {
+            if ("kms:CreateGrant".equals(action) && !GRANTS_WITHOUT_AWS_RESOURCE.equals(service)) {
                 request.put("kms:GrantIsForAWSResource", List.of("true"));
             }
             requireMay(caller, service, action, keyArn, region, request);

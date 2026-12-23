@@ -45,6 +45,7 @@ import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.AccessEntry;
 import io.floci.aws.services.eks.model.AccessPolicy;
+import io.floci.aws.services.eks.model.AssociateEncryptionConfigRequest;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
@@ -81,6 +82,7 @@ import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpdateTaintsPayload;
 import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.aws.services.eks.model.ZonalShiftConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -155,6 +157,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final EksClusterManager clusterManager;
+    /** What checks a caller's KMS key, null for a service that was given none. */
+    private final EksEncryptionKeyAccess keyAccess;
     private final Ec2Service ec2Service;
     private final EksOidcService oidcService;
     private final EksAccessEntryService accessEntries;
@@ -197,7 +201,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             EksOidcService oidcService, EksAccessEntryService accessEntries,
             EksPodIdentityAssociationService podIdentityAssociations,
             EksAddonService addons, AutoScalingService autoScaling,
-            jakarta.enterprise.inject.Instance<EksAutoModeCleanup> autoModeCleanups) {
+            jakarta.enterprise.inject.Instance<EksAutoModeCleanup> autoModeCleanups,
+            EksEncryptionKeyAccess keyAccess) {
         this.storage = storageFactory.create("eks", "eks-clusters.json",
                 new TypeReference<Map<String, Cluster>>() {
                 });
@@ -212,6 +217,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         this.config = config;
         this.regionResolver = regionResolver;
         this.clusterManager = clusterManager;
+        this.keyAccess = keyAccess;
         this.ec2Service = ec2Service;
         this.oidcService = oidcService;
         this.accessEntries = accessEntries;
@@ -296,6 +302,17 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 putNodeGroupForAccount(accountId, nodeGroupKey(clusterKey, nodeGroup.getNodegroupName()), nodeGroup);
             }
         }
+    }
+
+    /** As above, with nothing to check a caller's KMS key with, so a cluster that names one is refused. */
+    public EksService(StorageFactory storageFactory, EmulatorConfig config,
+            RegionResolver regionResolver, EksClusterManager clusterManager, Ec2Service ec2Service,
+            EksOidcService oidcService, EksAccessEntryService accessEntries,
+            EksPodIdentityAssociationService podIdentityAssociations,
+            EksAddonService addons, AutoScalingService autoScaling,
+            jakarta.enterprise.inject.Instance<EksAutoModeCleanup> autoModeCleanups) {
+        this(storageFactory, config, regionResolver, clusterManager, ec2Service,
+                oidcService, accessEntries, podIdentityAssociations, addons, autoScaling, autoModeCleanups, null);
     }
 
     /** As above, with no EKS Auto Mode load balancers to delete with a cluster. */
@@ -901,11 +918,18 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
+    /** Creates a cluster that names no KMS key: with one, IAM enforcement refuses a request without a caller. */
     public Cluster createCluster(CreateClusterRequest request) {
-        return createCluster(request, null);
+        return createCluster(request, null, null);
     }
 
-    Cluster createCluster(CreateClusterRequest request, JsonNode rawRequest) {
+    /** As {@code caller}, whose permissions on the cluster's KMS key are checked; null with IAM enforcement off. */
+    public Cluster createCluster(CreateClusterRequest request, Caller caller) {
+        return createCluster(request, null, caller);
+    }
+
+    Cluster createCluster(CreateClusterRequest request, JsonNode rawRequest, Caller caller) {
+        requireKeyAccess(buildEncryptionConfig(request.getEncryptionConfig()), caller);
         String name = request.getName();
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameterException", "Cluster name is required", 400);
@@ -1407,6 +1431,54 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             return made.getFirst();
         }
+    }
+
+    /** AssociateEncryptionConfig: a cluster that has no encryption configuration gets one, and keeps it. */
+    public Update associateEncryptionConfig(String name, AssociateEncryptionConfigRequest request, Caller caller) {
+        String key = clusterKey(requireClusterInRequestRegion(name));
+        List<EncryptionConfig> encryption = buildEncryptionConfig(request == null ? null : request.encryptionConfig());
+        if (encryption == null) {
+            throw new AwsException("InvalidParameterException", "encryptionConfig is required", 400);
+        }
+        requireKeyAccess(encryption, caller);
+        EksAddonService.KeptRequest kept = EksAddonService.KeptRequest.of("AssociateEncryptionConfig",
+                request.clientRequestToken(), request);
+        String accountId = regionResolver.getAccountId();
+        synchronized (capacityLock(accountId, key)) {
+            Cluster cluster = requireClusterInRequestRegion(name);
+            EksAddonService.requireActiveCluster(cluster);
+            Optional<Update> repeated = addons.repeatedUpdate(cluster, null, kept);
+            if (repeated.isPresent()) {
+                return repeated.get();
+            }
+            if (cluster.getEncryptionConfig() != null && !cluster.getEncryptionConfig().isEmpty()) {
+                throw new AwsException("InvalidRequestException", "Cluster " + name
+                        + " already has an encryption configuration", 400);
+            }
+            List<Update> made = new ArrayList<>();
+            saveClusterIfNotDeleting(accountId, key, current -> {
+                current.setEncryptionConfig(encryption);
+                made.add(addons.recordUpdateOf(current, null, "AssociateEncryptionConfig",
+                        List.of(new UpdateParam("EncryptionConfig", MAPPER.writeValueAsString(encryption))), kept));
+            });
+            if (made.isEmpty()) {
+                throw clusterNotFound(name);
+            }
+            return made.getFirst();
+        }
+    }
+
+    /** Checks the caller's permissions on the key a request gives a cluster, before anything is made of it. */
+    private void requireKeyAccess(List<EncryptionConfig> encryption, Caller caller) {
+        if (encryption == null) {
+            return;
+        }
+        String keyArn = encryption.getFirst().getProvider().getKeyArn();
+        if (keyAccess == null) {
+            throw new AwsException("ClientException", "The caller's permissions on " + keyArn
+                    + " can't be checked", 400);
+        }
+        keyAccess.requireMayGive(caller, keyArn, regionResolver.getRegion());
     }
 
     private static final Map<String, Integer> AUTHENTICATION_MODE_RANK =

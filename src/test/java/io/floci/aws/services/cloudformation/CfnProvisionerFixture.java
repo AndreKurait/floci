@@ -580,7 +580,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
             }
             if (eksService != null) {
-                discovered.add(new EksCfnProvisioner(eksService));
+                discovered.add(new EksCfnProvisioner(eksService, mock(CfnOperationCaller.class)));
             }
             if (elbV2Service != null) {
                 discovered.add(new ElbV2CfnProvisioner(elbV2Service));

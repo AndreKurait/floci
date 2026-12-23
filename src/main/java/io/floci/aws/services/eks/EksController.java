@@ -10,6 +10,7 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AssociateAccessPolicyRequest;
+import io.floci.aws.services.eks.model.AssociateEncryptionConfigRequest;
 import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterVersionInformation;
@@ -31,10 +32,12 @@ import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpdateNodegroupConfigRequest;
 import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
@@ -114,7 +117,7 @@ public class EksController {
      */
     @POST
     @Path("/clusters")
-    public Response createCluster(JsonNode body) {
+    public Response createCluster(@HeaderParam("Authorization") String authorization, JsonNode body) {
         CreateClusterRequest request = null;
         if (body != null) {
             EksRequestShapes.check("CreateCluster", body);
@@ -124,7 +127,7 @@ public class EksController {
                 throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
             }
         }
-        Cluster cluster = eksService.createCluster(request, body);
+        Cluster cluster = eksService.createCluster(request, body, Caller.signer(authorization));
         return Response.ok(Map.of("cluster", toClusterResponse(cluster))).build();
     }
 
@@ -564,6 +567,15 @@ public class EksController {
             case "serviceIpv4Cidr" -> JsonNodes.asText(value).equals(current.getServiceIpv4Cidr());
             default -> false;
         };
+    }
+
+    @POST
+    @Path("/clusters/{name}/encryption-config/associate")
+    public Response associateEncryptionConfig(@HeaderParam("Authorization") String authorization,
+                                              @PathParam("name") String name, JsonNode body) {
+        return Response.ok(Map.of("update", eksService.associateEncryptionConfig(name,
+                bound("AssociateEncryptionConfig", body, AssociateEncryptionConfigRequest.class),
+                Caller.signer(authorization)))).build();
     }
 
     @POST

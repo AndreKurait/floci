@@ -1518,20 +1518,20 @@ class EksServiceTest {
         CreateClusterRequest original = clusterRequest("persisted-token-cluster");
         original.setClientRequestToken("persisted-token");
         ObjectNode rawRequest = JacksonConfig.jsonMapper().createObjectNode().put("deletionProtection", true);
-        Cluster created = before.createCluster(original, rawRequest);
+        Cluster created = before.createCluster(original, rawRequest, null);
 
         EksService after = persistentEksService(directory, null);
         CreateClusterRequest retry = clusterRequest("persisted-token-cluster");
         retry.setClientRequestToken("persisted-token");
         ObjectNode rawRetry = JacksonConfig.jsonMapper().createObjectNode().put("deletionProtection", true);
-        Cluster retried = after.createCluster(retry, rawRetry);
+        Cluster retried = after.createCluster(retry, rawRetry, null);
 
         assertEquals(created.getArn(), retried.getArn());
         assertEquals(created.getCreatedAt(), retried.getCreatedAt());
         assertEquals(List.of("persisted-token-cluster"), after.listClusters());
 
         rawRetry.put("deletionProtection", false);
-        AwsException changed = assertThrows(AwsException.class, () -> after.createCluster(retry, rawRetry));
+        AwsException changed = assertThrows(AwsException.class, () -> after.createCluster(retry, rawRetry, null));
         assertEquals("InvalidParameterException", changed.getErrorCode());
     }
 
@@ -4588,6 +4588,25 @@ class EksServiceTest {
                 eksService.describeCluster("auto-without-node-pools").getComputeConfig());
     }
 
+    /** A service whose callers may give a cluster any KMS key. */
+    private EksService serviceTakingKeys(StorageFactory factory) {
+        return track(new EksService(factory, testConfig(true), new RegionResolver("us-east-1", "000000000000"), null,
+                realEc2Service(), new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class), null, null, null, null,
+                mock(EksEncryptionKeyAccess.class)));
+    }
+
+    @Test
+    void aServiceThatCannotCheckAKeyRefusesTheClusterThatNamesOne() {
+        // Catches: a cluster given a key nobody checked the caller for.
+        CreateClusterRequest request = createTestClusterRequest("unchecked-key");
+        request.setEncryptionConfig(List.of(new EncryptionConfig(List.of("secrets"),
+                new Provider("arn:aws:kms:us-east-1:000000000000:key/persist-key"))));
+        AwsException refused = assertThrows(AwsException.class, () -> eksService.createCluster(request));
+        assertEquals("ClientException", refused.getErrorCode());
+        assertEquals(List.of(), eksService.listClusters());
+    }
+
     @Test
     void createClusterWithEncryptionConfigAndLogging() {
         CreateClusterRequest req = createTestClusterRequest("enc-log-cluster");
@@ -4599,7 +4618,8 @@ class EksServiceTest {
                 new LogSetup(List.of("authenticator", "controllerManager", "scheduler"), false)
         )));
 
-        Cluster created = eksService.createCluster(req);
+        EksService service = serviceTakingKeys(storageFactory);
+        Cluster created = service.createCluster(req);
         assertNotNull(created.getEncryptionConfig());
         assertEquals(1, created.getEncryptionConfig().size());
         assertEquals(List.of("secrets"), created.getEncryptionConfig().getFirst().getResources());
@@ -4614,7 +4634,7 @@ class EksServiceTest {
         assertEquals(List.of("authenticator", "controllerManager", "scheduler"), logSetups.get(1).getTypes());
         assertFalse(logSetups.get(1).getEnabled());
 
-        Cluster described = eksService.describeCluster("enc-log-cluster");
+        Cluster described = service.describeCluster("enc-log-cluster");
         assertEquals(created.getEncryptionConfig(), described.getEncryptionConfig());
         assertEquals(created.getLogging(), described.getLogging());
     }
@@ -4781,10 +4801,8 @@ class EksServiceTest {
         AccountAwareStorageBackend<Cluster> clusterStore =
                 new AccountAwareStorageBackend<>(rawClusters, null, "000000000000");
         StorageFactory storageFactory = fixedStorageFactory(clusterStore);
-        RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
 
-        EksService service1 = track(new EksService(storageFactory, testConfig(true), regionResolver, null,
-                realEc2Service(), new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()), JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class)));
+        EksService service1 = serviceTakingKeys(storageFactory);
         service1.init();
 
         CreateClusterRequest req = createTestClusterRequest("restart-cluster");
@@ -4796,8 +4814,7 @@ class EksServiceTest {
         )));
         Cluster created = service1.createCluster(req);
 
-        EksService service2 = track(new EksService(storageFactory, testConfig(true), regionResolver, null,
-                realEc2Service(), new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()), JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class)));
+        EksService service2 = serviceTakingKeys(storageFactory);
         service2.init();
 
         Cluster described = service2.describeCluster("restart-cluster");

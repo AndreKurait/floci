@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.AccessConfig;
@@ -89,10 +90,12 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     private static final String NODEGROUP_TAG_KEYS_ATTR = "__FlociEksNodegroupTagKeys";
 
     private final EksService eksService;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public EksCfnProvisioner(EksService eksService) {
+    public EksCfnProvisioner(EksService eksService, CfnOperationCaller operationCaller) {
         this.eksService = eksService;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -161,7 +164,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setRemoteNetworkConfig(createSetting(props, "RemoteNetworkConfig", ctx, new TypeReference<>() { }));
         request.setControlPlaneScalingConfig(
                 createSetting(props, "ControlPlaneScalingConfig", ctx, new TypeReference<>() { }));
-        Cluster created = eksService.createCluster(request);
+        Cluster created = eksService.createCluster(request, operationCaller.caller(ctx.region()));
         // The cluster this resource named before is gone or replaced; publish writes only what the
         // new one has, so its endpoint and certificate must not outlive it.
         CLUSTER_ATTRIBUTES.forEach(r.getAttributes()::remove);
