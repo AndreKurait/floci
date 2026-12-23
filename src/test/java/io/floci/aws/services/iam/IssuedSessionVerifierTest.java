@@ -105,6 +105,22 @@ class IssuedSessionVerifierTest {
         }
     }
 
+    @Test
+    void verifiesTheSessionOfARoleThatAServiceAssumedForAWorkload() throws Exception {
+        sessions.delete(KEY);
+        SessionCredential session = new SessionCredential(KEY, "dummy-secret", "dummy-token",
+                role.getArn(), NOW.plusSeconds(3600), null, ACCOUNT);
+        session.setRoleSessionName("worker-1");
+        session.setAssumedRoleId(role.getRoleId() + ":worker-1");
+        iam.registerServiceAssumedRoleSession(session);
+
+        Identity identity = verifier.verify(proof());
+
+        assertEquals("ASSUMED_ROLE", identity.kind());
+        assertTrue(identity.principalArn().endsWith(":assumed-role/worker/worker-1"));
+        assertEquals(1, verifier.eligible(KEY).size());
+    }
+
     private SessionCredential issueInstanceProfile() {
         sessions.delete(KEY);
         SessionCredential session = new SessionCredential(KEY, "dummy-secret", "dummy-token",
