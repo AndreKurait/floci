@@ -1,0 +1,125 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.CfnTestStack;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.cloudformation.model.Output;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.sns.SnsClient;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * A stack update that moves a topic, a queue and a bucket from one policy resource to a new one writes the new
+ * policy first and deletes the old resource after. The delete must leave what the new resource wrote, a Deny
+ * included, and a policy resource that is simply removed must still take its own policy off.
+ */
+@QuarkusTest
+class CloudFormationPolicyResourceMoveIntegrationTest {
+
+    private static final String TEMPLATE = """
+            {"Resources": {
+              "Topic": {"Type": "AWS::SNS::Topic", "Properties": {"TopicName": "%1$s-t"}},
+              "Queue": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "%1$s-q"}},
+              "Bucket": {"Type": "AWS::S3::Bucket", "Properties": {"BucketName": "%1$s-b"}}%2$s
+            },
+            "Outputs": {
+              "TopicArn": {"Value": {"Ref": "Topic"}},
+              "QueueUrl": {"Value": {"Ref": "Queue"}}
+            }}""";
+
+    private static final String POLICIES = """
+            ,
+              "%1$sTopicPolicy": {"Type": "AWS::SNS::TopicPolicy", "Properties": {
+                "Topics": [{"Ref": "Topic"}],
+                "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                  "Sid": "%2$s", "Effect": "%3$s", "Principal": {"AWS": "*"},
+                  "Action": "sns:Publish", "Resource": {"Ref": "Topic"}}]}}},
+              "%1$sQueuePolicy": {"Type": "AWS::SQS::QueuePolicy", "Properties": {
+                "Queues": [{"Ref": "Queue"}],
+                "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                  "Sid": "%2$s", "Effect": "%3$s", "Principal": "*",
+                  "Action": "sqs:SendMessage", "Resource": {"Fn::GetAtt": ["Queue", "Arn"]}}]}}},
+              "%1$sBucketPolicy": {"Type": "AWS::S3::BucketPolicy", "Properties": {
+                "Bucket": {"Ref": "Bucket"},
+                "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                  "Sid": "%2$s", "Effect": "%3$s", "Principal": {"AWS": "arn:aws:iam::000000000000:root"},
+                  "Action": "s3:GetObject", "Resource": "arn:aws:s3:::%4$s-b/*"}]}}}""";
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-policy-move");
+
+    @Test
+    void movingATargetToANewPolicyResourceKeepsTheNewPolicy() {
+        Stack created = stack.create(template("Old", "AllowOld", "Allow"));
+        String topicArn = output(created, "TopicArn");
+        String queueUrl = output(created, "QueueUrl");
+        String bucket = stack.name() + "-b";
+        assertTrue(topicPolicy(topicArn).contains("AllowOld"), topicPolicy(topicArn));
+        assertTrue(queuePolicy(queueUrl).contains("AllowOld"), queuePolicy(queueUrl));
+        assertTrue(bucketPolicy(bucket).contains("AllowOld"), bucketPolicy(bucket));
+
+        stack.update(template("New", "DenyNew", "Deny"), "UPDATE_COMPLETE");
+
+        // Catches: deleting the old policy resource after the new one wrote its policy took that policy off
+        // again, so the Deny the update added was gone from the topic, the queue and the bucket.
+        for (String policy : new String[] {topicPolicy(topicArn), queuePolicy(queueUrl), bucketPolicy(bucket)}) {
+            assertTrue(policy.contains("DenyNew"), policy);
+            assertFalse(policy.contains("AllowOld"), policy);
+        }
+    }
+
+    @Test
+    void removingAPolicyResourceTakesItsPolicyOffItsTargets() {
+        Stack created = stack.create(template("Old", "AllowOld", "Allow"));
+        String topicArn = output(created, "TopicArn");
+        String queueUrl = output(created, "QueueUrl");
+        String bucket = stack.name() + "-b";
+
+        stack.update(template(null, null, null), "UPDATE_COMPLETE");
+
+        // Catches: the guard that spares a policy another resource wrote also sparing the one the removed
+        // resource wrote itself, which would leave its policy on the topic, the queue and the bucket.
+        assertFalse(topicPolicy(topicArn).contains("AllowOld"), topicPolicy(topicArn));
+        assertEquals("", queuePolicy(queueUrl));
+        S3Exception noPolicy = assertThrows(S3Exception.class, () -> bucketPolicy(bucket));
+        assertEquals(404, noPolicy.statusCode());
+    }
+
+    private String template(String policyName, String sid, String effect) {
+        String policies = policyName == null ? "" : POLICIES.formatted(policyName, sid, effect, stack.name());
+        return TEMPLATE.formatted(stack.name(), policies);
+    }
+
+    private static String output(Stack created, String key) {
+        for (Output output : created.outputs()) {
+            if (key.equals(output.outputKey())) {
+                return output.outputValue();
+            }
+        }
+        throw new AssertionError("No output " + key + " on " + created.stackName());
+    }
+
+    private String topicPolicy(String topicArn) {
+        return stack.client(SnsClient.builder())
+                .getTopicAttributes(request -> request.topicArn(topicArn)).attributes().get("Policy");
+    }
+
+    private String queuePolicy(String queueUrl) {
+        return stack.client(SqsClient.builder())
+                .getQueueAttributes(request -> request.queueUrl(queueUrl).attributeNames(QueueAttributeName.POLICY))
+                .attributesAsStrings().getOrDefault("Policy", "");
+    }
+
+    private String bucketPolicy(String bucket) {
+        return stack.client(S3Client.builder()).getBucketPolicy(request -> request.bucket(bucket)).policy();
+    }
+}

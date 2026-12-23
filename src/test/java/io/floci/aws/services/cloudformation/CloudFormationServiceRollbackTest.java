@@ -496,6 +496,8 @@ class CloudFormationServiceRollbackTest {
         SqsService sqs = mock(SqsService.class);
         doThrow(new AwsException("InternalFailure", "injected failure", 500))
                 .when(sqs).setQueueAttributes(queueB, Map.of("Policy", policy), REGION);
+        // Queue A holds the policy the resource wrote to it, which is what lets the rollback clear it.
+        when(sqs.getQueueAttributes(queueA, List.of("Policy"), REGION)).thenReturn(Map.of("Policy", policy));
         CfnResourceDispatcher dispatcher = CfnProvisionerFixture.builder()
                 .provisioners(new SqsCfnProvisioner(sqs))
                 .build();

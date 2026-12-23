@@ -85,6 +85,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
 
     private static final String BUCKET = "AWS::S3::Bucket";
     private static final String BUCKET_POLICY = "AWS::S3::BucketPolicy";
+    /** Digest of the document the bucket policy wrote, so that deleting it leaves a bucket another policy took over. */
+    private static final String POLICY_WRITTEN_ATTR = "__FlociBucketPolicyWritten";
     private static final String RETENTION_POINTER = "#/ObjectLockConfiguration/Rule/DefaultRetention";
     private static final String BUCKET_OWNER_ENFORCED_CONTROLS = new XmlBuilder()
             .start("OwnershipControls", AwsNamespaces.S3).start("Rule")
@@ -1238,6 +1240,37 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         }
         String policy = ctx.engine().resolveJsonAttribute(document);
         s3Service.putBucketPolicy(bucketName, policy);
+        r.getAttributes().put(POLICY_WRITTEN_ATTR, CfnWrittenPolicy.record(policy));
+    }
+
+    /**
+     * A bucket policy that recorded what it wrote clears the bucket only while the bucket still holds it. A
+     * stack update that moves a bucket to a new policy resource writes the new one first, and the delete of the
+     * old must not take it off. The delete of a replaced policy (the id only) cannot tell and clears as before.
+     */
+    @Override
+    public void delete(StackResource resource, String region) {
+        String bucketName = resource.getPhysicalId();
+        String written = resource.getAttributes() == null ? null : resource.getAttributes().get(POLICY_WRITTEN_ATTR);
+        if (BUCKET_POLICY.equals(resource.getResourceType()) && written != null && isSet(bucketName)) {
+            CfnWrittenPolicy.clearIfHeld("S3 bucket policy", bucketName, written,
+                    () -> currentBucketPolicy(bucketName), () -> s3Service.deleteBucketPolicy(bucketName),
+                    "NoSuchBucket");
+            return;
+        }
+        delete(resource.getResourceType(), bucketName, region);
+    }
+
+    /** The policy the bucket holds, null when it has none. */
+    private String currentBucketPolicy(String bucketName) {
+        try {
+            return s3Service.getBucketPolicy(bucketName);
+        } catch (AwsException e) {
+            if (!"NoSuchBucketPolicy".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return null;
+        }
     }
 
     @Override

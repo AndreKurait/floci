@@ -1183,6 +1183,7 @@ class SnsCfnProvisionerTest {
     void aTopicPolicyResetsTheTopicsItLeaves() {
         String a = "arn:aws:sns:us-east-1:000000000000:a";
         String b = "arn:aws:sns:us-east-1:000000000000:b";
+        Map<String, String> held = topicPolicyStore();
         String template = "{\"Topics\": [\"%s\"], \"PolicyDocument\": {\"Version\": \"2012-10-17\", \"Statement\": []}}";
         StackResource r = provision("AWS::SNS::TopicPolicy", template.formatted(a));
         provisioner.provision(r, props(template.formatted(b)),
@@ -1192,6 +1193,106 @@ class SnsCfnProvisionerTest {
 
         provisioner.delete(r, REGION);
         verify(sns).setTopicAttributes(b, "Policy", "", REGION);
+        assertEquals("", held.get(a));
+        assertEquals("", held.get(b));
+    }
+
+    /**
+     * An update that moves a topic from one policy resource to a new one writes the new resource first and
+     * deletes the old one after, and that delete must not take the new policy off, a Deny in it too.
+     */
+    @Test
+    void deletingATopicPolicyLeavesATopicThatNowHoldsAnotherResourcesPolicy() {
+        Map<String, String> held = topicPolicyStore();
+        StackResource old = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
+        StackResource replacement = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "DenyPublish", "Deny"));
+
+        provisioner.delete(old, REGION);
+
+        assertTrue(held.get(TOPIC_ARN).contains("DenyPublish"), held.get(TOPIC_ARN));
+        verify(sns, never()).setTopicAttributes(TOPIC_ARN, "Policy", "", REGION);
+        provisioner.delete(replacement, REGION);
+        assertEquals("", held.get(TOPIC_ARN));
+    }
+
+    @Test
+    void deletingATopicPolicyResetsATopicStillHoldingWhatItWrote() {
+        Map<String, String> held = topicPolicyStore();
+        StackResource r = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
+        assertTrue(held.get(TOPIC_ARN).contains("AllowPublish"), held.get(TOPIC_ARN));
+
+        provisioner.delete(r, REGION);
+
+        assertEquals("", held.get(TOPIC_ARN));
+    }
+
+    /** A resource stored before the record was kept has nothing to compare, and resets as it always did. */
+    @Test
+    void aTopicPolicyFromBeforeItsRecordResetsItsTopicsWhateverTheyHold() {
+        Map<String, String> held = topicPolicyStore();
+        held.put(TOPIC_ARN, "{\"Statement\":[{\"Sid\":\"Other\"}]}");
+        StackResource legacy = new StackResource();
+        legacy.setLogicalId("Policy");
+        legacy.setResourceType("AWS::SNS::TopicPolicy");
+        legacy.setPhysicalId("topic-policy-abc12345");
+        legacy.setAttributes(new HashMap<>(Map.of("__FlociTopicPolicyTopics", TOPIC_ARN)));
+
+        provisioner.delete(legacy, REGION);
+
+        assertEquals("", held.get(TOPIC_ARN));
+    }
+
+    @Test
+    void aTopicLeavingAPolicyKeepsThePolicyAnotherResourceWroteToIt() {
+        String a = "arn:aws:sns:us-east-1:000000000000:a";
+        String b = "arn:aws:sns:us-east-1:000000000000:b";
+        Map<String, String> held = topicPolicyStore();
+        StackResource first = provision("AWS::SNS::TopicPolicy", topicPolicy(a, "AllowPublish", "Allow"));
+        provision("AWS::SNS::TopicPolicy", topicPolicy(a, "DenyPublish", "Deny"));
+
+        provisioner.provision(first, props(topicPolicy(b, "AllowPublish", "Allow")),
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", first.getPhysicalId()));
+
+        assertTrue(held.get(a).contains("DenyPublish"), held.get(a));
+        assertTrue(held.get(b).contains("AllowPublish"), held.get(b));
+        verify(sns, never()).setTopicAttributes(a, "Policy", "", REGION);
+    }
+
+    /** A rolled-back update puts back the policy it had written, so what the resource wrote is that policy again. */
+    @Test
+    void aRolledBackTopicPolicyUpdateRestoresWhatTheResourceWrote() {
+        Map<String, String> held = topicPolicyStore();
+        StackResource r = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
+        provisioner.provision(r, props(topicPolicy(TOPIC_ARN, "DenyPublish", "Deny")),
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", r.getPhysicalId()));
+        assertTrue(held.get(TOPIC_ARN).contains("DenyPublish"), held.get(TOPIC_ARN));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertTrue(held.get(TOPIC_ARN).contains("AllowPublish"), held.get(TOPIC_ARN));
+        provisioner.delete(r, REGION);
+
+        assertEquals("", held.get(TOPIC_ARN));
+    }
+
+    /** SetTopicAttributes stores a policy, an empty one the reset, and GetTopicAttributes gives back what is stored. */
+    private Map<String, String> topicPolicyStore() {
+        Map<String, String> held = new HashMap<>();
+        doAnswer(i -> {
+            held.put(i.getArgument(0), i.getArgument(2));
+            return null;
+        }).when(sns).setTopicAttributes(anyString(), eq("Policy"), anyString(), eq(REGION));
+        when(sns.getTopicAttributes(anyString(), eq(REGION))).thenAnswer(i -> {
+            String stored = held.get(i.<String>getArgument(0));
+            return Map.of("Policy", stored == null || stored.isEmpty() ? "{\"Id\":\"__default_policy_ID\"}" : stored);
+        });
+        return held;
+    }
+
+    private static String topicPolicy(String topic, String sid, String effect) {
+        return """
+                {"Topics": ["%s"], "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                  {"Sid": "%s", "Effect": "%s", "Principal": "*", "Action": "sns:Publish", "Resource": "%s"}]}}
+                """.formatted(topic, sid, effect, topic);
     }
 
     @Test

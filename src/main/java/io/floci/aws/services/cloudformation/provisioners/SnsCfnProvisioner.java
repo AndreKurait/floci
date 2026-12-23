@@ -46,6 +46,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     /** The ARNs of the topics a topic policy was written to, one on each line. */
     private static final String POLICY_TOPICS_ATTR = "__FlociTopicPolicyTopics";
+    /** Digest of the document the topic policy wrote, so that deleting it leaves a topic another policy took over. */
+    private static final String POLICY_WRITTEN_ATTR = "__FlociTopicPolicyWritten";
 
     private static final String TOPIC_SNAPSHOT_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
     private static final String POLICY_SNAPSHOT_ATTR = CfnRollback.SNS_TOPIC_POLICY_UPDATE_SNAPSHOT_ATTR;
@@ -660,7 +662,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
      * template lists, so re-applying on UpdateStack is what an update means, and the physical id
      * only has to stay put across updates, as with {@code AWS::SQS::QueuePolicy}. {@code Ref} and
      * {@code Fn::GetAtt Id} both return that id. A topic that leaves the list, or the policy's topics
-     * when it is deleted, get back the policy a new topic has.
+     * when it is deleted, get back the policy a new topic has, unless the topic holds another policy
+     * by then: a stack update that moves a topic to a new policy resource writes it before the old
+     * resource is deleted, and the delete must not take the new policy off.
      */
     private void provisionTopicPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
@@ -676,13 +680,15 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         // goes through resolveJsonAttribute like FilterPolicy above rather than the scalar resolve.
         String policy = ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
         List<String> priorTopics = policyTopics(r, ctx);
+        String priorWritten = r.getAttributes().get(POLICY_WRITTEN_ATTR);
         if (ctx.isUpdate()) {
             snapshotTopicPolicies(r, priorTopics, topics, ctx.region());
         }
         Set<String> attempted = new HashSet<>();
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoTopicPolicyWrites(r, attempted),
-                () -> writeTopicPolicies(topics, priorTopics, policy, ctx.region(), attempted));
+                () -> writeTopicPolicies(topics, priorTopics, priorWritten, policy, ctx.region(), attempted));
         r.getAttributes().put(POLICY_TOPICS_ATTR, String.join("\n", topics));
+        r.getAttributes().put(POLICY_WRITTEN_ATTR, CfnWrittenPolicy.record(policy));
         String id = ctx.isUpdate()
                 ? ctx.priorPhysicalId()
                 : "topic-policy-" + UUID.randomUUID().toString().substring(0, 8);
@@ -700,8 +706,14 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 ? ctx.priorEngine().resolveStringList(ctx.priorProperties().get("Topics")) : List.of();
     }
 
-    private void resetTopicPolicy(String topicArn, String region) {
-        writeTopicPolicy(topicArn, "", region);
+    /**
+     * Gives a topic the default policy back, unless it holds a policy other than the one the resource wrote
+     * ({@code written}, null for a resource from before that was recorded, which resets as it always did).
+     */
+    private void resetTopicPolicyIfHeld(String topicArn, String written, String region) {
+        CfnWrittenPolicy.clearIfHeld("topic policy", topicArn, written,
+                () -> snsService.getTopicAttributes(topicArn, region).get("Policy"),
+                () -> snsService.setTopicAttributes(topicArn, "Policy", "", region), "NotFound");
     }
 
     /** Sets a topic's policy, an empty one giving back the default; a topic that is gone has nothing to write. */
@@ -712,10 +724,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Writes the policy to every listed topic, then gives the topics that left the list the default
-     * back. Each topic joins {@code attempted} before its write, so a failure knows how far it got.
+     * back, those still holding what {@code priorWritten} names. Each topic joins {@code attempted} before
+     * its write, so a failure knows how far it got.
      */
-    private void writeTopicPolicies(List<String> topics, List<String> priorTopics, String policy, String region,
-                                    Set<String> attempted) {
+    private void writeTopicPolicies(List<String> topics, List<String> priorTopics, String priorWritten,
+                                    String policy, String region, Set<String> attempted) {
         for (String topicArn : topics) {
             attempted.add(topicArn);
             snsService.setTopicAttributes(topicArn, "Policy", policy, region);
@@ -723,7 +736,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         for (String topicArn : priorTopics) {
             if (!topics.contains(topicArn)) {
                 attempted.add(topicArn);
-                resetTopicPolicy(topicArn, region);
+                resetTopicPolicyIfHeld(topicArn, priorWritten, region);
             }
         }
     }
@@ -737,6 +750,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("topics", r.getAttributes().get(POLICY_TOPICS_ATTR));
+        snapshot.put("written", r.getAttributes().get(POLICY_WRITTEN_ATTR));
         ObjectNode policies = snapshot.putObject("policies");
         Set<String> touched = new LinkedHashSet<>(priorTopics);
         touched.addAll(topics);
@@ -819,6 +833,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             resource.getAttributes().remove(POLICY_TOPICS_ATTR);
         }
+        if (snapshot.hasNonNull("written")) {
+            resource.getAttributes().put(POLICY_WRITTEN_ATTR, JsonNodes.asText(snapshot.get("written")));
+        } else {
+            resource.getAttributes().remove(POLICY_WRITTEN_ATTR);
+        }
         if (firstFailure == null) {
             resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
             return null;
@@ -826,6 +845,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode owed = MAPPER.createObjectNode();
         owed.put("region", region);
         owed.set("topics", snapshot.path("topics"));
+        owed.set("written", snapshot.path("written"));
         owed.set("policies", pending);
         resource.getAttributes().put(POLICY_SNAPSHOT_ATTR, owed.toString());
         return firstFailure;
@@ -835,7 +855,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     public void delete(StackResource resource, String region) {
         String topics = resource.getAttributes().get(POLICY_TOPICS_ATTR);
         if (TOPIC_POLICY.equals(resource.getResourceType()) && topics != null) {
-            topics.lines().forEach(topicArn -> resetTopicPolicy(topicArn, region));
+            String written = resource.getAttributes().get(POLICY_WRITTEN_ATTR);
+            topics.lines().forEach(topicArn -> resetTopicPolicyIfHeld(topicArn, written, region));
             return;
         }
         delete(resource.getResourceType(), resource.getPhysicalId(), region);

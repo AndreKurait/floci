@@ -35,6 +35,8 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String QUEUE_POLICY = "AWS::SQS::QueuePolicy";
     private static final String POLICY_QUEUES_ATTR = "__FlociQueuePolicyQueues";
+    /** Digest of the document the queue policy wrote, so that deleting it leaves a queue another policy took over. */
+    private static final String POLICY_WRITTEN_ATTR = "__FlociQueuePolicyWritten";
     private static final List<String> MISSING_QUEUE_CODES =
             List.of("AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");
     /** The schema's mutable properties that map one to one onto a queue attribute of the same name. */
@@ -94,8 +96,9 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(StackResource resource, String region) {
         if ("AWS::SQS::QueuePolicy".equals(resource.getResourceType())) {
+            String written = readWritten(resource);
             for (String queueUrl : readQueueUrls(resource)) {
-                clearQueuePolicy(queueUrl, region);
+                clearQueuePolicyIfHeld(queueUrl, written, region);
             }
             return;
         }
@@ -357,6 +360,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", "PolicyDocument must be a JSON object.", 400);
         }
         List<String> priorQueues = ctx.isUpdate() ? readQueueUrls(r) : List.of();
+        String priorWritten = ctx.isUpdate() ? readWritten(r) : null;
         boolean create = !ctx.isUpdate();
         if (ctx.isUpdate()) {
             snapshotQueuePolicies(r, priorQueues, queues, ctx.region());
@@ -364,13 +368,15 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         if (create) {
             // A policy has no backing entity, so give it an id before the first write. If a later
             // write fails, the engine's create rollback needs both an id and the ownership marker
-            // to call delete(), which clears the queues recorded below.
+            // to call delete(), which clears the queues recorded below, those still holding this policy.
             r.setPhysicalId("queue-policy-" + UUID.randomUUID().toString().substring(0, 8));
             r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+            r.getAttributes().put(POLICY_WRITTEN_ATTR, CfnWrittenPolicy.record(policy));
         }
         Set<String> attemptedQueues = new HashSet<>();
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoQueuePolicyWrites(r, attemptedQueues),
-                () -> writeQueuePolicies(r, create, queues, priorQueues, policy, ctx.region(), attemptedQueues));
+                () -> writeQueuePolicies(r, create, queues, priorQueues, priorWritten, policy, ctx.region(),
+                        attemptedQueues));
         if (create) {
             r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         } else {
@@ -379,15 +385,17 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         }
         r.getAttributes().put("Id", r.getPhysicalId());
         r.getAttributes().put(POLICY_QUEUES_ATTR, writeQueueUrls(queues));
+        r.getAttributes().put(POLICY_WRITTEN_ATTR, CfnWrittenPolicy.record(policy));
     }
 
     /**
      * Adds each queue to {@code attemptedQueues} before writing it, so a failure knows how far it
      * got. On create it also records each completed write in {@code __FlociQueuePolicyQueues} so a
-     * stack rollback clears every policy the resource already applied.
+     * stack rollback clears every policy the resource already applied. The queues that left the list
+     * get their policy cleared, those still holding what {@code priorWritten} names.
      */
     private void writeQueuePolicies(StackResource r, boolean recordApplied, List<String> queues,
-                                    List<String> priorQueues, String policy, String region,
+                                    List<String> priorQueues, String priorWritten, String policy, String region,
                                     Set<String> attemptedQueues) {
         List<String> applied = new ArrayList<>();
         for (String queueUrl : queues) {
@@ -406,7 +414,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         for (String priorQueue : priorQueues) {
             if (!currentQueues.contains(SqsService.extractQueuePath(priorQueue))) {
                 attemptedQueues.add(priorQueue);
-                clearQueuePolicy(priorQueue, region);
+                clearQueuePolicyIfHeld(priorQueue, priorWritten, region);
             }
         }
     }
@@ -436,6 +444,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("queues", r.getAttributes().get(POLICY_QUEUES_ATTR));
+        snapshot.put("written", readWritten(r));
         ObjectNode policies = snapshot.putObject("policies");
         Set<String> touched = new LinkedHashSet<>(priorQueues);
         touched.addAll(queues);
@@ -489,6 +498,11 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             resource.getAttributes().remove(POLICY_QUEUES_ATTR);
         }
+        if (snapshot.hasNonNull("written")) {
+            resource.getAttributes().put(POLICY_WRITTEN_ATTR, JsonNodes.asText(snapshot.get("written")));
+        } else {
+            resource.getAttributes().remove(POLICY_WRITTEN_ATTR);
+        }
         if (firstFailure == null) {
             resource.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
             return null;
@@ -496,6 +510,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode owed = MAPPER.createObjectNode();
         owed.put("region", region);
         owed.set("queues", snapshot.path("queues"));
+        owed.set("written", snapshot.path("written"));
         owed.set("policies", pending);
         resource.getAttributes().put(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR, owed.toString());
         return firstFailure;
@@ -505,6 +520,21 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         CfnDeletes.safeDelete("SQS queue policy", queueUrl,
                 () -> sqsService.setQueueAttributes(queueUrl, Map.of("Policy", ""), region),
                 MISSING_QUEUE_CODES.toArray(String[]::new));
+    }
+
+    /**
+     * Clears a queue's policy, unless it holds a policy other than the one the resource wrote
+     * ({@code written}, null for a resource from before that was recorded, which clears as it always did).
+     */
+    private void clearQueuePolicyIfHeld(String queueUrl, String written, String region) {
+        CfnWrittenPolicy.clearIfHeld("SQS queue policy", queueUrl, written,
+                () -> sqsService.getQueueAttributes(queueUrl, List.of("Policy"), region).get("Policy"),
+                () -> sqsService.setQueueAttributes(queueUrl, Map.of("Policy", ""), region),
+                MISSING_QUEUE_CODES.toArray(String[]::new));
+    }
+
+    private static String readWritten(StackResource r) {
+        return r.getAttributes() == null ? null : r.getAttributes().get(POLICY_WRITTEN_ATTR);
     }
 
     private static String writeQueueUrls(List<String> queues) {

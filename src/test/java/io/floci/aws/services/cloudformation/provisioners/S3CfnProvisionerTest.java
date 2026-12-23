@@ -23,6 +23,7 @@ import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -38,6 +39,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -1440,14 +1442,97 @@ class S3CfnProvisionerTest {
      * map stays empty.
      */
     @Test
-    void aBucketPolicyIsIdentifiedByItsBucketAndCarriesNoAttributes() {
+    void aBucketPolicyIsIdentifiedByItsBucketAndHasNoGetAttAttributes() {
         StackResource r = resource("Policy", "AWS::S3::BucketPolicy");
         provisioner.provision(r, props("""
                 {"Bucket": "b", "PolicyDocument": {"Version": "2012-10-17"}}
                 """), ctx);
 
         assertEquals("b", r.getPhysicalId());
-        assertTrue(r.getAttributes().isEmpty());
+        // Only what the resource keeps for itself, none of it an attribute a template can read.
+        assertTrue(r.getAttributes().keySet().stream().allMatch(key -> key.startsWith("__Floci")),
+                r.getAttributes().toString());
+    }
+
+    private Map<String, String> bucketPolicyStore() {
+        Map<String, String> held = new HashMap<>();
+        doAnswer(i -> {
+            held.put(i.getArgument(0), i.getArgument(1));
+            return null;
+        }).when(s3).putBucketPolicy(anyString(), anyString());
+        doAnswer(i -> {
+            held.remove(i.<String>getArgument(0));
+            return null;
+        }).when(s3).deleteBucketPolicy(anyString());
+        when(s3.getBucketPolicy(anyString())).thenAnswer(i -> {
+            String stored = held.get(i.<String>getArgument(0));
+            if (stored == null) {
+                throw new AwsException("NoSuchBucketPolicy", "The bucket policy does not exist", 404);
+            }
+            return stored;
+        });
+        return held;
+    }
+
+    private StackResource provisionBucketPolicy(String logicalId, String version) {
+        StackResource r = resource(logicalId, "AWS::S3::BucketPolicy");
+        provisioner.provision(r, props("""
+                {"Bucket": "b", "PolicyDocument": {"Version": "%s"}}
+                """.formatted(version)), ctx);
+        return r;
+    }
+
+    /**
+     * An update that moves a bucket from one policy resource to a new one writes the new resource first and
+     * deletes the old one after, and that delete must not take the new policy off.
+     */
+    @Test
+    void deletingABucketPolicyLeavesABucketThatNowHoldsAnotherResourcesPolicy() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource replacement = provisionBucketPolicy("NewPolicy", "2012-10-17");
+
+        provisioner.delete(old, REGION);
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        verify(s3, never()).deleteBucketPolicy("b");
+        provisioner.delete(replacement, REGION);
+        assertFalse(held.containsKey("b"));
+    }
+
+    @Test
+    void deletingABucketPolicyClearsABucketStillHoldingWhatItWrote() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource r = provisionBucketPolicy("Policy", "2012-10-17");
+
+        provisioner.delete(r, REGION);
+
+        assertFalse(held.containsKey("b"));
+        verify(s3).deleteBucketPolicy("b");
+    }
+
+    /** A resource stored before the record was kept has nothing to compare, and clears as it always did. */
+    @Test
+    void aBucketPolicyFromBeforeItsRecordClearsItsBucketWhateverItHolds() {
+        Map<String, String> held = bucketPolicyStore();
+        held.put("b", "{\"Version\":\"2012-10-17\"}");
+        StackResource legacy = resource("Policy", "AWS::S3::BucketPolicy");
+        legacy.setPhysicalId("b");
+
+        provisioner.delete(legacy, REGION);
+
+        assertFalse(held.containsKey("b"));
+    }
+
+    @Test
+    void deletingABucketPolicyOfAVanishedBucketIsToleratedWhenItWasRecorded() {
+        bucketPolicyStore();
+        StackResource r = provisionBucketPolicy("Policy", "2012-10-17");
+        when(s3.getBucketPolicy("b")).thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
+
+        assertDoesNotThrow(() -> provisioner.delete(r, REGION));
+
+        verify(s3, never()).deleteBucketPolicy("b");
     }
 
     @Test
