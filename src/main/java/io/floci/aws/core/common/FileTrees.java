@@ -2,6 +2,8 @@ package io.floci.aws.core.common;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -13,6 +15,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.IntStream;
@@ -59,27 +62,17 @@ public final class FileTrees {
         }
     }
 
-    /** {@link #copy(Path, Path, FileTime)} of a tree as it is now. */
-    public static void copy(Path source, Path target) throws IOException {
-        copy(source, target, null);
-    }
-
     /**
      * Copies the directory {@code source} with everything under it to {@code target}, which has nothing yet. The two
      * share no file, so a change of one does not reach the other, but a filesystem that can lets them share the bytes
      * on disk until then. A link becomes the file it leads to, or an empty directory when it leads to one.
-     *
-     * @param unchangedSince a {@link #timeAfterChanges} of the source, which fails the copy when anything in the source
-     *                       has changed since then; null to take the source as it is
      */
-    public static void copy(Path source, Path target, FileTime unchangedSince) throws IOException {
-        List<Path> directories = new ArrayList<>();
+    public static void copy(Path source, Path target) throws IOException {
         List<Path> files = new ArrayList<>();
         Files.walkFileTree(source, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
                 Files.createDirectories(target.resolve(source.relativize(directory).toString()));
-                directories.add(directory);
                 return FileVisitResult.CONTINUE;
             }
 
@@ -99,7 +92,7 @@ public final class FileTrees {
         IntStream.range(0, COPIES).parallel().forEach(part -> {
             try {
                 files.stream().skip((long) part * share).limit(share).takeWhile(file -> failures.isEmpty())
-                        .forEach(file -> copyFile(file, target.resolve(source.relativize(file).toString()), unchangedSince));
+                        .forEach(file -> copyFile(file, target.resolve(source.relativize(file).toString())));
             } catch (UncheckedIOException e) {
                 failures.add(e);
             }
@@ -107,29 +100,38 @@ public final class FileTrees {
         if (!failures.isEmpty()) {
             throw failures.peek().getCause();
         }
-        if (unchangedSince != null) {
-            // After its files: one that came or went meanwhile changed the directory it is in.
-            for (Path directory : directories) {
-                requireUnchanged(directory, unchangedSince);
-            }
-        }
     }
 
-    private static void copyFile(Path file, Path destination, FileTime unchangedSince) {
+    private static void copyFile(Path file, Path destination) {
         try {
             Files.copy(file, destination);
-            if (unchangedSince != null) {
-                requireUnchanged(file, unchangedSince);
-            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
 
-    private static void requireUnchanged(Path path, FileTime since) throws IOException {
-        if (changeTime(path).compareTo(since) >= 0) {
-            throw new IOException(path + " has changed");
+    /**
+     * Whether nothing in the directory {@code tree} has changed since {@code since}, a {@link #timeAfterChanges} of its
+     * filesystem. A file that came or went changed the directory it is in.
+     */
+    public static boolean isUnchangedSince(Path tree, FileTime since) throws IOException {
+        // One look at each file, as this is all that another function with a package of thousands of files waits for.
+        Map<String, Object> attributes = Files.readAttributes(tree, "unix:ctime,isDirectory", LinkOption.NOFOLLOW_LINKS);
+        if (((FileTime) attributes.get("ctime")).compareTo(since) >= 0) {
+            return false;
         }
+        if (Boolean.TRUE.equals(attributes.get("isDirectory"))) {
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(tree)) {
+                for (Path entry : entries) {
+                    if (!isUnchangedSince(entry, since)) {
+                        return false;
+                    }
+                }
+            } catch (DirectoryIteratorException e) {
+                throw e.getCause();
+            }
+        }
+        return true;
     }
 
     /**
